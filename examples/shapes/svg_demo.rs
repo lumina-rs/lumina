@@ -335,10 +335,6 @@ impl App {
             let y = 280.0;
             let view_w = 140.0;
             let view_h = 140.0;
-            let tex_w = 200.0;
-            let tex_h = 80.0;
-
-            let transform = fit.compute_uv_transform(view_w, view_h, tex_w, tex_h);
 
             // Card background
             quads.push(
@@ -350,13 +346,14 @@ impl App {
                     .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1)),
             );
 
-            // Logo with fit transform
+            // The wide logo in a square box: the shader fits it from the
+            // texture's own dimensions.
             quads.push(
                 Quad::new()
                     .at(x, y)
                     .size(view_w, view_h)
                     .with_texture(tex, 1.0)
-                    .with_texture_scale(transform.scale_x, transform.scale_y)
+                    .image_fit(*fit)
                     .corner_radius(12.0)
                     .z(1.0),
             );

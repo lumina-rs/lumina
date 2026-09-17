@@ -448,6 +448,18 @@ impl Quad {
         self
     }
 
+    /// Sets how the texture maps to the quad's box: stretched, covering it,
+    /// contained in it, or scaled down to fit. See [`ImageFit`](crate::api::ImageFit).
+    ///
+    /// The fit is resolved on the GPU from the quad's size and the bound
+    /// texture's dimensions, so it holds for any texture without the caller
+    /// knowing its size.
+    #[inline]
+    pub fn image_fit(mut self, fit: crate::api::ImageFit) -> Self {
+        self.style = self.style.image_fit(fit);
+        self
+    }
+
     /// Sets the texture array layer index for use with [`TextureArray`].
     ///
     /// When using a texture array (multiple same-sized textures packed into layers),
@@ -1145,6 +1157,22 @@ mod tests {
     fn test_quad_with_texture_scale() {
         let quad = Quad::new().with_texture_scale(2.0, 3.0);
         assert_eq!(quad.style.texture_scale, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_quads_image_fit_reaches_its_material() {
+        use crate::api::ImageFit;
+
+        for fit in [
+            ImageFit::Fill,
+            ImageFit::Cover,
+            ImageFit::Contain,
+            ImageFit::ScaleDown,
+        ] {
+            let quad = Quad::new().with_texture(TextureId(1), 1.0).image_fit(fit);
+            let material = quad.to_material().build().expect("material");
+            assert_eq!(material.image_fit, fit.material_code(), "{fit:?}");
+        }
     }
 
     #[test]
