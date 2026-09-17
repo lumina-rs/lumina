@@ -605,6 +605,57 @@ mod tests {
         assert!(!node("caption").supports_action(accesskit::Action::Focus));
     }
 
+    /// A screen reader offers only what a node advertises, and each of these
+    /// is advertised from the evidence that it can be answered: a value and a
+    /// key handler for stepping, a scroll container above for revealing.
+    #[test]
+    fn nodes_advertise_stepping_and_revealing_where_they_are_answerable() {
+        use crate::api::{EventResult, Style};
+
+        let stepper = || {
+            View::new()
+                .role(Role::Slider)
+                .a11y_number(0.5, 0.0..=1.0)
+                .on_key_down(|_| EventResult::Consume)
+        };
+        let root = View::new()
+            .child(stepper().key("volume"))
+            // A value with no keys to change it, and keys with no value.
+            .child(View::new().key("readout").a11y_number(0.5, 0.0..=1.0))
+            .child(
+                View::new()
+                    .key("pane")
+                    .on_key_down(|_| EventResult::Consume),
+            )
+            .child(
+                View::new()
+                    .key("list")
+                    .style(Style::new().overflow(crate::api::Overflow::Scroll))
+                    .child(stepper().key("inner-volume")),
+            );
+        let tree = make_view_tree(root, 400.0, 300.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        let node = |key: &str| {
+            let view = tree.find_view_by_key(key).expect("view");
+            published(&update, builder.node_id(view).expect("node"))
+        };
+        let steps = |key: &str| {
+            node(key).supports_action(accesskit::Action::Increment)
+                && node(key).supports_action(accesskit::Action::Decrement)
+        };
+
+        assert!(steps("volume"));
+        assert!(!steps("readout"), "no keys to change it with");
+        assert!(!steps("pane"), "no value to change");
+
+        assert!(
+            node("inner-volume").supports_action(accesskit::Action::ScrollIntoView),
+            "something scrolls around it"
+        );
+        assert!(!node("volume").supports_action(accesskit::Action::ScrollIntoView));
+    }
+
     #[test]
     fn empty_tree_produces_valid_update() {
         let tree = make_view_tree(View::new().label("Empty"), 800.0, 600.0);

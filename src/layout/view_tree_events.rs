@@ -165,6 +165,21 @@ impl ViewTree {
         .is_some()
     }
 
+    /// Delivers a key press to one view's own key handler, without the
+    /// bubbling a real key press does.
+    ///
+    /// The caller has a specific view in mind — a screen reader stepping the
+    /// control it is on — so an ancestor that happens to answer the same key
+    /// must not answer for it. Returns whether the view's handler consumed it.
+    pub fn dispatch_key(&mut self, view_id: ViewId, key: crate::api::shortcuts::Key) -> bool {
+        let event = KeyEvent::Down {
+            key,
+            modifiers: self.modifiers,
+        };
+        self.call_key_handler(view_id, |h| h.on_key_down.as_ref(), &event)
+            .is_some_and(handled)
+    }
+
     /// Offers a pointer event to each view of `path` in order, until one
     /// handles it (returns anything but [`EventResult::Propagate`]).
     ///

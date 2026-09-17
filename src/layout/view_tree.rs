@@ -344,6 +344,10 @@ pub struct ViewTree {
     /// Used by content layer caching to detect when scroll container content
     /// has changed (any Signal-driven rebuild increments this).
     rebuild_counter: u64,
+    /// The key of a view assistive technology asked to have brought into
+    /// view, until the frame loop takes it (see
+    /// [`take_reveal_request`](Self::take_reveal_request)).
+    pub(super) reveal_request: Option<std::borrow::Cow<'static, str>>,
     /// The `rebuild_counter` value the taffy tree's text-measured styles
     /// reflect, or `None` when the next text layout must rebuild it.
     ///
@@ -527,6 +531,7 @@ impl ViewTree {
             last_scroll_phase: ScrollPhase::Unknown,
             last_scroll_at: now,
             rebuild_counter: 0,
+            reveal_request: None,
             layout_synced_at: None,
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
@@ -3453,6 +3458,20 @@ impl ViewTree {
     /// heroes entirely.
     pub(super) fn key_has_animated_content(&self, key: &str) -> bool {
         self.scene_cache.key_has_animated_content(key)
+    }
+
+    /// Takes the pending request to bring a view into the visible region —
+    /// the key of the view an assistive technology asked for
+    /// ([`AccessibilityAction::Reveal`](crate::a11y::AccessibilityAction)).
+    ///
+    /// Scroll position belongs to whoever drives it: an app's own signals, or
+    /// lumina-ui's scroll registry. So a reveal is a request rather than
+    /// something the tree does, and the frame loop performs it — the geometry
+    /// is [`reveal_delta`](super::reveal_delta) and the containers to adjust
+    /// are [`scroll_ancestors_of_key`](Self::scroll_ancestors_of_key).
+    /// Drain it once per frame; a request nobody takes is dropped on the next.
+    pub fn take_reveal_request(&mut self) -> Option<std::borrow::Cow<'static, str>> {
+        self.reveal_request.take()
     }
 
     /// Returns the rebuild counter, incremented on each `set_root()` call.

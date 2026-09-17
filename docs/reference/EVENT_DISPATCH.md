@@ -204,6 +204,15 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
 - **A password publishes no value.** `ImeContentKind::Password` makes the node an
   `AkRole::PasswordInput` and withholds its text, which the accessibility bus would otherwise carry
   to any process that can read it.
+- **Stepping rides the arrow keys.** Increment and Decrement press the key the control already
+  answers (`dispatch_key`, vertical arrow first: a spin button answers the horizontal ones with its
+  caret). A control operable from the keyboard therefore needs nothing more to be operable from a
+  screen reader, and one that is not operable from the keyboard advertises neither.
+- **Reveal is a request, not an action the tree performs.** `ScrollIntoView` records the target's
+  key (`ViewTree::take_reveal_request`); the frame loop drains it and scrolls, because scroll
+  position belongs to whoever drives it — an app's signals, or lumina-ui's scroll registry, which
+  its runner adjusts through `reveal_delta` and `scroll_ancestors_of_key`. Only a view with a scroll
+  container above it advertises the action.
 - **Numeric controls report a number, not a string.** `View::a11y_number(value, min..=max)` sets
   what a platform announces as a proportion; a `Role::ProgressBar` without one is announced as
   *indeterminate*.

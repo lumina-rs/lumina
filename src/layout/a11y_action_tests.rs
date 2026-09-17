@@ -254,3 +254,104 @@ fn focus_in_a_layer_without_a_trap_is_found_there() {
         Some(overlay_view(&tree, "dialog", "sheet"))
     );
 }
+
+// =============================================================================
+// Stepping a value, and revealing a view
+// =============================================================================
+
+/// Increment and Decrement ride the keys that already move a value control:
+/// a screen reader's step is the arrow key a keyboard user presses, so any
+/// control that answers the keyboard answers assistive technology too.
+#[test]
+fn stepping_sends_the_arrow_key_the_control_already_answers() {
+    use crate::api::shortcuts::Key;
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let slider = View::new()
+        .key("volume")
+        .role(Role::Slider)
+        .a11y_number(50.0, 0.0..=100.0)
+        .focusable(true)
+        .on_key_down({
+            let seen = seen.clone();
+            move |event| {
+                let crate::api::KeyEvent::Down { key, .. } = event else {
+                    return EventResult::Propagate;
+                };
+                // A horizontal control: the vertical arrows are not its.
+                if !matches!(key, Key::Left | Key::Right) {
+                    return EventResult::Propagate;
+                }
+                seen.borrow_mut().push(*key);
+                EventResult::Consume
+            }
+        });
+    let mut tree = laid_out(slider);
+    let mut state = InteractionContext::new();
+    let view = tree.find_view_by_key("volume").expect("slider");
+
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Increment(view)));
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Decrement(view)));
+
+    assert_eq!(*seen.borrow(), [Key::Right, Key::Left]);
+}
+
+/// A vertical control declines the horizontal arrow, so the step falls
+/// through to the one it does answer.
+#[test]
+fn stepping_falls_through_to_the_axis_the_control_answers() {
+    use crate::api::shortcuts::Key;
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let fader = View::new()
+        .key("fader")
+        .role(Role::Slider)
+        .a11y_number(0.5, 0.0..=1.0)
+        .on_key_down({
+            let seen = seen.clone();
+            move |event| {
+                let crate::api::KeyEvent::Down { key, .. } = event else {
+                    return EventResult::Propagate;
+                };
+                if !matches!(key, Key::Up | Key::Down) {
+                    return EventResult::Propagate;
+                }
+                seen.borrow_mut().push(*key);
+                EventResult::Consume
+            }
+        });
+    let mut tree = laid_out(fader);
+    let mut state = InteractionContext::new();
+    let view = tree.find_view_by_key("fader").expect("fader");
+
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Increment(view)));
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Decrement(view)));
+
+    assert_eq!(*seen.borrow(), [Key::Up, Key::Down]);
+}
+
+#[test]
+fn a_control_that_answers_no_arrow_key_does_not_step() {
+    let label = View::new().key("caption").role(Role::Slider);
+    let mut tree = laid_out(label);
+    let mut state = InteractionContext::new();
+    let view = tree.find_view_by_key("caption").expect("caption");
+
+    assert!(!tree.perform_accessibility_action(&mut state, AccessibilityAction::Increment(view)));
+}
+
+/// Reveal is a request, not an action the tree can carry out: scroll position
+/// belongs to whoever drives it (an app's signals, a runner's registry), so
+/// the tree records what was asked and the frame loop performs it.
+#[test]
+fn reveal_records_a_request_for_the_frame_loop() {
+    let field = View::new().key("street").role(Role::TextField);
+    let mut tree = laid_out(field);
+    let mut state = InteractionContext::new();
+    let view = tree.find_view_by_key("street").expect("field");
+
+    assert_eq!(tree.take_reveal_request(), None, "nothing asked for yet");
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Reveal(view)));
+    assert_eq!(tree.take_reveal_request().as_deref(), Some("street"));
+    assert_eq!(tree.take_reveal_request(), None, "drained once");
+}

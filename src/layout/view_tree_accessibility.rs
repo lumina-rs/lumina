@@ -75,6 +75,13 @@ impl ViewTree {
     ///   handler, as an [`ImeEvent::ReplaceRange`](crate::api::ImeEvent::ReplaceRange)
     ///   over the whole value its accessibility attributes report — the same
     ///   channel platform text edits use.
+    /// - **Increment** and **Decrement** press the arrow key the control
+    ///   already answers ([`dispatch_key`](Self::dispatch_key)): a screen
+    ///   reader's step is a keyboard user's step, so a control operable from
+    ///   the keyboard needs nothing more to be operable from a screen reader.
+    /// - **Reveal** records a request for the frame loop
+    ///   ([`take_reveal_request`](Self::take_reveal_request)) rather than
+    ///   scrolling: scroll position belongs to whoever drives it.
     pub fn perform_accessibility_action(
         &mut self,
         state: &mut InteractionContext,
@@ -105,8 +112,28 @@ impl ViewTree {
         state: &mut InteractionContext,
         action: AccessibilityAction,
     ) -> bool {
+        use crate::api::shortcuts::Key;
+
         match action {
             AccessibilityAction::Click(view) => self.dispatch_click(view),
+            // The vertical arrow first, then the horizontal one, so a control
+            // laid out along either axis is stepped by the key it answers.
+            // Vertical leads because a control that also edits text — a spin
+            // button — answers the horizontal arrows with its caret, and
+            // would consume the step without taking it.
+            AccessibilityAction::Increment(view) => {
+                self.dispatch_key(view, Key::Up) || self.dispatch_key(view, Key::Right)
+            }
+            AccessibilityAction::Decrement(view) => {
+                self.dispatch_key(view, Key::Down) || self.dispatch_key(view, Key::Left)
+            }
+            AccessibilityAction::Reveal(view) => {
+                let Some(key) = self.view_at(view).and_then(|v| v.get_key()) else {
+                    return false;
+                };
+                self.reveal_request = Some(std::borrow::Cow::Owned(key.to_owned()));
+                true
+            }
             AccessibilityAction::Focus(view) => {
                 let Some(key) = self
                     .view_at(view)

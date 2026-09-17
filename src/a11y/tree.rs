@@ -358,6 +358,9 @@ impl AccessibilityTreeBuilder {
                     value: value.to_string(),
                 })
             }
+            (accesskit::Action::Increment, _) => Some(AccessibilityAction::Increment(view)),
+            (accesskit::Action::Decrement, _) => Some(AccessibilityAction::Decrement(view)),
+            (accesskit::Action::ScrollIntoView, _) => Some(AccessibilityAction::Reveal(view)),
             _ => None,
         }
     }
@@ -450,13 +453,25 @@ pub enum AccessibilityAction {
         /// New value
         value: String,
     },
+    /// Step the specified numeric control up by one of its own steps
+    Increment(ViewId),
+    /// Step the specified numeric control down by one of its own steps
+    Decrement(ViewId),
+    /// Bring the specified view into the visible region of whatever scrolls
+    /// around it
+    Reveal(ViewId),
 }
 
 impl AccessibilityAction {
     /// The view the action is for.
     pub fn target(&self) -> ViewId {
         match self {
-            Self::Focus(view) | Self::Click(view) | Self::SetValue { view, .. } => *view,
+            Self::Focus(view)
+            | Self::Click(view)
+            | Self::SetValue { view, .. }
+            | Self::Increment(view)
+            | Self::Decrement(view)
+            | Self::Reveal(view) => *view,
         }
     }
 }
@@ -470,6 +485,21 @@ pub fn advertise_actions(node: &mut Node, view: &View, tree: &ViewTree) {
     }
     if tree.is_view_focusable(view) {
         node.add_action(accesskit::Action::Focus);
+    }
+    // Stepping a numeric control rides the arrow keys it already answers, so
+    // a control that publishes a value and takes keys can be stepped.
+    if view.a11y().numeric_value.is_some()
+        && view.handlers().is_some_and(|h| h.on_key_down.is_some())
+    {
+        node.add_action(accesskit::Action::Increment);
+        node.add_action(accesskit::Action::Decrement);
+    }
+    // Only a view something scrolls around can be brought into view.
+    if view
+        .get_key()
+        .is_some_and(|key| !tree.scroll_ancestors_of_key(key).is_empty())
+    {
+        node.add_action(accesskit::Action::ScrollIntoView);
     }
 }
 
@@ -704,9 +734,9 @@ mod tests {
         let builder = builder_for(&tree);
         let save = tree.find_view_by_key("save").expect("save");
 
-        let scroll = request(&builder, save, accesskit::Action::ScrollIntoView);
+        let expand = request(&builder, save, accesskit::Action::Expand);
         assert_eq!(
-            builder.resolve_action(&tree, &scroll),
+            builder.resolve_action(&tree, &expand),
             None,
             "unperformed action"
         );
