@@ -15,6 +15,54 @@ use crate::api::{View, ViewId};
 
 use super::types::{FocusDirection, Rect};
 use super::view_tree::ViewTree;
+use super::view_tree_hit_test::{hit_path, path_to_root};
+
+/// The interaction state one press set, so that ending the press clears
+/// exactly that and nothing a later press or a rebuild put there.
+///
+/// Held by key, not `ViewId`, so it survives the rebuilds a press commonly
+/// causes (a pressed style that changes layout, a handler that sets a signal).
+#[derive(Debug, Default, Clone)]
+pub(super) struct PressFeedback {
+    /// Keys marked pressed: the press chain and each view's pressed delegates.
+    pressed: Vec<std::borrow::Cow<'static, str>>,
+    /// Keys a ripple was started on.
+    rippled: Vec<std::borrow::Cow<'static, str>>,
+}
+
+/// The view that owns a press, and how it came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PressOwner {
+    /// Receives the release and the synthesized click.
+    pub(super) view: ViewId,
+    /// The owner consumed the press in `on_pointer_down`, so the whole
+    /// sequence is its own: the click it synthesizes does not bubble. A text
+    /// field inside a clickable row places its caret without clicking the row.
+    /// An owner that only [claimed](claims_press) the press — it has click
+    /// handlers — passes what they propagate to its ancestors.
+    pub(super) consumed_press: bool,
+}
+
+/// Whether a view takes a press it does not consume in `on_pointer_down`:
+/// it has something that a release or a drag will deliver to.
+///
+/// A view without any of these — a label, a tooltip trigger, a hover-styled
+/// box, a scroll viewport — is transparent to presses, and the press goes on
+/// to its parent.
+fn claims_press(view: &View) -> bool {
+    let handles_clicks = view.handlers.as_ref().is_some_and(|h| {
+        h.on_click.is_some() || h.on_double_click.is_some() || h.on_context_menu.is_some()
+    });
+    handles_clicks
+        || view
+            .drag_config()
+            .is_some_and(|config| config.source.is_some())
+}
+
+/// Whether a handler's result ends a bubbling walk.
+fn handled(result: EventResult) -> bool {
+    result != EventResult::Propagate
+}
 
 /// What became of a scroll event, for callers that need the two ways of not
 /// consuming kept apart.
@@ -97,18 +145,40 @@ impl ViewTree {
             parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
         };
 
-        if let Some(result) = self.call_handler(
-            view_id,
+        self.bubble_pointer_handler(
+            &path_to_root(self, view_id),
             |h| h.on_click.as_ref(),
             &event,
             PointerEventKind::Click,
-        ) {
-            return matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            );
-        }
-        false
+        )
+        .is_some()
+    }
+
+    /// Offers a pointer event to each view of `path` in order, until one
+    /// handles it (returns anything but [`EventResult::Propagate`]).
+    ///
+    /// Returns the view that handled it and its result, or `None` when every
+    /// view on the path lacked the handler or propagated. A view's event
+    /// filter runs whenever the event reaches that view, as it does for a
+    /// directly targeted event.
+    pub(super) fn bubble_pointer_handler<'a, F>(
+        &'a self,
+        path: &[ViewId],
+        get_handler: F,
+        event: &PointerEvent,
+        kind: PointerEventKind,
+    ) -> Option<(ViewId, EventResult)>
+    where
+        F: Fn(
+                &'a crate::api::EventHandlers,
+            ) -> Option<&'a Box<dyn Fn(&PointerEvent) -> EventResult + 'static>>
+            + Copy,
+    {
+        path.iter().find_map(|&id| {
+            self.call_handler(id, get_handler, event, kind)
+                .filter(|&result| handled(result))
+                .map(|result| (id, result))
+        })
     }
 
     /// Advances the multi-click counter for a press at `(x, y)`.
@@ -582,79 +652,101 @@ impl ViewTree {
         event: PointerEvent,
         kind: PointerEventKind,
     ) -> bool {
-        let view_id = if let Some(captured) = self.captured_view {
-            captured
-        } else {
-            match self.interactive_view_at(event.x, event.y) {
-                Some(id) => id,
-                None => match self.node_at(event.x, event.y) {
-                    Some(id) => id,
-                    None => return false,
-                },
-            }
-        };
-
         match kind {
-            PointerEventKind::Down => self.handle_pointer_down(state, view_id, event),
-            PointerEventKind::Up => self.handle_pointer_up(state, view_id, event),
-            PointerEventKind::Move => self.handle_pointer_move(state, view_id, event),
+            PointerEventKind::Down => self.handle_pointer_down(state, event),
+            PointerEventKind::Up => self.handle_pointer_up(state, event),
+            PointerEventKind::Move => self.handle_pointer_move(state, event),
             // These variants are only used for event filter identification,
             // not for dispatch routing.
             _ => false,
         }
     }
 
+    /// Resolves a press: focus, the press owner, drag and pan arming, and
+    /// pressed feedback.
+    ///
+    /// The press walks the hit path from the deepest view up. A view whose
+    /// `on_pointer_down` handles it becomes the **press owner**; so does a
+    /// view that [claims presses](claims_press) without consuming them. The
+    /// owner receives the release and the synthesized click, as the widget
+    /// that accepts a press does in Qt and AppKit. A press no view claims has
+    /// no owner, and still focuses and arms a pan.
     fn handle_pointer_down(
         &mut self,
         state: &mut super::InteractionContext,
-        view_id: ViewId,
         mut event: PointerEvent,
     ) -> bool {
+        // Capture is exclusive: a press arriving mid-capture (a second
+        // button) goes to the holder alone.
+        let (path, exclusive) = match self.captured_view {
+            Some(captured) => (path_to_root(self, captured), true),
+            None => (hit_path(self, event.x, event.y), false),
+        };
+        let Some(&deepest) = path.first() else {
+            return false;
+        };
+
         // One press = one count: the down stamps the sequence's click count;
         // the matching up/click reuses it.
         event.click_count = self.update_click_count(event.button, event.x, event.y);
-        self.pointer_down_view = Some(view_id);
-        self.pointer_down_time = Instant::now();
+        self.clear_press_feedback(state);
 
-        // Set pressed state by key in external state
-        if let Some(view) = self.view_at(view_id)
-            && let Some(key) = view.get_key()
-        {
-            state.set_pressed(key.to_owned(), true);
-
-            // Create ripple if the view has ripple enabled
-            if let Some(ripple_color) = view.style.ripple_color
-                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id)
-            {
-                let origin = [
-                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
-                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
-                ];
-                state.add_ripple(key.to_owned(), origin, ripple_color);
-            }
-
-            // Propagate pressed to delegate keys (for compound widgets like sliders)
-            if let Some(interactive) = &view.interactive {
-                for delegate_key in &interactive.pressed_delegates {
-                    state.set_pressed(delegate_key.clone(), true);
-                }
-            }
-        }
-
-        // Set focus by key (fires on_blur/on_focus callbacks)
-        if let Some(view) = self.view_at(view_id)
-            && let Some(key) = view.get_key()
-        {
-            self.change_focus(state, Some(key.to_owned().into()));
+        // Focus goes to the nearest focusable view on the path, independent
+        // of which view owns the press: pressing a tile focuses the pane it
+        // sits in. With nothing focusable on the path, focus stays put.
+        // Before the press handlers, which may read what focus changed.
+        let focus_key = path
+            .iter()
+            .filter_map(|&id| self.view_at(id))
+            .find(|view| self.is_view_focusable(view))
+            .and_then(|view| view.get_key())
+            .map(|key| std::borrow::Cow::Owned(key.to_owned()));
+        if focus_key.is_some() {
+            self.change_focus(state, focus_key);
         }
         state.set_focus_visible(false);
 
-        // Check for drag source — start a pending drag interaction.
+        let walk = if exclusive { &path[..1] } else { &path[..] };
+        let mut owner = None;
+        let mut consumed = false;
+        for &id in walk {
+            if let Some(result) = self.call_handler(
+                id,
+                |h| h.on_pointer_down.as_ref(),
+                &event,
+                PointerEventKind::Down,
+            ) && handled(result)
+            {
+                consumed = self.handle_result(result, id);
+                owner = Some(PressOwner {
+                    view: id,
+                    consumed_press: true,
+                });
+                break;
+            }
+            if self.view_at(id).is_some_and(claims_press) {
+                owner = Some(PressOwner {
+                    view: id,
+                    consumed_press: false,
+                });
+                break;
+            }
+        }
+        if exclusive {
+            owner = Some(PressOwner {
+                view: deepest,
+                consumed_press: consumed,
+            });
+        }
+        let owner_view = owner.map(|owner| owner.view);
+
+        // A drag arms only on the press owner, so a button inside a draggable
+        // row clicks rather than drags, while the row's label drags the row.
         // The drag stays pending until the pointer moves past the threshold.
-        // We still fire on_pointer_down so clicks work on draggable views.
         if event.button == 0
+            && let Some(owner) = owner_view
             && let Some(source) = self
-                .view_at(view_id)
+                .view_at(owner)
                 .and_then(|v| v.drag_config())
                 .and_then(|dc| dc.source.as_ref())
         {
@@ -662,41 +754,87 @@ impl ViewTree {
             let threshold = source.threshold;
 
             self.drag_interaction = Some(super::drag::DragInteraction::new(
-                view_id, data, event.x, event.y, threshold,
+                owner, data, event.x, event.y, threshold,
             ));
-            self.captured_view = Some(view_id);
+            self.captured_view = Some(owner);
         }
 
         // Arm a pending pan on the nearest ancestor (or self) registering a
-        // matching pan config. Pointer-down dispatch targets only the topmost
-        // interactive view, so the recognizer arms here in dispatch rather
-        // than in a handler; the pressed child's press proceeds untouched
+        // matching pan config. The press owner's press proceeds untouched
         // unless the pan later crosses its threshold and steals the sequence.
         if event.button == 0 {
-            self.arm_pan(view_id, &event);
+            self.arm_pan(deepest, &event);
         }
 
-        if let Some(result) = self.call_handler(
-            view_id,
-            |h| h.on_pointer_down.as_ref(),
-            &event,
-            PointerEventKind::Down,
-        ) {
-            return self.handle_result(result, view_id);
-        }
-        // If a drag or pan was started but on_pointer_down didn't consume, still
-        // report consumed so the event loop knows this view is interactive.
-        self.drag_interaction.is_some() || self.pan_interaction.is_some()
+        // Pressed state runs from the deepest view up to and including the
+        // owner, as `:active` does along the chain: a checkbox's box and the
+        // row that toggles it both depress. Nothing above the owner does.
+        let chain_len = owner_view
+            .and_then(|owner| path.iter().position(|&id| id == owner))
+            .map_or(path.len(), |i| i + 1);
+        let chain = if exclusive {
+            &path[..1]
+        } else {
+            &path[..chain_len]
+        };
+        self.press_feedback = self.apply_press_feedback(state, chain, &event);
+        self.press_owner = owner;
+
+        consumed || self.drag_interaction.is_some() || self.pan_interaction.is_some()
     }
 
+    /// Marks each keyed view of `chain` pressed, with its pressed delegates
+    /// and any ripple it paints, and returns what it set.
+    fn apply_press_feedback(
+        &self,
+        state: &mut super::InteractionContext,
+        chain: &[ViewId],
+        event: &PointerEvent,
+    ) -> PressFeedback {
+        let mut feedback = PressFeedback::default();
+        for &id in chain {
+            let Some(view) = self.view_at(id) else {
+                continue;
+            };
+            let Some(key) = view.get_key() else {
+                continue;
+            };
+            state.set_pressed(key.to_owned(), true);
+            feedback.pressed.push(key.to_owned().into());
+
+            if let Some(ripple_color) = view.style.ripple_color
+                && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, id)
+            {
+                let origin = [
+                    ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                    ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                ];
+                state.add_ripple(key.to_owned(), origin, ripple_color);
+                feedback.rippled.push(key.to_owned().into());
+            }
+
+            // Compound widgets (a slider) depress parts they are not
+            // ancestors of.
+            if let Some(interactive) = &view.interactive {
+                for delegate_key in &interactive.pressed_delegates {
+                    state.set_pressed(delegate_key.clone(), true);
+                    feedback.pressed.push(delegate_key.clone());
+                }
+            }
+        }
+        feedback
+    }
+
+    /// Ends a press: the release goes to the capture holder, else the press
+    /// owner and its ancestors, and a click is synthesized on the owner when
+    /// the release lands inside it.
     fn handle_pointer_up(
         &mut self,
         state: &mut super::InteractionContext,
-        view_id: ViewId,
         mut event: PointerEvent,
     ) -> bool {
         // An active pan owns the lift: End fires with the release velocity,
-        // capture releases, and no click synthesizes (pointer_down_view was
+        // capture releases, and no click synthesizes (press_owner was
         // cleared at the steal). A still-pending pan disarms quietly and the
         // press resolves normally below.
         if self.pan_interaction.is_some()
@@ -711,128 +849,108 @@ impl ViewTree {
         }
 
         let was_captured = self.captured_view.is_some();
-
-        // Clear pressed state for the view that was pressed
         self.clear_press_feedback(state);
+        let owner = self.press_owner.take();
+        let release_path = hit_path(self, event.x, event.y);
 
-        // Fire on_pointer_up first — it's a hardware-level event ("button
+        // on_pointer_up fires first — it's a hardware-level event ("button
         // released") and captured views depend on it for cleanup (gesture
-        // state reset, resource release). Click synthesis below is a
-        // higher-level semantic event that happens *after* the physical
-        // release, matching the web DOM model where mouseup fires before
-        // click. The result is applied via handle_result (capture/release
-        // semantics, return value) and cached so that if click synthesis
-        // also fires, the on_pointer_up side effects have already taken
-        // place. If no click handler consumes, the on_pointer_up result
-        // determines handle_pointer_up's return value.
-        let pointer_up_result = self.call_handler(
-            view_id,
+        // state reset, resource release). Click synthesis below is the
+        // higher-level event that follows the physical release, as mouseup
+        // precedes click in the DOM. Capture is exclusive, so a captured
+        // view's release does not bubble; an owner's does.
+        let up_path = match (self.captured_view, owner) {
+            (Some(captured), _) => vec![captured],
+            (None, Some(owner)) => path_to_root(self, owner.view),
+            (None, None) => release_path.clone(),
+        };
+        let pointer_up = self.bubble_pointer_handler(
+            &up_path,
             |h| h.on_pointer_up.as_ref(),
             &event,
             PointerEventKind::Up,
         );
-        // Apply capture semantics from on_pointer_up immediately. Release
-        // and was_captured both clear capture; ConsumeAndCapture re-sets it
-        // (unusual on pointer_up but semantically valid).
-        match pointer_up_result {
-            Some(result) => {
-                if matches!(result, EventResult::Release) || was_captured {
-                    self.captured_view = None;
-                }
-                // handle_result also processes ConsumeAndCapture (re-capture)
-                // and sets the return value. We call it but defer using the
-                // bool until we know whether click synthesis consumed.
-                self.handle_result(result, view_id);
-            }
-            None if was_captured => {
-                self.captured_view = None;
-            }
-            None => {}
+        if was_captured {
+            self.captured_view = None;
         }
+        if let Some((id, result)) = pointer_up {
+            // Release is already applied above; ConsumeAndCapture re-captures
+            // (unusual on a release, but valid).
+            self.handle_result(result, id);
+        }
+        let pointer_up_handled = pointer_up.is_some();
 
-        if self.pointer_down_view == Some(view_id) {
-            // Reuse the count stamped by this press's down event.
-            event.click_count = self.click_count;
+        // Press-drag-cancel: a release outside the owner clicks nothing.
+        let Some(owner) = owner.filter(|owner| release_path.contains(&owner.view)) else {
+            return pointer_up_handled;
+        };
 
-            let is_context_menu = event.button == 1
-                || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
+        // Reuse the count stamped by this press's down event.
+        event.click_count = self.click_count;
+        let click_path = if owner.consumed_press {
+            vec![owner.view]
+        } else {
+            path_to_root(self, owner.view)
+        };
 
-            if is_context_menu
-                && let Some(result) = self.call_handler(
-                    view_id,
+        let is_context_menu = event.button == 1
+            || (cfg!(target_os = "macos") && event.button == 0 && event.modifiers.ctrl);
+
+        if is_context_menu
+            && self
+                .bubble_pointer_handler(
+                    &click_path,
                     |h| h.on_context_menu.as_ref(),
                     &event,
                     PointerEventKind::ContextMenu,
                 )
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
-                )
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
+                .is_some()
+        {
+            return true;
+        }
 
-            if event.click_count >= 2
-                && let Some(result) = self.call_handler(
-                    view_id,
+        if event.click_count >= 2
+            && self
+                .bubble_pointer_handler(
+                    &click_path,
                     |h| h.on_double_click.as_ref(),
                     &event,
                     PointerEventKind::DoubleClick,
                 )
-                && matches!(
-                    result,
-                    EventResult::Consume | EventResult::ConsumeAndCapture
+                .is_some()
+        {
+            return true;
+        }
+
+        // Click is the primary button's alone, as in the DOM. A right-click
+        // no context menu handled must not climb through every clickable row.
+        if event.button == 0
+            && !is_context_menu
+            && self
+                .bubble_pointer_handler(
+                    &click_path,
+                    |h| h.on_click.as_ref(),
+                    &event,
+                    PointerEventKind::Click,
                 )
-            {
-                self.pointer_down_view = None;
-                return true;
-            }
-
-            if let Some(result) = self.call_handler(
-                view_id,
-                |h| h.on_click.as_ref(),
-                &event,
-                PointerEventKind::Click,
-            ) && matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            ) {
-                self.pointer_down_view = None;
-                return true;
-            }
+                .is_some()
+        {
+            return true;
         }
 
-        // No click handler consumed. Fall back to on_pointer_up's result
-        // for the return value (was the event handled?).
-        self.pointer_down_view = None;
-        match pointer_up_result {
-            Some(result) => !matches!(result, EventResult::Propagate),
-            None => false,
-        }
+        pointer_up_handled
     }
 
-    /// Clears the pressed visual state (and ripples/delegates) of the view the
-    /// pointer went down on. Shared by release and cancel — both end the press,
-    /// only release may go on to synthesize a click.
-    fn clear_press_feedback(&self, state: &mut super::InteractionContext) {
-        if let Some(down_view) = self.pointer_down_view
-            && let Some(view) = self.view_at(down_view)
-            && let Some(key) = view.get_key()
-        {
-            state.set_pressed(key.to_owned(), false);
-
-            // Release ripples (triggers fade phase)
-            if view.style.ripple_color.is_some() {
-                state.release_ripples(key);
-            }
-
-            // Clear delegate keys too
-            if let Some(interactive) = &view.interactive {
-                for delegate_key in &interactive.pressed_delegates {
-                    state.set_pressed(delegate_key.clone(), false);
-                }
-            }
+    /// Clears the pressed visual state (and ripples/delegates) the current
+    /// press set. Shared by release, cancel and a new press — each ends the
+    /// press; only release may go on to synthesize a click.
+    fn clear_press_feedback(&mut self, state: &mut super::InteractionContext) {
+        let feedback = std::mem::take(&mut self.press_feedback);
+        for key in feedback.pressed {
+            state.set_pressed(key, false);
+        }
+        for key in &feedback.rippled {
+            state.release_ripples(key);
         }
     }
 
@@ -881,7 +999,9 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &PointerEvent,
     ) -> bool {
-        let target = self.captured_view.or(self.pointer_down_view);
+        let target = self
+            .captured_view
+            .or(self.press_owner.map(|owner| owner.view));
         self.clear_press_feedback(state);
 
         let result = target.and_then(|id| {
@@ -895,7 +1015,7 @@ impl ViewTree {
 
         let had_gesture = target.is_some();
         self.captured_view = None;
-        self.pointer_down_view = None;
+        self.press_owner = None;
 
         match result {
             Some(result) => !matches!(result, EventResult::Propagate),
@@ -924,7 +1044,6 @@ impl ViewTree {
     fn handle_pointer_move(
         &mut self,
         state: &mut super::InteractionContext,
-        view_id: ViewId,
         event: PointerEvent,
     ) -> bool {
         // An armed pan gets first look: at its threshold it may steal the
@@ -943,11 +1062,21 @@ impl ViewTree {
 
         self.update_hover(state, event.x, event.y, &event);
 
+        // Capture is exclusive: the holder's moves never bubble, whatever it
+        // returns, or a drag would drive whatever sits behind it.
+        let path = match self.captured_view {
+            Some(captured) => vec![captured],
+            None => hit_path(self, event.x, event.y),
+        };
+
         // Update reveal highlight for views with reveal enabled
-        if let Some(view) = self.view_at(view_id)
+        if let Some(view) = path
+            .iter()
+            .filter_map(|&id| self.view_at(id))
+            .find(|view| view.is_interactive())
             && let Some(reveal_color) = view.style.reveal_color
             && let Some(key) = view.get_key()
-            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view_id)
+            && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view.id())
         {
             let reveal = state.get_or_create_reveal(key.to_owned(), reveal_color);
             reveal.position = [
@@ -957,15 +1086,15 @@ impl ViewTree {
             reveal.active = true;
         }
 
-        if let Some(result) = self.call_handler(
-            view_id,
+        match self.bubble_pointer_handler(
+            &path,
             |h| h.on_pointer_move.as_ref(),
             &event,
             PointerEventKind::Move,
         ) {
-            return self.handle_result(result, view_id);
+            Some((id, result)) => self.handle_result(result, id),
+            None => false,
         }
-        false
     }
 
     fn update_hover(
@@ -1703,31 +1832,25 @@ impl ViewTree {
     // Drag and Drop (Internal Handlers)
     // ==========================================================================
 
-    /// Finds the valid drop target under the cursor, if any.
-    ///
-    /// Performs hit testing, then walks up to the nearest interactive ancestor,
-    /// and checks if it has a `DropTarget` that accepts the current drag payload.
+    /// Finds the valid drop target under the cursor, if any: the nearest view
+    /// on the hit path with a `DropTarget` that accepts the payload, outside
+    /// the drag source's own subtree. A drop on a label inside a drop zone
+    /// reaches the zone.
     fn find_drop_target_at(&self, x: f32, y: f32) -> Option<ViewId> {
         let drag = self.drag_interaction.as_ref()?;
         let data = drag.data();
 
-        // Hit test to find the view under the cursor
-        let hit_id = self.interactive_view_at(x, y)?;
-
-        // Don't allow dropping on the drag source itself
-        if hit_id == drag.source_id() {
-            return None;
-        }
-
-        // Check if this view has a DropTarget that accepts the payload
-        let view = self.view_at(hit_id)?;
-        let drag_config = view.drag_config()?;
-        let target = drag_config.target.as_ref()?;
-        if (target.accepts)(data) {
-            Some(hit_id)
-        } else {
-            None
-        }
+        let path = hit_path(self, x, y);
+        let outside_source = path
+            .iter()
+            .position(|&id| id == drag.source_id())
+            .map_or(0, |i| i + 1);
+        path[outside_source..].iter().copied().find(|&id| {
+            self.view_at(id)
+                .and_then(|view| view.drag_config())
+                .and_then(|config| config.target.as_ref())
+                .is_some_and(|target| (target.accepts)(data))
+        })
     }
 
     /// Handle pointer move during a drag operation.
@@ -1751,7 +1874,6 @@ impl ViewTree {
             return false;
         };
         let was_pending = drag.phase() == crate::api::drag::DragState::Pending;
-        let source_id = drag.source_id();
         let actions = drag.handle_up(x, y);
         self.execute_drag_actions(state, actions);
 
@@ -1777,11 +1899,12 @@ impl ViewTree {
                 parent_width: 0.0,
                 parent_height: 0.0,
             };
-            return self.handle_pointer_up(state, source_id, event);
+            return self.handle_pointer_up(state, event);
         }
 
         // Active drag that completed or cancelled — full cleanup
-        self.pointer_down_view = None;
+        self.press_owner = None;
+        self.press_feedback = PressFeedback::default();
         state.clear_pressed();
         true
     }
@@ -1798,7 +1921,8 @@ impl ViewTree {
         // Clean up
         self.drag_interaction = None;
         self.captured_view = None;
-        self.pointer_down_view = None;
+        self.press_owner = None;
+        self.press_feedback = PressFeedback::default();
         state.clear_pressed();
         true
     }
@@ -2016,7 +2140,7 @@ impl ViewTree {
                         // fires on lift.
                         self.drag_interaction = None;
                         self.clear_press_feedback(state);
-                        self.pointer_down_view = None;
+                        self.press_owner = None;
                         self.captured_view = Some(pan_view);
                         if let Some(pan) = self.pan_interaction.as_mut() {
                             pan.activate();
@@ -2247,10 +2371,15 @@ impl ViewTree {
         }
         self.fire_pan_handler(pan.pan_view(), crate::api::PanPhase::Cancel);
         self.captured_view = None;
+        self.press_feedback = PressFeedback::default();
         state.clear_pressed();
         true
     }
 }
+
+#[cfg(test)]
+#[path = "pointer_bubbling_tests.rs"]
+mod pointer_bubbling_tests;
 
 #[cfg(test)]
 mod tests {

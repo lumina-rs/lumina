@@ -399,61 +399,63 @@ fn rotated_aabb(bounds: &Rect, origin: (f32, f32), angle: f32) -> Rect {
 }
 
 // ==========================================================================
-// Ancestor Finding
+// Ancestor Paths
 // ==========================================================================
+
+/// The view and its ancestors, deepest first, ending at the root.
+///
+/// Empty when the view is not in the tree. O(depth) through the `view_paths`
+/// index. Every pointer dispatch walks one of these: an event the view under
+/// the pointer does not handle continues to the next entry.
+pub(super) fn path_to_root(tree: &ViewTree, view_id: ViewId) -> Vec<ViewId> {
+    let Some(indices) = tree.view_paths.get(&view_id) else {
+        return Vec::new();
+    };
+    let mut path = Vec::with_capacity(indices.len() + 1);
+    let mut node = tree.root();
+    path.push(node.id());
+    for &i in indices {
+        match node.children.get(i) {
+            Some(child) => {
+                node = child;
+                path.push(node.id());
+            }
+            None => return Vec::new(),
+        }
+    }
+    path.reverse();
+    path
+}
+
+/// The hit path at a window-space point: the deepest view under it (see
+/// [`node_at`]), then its ancestors up to the root. Empty on a miss.
+pub(super) fn hit_path(tree: &ViewTree, x: f32, y: f32) -> Vec<ViewId> {
+    node_at(tree, x, y)
+        .map(|hit| path_to_root(tree, hit))
+        .unwrap_or_default()
+}
+
+/// The nearest view on `view_id`'s path to the root (itself included) that
+/// satisfies `pred`.
+fn nearest_on_path(
+    tree: &ViewTree,
+    view_id: ViewId,
+    pred: impl Fn(&View) -> bool,
+) -> Option<ViewId> {
+    path_to_root(tree, view_id)
+        .into_iter()
+        .find(|&id| tree.view_at(id).is_some_and(&pred))
+}
 
 /// Finds the nearest interactive ancestor of a view (including itself).
 ///
-/// This is useful for hit testing composite widgets like buttons with text labels.
-/// When a click lands on the text, this finds the parent button that has
-/// `hover_style()`, `pressed_style()`, etc.
-///
-/// Returns the view itself if it is interactive, otherwise walks up the
-/// tree to find the nearest interactive ancestor.
-///
-/// A view is interactive if it has interactive styles OR user_data
-/// (e.g., tooltip/dropdown registrations).
-pub fn find_interactive_ancestor(root: &View, view_id: ViewId) -> Option<ViewId> {
-    find_interactive_ancestor_recursive(root, view_id)
-}
-
-fn find_interactive_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
-    // Check if this view is the target or contains it
-    if view.id() == target {
-        // Found the target - return it if interactive, otherwise None
-        return if view.is_interactive() {
-            Some(target)
-        } else {
-            None
-        };
-    }
-
-    // Check children
-    for child in &view.children {
-        if let Some(found) = find_interactive_ancestor_recursive(child, target) {
-            return Some(found);
-        }
-        // If target was found in this subtree but wasn't interactive,
-        // check if current view is interactive
-        if view_contains_recursive(child, target) {
-            return if view.is_interactive() {
-                Some(view.id())
-            } else {
-                None
-            };
-        }
-    }
-
-    None
-}
-
-fn view_contains_recursive(view: &View, target: ViewId) -> bool {
-    if view.id() == target {
-        return true;
-    }
-    view.children
-        .iter()
-        .any(|c| view_contains_recursive(c, target))
+/// Hover resolves to this view: a label inside a button hovers the button.
+/// Pointer dispatch does not use it — presses, clicks and moves walk the
+/// whole hit path, so a view that is interactive only for hover (a tooltip
+/// trigger, a hover-styled box) never takes an event from the ancestor that
+/// handles it.
+pub fn find_interactive_ancestor(tree: &ViewTree, view_id: ViewId) -> Option<ViewId> {
+    nearest_on_path(tree, view_id, View::is_interactive)
 }
 
 /// Finds the nearest scrollable ancestor of a view (including itself).
@@ -461,74 +463,15 @@ fn view_contains_recursive(view: &View, target: ViewId) -> bool {
 /// This is useful for scroll event bubbling. When a scroll event lands on
 /// a child view (like a list item), this finds the parent container that
 /// has an `on_scroll` handler.
-///
-/// Returns the view itself if it has a scroll handler, otherwise walks up
-/// the tree to find the nearest scrollable ancestor.
-pub fn find_scrollable_ancestor(root: &View, view_id: ViewId) -> Option<ViewId> {
-    find_scrollable_ancestor_recursive(root, view_id)
-}
-
-fn find_scrollable_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
-    // Check if this view is the target
-    if view.id() == target {
-        // Found the target - return it if scrollable, otherwise None
-        return if view.has_scroll_handler() {
-            Some(target)
-        } else {
-            None
-        };
-    }
-
-    // Check children
-    for child in &view.children {
-        if let Some(found) = find_scrollable_ancestor_recursive(child, target) {
-            return Some(found);
-        }
-        // If target was found in this subtree but wasn't scrollable,
-        // check if current view is scrollable
-        if view_contains_recursive(child, target) {
-            return if view.has_scroll_handler() {
-                Some(view.id())
-            } else {
-                None
-            };
-        }
-    }
-
-    None
+pub fn find_scrollable_ancestor(tree: &ViewTree, view_id: ViewId) -> Option<ViewId> {
+    nearest_on_path(tree, view_id, View::has_scroll_handler)
 }
 
 /// Finds the nearest ancestor (including itself) that has a magnify handler.
 ///
-/// Walks from the target view up toward the root, returning the first view
-/// with an `on_magnify` handler. Used for pinch-to-zoom event bubbling.
-pub fn find_magnifiable_ancestor(root: &View, target: ViewId) -> Option<ViewId> {
-    find_magnifiable_ancestor_recursive(root, target)
-}
-
-fn find_magnifiable_ancestor_recursive(view: &View, target: ViewId) -> Option<ViewId> {
-    if view.id() == target {
-        return if view.has_magnify_handler() {
-            Some(target)
-        } else {
-            None
-        };
-    }
-
-    for child in &view.children {
-        if let Some(found) = find_magnifiable_ancestor_recursive(child, target) {
-            return Some(found);
-        }
-        if view_contains_recursive(child, target) {
-            return if view.has_magnify_handler() {
-                Some(view.id())
-            } else {
-                None
-            };
-        }
-    }
-
-    None
+/// Used for pinch-to-zoom event bubbling.
+pub fn find_magnifiable_ancestor(tree: &ViewTree, view_id: ViewId) -> Option<ViewId> {
+    nearest_on_path(tree, view_id, View::has_magnify_handler)
 }
 
 // ==========================================================================
@@ -542,7 +485,7 @@ fn find_magnifiable_ancestor_recursive(view: &View, target: ViewId) -> Option<Vi
 /// scroll event dispatch when scrolling over child elements.
 pub fn scrollable_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let hit = node_at(tree, x, y)?;
-    find_scrollable_ancestor(tree.root(), hit)
+    find_scrollable_ancestor(tree, hit)
 }
 
 /// Hit tests and returns the nearest magnifiable view at the given position.
@@ -552,18 +495,14 @@ pub fn scrollable_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
 /// for pinch-to-zoom event dispatch.
 pub fn magnifiable_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let hit = node_at(tree, x, y)?;
-    find_magnifiable_ancestor(tree.root(), hit)
+    find_magnifiable_ancestor(tree, hit)
 }
 
-/// Hit tests and returns the nearest interactive view at the given position.
-///
-/// Unlike [`node_at`] which returns the deepest view,
-/// this returns the nearest interactive ancestor, making it suitable for
-/// determining which button/control was clicked even when clicking on
-/// child elements like text labels.
+/// Hit tests and returns the nearest interactive view at the given position:
+/// the view hover resolves to (see [`find_interactive_ancestor`]).
 pub fn interactive_view_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let hit = node_at(tree, x, y)?;
-    find_interactive_ancestor(tree.root(), hit)
+    find_interactive_ancestor(tree, hit)
 }
 
 /// Hit tests and returns the stable key of the nearest interactive view.
@@ -847,7 +786,10 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(btn);
 
-        assert_eq!(find_interactive_ancestor(&root, btn_id), Some(btn_id));
+        assert_eq!(
+            find_interactive_ancestor(&ViewTree::new(root).expect("tree"), btn_id),
+            Some(btn_id)
+        );
     }
 
     #[test]
@@ -867,7 +809,10 @@ mod tests {
             .child(btn);
 
         // Label is not interactive, but parent btn is
-        assert_eq!(find_interactive_ancestor(&root, label_id), Some(btn_id));
+        assert_eq!(
+            find_interactive_ancestor(&ViewTree::new(root).expect("tree"), label_id),
+            Some(btn_id)
+        );
     }
 
     #[test]
@@ -879,14 +824,17 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(plain);
 
-        assert!(find_interactive_ancestor(&root, plain_id).is_none());
+        assert!(find_interactive_ancestor(&ViewTree::new(root).expect("tree"), plain_id).is_none());
     }
 
     #[test]
     fn find_interactive_ancestor_returns_none_for_unknown_id() {
         let root = View::new().style(Style::new().width(400.0).height(300.0));
 
-        assert!(find_interactive_ancestor(&root, ViewId(999999)).is_none());
+        assert!(
+            find_interactive_ancestor(&ViewTree::new(root).expect("tree"), ViewId(999999))
+                .is_none()
+        );
     }
 
     // ======================================================================
@@ -906,7 +854,7 @@ mod tests {
             .child(scroller);
 
         assert_eq!(
-            find_scrollable_ancestor(&root, scroller_id),
+            find_scrollable_ancestor(&ViewTree::new(root).expect("tree"), scroller_id),
             Some(scroller_id)
         );
     }
@@ -927,7 +875,10 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(scroller);
 
-        assert_eq!(find_scrollable_ancestor(&root, item_id), Some(scroller_id));
+        assert_eq!(
+            find_scrollable_ancestor(&ViewTree::new(root).expect("tree"), item_id),
+            Some(scroller_id)
+        );
     }
 
     #[test]
@@ -939,7 +890,7 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(child);
 
-        assert!(find_scrollable_ancestor(&root, child_id).is_none());
+        assert!(find_scrollable_ancestor(&ViewTree::new(root).expect("tree"), child_id).is_none());
     }
 
     // ======================================================================
@@ -993,7 +944,10 @@ mod tests {
             .on_magnify(|_| EventResult::Consume);
         let id = zoom_view.id();
 
-        assert_eq!(find_magnifiable_ancestor(&zoom_view, id), Some(id));
+        assert_eq!(
+            find_magnifiable_ancestor(&ViewTree::new(zoom_view).expect("tree"), id),
+            Some(id)
+        );
     }
 
     #[test]
@@ -1008,7 +962,7 @@ mod tests {
         let parent_id = parent.id();
 
         assert_eq!(
-            find_magnifiable_ancestor(&parent, child_id),
+            find_magnifiable_ancestor(&ViewTree::new(parent).expect("tree"), child_id),
             Some(parent_id)
         );
     }
@@ -1022,7 +976,7 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(child);
 
-        assert!(find_magnifiable_ancestor(&root, child_id).is_none());
+        assert!(find_magnifiable_ancestor(&ViewTree::new(root).expect("tree"), child_id).is_none());
     }
 
     #[test]
@@ -1210,28 +1164,50 @@ mod tests {
     }
 
     // ======================================================================
-    // view_contains_recursive
+    // path_to_root / hit_path
     // ======================================================================
 
     #[test]
-    fn view_contains_recursive_finds_self() {
-        let view = View::new();
-        let id = view.id();
-        assert!(view_contains_recursive(&view, id));
+    fn path_to_root_runs_deepest_first_to_the_root() {
+        let label = View::new().style(Style::new().width(80.0).height(20.0));
+        let label_id = label.id();
+        let row = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .child(label);
+        let row_id = row.id();
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(View::new().style(Style::new().width(10.0).height(10.0)))
+            .child(row);
+        let root_id = root.id();
+        let tree = ViewTree::new(root).expect("tree");
+
+        assert_eq!(
+            path_to_root(&tree, label_id),
+            vec![label_id, row_id, root_id]
+        );
+        assert_eq!(path_to_root(&tree, root_id), vec![root_id]);
+        assert!(path_to_root(&tree, ViewId(999999)).is_empty());
     }
 
     #[test]
-    fn view_contains_recursive_finds_child() {
-        let child = View::new();
-        let child_id = child.id();
-        let root = View::new().child(child);
-        assert!(view_contains_recursive(&root, child_id));
-    }
+    fn hit_path_starts_at_the_deepest_view_under_the_point() {
+        let label = View::new().style(Style::new().width(80.0).height(20.0));
+        let label_id = label.id();
+        let row = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .child(label);
+        let row_id = row.id();
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(row);
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
 
-    #[test]
-    fn view_contains_recursive_misses_unknown() {
-        let root = View::new().child(View::new());
-        assert!(!view_contains_recursive(&root, ViewId(999999)));
+        assert_eq!(hit_path(&tree, 10.0, 10.0), vec![label_id, row_id, root_id]);
+        assert_eq!(hit_path(&tree, 90.0, 40.0), vec![row_id, root_id]);
+        assert!(hit_path(&tree, 500.0, 10.0).is_empty());
     }
 
     // ======================================================================

@@ -237,10 +237,11 @@ pub struct ViewTree {
     last_diff_stats: DiffStats,
 
     // === Transient Pointer State (for click/drag detection) ===
-    /// View where pointer was pressed (for click detection)
-    pub(super) pointer_down_view: Option<ViewId>,
-    /// When the pointer went down
-    pub(super) pointer_down_time: Instant,
+    /// The view that owns the current press: it receives the release and the
+    /// synthesized click. See `handle_pointer_down`.
+    pub(super) press_owner: Option<super::view_tree_events::PressOwner>,
+    /// The pressed state and ripples the current press set.
+    pub(super) press_feedback: super::view_tree_events::PressFeedback,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
     /// Active drag-and-drop interaction, if any.
@@ -486,8 +487,8 @@ impl ViewTree {
             persistent_nodes: HashMap::new(),
             last_diff_stats: DiffStats::default(),
             // Transient pointer state
-            pointer_down_view: None,
-            pointer_down_time: now,
+            press_owner: None,
+            press_feedback: Default::default(),
             captured_view: None,
             drag_interaction: None,
             pan_interaction: None,
@@ -751,14 +752,14 @@ impl ViewTree {
         // Snapshot keyed nodes for reuse BEFORE clearing key_to_id
         self.snapshot_keyed_nodes();
 
-        // Preserve captured_view, pointer_down_view, and drag_interaction by key across rebuilds
+        // Preserve captured_view, press_owner, and drag_interaction by key across rebuilds
         let old_key_to_id = std::mem::take(&mut self.key_to_id);
         let old_captured_key = self
             .captured_view
             .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
-        let old_down_key = self
-            .pointer_down_view
-            .and_then(|id| Self::find_key_for_id(&old_key_to_id, id));
+        let old_owner = self.press_owner.and_then(|owner| {
+            Self::find_key_for_id(&old_key_to_id, owner.view).map(|key| (key, owner))
+        });
 
         // Save scroll offsets keyed by stable key before clearing
         let old_scroll_offsets: Vec<_> = self
@@ -783,7 +784,7 @@ impl ViewTree {
 
         // Clear transient state (ViewIds are about to become invalid)
         self.captured_view = None;
-        self.pointer_down_view = None;
+        self.press_owner = None;
         self.scroll_offsets.clear();
         self.node_transforms.clear();
 
@@ -812,11 +813,11 @@ impl ViewTree {
             self.captured_view = Some(new_id);
         }
 
-        // Restore pointer_down_view by key
-        if let Some(ref key) = old_down_key
-            && let Some(&new_id) = self.key_to_id.get(key)
+        // Restore press_owner by key
+        if let Some((ref key, owner)) = old_owner
+            && let Some(&view) = self.key_to_id.get(key)
         {
-            self.pointer_down_view = Some(new_id);
+            self.press_owner = Some(super::view_tree_events::PressOwner { view, ..owner });
         }
 
         // Restore scroll offsets by key
@@ -1113,7 +1114,7 @@ impl ViewTree {
         self.reindex_scroll_timelines();
 
         // 11b. Heal transient pointer state. Step 6 invalidated every ViewId
-        //      in the replaced subtree; captured_view / pointer_down_view / an
+        //      in the replaced subtree; captured_view / press_owner / an
         //      active drag may still reference one. A reactive widget that
         //      rebuilds mid-gesture (e.g. a color picker patching its keyless
         //      drag-capture layer as you drag) would otherwise strand capture
@@ -1123,8 +1124,14 @@ impl ViewTree {
         self.captured_view = self.captured_view.and_then(|id| {
             Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
         });
-        self.pointer_down_view = self.pointer_down_view.and_then(|id| {
-            Self::remap_patched_id(id, &self.view_paths, &old_subtree_keys_vec, &self.key_to_id)
+        self.press_owner = self.press_owner.and_then(|owner| {
+            Self::remap_patched_id(
+                owner.view,
+                &self.view_paths,
+                &old_subtree_keys_vec,
+                &self.key_to_id,
+            )
+            .map(|view| super::view_tree_events::PressOwner { view, ..owner })
         });
         if let Some(mut drag) = self.drag_interaction.take() {
             drag.remap_view_ids(|id| {
@@ -1201,7 +1208,7 @@ impl ViewTree {
     ///
     /// A patch invalidates every ViewId that lived in the replaced subtree
     /// (see [`patch_subtree`](Self::patch_subtree) step 6). `captured_view`,
-    /// `pointer_down_view`, and the active drag may still point at one. This
+    /// `press_owner`, and the active drag may still point at one. This
     /// maps such an id forward:
     ///
     /// - Still in `view_paths` → it lived outside the patched subtree (or is
@@ -2741,17 +2748,13 @@ impl ViewTree {
 
     /// Finds the nearest interactive ancestor of a view (including itself).
     ///
-    /// This is useful for hit testing composite widgets like buttons with text labels.
-    /// When a click lands on the text, this finds the parent button that has
-    /// `hover_style()`, `pressed_style()`, etc.
-    ///
-    /// Returns the view itself if it is interactive, otherwise walks up the
-    /// tree to find the nearest interactive ancestor.
-    ///
-    /// A view is interactive if it has interactive styles OR user_data
-    /// (e.g., tooltip/dropdown registrations).
+    /// This is the view hover resolves to: a label inside a button hovers the
+    /// button. Pointer dispatch does not use it — presses, clicks and moves
+    /// walk the whole hit path, so a view that is interactive only for hover
+    /// (a tooltip trigger, a hover-styled box) never takes an event from the
+    /// ancestor that handles it.
     pub fn find_interactive_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        view_tree_hit_test::find_interactive_ancestor(&self.root, view_id)
+        view_tree_hit_test::find_interactive_ancestor(self, view_id)
     }
 
     /// Finds the nearest scrollable ancestor of a view (including itself).
@@ -2763,7 +2766,7 @@ impl ViewTree {
     /// Returns the view itself if it has a scroll handler, otherwise walks up
     /// the tree to find the nearest scrollable ancestor.
     pub fn find_scrollable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        view_tree_hit_test::find_scrollable_ancestor(&self.root, view_id)
+        view_tree_hit_test::find_scrollable_ancestor(self, view_id)
     }
 
     /// Hit tests and returns the nearest scrollable view at the given position.
@@ -2781,7 +2784,7 @@ impl ViewTree {
     /// gesture lands on a child view, this finds the parent that has an
     /// `on_magnify` handler.
     pub fn find_magnifiable_ancestor(&self, view_id: ViewId) -> Option<ViewId> {
-        view_tree_hit_test::find_magnifiable_ancestor(&self.root, view_id)
+        view_tree_hit_test::find_magnifiable_ancestor(self, view_id)
     }
 
     /// Hit tests and returns the nearest magnifiable view at the given position.
@@ -2795,10 +2798,10 @@ impl ViewTree {
 
     /// Hit tests and returns the nearest interactive view at the given position.
     ///
-    /// Unlike [`node_at`](Self::node_at) which returns the deepest view,
-    /// this returns the nearest interactive ancestor, making it suitable for
-    /// determining which button/control was clicked even when clicking on
-    /// child elements like text labels.
+    /// Unlike [`node_at`](Self::node_at) which returns the deepest view, this
+    /// returns the view hover resolves to (see
+    /// [`find_interactive_ancestor`](Self::find_interactive_ancestor)). It is
+    /// not where a click goes: that is decided by walking the hit path.
     pub fn interactive_view_at(&self, x: f32, y: f32) -> Option<ViewId> {
         view_tree_hit_test::interactive_view_at(self, x, y)
     }
@@ -3746,15 +3749,16 @@ impl ViewTree {
             layer.is_closing = self.overlays[pos].is_closing;
 
             // Transfer pointer event state from old tree to new tree via key mapping.
-            // Without this, pointer_down_view is lost on rebuild and clicks never fire.
+            // Without this, press_owner is lost on rebuild and clicks never fire.
             let old_tree = &self.overlays[pos].tree;
-            if let Some(old_id) = old_tree.pointer_down_view
-                && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
-                && let Some(&new_id) = layer.tree.key_to_id.get(&key)
+            if let Some(owner) = old_tree.press_owner
+                && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, owner.view)
+                && let Some(&view) = layer.tree.key_to_id.get(&key)
             {
-                layer.tree.pointer_down_view = Some(new_id);
-                layer.tree.pointer_down_time = old_tree.pointer_down_time;
+                layer.tree.press_owner =
+                    Some(super::view_tree_events::PressOwner { view, ..owner });
             }
+            layer.tree.press_feedback = old_tree.press_feedback.clone();
             if let Some(old_id) = old_tree.captured_view
                 && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)
                 && let Some(&new_id) = layer.tree.key_to_id.get(&key)

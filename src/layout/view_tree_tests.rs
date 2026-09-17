@@ -2183,8 +2183,8 @@ fn captured_view_survives_set_root() {
 }
 
 #[test]
-fn pointer_down_view_survives_set_root() {
-    // pointer_down_view tracks which view received the initial press (for click detection)
+fn press_owner_survives_set_root() {
+    // press_owner tracks which view received the initial press (for click detection)
     let view = View::new()
         .key("button")
         .on_click(|| {})
@@ -2197,7 +2197,7 @@ fn pointer_down_view_survives_set_root() {
     tree.compute_layout(100.0, 100.0).unwrap();
     let mut state = InteractionContext::new();
 
-    // Pointer down sets pointer_down_view
+    // Pointer down sets press_owner
     let event = PointerEvent {
         x: 50.0,
         y: 50.0,
@@ -2214,7 +2214,7 @@ fn pointer_down_view_survives_set_root() {
         parent_height: 0.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
-    assert!(tree.pointer_down_view.is_some());
+    assert!(tree.press_owner.is_some());
 
     // Rebuild
     let view2 = View::new()
@@ -2226,8 +2226,8 @@ fn pointer_down_view_survives_set_root() {
         .child(view2);
     tree.set_root(root2).unwrap();
 
-    // pointer_down_view should be preserved
-    assert!(tree.pointer_down_view.is_some());
+    // press_owner should be preserved
+    assert!(tree.press_owner.is_some());
 }
 
 #[test]
@@ -2391,7 +2391,7 @@ fn removed_view_state_cleaned_up_on_set_root() {
 
     // State should be gone — the view no longer exists
     assert!(tree.captured_view.is_none());
-    assert!(tree.pointer_down_view.is_none());
+    assert!(tree.press_owner.is_none());
     // Scroll offset for the old ViewId should not exist
     assert!(tree.scroll_offset(eph_id).is_none());
 }
@@ -5681,17 +5681,14 @@ mod pointer_cancel_tests {
             "press feedback should be set on down"
         );
         assert!(tree.captured_view.is_some());
-        assert!(tree.pointer_down_view.is_some());
+        assert!(tree.press_owner.is_some());
 
         let handled =
             tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Cancel);
         assert!(handled, "cancel of a live gesture is handled");
         assert!(!state.is_pressed("btn"), "cancel clears press feedback");
         assert!(tree.captured_view.is_none(), "cancel releases capture");
-        assert!(
-            tree.pointer_down_view.is_none(),
-            "cancel clears the down view"
-        );
+        assert!(tree.press_owner.is_none(), "cancel clears the down view");
     }
 
     #[test]
@@ -5837,7 +5834,7 @@ mod pointer_cancel_tests {
             tree.handle_pointer_event(&mut state, pointer_at(50.0, 50.0), PointerEventKind::Cancel);
         assert!(!handled, "cancel with nothing to cancel is unhandled");
         assert!(tree.captured_view.is_none());
-        assert!(tree.pointer_down_view.is_none());
+        assert!(tree.press_owner.is_none());
     }
 }
 

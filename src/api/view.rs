@@ -1343,8 +1343,10 @@ impl View {
     /// - User data (e.g., tooltip/dropdown registrations that need hover tracking), OR
     /// - An explicit [`hit_testable`](Self::hit_testable) opt-in.
     ///
-    /// This affects hover tracking, pressed state tracking, and event dispatch
-    /// (clicks on child elements bubble up to the nearest interactive ancestor).
+    /// This decides hover tracking: a label inside a button hovers the button.
+    /// It does not decide where a press or a click goes — those walk from the
+    /// view under the pointer up to the one that handles them, so a view that
+    /// is interactive only for hover never takes a click from its row.
     #[inline]
     pub fn is_interactive(&self) -> bool {
         self.interactive.is_some()

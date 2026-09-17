@@ -1,6 +1,7 @@
 # Pointer Bubbling
 
-> **Status:** ACCEPTED. All five decisions settled 2026-09-16; not started.
+> **Status:** ACCEPTED. All five decisions settled 2026-09-16. Stage 1 implemented; stages 2–5
+> not started.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
@@ -122,9 +123,10 @@ has no view code. This is what decides the rules below.
 
 Every pointer dispatch starts from the **hit path**: the deepest view under the pointer
 (`node_at`, which already honours `pointer_events(false)`, inert subtrees, transforms and scroll
-offsets), then its ancestors up to the root. One helper builds it, as `SmallVec<[ViewId; 16]>`,
-using the parent links `find_parent` already relies on. The recursive root-down searches in
-`find_*_ancestor` go away. `interactive_view_at` stays for callers that want it, such as hover in
+offsets), then its ancestors up to the root. One helper builds it (`hit_path`, over
+`path_to_root`) as a `Vec<ViewId>` in O(depth) from the `view_paths` index. One short allocation
+per event does not justify a `smallvec` dependency. The `find_*_ancestor` queries are walks along
+the same path. `interactive_view_at` stays for callers that want it, such as hover in
 stage 1 and lumina-ui's `scroll_view` test, but no dispatch uses it.
 
 ### A press claims the sequence (decision 1)
@@ -165,13 +167,25 @@ consumer changes:
 
   Each kind starts at the owner. If the owner returns `Propagate` or lacks that handler, the event
   bubbles to the owner's ancestors that have it. The first kind consumed ends synthesis.
+
+  **An owner that consumed the press keeps the click.** When the owner took the press by
+  consuming `on_pointer_down`, its click is delivered to the owner alone and never bubbles. A text
+  field has no `on_click`, so without this its click would reach the row it sits in, and the
+  field's consumed press would settle nothing. An owner that only *claimed* the press, by having
+  click handlers, bubbles what they propagate. The owner records which of the two it is
+  (`PressOwner::consumed_press`), and the record survives rebuilds with the owner.
 - **Capture is exclusive.** A captured view receives every move and up, and they do not bubble,
-  whatever the handler returns. Capture is an explicit claim, and the capture holders the audit
+  whatever the handler returns. A press that arrives during capture (a second button) goes to the
+  holder alone. Capture is an explicit claim, and the capture holders the audit
   found return `Propagate` from moves as a matter of course. A drag's moves reaching the canvas
   behind it would be a regression for nobody's benefit.
 
 **Uncaptured moves** go to the deepest view with `on_pointer_move` on the hit path, and bubble on
 `Propagate`.
+
+**A release always ends the press**, including one outside every view (off the window's content):
+pressed state clears and the owner is dropped. A new press first clears whatever the last one left
+pressed. The keys a press marked are recorded (`PressFeedback`), so ending it clears exactly those.
 
 **Return value.** `handle_pointer_event` returns `true` if any handler on any walk consumed, or a
 drag or pan armed. That is today's contract, widened to the walk.
