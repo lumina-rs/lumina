@@ -308,13 +308,16 @@ opt-level = 3
 panic = "abort"
 strip = "symbols"
 
-# Fast incremental dev builds with optimized dependencies
+# Fast incremental dev builds with optimized dependencies. Line tables keep
+# file:line in panics and backtraces; full DWARF adds only the variable-level
+# info a debugger reads, and is ~95% of a debug binary.
 [profile.dev]
 opt-level = 1
-debug = true
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # Profile for profiling (release with debug info)
 [profile.profiling]
