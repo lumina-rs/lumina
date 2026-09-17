@@ -2071,6 +2071,42 @@ impl View {
         self
     }
 
+    /// Reports how many items a list holds, so a screen reader can announce
+    /// a row as "3 of 40" rather than merely "3".
+    ///
+    /// Belongs on the list, and on each of its items through
+    /// [`a11y_in_set`](Self::a11y_in_set): AccessKit reads the total from the
+    /// nearest ancestor that declares one, ARIA reads it from the item.
+    #[inline]
+    pub fn a11y_set_size(mut self, size: usize) -> Self {
+        self.a11y.set_size = Some(size);
+        self
+    }
+
+    /// Reports where an item stands within a set of `total`, counted from
+    /// zero and announced from one.
+    ///
+    /// Both travel together for the same reason a number carries its range.
+    /// State it rather than leaving it to be counted: a virtual list publishes
+    /// only the rows on screen, and the first of those is rarely the first of
+    /// the set.
+    #[inline]
+    pub fn a11y_in_set(mut self, position: usize, total: usize) -> Self {
+        self.a11y.position_in_set = Some(position);
+        self.a11y.set_size = Some(total);
+        self
+    }
+
+    /// Reports which way a sortable column is currently sorted.
+    ///
+    /// A column that can be sorted but is not carries no direction — the
+    /// absence is what says "sortable, unsorted".
+    #[inline]
+    pub fn a11y_sort_direction(mut self, direction: crate::a11y::SortDirection) -> Self {
+        self.a11y.sort_direction = Some(direction);
+        self
+    }
+
     /// Reports that an editable view takes line breaks, so a screen reader
     /// navigates it by line.
     ///

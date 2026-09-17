@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role};
+use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role, SortDirection};
 use crate::api::{View, ViewId};
 use crate::layout::{Rect, ViewTree};
 
@@ -69,9 +69,15 @@ pub fn convert_role(role: Role) -> AkRole {
         Role::Label => AkRole::Label,
         Role::TextField => AkRole::TextInput,
         Role::Checkbox => AkRole::CheckBox,
+        Role::Switch => AkRole::Switch,
         Role::RadioButton => AkRole::RadioButton,
+        Role::ComboBox => AkRole::ComboBox,
         Role::List => AkRole::List,
         Role::ListItem => AkRole::ListItem,
+        Role::Table => AkRole::Table,
+        Role::Row => AkRole::Row,
+        Role::Cell => AkRole::Cell,
+        Role::ColumnHeader => AkRole::ColumnHeader,
         Role::Image => AkRole::Image,
         Role::Link => AkRole::Link,
         Role::Heading { .. } => AkRole::Heading,
@@ -82,13 +88,18 @@ pub fn convert_role(role: Role) -> AkRole {
         Role::Search => AkRole::Search,
         Role::Slider => AkRole::Slider,
         Role::ProgressBar => AkRole::ProgressIndicator,
+        Role::TabList => AkRole::TabList,
         Role::Tab => AkRole::Tab,
         Role::TabPanel => AkRole::TabPanel,
         Role::Menu => AkRole::Menu,
         Role::MenuItem => AkRole::MenuItem,
         Role::Dialog => AkRole::Dialog,
         Role::Alert => AkRole::Alert,
+        Role::Status => AkRole::Status,
+        Role::Tooltip => AkRole::Tooltip,
         Role::Toolbar => AkRole::Toolbar,
+        Role::ScrollView => AkRole::ScrollView,
+        Role::ScrollBar => AkRole::ScrollBar,
         Role::Tree => AkRole::Tree,
         Role::TreeItem => AkRole::TreeItem,
         Role::ColorWell => AkRole::ColorWell,
@@ -115,6 +126,15 @@ pub fn convert_has_popup(popup: HasPopup) -> accesskit::HasPopup {
         HasPopup::Tree => accesskit::HasPopup::Tree,
         HasPopup::Grid => accesskit::HasPopup::Grid,
         HasPopup::Dialog => accesskit::HasPopup::Dialog,
+    }
+}
+
+/// Converts a Lumina sort direction to AccessKit's.
+pub fn convert_sort_direction(direction: SortDirection) -> accesskit::SortDirection {
+    match direction {
+        SortDirection::Ascending => accesskit::SortDirection::Ascending,
+        SortDirection::Descending => accesskit::SortDirection::Descending,
+        SortDirection::Other => accesskit::SortDirection::Other,
     }
 }
 
@@ -271,6 +291,18 @@ pub fn build_node(
 
     if attrs.required {
         node.set_required();
+    }
+
+    if let Some(size) = attrs.set_size {
+        node.set_size_of_set(size);
+    }
+
+    if let Some(position) = attrs.position_in_set {
+        node.set_position_in_set(position);
+    }
+
+    if let Some(direction) = attrs.sort_direction {
+        node.set_sort_direction(convert_sort_direction(direction));
     }
 
     if let Some(popup) = attrs.has_popup {
@@ -1108,5 +1140,86 @@ mod tests {
         assert_eq!(bounds.y0, 100.0);
         assert_eq!(bounds.x1, 250.0);
         assert_eq!(bounds.y1, 130.0);
+    }
+
+    /// A row says where it stands and how far the set runs, so a reader hears
+    /// "4 of 900" rather than the fourth of the handful on screen.
+    #[test]
+    fn in_set_publishes_position_and_total() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::ListItem)
+            .in_set(3, 900);
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.position_in_set(), Some(3));
+        assert_eq!(node.size_of_set(), Some(900));
+    }
+
+    /// AT-SPI reads the total from an ancestor, never from the item, so a list
+    /// that declares it only on its rows leaves the container silent.
+    #[test]
+    fn set_size_publishes_on_a_container() {
+        let attrs = AccessibilityAttrs::new().role(Role::List).set_size(900);
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.size_of_set(), Some(900));
+        assert_eq!(node.position_in_set(), None);
+    }
+
+    #[test]
+    fn sort_direction_publishes() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::ColumnHeader)
+            .label("Name")
+            .sort_direction(SortDirection::Descending);
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(
+            node.sort_direction(),
+            Some(accesskit::SortDirection::Descending)
+        );
+    }
+
+    /// An unsorted column carries no direction: the absence is what says
+    /// "sortable, not sorted".
+    #[test]
+    fn unsorted_column_publishes_no_direction() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::ColumnHeader)
+            .label("Name");
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.sort_direction(), None);
+    }
+
+    #[test]
+    fn new_roles_reach_accesskit() {
+        assert_eq!(convert_role(Role::Switch), AkRole::Switch);
+        assert_eq!(convert_role(Role::ComboBox), AkRole::ComboBox);
+        assert_eq!(convert_role(Role::Table), AkRole::Table);
+        assert_eq!(convert_role(Role::Row), AkRole::Row);
+        assert_eq!(convert_role(Role::Cell), AkRole::Cell);
+        assert_eq!(convert_role(Role::ColumnHeader), AkRole::ColumnHeader);
+        assert_eq!(convert_role(Role::TabList), AkRole::TabList);
+        assert_eq!(convert_role(Role::Status), AkRole::Status);
+        assert_eq!(convert_role(Role::Tooltip), AkRole::Tooltip);
+        assert_eq!(convert_role(Role::ScrollView), AkRole::ScrollView);
+        assert_eq!(convert_role(Role::ScrollBar), AkRole::ScrollBar);
+    }
+
+    /// A scrollbar's position is a number in a range, the same shape a slider
+    /// reports — that is how a reader hears how far down a view is scrolled.
+    #[test]
+    fn scrollbar_publishes_its_position_as_a_number() {
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::ScrollBar)
+            .label("Vertical scrollbar")
+            .number(320.0, 0.0, 1200.0);
+        let node = build_node(&attrs, vec![], None, 1.0);
+
+        assert_eq!(node.role(), AkRole::ScrollBar);
+        assert_eq!(node.numeric_value(), Some(320.0));
+        assert_eq!(node.min_numeric_value(), Some(0.0));
+        assert_eq!(node.max_numeric_value(), Some(1200.0));
     }
 }

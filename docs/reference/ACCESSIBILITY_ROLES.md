@@ -1,0 +1,127 @@
+# Accessible roles
+
+What a view says it *is*. The mechanics of publishing — node ids, overlay reach, actions, focus —
+are in [EVENT_DISPATCH.md](EVENT_DISPATCH.md); this is the vocabulary those mechanics carry, and the
+reasoning behind each choice, so a widget author picks a role by precedent rather than by feel.
+
+`Role` is Lumina's own enum, mapped to AccessKit on desktop (`a11y::tree::convert_role`) and to ARIA
+on web (`a11y::web::role_to_aria_string`). Both mappings are exhaustive matches, so a role added to
+the vocabulary cannot reach only one platform.
+
+## The rule
+
+**Take the role ARIA and AccessKit already agree on.** Both vocabularies descend from the same
+platform APIs, and a screen-reader user has learned what each announcement means somewhere else.
+Lumina invents a role only where neither has one, and then it says so here.
+
+A role is a claim about behaviour, not about looks. A control that shows a current choice and opens
+a list of the others is a combo box whether it is drawn as a select, a pill, or a toolbar button.
+
+## What each widget publishes
+
+| Widget | Role | Why |
+|---|---|---|
+| `button`, icon button, `menu_button` | `Button` | With `HasPopup::Menu` when it opens one. |
+| `toggle` | `Switch` | Its two states are on and off, not ticked and unticked — see the fork below. |
+| `checkbox` | `Checkbox` | |
+| `radio` | `RadioButton` | The choice travels as `checked`: AT-SPI's `Checked` comes from the toggled property for radios as for checkboxes. |
+| `select` trigger | `ComboBox` | Shows the current choice and opens the rest. It was `Menu`, which is the *popup's* role, not the trigger's. |
+| `slider` | `Slider` + `a11y_number` | |
+| `number_input` | `TextField` + `a11y_number` | Editable text that is also a number. |
+| `text_input`, `text_area` | `TextField` | Multiline and password are derived from `ime_content`. |
+| `progress_bar` | `ProgressBar` + `a11y_number` | |
+| indeterminate `spinner` | `ProgressBar`, no number | AccessKit announces a progress indicator with no numeric value as *indeterminate*, which is exactly what a spinner is. It was `Image`. |
+| `badge` | `Status` + `Live::Polite` | A count that changes should be heard without interrupting. |
+| `toast` | `Alert` + `Live` | Assertive for errors, polite otherwise. |
+| `tooltip` | `Tooltip` | |
+| `dialog`, and any modal / sheet / drawer / fullscreen presentation | `Dialog` | They trap focus and take over interaction; that is what a dialog is. |
+| dropdown / popover / context-menu wrapper | *none* | See below. |
+| `menu` | `Menu`, items `MenuItem` | |
+| `tabs` strip | `TabList`, tabs `Tab`, panel `TabPanel` | It was `Navigation`, which is a landmark — a document region, not a control. |
+| `list`, `virtual_list` | `List` + `a11y_set_size`, rows `ListItem` + `a11y_in_set` | |
+| `table` | `Table`, rows `Row`, cells `Cell`, header cells `ColumnHeader` + `a11y_sort_direction` | |
+| `tree_view` | `Tree`, items `TreeItem` | |
+| `scroll_view` | `ScrollView` | |
+| `scrollbar` | `ScrollBar` + `a11y_number` | Its number *is* the scroll position — see below. |
+| `xy_pad` | `Group` + `a11y_value` | No two-axis role exists — see below. |
+| `breadcrumb` | `Navigation`, segments `Link` | |
+| colour swatch | `ColorWell` | |
+| section header that collapses | `DisclosureTriangle` + `expanded` | |
+
+## Decisions worth the argument
+
+### A toggle is a switch, not a checkbox
+
+ARIA has `switch` and AccessKit has `Switch` for precisely this control, and the distinction is
+audible: a checkbox is ticked or not, a switch is on or off. Lumina published `Checkbox`, which is
+the only place in this pass where an existing role *changed* rather than filling a gap.
+
+The trap that comes with it: `accesskit_consumer` derives a name from descendant labels only for
+`Button`, `CheckBox`, `DefaultButton`, `Link`, `MenuItem`, `MenuItemCheckBox`, `MenuItemRadio` and
+`RadioButton` (`descendant_label_filter`). `Switch` is not in that list, and neither are `ComboBox`,
+`Cell`, `Row` or `Status`. **A view given one of those roles must name itself** — `label`, or
+`a11y_labelled_by` at a caption on screen — or it announces as nothing at all. lumina-ui's toggle
+and select trigger already do; a new widget in this family must.
+
+### A positioning container has no role
+
+`Dropdown`, `Popover` and the context menu wrap their content to place it on screen. They are not
+what the user reached: the content is, and it carries its own role — a `Menu` of `MenuItem`s, a
+listbox, a panel. Publishing `Group` around it would add a node a reader must step through to arrive
+at the same place.
+
+Presentations are the opposite case and do take a role. A modal, sheet, drawer or fullscreen surface
+traps focus and takes over interaction, so `Dialog` is what it is. The resolver supplies that role
+only when the content does not already declare one, the same way static text derives its role: a
+caller whose content is a `dialog()` keeps what it said. **A dialog is named by its content** —
+give the content view a `label` (or a role and label of its own) and the layer announces it;
+without one a reader hears "dialog" and then its contents.
+
+### A scrollbar's number is the scroll position
+
+AT-SPI exposes no scroll offset of its own: `accesskit_atspi_common` maps `Role::ScrollView` to a
+plain panel and reads no `ScrollX`/`ScrollY`. What a Linux screen reader can read is a `ScrollBar`
+node's numeric value, so that is where the position lives — value, minimum and maximum in content
+pixels, the same shape a slider reports.
+
+This is why `scroll_view` publishes its bars rather than an attribute on the container, and why the
+bars must be in the tree even when idle. Their *opacity* is what fades.
+
+### Set position is stated, never counted
+
+`a11y_in_set(position, total)` on a row, `a11y_set_size(total)` on the list. Both, because the two
+platforms read the total from different places: AccessKit walks up to the nearest ancestor that
+declares it (`size_of_set_from_container`), ARIA reads `aria-setsize` from the item.
+
+It cannot be derived from a row's place among its siblings, which is the obvious implementation and
+is wrong for the widget that needs it most: a virtual list publishes only the rows on screen, and
+the first of those is rarely the first of the set. AccessKit counts from zero and platforms announce
+from one — the +1 belongs to the platform layer (AT-SPI does it; `a11y::web` does it for
+`aria-posinset`), never to the caller.
+
+### The xy_pad keeps `Group`
+
+Neither ARIA nor AccessKit has a two-axis control. The candidates are two nested sliders, which
+claims a keyboard model the widget does not have, or a group whose value is text. Lumina publishes
+the group with `a11y_value("x 0.32, y 0.75")`, which is what the control actually communicates, and
+leaves the invented role unwritten. Revisit if a platform grows one.
+
+### Table indices are not published
+
+`Table`/`Row`/`Cell`/`ColumnHeader` carry the structure; `row_index` and `column_index` do not,
+because nothing reads them on the primary platform — `accesskit_atspi_common` implements no table
+interface, only the role mapping. Sort direction *is* published, because a reader needs to know
+which way a column is sorted before choosing to sort it again, and `aria-sort` carries it on web.
+An unsorted column carries no direction at all: the absence is what says "sortable, not sorted".
+
+## Traps
+
+- **A dangling `labelled_by` panics the consumer.** `accesskit_consumer` resolves an explicit
+  relation with `node_by_id(..).unwrap()`. The bridge publishes a relation only when its target is
+  in the same update and drops the rest.
+- **A label node's name comes from its `value`**, not its label (`label_comes_from_value`). Static
+  text published only as a label reaches a screen reader as an empty string; `build_node` sets both.
+- **A view built from `.text(..)` alone has no role.** `published_attrs` derives `StaticText` and
+  the text as its name, so every caption and line of copy is heard. Derived, not declared — a view
+  that gives itself a role or a name keeps it.
+- **A role outside the name-from-descendants list needs its own name.** See the switch above.

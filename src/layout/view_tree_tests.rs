@@ -3,6 +3,7 @@
 //! Separated from view_tree.rs to keep the main module under 1500 lines.
 
 use super::*;
+use crate::a11y::Role;
 use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
 use crate::api::{Color, Overflow, Style, View};
 use crate::layout::InteractionContext;
@@ -832,6 +833,32 @@ fn view_tree_get_display_label() {
 
     let label = tree.get_display_label(root_id);
     assert!(label.is_some());
+}
+
+/// The inspector names a view by its role, and a heading by its level. Both
+/// names come from one place, so a role added to the vocabulary cannot show
+/// up under one name in the tree view and another in the detail pane.
+#[test]
+fn view_tree_names_a_view_by_its_role() {
+    let table = View::new().role(Role::Table).key("table");
+    let heading = View::new().role(Role::Heading { level: 2 }).key("heading");
+    let plain = View::new().key("plain");
+    let (table_id, heading_id, plain_id) = (table.id(), heading.id(), plain.id());
+
+    let root = View::new().child(table).child(heading).child(plain);
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert_eq!(tree.get_type_name(table_id), "Table");
+    assert_eq!(tree.get_display_label(table_id).as_deref(), Some("Table"));
+
+    assert_eq!(tree.get_type_name(heading_id), "Heading(h2)");
+    assert_eq!(
+        tree.get_display_label(heading_id).as_deref(),
+        Some("Heading (h2)")
+    );
+
+    assert_eq!(tree.get_type_name(plain_id), "View");
 }
 
 // === View Path Tests ===

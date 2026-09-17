@@ -19,12 +19,29 @@ pub enum Role {
     TextField,
     /// Checkbox (use `checked` state)
     Checkbox,
+    /// On/off switch: a control whose two states are *on* and *off* rather
+    /// than *ticked* and *unticked*. Pair with `checked`.
+    Switch,
     /// Radio button (use `selected` state)
     RadioButton,
+    /// A control that shows the current choice and opens a list of the
+    /// others. Pair with `expanded` and a [`HasPopup`].
+    ComboBox,
     /// List container
     List,
     /// Item in a list
     ListItem,
+    /// Table of rows and columns. Its rows are [`Row`](Self::Row), their
+    /// cells [`Cell`](Self::Cell), and a heading row's cells
+    /// [`ColumnHeader`](Self::ColumnHeader).
+    Table,
+    /// Row of a table.
+    Row,
+    /// Cell of a table row.
+    Cell,
+    /// Heading cell naming a table column. Pair with `sort_direction` when
+    /// the column can be sorted.
+    ColumnHeader,
     /// Image (should have label for alt text)
     Image,
     /// Hyperlink
@@ -48,6 +65,8 @@ pub enum Role {
     Slider,
     /// Progress indicator
     ProgressBar,
+    /// Strip of tabs. Its children are [`Tab`](Self::Tab)s.
+    TabList,
     /// Tab in a tab list
     Tab,
     /// Tab panel content
@@ -60,8 +79,18 @@ pub enum Role {
     Dialog,
     /// Alert message
     Alert,
+    /// Status message: content that changes to report a state, read without
+    /// interrupting. Pair with [`Live::Polite`].
+    Status,
+    /// Explanatory text shown beside the control it describes.
+    Tooltip,
     /// Toolbar
     Toolbar,
+    /// Region whose content scrolls within it.
+    ScrollView,
+    /// Scrollbar. Its numeric value is the scroll position, its range the
+    /// distance that can be scrolled.
+    ScrollBar,
     /// Tree view
     Tree,
     /// Tree item
@@ -71,6 +100,58 @@ pub enum Role {
     /// Disclosure triangle: a control that shows or hides a section
     /// (collapsible group headers). Pair with `expanded`.
     DisclosureTriangle,
+}
+
+impl Role {
+    /// The role's name, as an inspector shows it. `None` for a generic
+    /// container — a view that says nothing about itself has no name to show.
+    ///
+    /// A heading names itself without its level; a caller that shows the
+    /// level formats it.
+    pub fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Role::GenericContainer => return None,
+            Role::Button => "Button",
+            Role::Label => "Label",
+            Role::TextField => "TextField",
+            Role::Checkbox => "Checkbox",
+            Role::Switch => "Switch",
+            Role::RadioButton => "RadioButton",
+            Role::ComboBox => "ComboBox",
+            Role::List => "List",
+            Role::ListItem => "ListItem",
+            Role::Table => "Table",
+            Role::Row => "Row",
+            Role::Cell => "Cell",
+            Role::ColumnHeader => "ColumnHeader",
+            Role::Image => "Image",
+            Role::Link => "Link",
+            Role::Heading { .. } => "Heading",
+            Role::StaticText => "StaticText",
+            Role::Group => "Group",
+            Role::Main => "Main",
+            Role::Navigation => "Navigation",
+            Role::Search => "Search",
+            Role::Slider => "Slider",
+            Role::ProgressBar => "ProgressBar",
+            Role::TabList => "TabList",
+            Role::Tab => "Tab",
+            Role::TabPanel => "TabPanel",
+            Role::Menu => "Menu",
+            Role::MenuItem => "MenuItem",
+            Role::Dialog => "Dialog",
+            Role::Alert => "Alert",
+            Role::Status => "Status",
+            Role::Tooltip => "Tooltip",
+            Role::Toolbar => "Toolbar",
+            Role::ScrollView => "ScrollView",
+            Role::ScrollBar => "ScrollBar",
+            Role::Tree => "Tree",
+            Role::TreeItem => "TreeItem",
+            Role::ColorWell => "ColorWell",
+            Role::DisclosureTriangle => "DisclosureTriangle",
+        })
+    }
 }
 
 /// Live region behavior for dynamic content announcements.
@@ -83,6 +164,21 @@ pub enum Live {
     Polite,
     /// Announce changes immediately
     Assertive,
+}
+
+/// Which way a sortable column is currently sorted.
+///
+/// Mirrors [`accesskit::SortDirection`] and ARIA's `aria-sort`. A column that
+/// can be sorted but is not carries no direction at all — `aria-sort="none"`
+/// is the absence of this attribute, not a fourth value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDirection {
+    /// Smallest first: A to Z, 0 to 9, oldest to newest.
+    Ascending,
+    /// Largest first: Z to A, 9 to 0, newest to oldest.
+    Descending,
+    /// Sorted by an order that is neither ascending nor descending.
+    Other,
 }
 
 /// What a control opens when it is activated, announced with its label so a
@@ -168,6 +264,20 @@ pub struct AccessibilityAttrs {
     pub required: bool,
     /// Keyboard shortcut for this action
     pub keyboard_shortcut: Option<String>,
+    /// How many items the set holds, for a list whose items are numbered.
+    ///
+    /// Declared on the container *and* on each item: AccessKit reads it from
+    /// the nearest ancestor that has one, ARIA reads `aria-setsize` from the
+    /// item itself.
+    pub set_size: Option<usize>,
+    /// Where this item stands within its set, counted from zero.
+    ///
+    /// Never derived from the item's place among its siblings: a virtual list
+    /// publishes only the rows on screen, whose first is not the first of the
+    /// set. Platforms present it one-based.
+    pub position_in_set: Option<usize>,
+    /// Which way a sortable column is sorted, if it is sorted at all.
+    pub sort_direction: Option<SortDirection>,
     /// The key of the view whose text names this one — a caption beside a
     /// control, rather than the caption's words copied onto it.
     ///
@@ -278,6 +388,26 @@ impl AccessibilityAttrs {
         self.numeric_value = Some(value);
         self.value_min = Some(min);
         self.value_max = Some(max);
+        self
+    }
+
+    /// Reports how many items a list holds — see [`set_size`](Self::set_size).
+    pub fn set_size(mut self, size: usize) -> Self {
+        self.set_size = Some(size);
+        self
+    }
+
+    /// Reports where an item stands within a set of `total`, counted from
+    /// zero — see [`position_in_set`](Self::position_in_set).
+    pub fn in_set(mut self, position: usize, total: usize) -> Self {
+        self.position_in_set = Some(position);
+        self.set_size = Some(total);
+        self
+    }
+
+    /// Reports which way a sortable column is sorted.
+    pub fn sort_direction(mut self, direction: SortDirection) -> Self {
+        self.sort_direction = Some(direction);
         self
     }
 

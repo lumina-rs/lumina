@@ -28,7 +28,7 @@
 
 use web_sys::{Document, Element};
 
-use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role};
+use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role, SortDirection};
 
 /// Error type for web accessibility operations.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -75,9 +75,15 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::Label => "note", // ARIA doesn't have a direct "label" role for content
         Role::TextField => "textbox",
         Role::Checkbox => "checkbox",
+        Role::Switch => "switch",
         Role::RadioButton => "radio",
+        Role::ComboBox => "combobox",
         Role::List => "list",
         Role::ListItem => "listitem",
+        Role::Table => "table",
+        Role::Row => "row",
+        Role::Cell => "cell",
+        Role::ColumnHeader => "columnheader",
         Role::Image => "img",
         Role::Link => "link",
         Role::Heading { level } => match level {
@@ -96,13 +102,20 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::Search => "search",
         Role::Slider => "slider",
         Role::ProgressBar => "progressbar",
+        Role::TabList => "tablist",
         Role::Tab => "tab",
         Role::TabPanel => "tabpanel",
         Role::Menu => "menu",
         Role::MenuItem => "menuitem",
         Role::Dialog => "dialog",
         Role::Alert => "alert",
+        Role::Status => "status",
+        Role::Tooltip => "tooltip",
         Role::Toolbar => "toolbar",
+        // ARIA has no scroll-view role: a region whose content scrolls is
+        // still a group, and the scrolling is the browser's to report.
+        Role::ScrollView => "group",
+        Role::ScrollBar => "scrollbar",
         Role::Tree => "tree",
         Role::TreeItem => "treeitem",
         // ARIA has no color-well role; the closest interactive semantic
@@ -122,6 +135,18 @@ pub fn has_popup_to_aria_string(popup: HasPopup) -> &'static str {
         HasPopup::Tree => "tree",
         HasPopup::Grid => "grid",
         HasPopup::Dialog => "dialog",
+    }
+}
+
+/// Converts a Lumina [`SortDirection`] to its `aria-sort` value.
+///
+/// `aria-sort="none"` has no counterpart here: a column that is not sorted
+/// carries no direction, and the attribute is then absent.
+pub fn sort_direction_to_aria_string(direction: SortDirection) -> &'static str {
+    match direction {
+        SortDirection::Ascending => "ascending",
+        SortDirection::Descending => "descending",
+        SortDirection::Other => "other",
     }
 }
 
@@ -420,6 +445,22 @@ impl WebAccessibilityBridge {
                 .map_err(|_| WebA11yError::AttributeSetFailed("aria-level".to_string()))?;
         }
 
+        if let Some(size) = attrs.set_size {
+            elem.set_attribute("aria-setsize", &size.to_string())
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-setsize".to_string()))?;
+        }
+
+        // ARIA counts a set from one where AccessKit counts from zero.
+        if let Some(position) = attrs.position_in_set {
+            elem.set_attribute("aria-posinset", &(position + 1).to_string())
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-posinset".to_string()))?;
+        }
+
+        if let Some(direction) = attrs.sort_direction {
+            elem.set_attribute("aria-sort", sort_direction_to_aria_string(direction))
+                .map_err(|_| WebA11yError::AttributeSetFailed("aria-sort".to_string()))?;
+        }
+
         // =====================================================================
         // Text Field Properties (WASM/ARIA)
         // =====================================================================
@@ -504,7 +545,9 @@ impl WebAccessibilityBridge {
                 | Role::Link
                 | Role::TextField
                 | Role::Checkbox
+                | Role::Switch
                 | Role::RadioButton
+                | Role::ComboBox
                 | Role::Slider
                 | Role::Tab
                 | Role::MenuItem
@@ -560,49 +603,86 @@ mod tests {
         assert_eq!(role_to_aria_string(Role::Heading { level: 3 }), "heading");
     }
 
+    /// The roles the widget set publishes beyond the originals, each at the
+    /// ARIA name a browser knows it by.
     #[wasm_bindgen_test]
-    fn role_to_aria_string_all_roles() {
-        // Verify all roles have mappings (doesn't panic)
-        let roles = [
-            Role::GenericContainer,
-            Role::Button,
-            Role::Label,
-            Role::TextField,
-            Role::Checkbox,
-            Role::RadioButton,
-            Role::List,
-            Role::ListItem,
-            Role::Image,
-            Role::Link,
-            Role::Heading { level: 1 },
-            Role::StaticText,
-            Role::Group,
-            Role::Main,
-            Role::Navigation,
-            Role::Search,
-            Role::Slider,
-            Role::ProgressBar,
-            Role::Tab,
-            Role::TabPanel,
-            Role::Menu,
-            Role::MenuItem,
-            Role::Dialog,
-            Role::Alert,
-            Role::Toolbar,
-            Role::Tree,
-            Role::TreeItem,
-            Role::ColorWell,
-            Role::DisclosureTriangle,
-        ];
+    fn role_to_aria_string_widget_roles() {
+        assert_eq!(role_to_aria_string(Role::Switch), "switch");
+        assert_eq!(role_to_aria_string(Role::ComboBox), "combobox");
+        assert_eq!(role_to_aria_string(Role::Table), "table");
+        assert_eq!(role_to_aria_string(Role::Row), "row");
+        assert_eq!(role_to_aria_string(Role::Cell), "cell");
+        assert_eq!(role_to_aria_string(Role::ColumnHeader), "columnheader");
+        assert_eq!(role_to_aria_string(Role::TabList), "tablist");
+        assert_eq!(role_to_aria_string(Role::Status), "status");
+        assert_eq!(role_to_aria_string(Role::Tooltip), "tooltip");
+        assert_eq!(role_to_aria_string(Role::ScrollBar), "scrollbar");
+    }
 
-        for role in roles {
-            let aria = role_to_aria_string(role);
-            assert!(
-                !aria.is_empty(),
-                "Role {:?} should have non-empty ARIA string",
-                role
-            );
-        }
+    #[wasm_bindgen_test]
+    fn sort_direction_to_aria_string_all_values() {
+        assert_eq!(
+            sort_direction_to_aria_string(SortDirection::Ascending),
+            "ascending"
+        );
+        assert_eq!(
+            sort_direction_to_aria_string(SortDirection::Descending),
+            "descending"
+        );
+        assert_eq!(sort_direction_to_aria_string(SortDirection::Other), "other");
+    }
+
+    /// ARIA counts a set from one where AccessKit counts from zero, so the
+    /// fourth row is `aria-posinset="4"`.
+    #[wasm_bindgen_test]
+    fn bridge_sets_set_position_one_based() {
+        let container = create_test_container("posinset-test");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::ListItem)
+            .label("Row")
+            .in_set(3, 900);
+        bridge.sync(&[attrs]).unwrap();
+
+        let element = container.first_element_child().expect("one node");
+        assert_eq!(element.get_attribute("aria-posinset").as_deref(), Some("4"));
+        assert_eq!(
+            element.get_attribute("aria-setsize").as_deref(),
+            Some("900")
+        );
+
+        cleanup_container(&container);
+    }
+
+    /// A sorted column says which way; an unsorted one says nothing at all.
+    #[wasm_bindgen_test]
+    fn bridge_sets_sort_direction_only_when_sorted() {
+        let container = create_test_container("sort-test");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        bridge
+            .sync(&[
+                AccessibilityAttrs::new()
+                    .role(Role::ColumnHeader)
+                    .label("Name")
+                    .sort_direction(SortDirection::Ascending),
+                AccessibilityAttrs::new()
+                    .role(Role::ColumnHeader)
+                    .label("Size"),
+            ])
+            .unwrap();
+
+        let children = container.children();
+        let sorted = children.item(0).expect("first header");
+        let unsorted = children.item(1).expect("second header");
+        assert_eq!(
+            sorted.get_attribute("aria-sort").as_deref(),
+            Some("ascending")
+        );
+        assert_eq!(unsorted.get_attribute("aria-sort"), None);
+
+        cleanup_container(&container);
     }
 
     /// `aria-haspopup` takes the same kinds AccessKit does, so a trigger says

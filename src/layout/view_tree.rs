@@ -2968,39 +2968,9 @@ impl ViewTree {
         };
 
         match view.a11y.role {
-            crate::a11y::Role::GenericContainer => "View",
-            crate::a11y::Role::Button => "Button",
-            crate::a11y::Role::Label => "Label",
-            crate::a11y::Role::TextField => "TextField",
-            crate::a11y::Role::Checkbox => "Checkbox",
-            crate::a11y::Role::RadioButton => "RadioButton",
-            crate::a11y::Role::List => "List",
-            crate::a11y::Role::ListItem => "ListItem",
-            crate::a11y::Role::Image => "Image",
-            crate::a11y::Role::Link => "Link",
-            crate::a11y::Role::Heading { level } => {
-                return format!("Heading(h{})", level);
-            }
-            crate::a11y::Role::StaticText => "StaticText",
-            crate::a11y::Role::Group => "Group",
-            crate::a11y::Role::Main => "Main",
-            crate::a11y::Role::Navigation => "Navigation",
-            crate::a11y::Role::Search => "Search",
-            crate::a11y::Role::Slider => "Slider",
-            crate::a11y::Role::ProgressBar => "ProgressBar",
-            crate::a11y::Role::Tab => "Tab",
-            crate::a11y::Role::TabPanel => "TabPanel",
-            crate::a11y::Role::Menu => "Menu",
-            crate::a11y::Role::MenuItem => "MenuItem",
-            crate::a11y::Role::Dialog => "Dialog",
-            crate::a11y::Role::Alert => "Alert",
-            crate::a11y::Role::Toolbar => "Toolbar",
-            crate::a11y::Role::Tree => "Tree",
-            crate::a11y::Role::TreeItem => "TreeItem",
-            crate::a11y::Role::ColorWell => "ColorWell",
-            crate::a11y::Role::DisclosureTriangle => "DisclosureTriangle",
+            crate::a11y::Role::Heading { level } => format!("Heading(h{level})"),
+            role => role.name().unwrap_or("View").to_string(),
         }
-        .to_string()
     }
 
     /// Gets the display label for a view.
@@ -3011,39 +2981,10 @@ impl ViewTree {
             return Some(label.clone());
         }
 
-        let role_name = match view.a11y.role {
-            crate::a11y::Role::GenericContainer => None,
-            crate::a11y::Role::Button => Some("Button"),
-            crate::a11y::Role::Label => Some("Label"),
-            crate::a11y::Role::TextField => Some("TextField"),
-            crate::a11y::Role::Checkbox => Some("Checkbox"),
-            crate::a11y::Role::RadioButton => Some("RadioButton"),
-            crate::a11y::Role::List => Some("List"),
-            crate::a11y::Role::ListItem => Some("ListItem"),
-            crate::a11y::Role::Image => Some("Image"),
-            crate::a11y::Role::Link => Some("Link"),
-            crate::a11y::Role::Heading { level } => {
-                return Some(format!("Heading (h{})", level));
-            }
-            crate::a11y::Role::StaticText => Some("StaticText"),
-            crate::a11y::Role::Group => Some("Group"),
-            crate::a11y::Role::Main => Some("Main"),
-            crate::a11y::Role::Navigation => Some("Navigation"),
-            crate::a11y::Role::Search => Some("Search"),
-            crate::a11y::Role::Slider => Some("Slider"),
-            crate::a11y::Role::ProgressBar => Some("ProgressBar"),
-            crate::a11y::Role::Tab => Some("Tab"),
-            crate::a11y::Role::TabPanel => Some("TabPanel"),
-            crate::a11y::Role::Menu => Some("Menu"),
-            crate::a11y::Role::MenuItem => Some("MenuItem"),
-            crate::a11y::Role::Dialog => Some("Dialog"),
-            crate::a11y::Role::Alert => Some("Alert"),
-            crate::a11y::Role::Toolbar => Some("Toolbar"),
-            crate::a11y::Role::Tree => Some("Tree"),
-            crate::a11y::Role::TreeItem => Some("TreeItem"),
-            crate::a11y::Role::ColorWell => Some("ColorWell"),
-            crate::a11y::Role::DisclosureTriangle => Some("DisclosureTriangle"),
-        };
+        if let crate::a11y::Role::Heading { level } = view.a11y.role {
+            return Some(format!("Heading (h{level})"));
+        }
+        let role_name = view.a11y.role.name();
 
         if let Some(role) = role_name {
             return Some(role.to_string());
