@@ -5,8 +5,9 @@
 
 use super::device::{ConnectorHandle, CrtcHandle, DrmDevice, DrmError, ModeInfo};
 
-#[cfg(feature = "platform-drm")]
-use drm::control::{Device as ControlDevice, PageFlipFlags, connector, crtc, framebuffer};
+use drm::control::{
+    Device as ControlDevice, Event, PageFlipFlags, RawResourceHandle, connector, crtc, framebuffer,
+};
 
 /// Active display configuration binding a CRTC to a connector with a specific mode.
 ///
@@ -29,23 +30,20 @@ use drm::control::{Device as ControlDevice, PageFlipFlags, connector, crtc, fram
 /// config.set_framebuffer(buffer.framebuffer())?;
 /// ```
 pub struct DisplayConfig<'a> {
-    #[cfg(feature = "platform-drm")]
     device: &'a DrmDevice,
-    #[cfg(not(feature = "platform-drm"))]
-    _device: std::marker::PhantomData<&'a ()>,
     crtc: CrtcHandle,
     connector: ConnectorHandle,
     mode: ModeInfo,
     current_fb: Option<FramebufferHandle>,
     /// Whether a mode has been set (required before page flip).
     mode_set: bool,
+    flip_pending: bool,
 }
 
 /// A handle to a framebuffer for display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FramebufferHandle(pub(crate) u32);
 
-#[cfg(feature = "platform-drm")]
 impl<'a> DisplayConfig<'a> {
     /// Create a new display configuration.
     ///
@@ -79,6 +77,7 @@ impl<'a> DisplayConfig<'a> {
             mode,
             current_fb: None,
             mode_set: false,
+            flip_pending: false,
         })
     }
 
@@ -92,9 +91,9 @@ impl<'a> DisplayConfig<'a> {
     ///
     /// Returns `DrmError::ModeSetting` if the mode set fails.
     pub fn set_framebuffer(&mut self, fb: FramebufferHandle) -> Result<(), DrmError> {
-        let drm_fb = framebuffer::Handle::from(fb.0);
-        let drm_connector = connector::Handle::from(self.connector.0);
-        let drm_crtc = crtc::Handle::from(self.crtc.0);
+        let drm_fb: framebuffer::Handle = drm_handle(fb.0, "framebuffer")?;
+        let drm_connector: connector::Handle = drm_handle(self.connector.0, "connector")?;
+        let drm_crtc: crtc::Handle = drm_handle(self.crtc.0, "CRTC")?;
 
         self.device
             .set_crtc(
@@ -102,7 +101,7 @@ impl<'a> DisplayConfig<'a> {
                 Some(drm_fb),
                 (0, 0),
                 &[drm_connector],
-                Some(self.mode.raw.clone()),
+                Some(self.mode.raw),
             )
             .map_err(|e| DrmError::ModeSetting(e.to_string()))?;
 
@@ -128,25 +127,40 @@ impl<'a> DisplayConfig<'a> {
             ));
         }
 
-        let drm_fb = framebuffer::Handle::from(fb.0);
-        let drm_crtc = crtc::Handle::from(self.crtc.0);
+        self.wait_for_flip()?;
+
+        let drm_fb: framebuffer::Handle = drm_handle(fb.0, "framebuffer")?;
+        let drm_crtc: crtc::Handle = drm_handle(self.crtc.0, "CRTC")?;
 
         self.device
-            .page_flip(drm_crtc, drm_fb, PageFlipFlags::EVENT, None::<Box<()>>)
+            .page_flip(drm_crtc, drm_fb, PageFlipFlags::EVENT, None)
             .map_err(|e| DrmError::ModeSetting(format!("page flip failed: {}", e)))?;
 
         self.current_fb = Some(fb);
+        self.flip_pending = true;
         Ok(())
     }
 
-    /// Wait for the next vertical blank (vsync).
+    /// Block until the flip queued by [`page_flip`](Self::page_flip) has
+    /// reached the display. Returns immediately when no flip is outstanding.
     ///
-    /// This blocks until the display completes its current refresh,
-    /// useful for synchronizing rendering with display refresh.
-    pub fn wait_vblank(&self) -> Result<(), DrmError> {
-        // Use a simple busy wait on page flip completion
-        // In a real implementation, we'd use poll/epoll on the DRM fd
-        std::thread::sleep(std::time::Duration::from_micros(100));
+    /// The kernel rejects a second flip on a CRTC whose first is still
+    /// queued, and the buffer being flipped away from stays on screen until
+    /// the event arrives, so it must not be drawn into before this returns.
+    ///
+    /// The completion event is the frame clock on purpose. The vblank ioctls
+    /// (`DRM_IOCTL_WAIT_VBLANK`, `CRTC_GET_SEQUENCE`) are not a substitute:
+    /// nvidia-drm ships with `vblank=0` and answers both with `ENOTSUP`.
+    pub fn wait_for_flip(&mut self) -> Result<(), DrmError> {
+        while self.flip_pending {
+            let events = self
+                .device
+                .receive_events()
+                .map_err(|e| DrmError::ModeSetting(format!("reading DRM events failed: {}", e)))?;
+            if events.into_iter().any(|e| matches!(e, Event::PageFlip(_))) {
+                self.flip_pending = false;
+            }
+        }
         Ok(())
     }
 
@@ -181,7 +195,7 @@ impl<'a> DisplayConfig<'a> {
         resources: &drm::control::ResourceHandles,
         connector_handle: ConnectorHandle,
     ) -> Result<CrtcHandle, DrmError> {
-        let drm_connector = connector::Handle::from(connector_handle.0);
+        let drm_connector: connector::Handle = drm_handle(connector_handle.0, "connector")?;
 
         let connector_info = device
             .get_connector(drm_connector, false)
@@ -189,41 +203,41 @@ impl<'a> DisplayConfig<'a> {
 
         // Try each encoder the connector supports
         for encoder_handle in connector_info.encoders() {
-            if let Ok(encoder) = device.get_encoder(*encoder_handle) {
-                // Check which CRTCs this encoder can use
-                let possible = encoder.possible_crtcs();
-                for (i, crtc) in resources.crtcs().iter().enumerate() {
-                    if possible & (1 << i) != 0 {
-                        return Ok(CrtcHandle(crtc.0));
-                    }
-                }
+            if let Ok(encoder) = device.get_encoder(*encoder_handle)
+                && let Some(crtc) = resources.filter_crtcs(encoder.possible_crtcs()).first()
+            {
+                return Ok(CrtcHandle(u32::from(*crtc)));
             }
         }
 
         // Fallback: try the current encoder's CRTC
-        if let Some(encoder_handle) = connector_info.current_encoder() {
-            if let Ok(encoder) = device.get_encoder(encoder_handle) {
-                if let Some(crtc) = encoder.crtc() {
-                    return Ok(CrtcHandle(crtc.0));
-                }
-            }
+        if let Some(encoder_handle) = connector_info.current_encoder()
+            && let Ok(encoder) = device.get_encoder(encoder_handle)
+            && let Some(crtc) = encoder.crtc()
+        {
+            return Ok(CrtcHandle(u32::from(crtc)));
         }
 
         Err(DrmError::NoCrtcAvailable)
     }
 }
 
-#[cfg(feature = "platform-drm")]
+/// Rebuild a `drm` handle from its raw id. Kernel object ids are never zero,
+/// so a zero can only come from a handle this crate did not hand out.
+fn drm_handle<T: From<RawResourceHandle>>(raw: u32, what: &str) -> Result<T, DrmError> {
+    drm::control::from_u32(raw)
+        .ok_or_else(|| DrmError::ModeSetting(format!("{} handle is zero", what)))
+}
+
 impl From<u32> for FramebufferHandle {
     fn from(val: u32) -> Self {
         FramebufferHandle(val)
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl From<framebuffer::Handle> for FramebufferHandle {
     fn from(handle: framebuffer::Handle) -> Self {
-        FramebufferHandle(handle.0)
+        FramebufferHandle(u32::from(handle))
     }
 }
 
@@ -242,11 +256,8 @@ mod tests {
 
     #[test]
     fn framebuffer_handle_from_u32() {
-        #[cfg(feature = "platform-drm")]
-        {
-            let h: FramebufferHandle = 42u32.into();
-            assert_eq!(h.0, 42);
-        }
+        let h: FramebufferHandle = 42u32.into();
+        assert_eq!(h.0, 42);
     }
 
     #[test]
@@ -258,26 +269,21 @@ mod tests {
     #[test]
     #[ignore = "requires DRM hardware - run with --ignored"]
     fn real_mode_setting() {
-        #[cfg(feature = "platform-drm")]
+        let device = DrmDevice::open_default().expect("Failed to open DRM device");
+        let connectors = device.connectors().expect("Failed to get connectors");
+
+        if let Some(conn) = connectors.iter().find(|c| c.connected)
+            && let Some(mode) = conn.modes.iter().find(|m| m.preferred)
         {
-            use super::super::DumbBuffer;
+            println!(
+                "Would configure: {} at {}x{}@{}Hz",
+                conn.name, mode.width, mode.height, mode.refresh_hz
+            );
 
-            let device = DrmDevice::open_default().expect("Failed to open DRM device");
-            let connectors = device.connectors().expect("Failed to get connectors");
-
-            if let Some(conn) = connectors.iter().find(|c| c.connected) {
-                if let Some(mode) = conn.modes.iter().find(|m| m.preferred) {
-                    println!(
-                        "Would configure: {} at {}x{}@{}Hz",
-                        conn.name, mode.width, mode.height, mode.refresh_hz
-                    );
-
-                    // Actually setting the mode would take over the display,
-                    // so we just verify we can create the config
-                    let config = DisplayConfig::new(&device, conn.handle, mode.clone());
-                    assert!(config.is_ok(), "Failed to create DisplayConfig");
-                }
-            }
+            // Setting the mode would take over the display, so this only
+            // verifies that a CRTC can be found for it.
+            let config = DisplayConfig::new(&device, conn.handle, mode.clone());
+            assert!(config.is_ok(), "Failed to create DisplayConfig");
         }
     }
 }

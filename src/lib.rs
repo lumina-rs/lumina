@@ -370,8 +370,8 @@ pub use text::{
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub use platform::{
     ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig as DrmDisplayConfig, DrmDevice,
-    DrmError, DumbBuffer, InputError, InputEvent, InputProcessor, ModeInfo, TouchGesture,
-    TouchState,
+    DrmError, DrmPresenter, DumbBuffer, InputError, InputEvent, InputProcessor, ModeInfo,
+    TouchGesture, TouchState,
 };
 
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]

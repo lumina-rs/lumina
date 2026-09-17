@@ -187,9 +187,9 @@ For each user story, extract **concrete UI requirements** (not abstract goals) a
 
 | Requirement | Derived From | Status | API/Notes |
 |-------------|--------------|--------|-----------|
-| DRM/KMS framebuffer | "writing directly to framebuffer" | **Does not build** | `DrmDevice`; see `EMBEDDED_DRM_ROUTE_STATUS.md` |
-| Touch screen input | "capacitive touch screen" | **Does not build** | evdev, `TouchGesture`; see `EMBEDDED_DRM_ROUTE_STATUS.md` |
-| Swipe gesture physics | "scroll velocity" | **Partial** | Spring physics works under winit; evdev touch path does not build |
+| DRM/KMS framebuffer | "writing directly to framebuffer" | **Builds; unverified on a device** | `DrmPresenter` (GPU render, readback, dumb-buffer page flip); see `EMBEDDED_DRM_ROUTE_STATUS.md` |
+| Touch screen input | "capacitive touch screen" | **Builds; unverified on a device** | `InputProcessor` → `ViewTree::handle_evdev_event`; see `EMBEDDED_DRM_ROUTE_STATUS.md` |
+| Swipe gesture physics | "scroll velocity" | **Partial** | evdev touches run the same `handle_touch` slop/scroll-steal/momentum path as winit; the kiosk loop does not tick scroll physics yet |
 | Resolution independence | "480p to 1080p" | **Implemented** | SDF, `DisplayConfig` |
 | 60fps scrolling | performance | **Partial** | Damage tracking, batching; renderer is not wired to a DRM display |
 | Minimal binary size | "constrained hardware" | **Implemented** | Feature flags |
@@ -205,7 +205,7 @@ For each user story, extract **concrete UI requirements** (not abstract goals) a
 ### Gaps Identified
 
 1. **Shape primitives** (already planned) - Blocks: play/stop, navigation arrows, warning symbols, circular controls
-2. **DRM/KMS route is unusable** - `platform-drm` does not compile and no path presents renderer output on a DRM framebuffer. Details and the unblock plan: `EMBEDDED_DRM_ROUTE_STATUS.md`.
+2. **DRM/KMS route is unverified on a device** - it builds, presents renderer output by copy, and takes evdev input, but has only run against tests. Open items: `EMBEDDED_DRM_ROUTE_STATUS.md`.
 
 ---
 

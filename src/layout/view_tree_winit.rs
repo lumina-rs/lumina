@@ -451,21 +451,7 @@ impl ViewTree {
                 let y = position.y as f32 / self.scale_factor;
                 self.cursor_position = (x, y);
 
-                let event = PointerEvent {
-                    x,
-                    y,
-                    local_x: 0.0, // Computed by call_handler when dispatched
-                    local_y: 0.0,
-                    button: 0,
-                    click_count: 0,
-                    pointer_type: PointerType::Mouse,
-                    modifiers: self.modifiers,
-                    buttons_down: self.buttons_down,
-                    view_width: 0.0, // Computed by call_handler when dispatched
-                    view_height: 0.0,
-                    parent_width: 0.0,
-                    parent_height: 0.0,
-                };
+                let event = self.mouse_pointer_event(0);
                 let consumed = self.handle_pointer_event(state, event, PointerEventKind::Move);
                 self.response(state, consumed)
             }
@@ -497,21 +483,7 @@ impl ViewTree {
                     ElementState::Released => PointerEventKind::Up,
                 };
 
-                let event = PointerEvent {
-                    x: self.cursor_position.0,
-                    y: self.cursor_position.1,
-                    local_x: 0.0, // Computed by call_handler when dispatched
-                    local_y: 0.0,
-                    button: button_num,
-                    click_count: 0, // Stamped by pointer dispatch (one press = one count)
-                    pointer_type: PointerType::Mouse,
-                    modifiers: self.modifiers,
-                    buttons_down: self.buttons_down,
-                    view_width: 0.0, // Computed by call_handler when dispatched
-                    view_height: 0.0,
-                    parent_width: 0.0,
-                    parent_height: 0.0,
-                };
+                let event = self.mouse_pointer_event(button_num);
                 let consumed = self.handle_pointer_event(state, event, kind);
                 self.response(state, consumed)
             }
@@ -638,7 +610,11 @@ impl ViewTree {
     /// Bundles the dispatch result with the current platform output — every
     /// handled event reports the *current* IME state (see
     /// `modifiers_changed_reports_current_ime_state`).
-    fn response(&self, state: &super::InteractionContext, consumed: bool) -> EventResponse {
+    pub(super) fn response(
+        &self,
+        state: &super::InteractionContext,
+        consumed: bool,
+    ) -> EventResponse {
         EventResponse {
             consumed,
             output: Some(self.platform_output(state)),
@@ -959,6 +935,27 @@ impl ViewTree {
             modifiers: self.modifiers,
         };
         self.deliver_scroll(state, event)
+    }
+
+    /// Builds a mouse [`PointerEvent`] at the cursor. Local coordinates and
+    /// view dimensions are computed by `call_handler` at dispatch, and
+    /// `click_count` is stamped by pointer dispatch (one press = one count).
+    pub(super) fn mouse_pointer_event(&self, button: u8) -> PointerEvent {
+        PointerEvent {
+            x: self.cursor_position.0,
+            y: self.cursor_position.1,
+            local_x: 0.0,
+            local_y: 0.0,
+            button,
+            click_count: 0,
+            pointer_type: PointerType::Mouse,
+            modifiers: self.modifiers,
+            buttons_down: self.buttons_down,
+            view_width: 0.0,
+            view_height: 0.0,
+            parent_width: 0.0,
+            parent_height: 0.0,
+        }
     }
 
     /// Builds a [`PointerEvent`] for the active touch at `(x, y)`. Local

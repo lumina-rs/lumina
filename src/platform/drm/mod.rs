@@ -39,7 +39,7 @@
 //!
 //! // Create framebuffer
 //! let mut buffer = DumbBuffer::new(&device, mode.width, mode.height)?;
-//! buffer.clear(0xFF1a1a2e); // Dark blue
+//! buffer.with_frame(&device, |frame| frame.clear(0xFF1a1a2e))?; // Dark blue
 //!
 //! // Display it
 //! config.set_framebuffer(buffer.framebuffer())?;
@@ -48,16 +48,15 @@
 mod buffer;
 mod device;
 mod modesetting;
+mod presenter;
 
-pub use buffer::DumbBuffer;
-pub use device::{ConnectorHandle, ConnectorInfo, CrtcHandle, DrmDevice, DrmError, ModeInfo};
+pub use buffer::{DumbBuffer, FrameMut};
+pub use device::{
+    ConnectorHandle, ConnectorInfo, ConnectorType, CrtcHandle, DrmDevice, DrmError, ModeInfo,
+};
 pub use modesetting::DisplayConfig;
+pub use modesetting::FramebufferHandle;
+pub use presenter::DrmPresenter;
 
 #[cfg(feature = "platform-gbm")]
 pub use buffer::GbmBuffer;
-
-#[cfg(test)]
-pub mod mock;
-
-#[cfg(test)]
-pub use mock::{MockConnector, MockDrmDevice, MockMode};
