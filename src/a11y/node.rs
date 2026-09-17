@@ -168,6 +168,14 @@ pub struct AccessibilityAttrs {
     pub required: bool,
     /// Keyboard shortcut for this action
     pub keyboard_shortcut: Option<String>,
+    /// The key of the view whose text names this one — a caption beside a
+    /// control, rather than the caption's words copied onto it.
+    ///
+    /// Resolved within the same tree: view keys are scoped to their tree, and
+    /// so are the node ids built from them. A key the tree does not hold is
+    /// dropped when publishing, because a relation pointing at a node that is
+    /// not there is one assistive technology cannot follow.
+    pub labelled_by: Option<String>,
 
     // =========================================================================
     // Text Field Attributes

@@ -37,16 +37,25 @@ pub const WINDOW_NODE_ID: NodeId = NodeId(!KEYED_NODE_BIT);
 /// was never added to a tree.
 pub fn node_id_for(layer: Option<&str>, view: &View) -> NodeId {
     match view.get_key() {
-        Some(key) => {
-            let mut hasher = crate::hash::FastHasher::default();
-            if let Some(layer) = layer {
-                layer.hash(&mut hasher);
-            }
-            key.hash(&mut hasher);
-            NodeId(hasher.finish() | KEYED_NODE_BIT)
-        }
+        Some(key) => node_id_for_key(layer, key),
         None => NodeId(view.id().0 & !KEYED_NODE_BIT),
     }
+}
+
+/// The AccessKit node id of the view keyed `key` in the main tree
+/// (`layer: None`) or in that overlay layer — the id [`node_id_for`] gives a
+/// keyed view, derived from the key alone.
+///
+/// This is how a relation between views is published: it names its target by
+/// key, and the key is enough to say which node that would be. Whether such a
+/// node is in the tree is a separate question, and the caller's to answer.
+pub fn node_id_for_key(layer: Option<&str>, key: &str) -> NodeId {
+    let mut hasher = crate::hash::FastHasher::default();
+    if let Some(layer) = layer {
+        layer.hash(&mut hasher);
+    }
+    key.hash(&mut hasher);
+    NodeId(hasher.finish() | KEYED_NODE_BIT)
 }
 
 /// Converts a Lumina Role to an AccessKit Role.
@@ -131,6 +140,37 @@ pub fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Re
         y0: rect.y as f64 * scale_factor,
         x1: (rect.x + rect.width) as f64 * scale_factor,
         y1: (rect.y + rect.height) as f64 * scale_factor,
+    }
+}
+
+/// The attributes a view publishes: its own, and for a view that only shows
+/// text, the role and name that text implies.
+///
+/// Text on screen is text a reader can hear, and a view built from
+/// [`text`](View::text) alone says nothing about itself — no role, no name —
+/// so it would reach a screen reader as an empty container. Every caption,
+/// heading and line of copy in a lumina-ui tree is such a view.
+///
+/// Derived rather than declared, as `editable` and `multiline` are: a second
+/// way to say a thing is a second way to get it wrong. A view that gives
+/// itself a role or a name has said what it is, and keeps it.
+pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
+    let attrs = view.a11y();
+    if attrs.role != Role::GenericContainer || attrs.label.is_some() {
+        return Cow::Borrowed(attrs);
+    }
+    let text = view
+        .text_content()
+        .map(|content| content.text.as_str())
+        .filter(|text| !text.is_empty());
+    match text {
+        Some(text) => {
+            let mut derived = attrs.clone();
+            derived.role = Role::StaticText;
+            derived.label = Some(text.to_owned());
+            Cow::Owned(derived)
+        }
+        None => Cow::Borrowed(attrs),
     }
 }
 

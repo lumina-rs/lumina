@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::tree::{
     AccessibilityAction, AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node,
+    node_id_for_key, published_attrs,
 };
 use crate::api::{View, ViewId};
 use crate::layout::ViewTree;
@@ -192,7 +193,7 @@ fn build_tree_update(
     tree: &ViewTree,
     focused_view_id: Option<ViewId>,
 ) -> TreeUpdate {
-    let mut nodes = Vec::new();
+    let mut sink = NodeSink::default();
     let mut tree_roots = Vec::new();
     for reachable in tree.accessible_trees() {
         let root = reachable.tree.root();
@@ -202,11 +203,11 @@ fn build_tree_update(
             reachable.layer,
             reachable.tree,
             root,
-            0.0,
-            0.0,
-            &mut nodes,
+            (0.0, 0.0),
+            &mut sink,
         );
     }
+    let mut nodes = sink.into_nodes();
 
     let mut window = Node::new(Role::Window);
     window.set_children(tree_roots);
@@ -237,10 +238,10 @@ fn build_nodes_recursive(
     layer: Option<&str>,
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    nodes: &mut Vec<(NodeId, Node)>,
+    parent_origin: (f32, f32),
+    sink: &mut NodeSink,
 ) {
+    let (parent_x, parent_y) = parent_origin;
     let node_id = builder.get_or_create_node_id(layer, view);
 
     let child_ids: Vec<NodeId> = view
@@ -267,9 +268,14 @@ fn build_nodes_recursive(
         let (x1, y1) = tree.tree_to_window(x + w, y + h);
         crate::layout::Rect::new(x0, y0, x1 - x0, y1 - y0)
     });
-    let mut node = build_node(view.a11y(), child_ids, bounds.as_ref(), scale_factor);
+    let attrs = published_attrs(view);
+    let mut node = build_node(&attrs, child_ids, bounds.as_ref(), scale_factor);
     advertise_actions(&mut node, view, tree);
-    nodes.push((node_id, node));
+    let caption = attrs
+        .labelled_by
+        .as_deref()
+        .map(|key| node_id_for_key(layer, key));
+    sink.push(node_id, node, caption);
 
     // Determine the origin for children, applying scroll offsets if present
     let (child_x, child_y) = if let Some((x, y, _, _)) = layout_info {
@@ -284,8 +290,47 @@ fn build_nodes_recursive(
 
     for child in view.child_views() {
         if !child.a11y().hidden {
-            build_nodes_recursive(builder, layer, tree, child, child_x, child_y, nodes);
+            build_nodes_recursive(builder, layer, tree, child, (child_x, child_y), sink);
         }
+    }
+}
+
+/// The nodes of an update as it is built, with the `labelled_by` relations
+/// waiting on them.
+///
+/// A relation can only be published once the whole update is known: AccessKit's
+/// consumer resolves every id a node is labelled by and panics on one that is
+/// not in the tree, so a caption that is not published has to be dropped rather
+/// than pointed at.
+#[derive(Default)]
+struct NodeSink {
+    nodes: Vec<(NodeId, Node)>,
+    /// Where the named node sits in `nodes`, and the caption's id.
+    labelled_by: Vec<(usize, NodeId)>,
+}
+
+impl NodeSink {
+    fn push(&mut self, id: NodeId, node: Node, labelled_by: Option<NodeId>) {
+        if let Some(caption) = labelled_by {
+            self.labelled_by.push((self.nodes.len(), caption));
+        }
+        self.nodes.push((id, node));
+    }
+
+    /// The nodes, with every relation whose caption is in the update applied
+    /// and the rest dropped.
+    fn into_nodes(mut self) -> Vec<(NodeId, Node)> {
+        let published: std::collections::HashSet<NodeId> =
+            self.nodes.iter().map(|(id, _)| *id).collect();
+        for (index, caption) in self.labelled_by {
+            if !published.contains(&caption) {
+                continue;
+            }
+            if let Some((_, node)) = self.nodes.get_mut(index) {
+                node.set_labelled_by(vec![caption]);
+            }
+        }
+        self.nodes
     }
 }
 
@@ -829,5 +874,165 @@ mod tests {
         assert_eq!(ak_bounds.y0, hit_bounds.y as f64);
         assert_eq!(ak_bounds.x1, (hit_bounds.x + hit_bounds.width) as f64);
         assert_eq!(ak_bounds.y1, (hit_bounds.y + hit_bounds.height) as f64);
+    }
+
+    /// A control's name comes from the caption beside it: the relation names
+    /// the caption's key, and the bridge resolves it to that node.
+    #[test]
+    fn a_control_is_named_by_the_caption_it_points_at() {
+        let root = View::new().key("form").child(
+            View::new()
+                .key("field")
+                .child(View::new().key("temp-caption").text("Temperature"))
+                .child(
+                    View::new()
+                        .key("temp")
+                        .role(Role::Slider)
+                        .a11y_labelled_by("temp-caption"),
+                ),
+        );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&update);
+
+        let node_for = |key: &str| published(&update, node_id_for_key(None, key));
+        assert_eq!(
+            node_for("temp").labelled_by(),
+            [node_id_for_key(None, "temp-caption")]
+        );
+        // AccessKit reads a label node's text from its value, so that is what
+        // the relation resolves to.
+        assert_eq!(node_for("temp-caption").value(), Some("Temperature"));
+    }
+
+    /// A relation naming a key no tree holds is dropped rather than
+    /// published: AccessKit's consumer resolves every `labelled_by` id and
+    /// panics on one it cannot find.
+    #[test]
+    fn a_relation_with_no_caption_is_dropped() {
+        let root = View::new().key("app").child(
+            View::new()
+                .key("temp")
+                .role(Role::Slider)
+                .a11y_labelled_by("no-such-caption"),
+        );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&update);
+
+        let node = published(&update, node_id_for_key(None, "temp"));
+        assert!(node.labelled_by().is_empty());
+    }
+
+    /// Node ids are layer-scoped, so a relation resolves to the caption in its
+    /// own tree — two layers may both hold a `caption` key.
+    #[test]
+    fn a_relation_resolves_within_its_own_layer() {
+        let labelled = |caption: &str| {
+            View::new()
+                .key("pane")
+                .style(Style::new().width(200.0).height(100.0))
+                .child(View::new().key("caption").label(caption.to_owned()))
+                .child(
+                    View::new()
+                        .key("field")
+                        .role(Role::TextField)
+                        .a11y_labelled_by("caption"),
+                )
+        };
+        let mut layer_tree = ViewTree::new(labelled("Layer")).expect("layer tree");
+        layer_tree.compute_layout(200.0, 100.0).expect("layout");
+        let mut tree = make_view_tree(labelled("Main"), 400.0, 300.0);
+        tree.set_overlay(OverlayLayer::new("sheet", layer_tree));
+        tree.compute_layout(400.0, 300.0).expect("layout");
+
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&update);
+
+        for layer in [None, Some("sheet")] {
+            let node = published(&update, node_id_for_key(layer, "field"));
+            assert_eq!(node.labelled_by(), [node_id_for_key(layer, "caption")]);
+        }
+    }
+
+    /// Text on screen is text a reader can hear: a view that shows text and
+    /// claims no role of its own is published as static text carrying it.
+    #[test]
+    fn a_view_that_only_shows_text_publishes_it() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Temperature"));
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let caption = published(&update, node_id_for_key(None, "caption"));
+        assert_eq!(caption.role(), accesskit::Role::Label);
+        // AccessKit reads a label node's text from its value.
+        assert_eq!(caption.value(), Some("Temperature"));
+    }
+
+    /// A widget's root is not always the node carrying its role — a text
+    /// input packed with its validation message is a plain container — so the
+    /// relation descends to the control, where the name is of use.
+    #[test]
+    fn a_caption_names_the_control_inside_a_plain_wrapper() {
+        let input = View::new()
+            .key("wrapper")
+            .child(View::new().key("input").role(Role::TextField))
+            .child(View::new().key("message").text("Required"));
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Email"))
+            .child(input.a11y_labelled_by("caption"));
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let caption_id = node_id_for_key(None, "caption");
+        assert_eq!(
+            published(&update, node_id_for_key(None, "input")).labelled_by(),
+            [caption_id]
+        );
+        assert!(
+            published(&update, node_id_for_key(None, "wrapper"))
+                .labelled_by()
+                .is_empty()
+        );
+        assert!(
+            published(&update, node_id_for_key(None, "message"))
+                .labelled_by()
+                .is_empty()
+        );
+    }
+
+    /// A view that carries a role of its own keeps the name: a radio group is
+    /// what the caption names, not the first radio in it.
+    #[test]
+    fn a_caption_names_a_view_that_has_its_own_role() {
+        let group = View::new()
+            .key("group")
+            .role(Role::Group)
+            .child(View::new().key("first").role(Role::RadioButton));
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Delivery"))
+            .child(group.a11y_labelled_by("caption"));
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        assert_eq!(
+            published(&update, node_id_for_key(None, "group")).labelled_by(),
+            [node_id_for_key(None, "caption")]
+        );
+        assert!(
+            published(&update, node_id_for_key(None, "first"))
+                .labelled_by()
+                .is_empty()
+        );
     }
 }

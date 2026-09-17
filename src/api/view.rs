@@ -2111,6 +2111,48 @@ impl View {
         self
     }
 
+    /// Names this control by the text of the view keyed `caption_key` — the
+    /// caption of a form field naming the input beneath it.
+    ///
+    /// The caption keeps its text and the control keeps none: assistive
+    /// technology follows the relation, so editing the caption renames the
+    /// control with it. Use it wherever the name a reader needs is already on
+    /// screen; [`label`](Self::label) is for a name that is not.
+    ///
+    /// The relation lands on whichever view carries the accessible role —
+    /// this one if it has a role of its own, otherwise the first view within
+    /// it that does. A composed widget is often a plain container around its
+    /// control (a text input packed with its validation message), and a name
+    /// on the container is a name the control does not have.
+    ///
+    /// The key must belong to the same tree; an overlay layer names its own
+    /// captions. A key that resolves to nothing is dropped when publishing.
+    #[inline]
+    pub fn a11y_labelled_by(mut self, caption_key: impl Into<String>) -> Self {
+        let key = caption_key.into();
+        if !self.name_role_bearing(&key) {
+            self.a11y.labelled_by = Some(key);
+        }
+        self
+    }
+
+    /// Records `caption_key` on the first view carrying a role — depth first,
+    /// this view before its children, skipping what is hidden from the
+    /// accessibility tree since nothing there is published. Reports whether
+    /// one was found.
+    fn name_role_bearing(&mut self, caption_key: &str) -> bool {
+        if self.a11y.hidden {
+            return false;
+        }
+        if self.a11y.role != Role::GenericContainer {
+            self.a11y.labelled_by = Some(caption_key.to_owned());
+            return true;
+        }
+        self.children
+            .iter_mut()
+            .any(|child| child.name_role_bearing(caption_key))
+    }
+
     /// Sets live-region behavior, so assistive technologies announce changes
     /// to this view's content (maps to AccessKit's live property and
     /// `aria-live` on web).
