@@ -1,7 +1,7 @@
 # Pointer Bubbling
 
 > **Status:** ACCEPTED. Decisions 1–5 settled 2026-09-16, 6–7 on 2026-09-17.
-> Stages 1–3 implemented; stages 4–5 not started.
+> Stages 1–4 implemented; stage 5 not started.
 > **Goal:** an event the view under the pointer does not handle reaches the ancestors that do.
 > A tooltip, a hover style or a label never takes a click from the row it sits in. A press focuses
 > the nearest focusable view, not whatever it hit.
@@ -266,21 +266,35 @@ blurs to the body instead. `set_focus_visible(false)` stays.
 ### Keys (decision 4)
 
 - **Keys go to the focused view, then bubble** through its ancestors' `on_key_down` / `on_key_up`
-  until one consumes. Tab, arrow focus groups, and Space/Enter click synthesis keep their places in
-  the order. Synthesised activation bubbles like a click from the focused view.
+  until one consumes. A `Char` bubbles through `on_key_down` like the key that typed it. Tab and
+  arrow focus groups keep their places ahead of the handlers.
+- **Space/Enter activation follows the key handlers.** A Space or Enter that nothing consumed
+  activates the focused view: a click that bubbles from it. Activation used to run first; a DOM
+  element's activation behaviour follows `keydown`, and the library shows why: the tile clicks to
+  select and the pane opens on Enter, so activation first re-selected the tile and the pane never
+  opened. An ancestor that gives Enter or Space a meaning now pre-empts a focused descendant's
+  activation, as `preventDefault` on `keydown` does, so such handlers consume only when they did
+  something.
 - **IME events do not bubble.** Composition belongs to the editor.
 - **Consumer migrations the audit makes necessary.** They land in the same stage, before the
   engine change is merged anywhere else:
   - **Text editors consume every key they gave meaning to.** That includes the `Down` of a key
-    that produced text (Space, letters), so an ancestor never sees a typed key. Single-line fields
-    also consume Up and Down, moving to the start and end, as single-line fields on macOS do. The
-    builder's screen-rename list stops changing screens mid-rename.
+    that produced text (Space, letters), so an ancestor never sees a typed key; `Key::is_character`
+    is the one definition of such a key, and lumina-ui's `types_character` adds "without Ctrl or
+    Cmd". Single-line fields also consume Up and Down, moving to the start and end, as single-line
+    fields on macOS do. The builder's screen-rename list stops changing screens mid-rename.
+    `number_input` consumes Escape only while editing.
   - **Keyboard scrolling in `scroll_view` becomes a fallback.** A list, virtual list or library
-    that owns navigation turns the viewport's key handling off, and scrolls through
-    scroll-into-view on its selection as it already does. This is the web's model, where arrows
-    scroll only if no handler consumed them.
+    that owns navigation turns the viewport's key handling off (`keyboard_scroll(false)`, passed
+    through `virtual_list`), and scrolls through scroll-into-view on its selection as it already
+    does. This is the web's model, where arrows scroll only if no handler consumed them. Turning
+    it off also drops the viewport's key handler, which made the viewport a stray Tab stop.
   - **Escape consumes only when it did something.** List and library propagate Escape with nothing
-    selected, as table already does (`table.rs:546`), so app back still works.
+    selected, as table already does (`table.rs:546`), so app back still works. The library's
+    Enter/Space open only a selection, so a focused tile's Space still selects it, and the menu
+    bar's Escape closes only an open menu.
+  - **The builder's tree rename cancels on Escape**, through a wrapper around the field that the
+    field's propagated Escape now reaches (its comment described the wrapper before it existed).
   - **lumina-ui `APP_RUNNER.md` gains one sentence:** "the tree consumed it" now includes ancestor
     handlers.
 
@@ -347,8 +361,10 @@ lumina `main` with their consumer changes in the sibling repos.
   siblings leave then enter under a parent that stays hovered; the container's hover spring aims
   at its hover style; every hovered reveal is lit; the cursor inherits; a move into an overlay
   leaves the whole path
-- stage 4: an ancestor `on_key_down` receives a key the focused child propagates; a consumed key
-  stops; IME does not bubble
+- stage 4 (`src/layout/key_bubbling_tests.rs`): an ancestor `on_key_down` receives a key the
+  focused child propagates; a consumed key stops; key ups and characters bubble; an ancestor
+  that consumes Enter pre-empts the focused click; an unconsumed Space activates the focused view
+  and activation bubbles; IME does not bubble
 
 **Engine, migrated.** The `view_tree_events.rs` and `view_tree_hit_test.rs` tests the audit listed
 as pinning single-target behaviour are rewritten, not deleted. Most place a button directly under a
@@ -371,11 +387,14 @@ plain root and pass unchanged. The ones that change meaning:
 - list: arrows navigate after clicking a row, and Escape with no selection reaches app back
   (stage 4)
 - image viewer: clicking a tile then pressing Enter opens it, and arrows move the selection
-  (stage 4, with the library's viewport key handling off)
+  (stage 4, with the library's viewport key handling off); Escape with nothing selected is not
+  the library's
+- text input (stage 4): a typed key and its character never reach the field's ancestors; Up and
+  Down move a single-line caret to its ends; Escape passes through
 
 **lumina-builder:**
 - palette: a click on the name adds the widget
-- tree rename: a click in the field does not commit it
+- tree rename: a click in the field does not commit it; Escape in it cancels (stage 4)
 - screen rename: Up/Down do not change screens (stage 4)
 
 ## Decisions

@@ -254,6 +254,43 @@ pub enum Key {
 }
 
 impl Key {
+    /// Whether this key types a character when pressed without Ctrl or Cmd:
+    /// a letter, a digit, Space or punctuation.
+    ///
+    /// A text editor that receives the key's `Down` owns it even though the
+    /// character itself arrives as a separate `Char` event, so the `Down`
+    /// must not reach the editor's ancestors as an unhandled key.
+    pub const fn is_character(self) -> bool {
+        !matches!(
+            self,
+            Key::F1
+                | Key::F2
+                | Key::F3
+                | Key::F4
+                | Key::F5
+                | Key::F6
+                | Key::F7
+                | Key::F8
+                | Key::F9
+                | Key::F10
+                | Key::F11
+                | Key::F12
+                | Key::Escape
+                | Key::Tab
+                | Key::Enter
+                | Key::Backspace
+                | Key::Delete
+                | Key::Up
+                | Key::Down
+                | Key::Left
+                | Key::Right
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown
+        )
+    }
+
     /// Converts a winit `KeyCode` to a lumina `Key`.
     ///
     /// Returns `None` if the key code doesn't have a lumina equivalent
@@ -776,6 +813,30 @@ impl<T: Clone> Default for ShortcutRegistry<T> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn character_keys_are_the_ones_that_type() {
+        for key in [
+            Key::A,
+            Key::Z,
+            Key::Num0,
+            Key::Space,
+            Key::Comma,
+            Key::Equal,
+        ] {
+            assert!(key.is_character(), "{key:?} types a character");
+        }
+        for key in [
+            Key::Enter,
+            Key::Tab,
+            Key::Escape,
+            Key::Backspace,
+            Key::Left,
+            Key::F5,
+        ] {
+            assert!(!key.is_character(), "{key:?} types nothing");
+        }
+    }
     use super::*;
 
     // Shortcut creation tests

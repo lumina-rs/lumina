@@ -1492,7 +1492,29 @@ impl ViewTree {
             }
         }
 
-        // Space/Enter on focused element triggers click
+        // The key goes to the focused view, then bubbles through its
+        // ancestors until one consumes it, as DOM `keydown` does. A
+        // character arrives on `on_key_down` like the key that typed it.
+        let path = path_to_root(self, focused_id);
+        let consumed = path.iter().any(|&id| {
+            let result = match &event {
+                KeyEvent::Down { .. } | KeyEvent::Char { .. } => {
+                    self.call_key_handler(id, |h| h.on_key_down.as_ref(), &event)
+                }
+                KeyEvent::Up { .. } => self.call_key_handler(id, |h| h.on_key_up.as_ref(), &event),
+            };
+            result.is_some_and(handled)
+        });
+        if consumed {
+            return true;
+        }
+
+        // Space/Enter nobody consumed activates the focused view: a click
+        // that bubbles from it, as a pointer click from its owner does.
+        // Activation follows the key handlers, as a DOM element's activation
+        // behaviour follows `keydown`, so a pane that gives Enter a meaning
+        // (open the selected photo) is not pre-empted by the focused tile's
+        // own click.
         if let KeyEvent::Down {
             key: Key::Space | Key::Enter,
             modifiers,
@@ -1521,51 +1543,14 @@ impl ViewTree {
                 parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
                 parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
             };
-            if let Some(result) = self.call_handler(
-                focused_id,
-                |h| h.on_click.as_ref(),
-                &pointer_event,
-                PointerEventKind::Click,
-            ) && matches!(
-                result,
-                EventResult::Consume | EventResult::ConsumeAndCapture
-            ) {
-                return true;
-            }
-        }
-
-        match &event {
-            KeyEvent::Down { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
-                {
-                    return matches!(
-                        result,
-                        EventResult::Consume | EventResult::ConsumeAndCapture
-                    );
-                }
-            }
-            KeyEvent::Up { .. } => {
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_up.as_ref(), &event)
-                {
-                    return matches!(
-                        result,
-                        EventResult::Consume | EventResult::ConsumeAndCapture
-                    );
-                }
-            }
-            KeyEvent::Char { .. } => {
-                // Deliver character events to the focused view's key_down handler
-                if let Some(result) =
-                    self.call_key_handler(focused_id, |h| h.on_key_down.as_ref(), &event)
-                {
-                    return matches!(
-                        result,
-                        EventResult::Consume | EventResult::ConsumeAndCapture
-                    );
-                }
-            }
+            return self
+                .bubble_pointer_handler(
+                    &path,
+                    |h| h.on_click.as_ref(),
+                    &pointer_event,
+                    PointerEventKind::Click,
+                )
+                .is_some();
         }
         false
     }
@@ -2521,6 +2506,10 @@ mod pointer_bubbling_tests;
 #[cfg(test)]
 #[path = "hover_path_tests.rs"]
 mod hover_path_tests;
+
+#[cfg(test)]
+#[path = "key_bubbling_tests.rs"]
+mod key_bubbling_tests;
 
 #[cfg(test)]
 #[path = "scroll_chaining_tests.rs"]
