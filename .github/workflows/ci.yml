@@ -111,6 +111,13 @@ jobs:
       # no-text consumer of the public API.
       - run: cargo check --examples --no-default-features
         env: { RUSTFLAGS: "-D warnings" }
+      # The pass above builds only the examples that need no feature: Cargo
+      # skips an example whose `required-features` are off without a word, so
+      # every example that needs one (svg, text, hdr, devtools...) was compiled
+      # by nothing, and svg_demo sat broken on main for a week. The full
+      # non-DRM set satisfies every example's required features.
+      - run: cargo check --examples --no-default-features --features "$NON_DRM_FEATURES"
+        env: { RUSTFLAGS: "-D warnings" }
       # The no-text unit tests actually run (quad parity, fade composites,
       # scroll detection through the ungated ViewTree pipeline). The check
       # above only prevents compile rot; this prevents behavioral rot.
