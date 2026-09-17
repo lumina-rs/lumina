@@ -7,9 +7,7 @@ use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use thiserror::Error;
 
-#[cfg(feature = "platform-drm")]
 use drm::Device;
-#[cfg(feature = "platform-drm")]
 use drm::control::{Device as ControlDevice, ResourceHandles};
 
 /// A handle to a DRM connector (display output).
@@ -76,22 +74,7 @@ pub struct ModeInfo {
     /// Mode name from the driver (e.g., "1920x1080").
     pub name: String,
     /// Internal mode data for use with DRM APIs.
-    #[cfg(feature = "platform-drm")]
     pub(crate) raw: drm::control::Mode,
-}
-
-#[cfg(not(feature = "platform-drm"))]
-impl ModeInfo {
-    /// Create a new ModeInfo (for testing without platform-drm feature).
-    pub fn new(width: u32, height: u32, refresh_hz: u32, preferred: bool) -> Self {
-        Self {
-            width,
-            height,
-            refresh_hz,
-            preferred,
-            name: format!("{}x{}", width, height),
-        }
-    }
 }
 
 /// Errors that can occur when working with DRM devices.
@@ -175,10 +158,7 @@ pub enum DrmError {
 /// }
 /// ```
 pub struct DrmDevice {
-    #[cfg(feature = "platform-drm")]
     fd: OwnedFd,
-    #[cfg(not(feature = "platform-drm"))]
-    _marker: std::marker::PhantomData<()>,
     /// Path used to open this device.
     path: String,
     /// Whether the device supports dumb buffers.
@@ -187,7 +167,6 @@ pub struct DrmDevice {
     has_prime: bool,
 }
 
-#[cfg(feature = "platform-drm")]
 impl DrmDevice {
     /// Open a DRM device by path (e.g., "/dev/dri/card0").
     ///
@@ -197,14 +176,12 @@ impl DrmDevice {
     /// or `DrmError::PermissionDenied` if access is denied.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, DrmError> {
         use std::fs::OpenOptions;
-        use std::os::unix::fs::OpenOptionsExt;
 
         let path_str = path.as_ref().to_string_lossy().to_string();
 
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .custom_flags(libc::O_CLOEXEC)
             .open(path.as_ref())
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::PermissionDenied {
@@ -294,7 +271,11 @@ impl DrmDevice {
         let resources = ControlDevice::resource_handles(self)
             .map_err(|e| DrmError::ResourceQuery(e.to_string()))?;
 
-        Ok(resources.crtcs().iter().map(|h| CrtcHandle(h.0)).collect())
+        Ok(resources
+            .crtcs()
+            .iter()
+            .map(|h| CrtcHandle(u32::from(*h)))
+            .collect())
     }
 
     /// Get the raw resource handles for advanced usage.
@@ -318,36 +299,29 @@ impl DrmDevice {
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl AsFd for DrmDevice {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl Device for DrmDevice {}
 
-#[cfg(feature = "platform-drm")]
 impl ControlDevice for DrmDevice {}
 
 // Temporary wrapper for capability checks before we have a full DrmDevice
-#[cfg(feature = "platform-drm")]
 struct TempDrmDevice<'a> {
     fd: &'a OwnedFd,
 }
 
-#[cfg(feature = "platform-drm")]
 impl<'a> AsFd for TempDrmDevice<'a> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl<'a> Device for TempDrmDevice<'a> {}
 
-#[cfg(feature = "platform-drm")]
 impl<'a> TempDrmDevice<'a> {
     fn has_dumb_buffer_support(&self) -> bool {
         self.get_driver_capability(drm::DriverCapability::DumbBuffer)
@@ -362,7 +336,6 @@ impl<'a> TempDrmDevice<'a> {
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl ConnectorInfo {
     fn from_drm(
         handle: drm::control::connector::Handle,
@@ -385,25 +358,24 @@ impl ConnectorInfo {
                         .mode_type()
                         .contains(drm::control::ModeTypeFlags::PREFERRED),
                     name: m.name().to_string_lossy().to_string(),
-                    raw: m.clone(),
+                    raw: *m,
                 }
             })
             .collect();
 
-        let (phys_w, phys_h) = info.size();
+        let physical_size_mm = info.size().unwrap_or((0, 0));
 
         Self {
-            handle: ConnectorHandle(handle.0),
+            handle: ConnectorHandle(u32::from(handle)),
             name: format!("{:?}-{}", info.interface(), info.interface_id()),
             connected,
             modes,
-            physical_size_mm: (phys_w, phys_h),
+            physical_size_mm,
             connector_type: ConnectorType::from_drm(info.interface()),
         }
     }
 }
 
-#[cfg(feature = "platform-drm")]
 impl ConnectorType {
     fn from_drm(interface: drm::control::connector::Interface) -> Self {
         use drm::control::connector::Interface;
@@ -412,7 +384,7 @@ impl ConnectorType {
             Interface::DVII | Interface::DVID | Interface::DVIA => ConnectorType::Dvi,
             Interface::HDMIA | Interface::HDMIB => ConnectorType::Hdmi,
             Interface::DisplayPort => ConnectorType::DisplayPort,
-            Interface::EDP => ConnectorType::Edp,
+            Interface::EmbeddedDisplayPort => ConnectorType::Edp,
             Interface::LVDS => ConnectorType::Lvds,
             Interface::DSI => ConnectorType::Dsi,
             Interface::Composite | Interface::SVideo => ConnectorType::Composite,
@@ -482,44 +454,29 @@ mod tests {
     }
 
     #[test]
-    fn mode_info_equality() {
-        #[cfg(not(feature = "platform-drm"))]
-        {
-            let m1 = ModeInfo::new(1920, 1080, 60, true);
-            let m2 = ModeInfo::new(1920, 1080, 60, true);
-            let m3 = ModeInfo::new(1920, 1080, 144, true);
-            assert_eq!(m1, m2);
-            assert_ne!(m1, m3);
-        }
-    }
-
-    #[test]
     #[ignore = "requires DRM hardware - run with --ignored"]
     fn real_device_enumeration() {
-        #[cfg(feature = "platform-drm")]
-        {
-            let device = DrmDevice::open_default();
-            if let Ok(dev) = device {
-                println!("Opened device: {}", dev.path());
-                println!("Dumb buffers: {}", dev.supports_dumb_buffers());
-                println!("PRIME: {}", dev.supports_prime());
+        let device = DrmDevice::open_default();
+        if let Ok(dev) = device {
+            println!("Opened device: {}", dev.path());
+            println!("Dumb buffers: {}", dev.supports_dumb_buffers());
+            println!("PRIME: {}", dev.supports_prime());
 
-                if let Ok(connectors) = dev.connectors() {
-                    println!("Found {} connectors:", connectors.len());
-                    for conn in &connectors {
+            if let Ok(connectors) = dev.connectors() {
+                println!("Found {} connectors:", connectors.len());
+                for conn in &connectors {
+                    println!(
+                        "  {}: {:?}, connected={}",
+                        conn.name, conn.connector_type, conn.connected
+                    );
+                    for mode in &conn.modes {
                         println!(
-                            "  {}: {:?}, connected={}",
-                            conn.name, conn.connector_type, conn.connected
+                            "    {}x{}@{}Hz{}",
+                            mode.width,
+                            mode.height,
+                            mode.refresh_hz,
+                            if mode.preferred { " (preferred)" } else { "" }
                         );
-                        for mode in &conn.modes {
-                            println!(
-                                "    {}x{}@{}Hz{}",
-                                mode.width,
-                                mode.height,
-                                mode.refresh_hz,
-                                if mode.preferred { " (preferred)" } else { "" }
-                            );
-                        }
                     }
                 }
             }

@@ -1,314 +1,500 @@
-//! Linux Platform Integration Tests
-//!
-//! Tests for DRM/KMS display output and evdev input handling.
-//! Most tests use mock implementations for CI compatibility.
-//!
-//! Tests marked with `#[ignore]` require actual hardware and should be
-//! run with `cargo test --ignored` on Linux systems with DRM access.
+//! Linux platform integration tests: evdev input, from raw kernel events
+//! through to `ViewTree` dispatch. No hardware is needed; the DRM side's
+//! hardware tests live beside the code and run with `--ignored`.
 
-#![cfg(all(target_os = "linux", feature = "platform-drm"))]
-
-use lumina::platform::drm::mock::{MockConnector, MockDrmDevice, MockDumbBuffer, MockMode};
-use lumina::platform::drm::{ConnectorType, DrmError};
-use lumina::platform::input::mock::{MockInputDevice, MockInputEvent, MockInputProcessor};
-use lumina::platform::input::touch::{GestureRecognizer, SwipeDirection, TouchGesture, TouchState};
 use lumina::platform::input::{InputEvent, TouchEventType};
 
 // ============================================================================
-// DRM Device Tests
+// evdev decoding
+//
+// Every sequence below is what the kernel writes to /dev/input/eventN for the
+// described hardware, SYN_REPORT framing included, fed through the same
+// decoder `InputProcessor` runs.
 // ============================================================================
 
-#[test]
-fn mock_device_default_has_single_display() {
-    let device = MockDrmDevice::new();
-    let connectors = device.connectors().unwrap();
-    assert_eq!(connectors.len(), 1);
+use lumina::platform::input::evdev::{
+    self, AbsInfo, AbsoluteAxisCode as Abs, EventType, KeyCode, RelativeAxisCode as Rel,
+};
+use lumina::platform::input::{AbsoluteRole, EvdevDecoder, buttons, keys};
+
+const SCREEN: (u32, u32) = (800, 480);
+
+fn abs(axis: Abs, value: i32) -> evdev::InputEvent {
+    evdev::InputEvent::new(EventType::ABSOLUTE.0, axis.0, value)
+}
+
+fn rel(axis: Rel, value: i32) -> evdev::InputEvent {
+    evdev::InputEvent::new(EventType::RELATIVE.0, axis.0, value)
+}
+
+fn key(code: KeyCode, value: i32) -> evdev::InputEvent {
+    evdev::InputEvent::new(EventType::KEY.0, code.code(), value)
+}
+
+fn syn() -> evdev::InputEvent {
+    evdev::InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0)
+}
+
+fn range(max: i32) -> AbsInfo {
+    AbsInfo::new(0, 0, max, 0, 0, 0)
+}
+
+/// A capacitive panel whose sensor grid is finer than the screen: 0..=4095
+/// on both axes, mapped onto 800x480.
+fn touchscreen() -> EvdevDecoder {
+    let role = AbsoluteRole::classify(
+        [
+            (Abs::ABS_X, range(4095)),
+            (Abs::ABS_Y, range(4095)),
+            (Abs::ABS_MT_SLOT, range(9)),
+            (Abs::ABS_MT_POSITION_X, range(4095)),
+            (Abs::ABS_MT_POSITION_Y, range(4095)),
+            (Abs::ABS_MT_TRACKING_ID, range(65535)),
+        ],
+        true,
+        true,
+    );
+    assert!(matches!(role, AbsoluteRole::MultiTouch { .. }));
+    EvdevDecoder::new(role, SCREEN)
+}
+
+fn mouse() -> EvdevDecoder {
+    EvdevDecoder::new(AbsoluteRole::classify([], false, false), SCREEN)
+}
+
+fn decode(decoder: &mut EvdevDecoder, raw: &[evdev::InputEvent]) -> Vec<InputEvent> {
+    let mut cursor = (0.0, 0.0);
+    decode_with_cursor(decoder, &mut cursor, raw)
+}
+
+fn decode_with_cursor(
+    decoder: &mut EvdevDecoder,
+    cursor: &mut (f64, f64),
+    raw: &[evdev::InputEvent],
+) -> Vec<InputEvent> {
+    let mut out = Vec::new();
+    for event in raw {
+        decoder.push(*event, cursor, &mut out);
+    }
+    out
+}
+
+fn touches(events: &[InputEvent]) -> Vec<(u32, TouchEventType, i64, i64)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            InputEvent::Touch { slot, state, x, y } => {
+                Some((*slot, *state, x.round() as i64, y.round() as i64))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The first finger on a panel: the kernel omits ABS_MT_SLOT because slot 0
+/// is already current, and mirrors the contact onto BTN_TOUCH/ABS_X/ABS_Y.
+fn first_finger_down(x: i32, y: i32) -> Vec<evdev::InputEvent> {
+    vec![
+        abs(Abs::ABS_MT_TRACKING_ID, 41),
+        abs(Abs::ABS_MT_POSITION_X, x),
+        abs(Abs::ABS_MT_POSITION_Y, y),
+        key(KeyCode::BTN_TOUCH, 1),
+        abs(Abs::ABS_X, x),
+        abs(Abs::ABS_Y, y),
+        syn(),
+    ]
 }
 
 #[test]
-fn mock_device_default_display_is_connected() {
-    let device = MockDrmDevice::new();
-    let connectors = device.connectors().unwrap();
-    assert!(connectors[0].connected);
+fn nothing_is_emitted_before_the_frame_closes() {
+    let mut panel = touchscreen();
+    let mut frame = first_finger_down(2048, 2048);
+    frame.pop();
+    assert!(decode(&mut panel, &frame).is_empty());
+    assert_eq!(decode(&mut panel, &[syn()]).len(), 1);
 }
 
 #[test]
-fn mock_device_default_has_hdmi_connector() {
-    let device = MockDrmDevice::new();
-    let connectors = device.connectors().unwrap();
-    assert_eq!(connectors[0].connector_type, ConnectorType::Hdmi);
+fn touch_down_is_one_event_scaled_by_the_axis_range() {
+    let mut panel = touchscreen();
+    let events = decode(&mut panel, &first_finger_down(2048, 1024));
+    // 2048/4096 of 800 and 1024/4096 of 480; the ABS_X/BTN_TOUCH mirror
+    // must not add a pointer event or a button press.
+    assert_eq!(events.len(), 1);
+    assert_eq!(touches(&events), [(0, TouchEventType::Down, 400, 120)]);
 }
 
 #[test]
-fn mock_device_no_displays_has_disconnected_connector() {
-    let device = MockDrmDevice::with_no_displays();
-    let connectors = device.connectors().unwrap();
-    assert!(!connectors[0].connected);
+fn a_diagonal_move_is_one_event_not_one_per_axis() {
+    let mut panel = touchscreen();
+    decode(&mut panel, &first_finger_down(0, 0));
+    let events = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_MT_POSITION_X, 4095),
+            abs(Abs::ABS_MT_POSITION_Y, 4095),
+            abs(Abs::ABS_X, 4095),
+            abs(Abs::ABS_Y, 4095),
+            syn(),
+        ],
+    );
+    let [(0, TouchEventType::Move, x, y)] = touches(&events)[..] else {
+        panic!("expected one move, got {events:?}");
+    };
+    assert!((799..=800).contains(&x) && (479..=480).contains(&y));
 }
 
 #[test]
-fn mock_device_multiple_displays() {
-    let device = MockDrmDevice::with_displays(vec![
-        MockConnector::connected_1080p(),
-        MockConnector::connected_4k(),
-        MockConnector::connected_144hz(),
+fn lift_reports_up_at_the_last_position() {
+    let mut panel = touchscreen();
+    decode(&mut panel, &first_finger_down(2048, 2048));
+    let events = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_MT_TRACKING_ID, -1),
+            key(KeyCode::BTN_TOUCH, 0),
+            syn(),
+        ],
+    );
+    assert_eq!(touches(&events), [(0, TouchEventType::Up, 400, 240)]);
+    assert_eq!(panel.contacts().count(), 0);
+}
+
+#[test]
+fn two_fingers_keep_their_slots() {
+    let mut panel = touchscreen();
+    decode(&mut panel, &first_finger_down(1024, 1024));
+
+    let second_down = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_MT_SLOT, 1),
+            abs(Abs::ABS_MT_TRACKING_ID, 42),
+            abs(Abs::ABS_MT_POSITION_X, 3072),
+            abs(Abs::ABS_MT_POSITION_Y, 3072),
+            syn(),
+        ],
+    );
+    assert_eq!(touches(&second_down), [(1, TouchEventType::Down, 600, 360)]);
+    assert_eq!(panel.contacts().count(), 2);
+
+    // Both move in one frame; the kernel switches slot between them.
+    let both_move = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_MT_SLOT, 0),
+            abs(Abs::ABS_MT_POSITION_X, 2048),
+            abs(Abs::ABS_MT_SLOT, 1),
+            abs(Abs::ABS_MT_POSITION_Y, 2048),
+            syn(),
+        ],
+    );
+    assert_eq!(
+        touches(&both_move),
+        [
+            (0, TouchEventType::Move, 400, 120),
+            (1, TouchEventType::Move, 600, 240),
+        ]
+    );
+
+    // The first finger lifts; the second stays down in slot 1.
+    let first_up = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_MT_SLOT, 0),
+            abs(Abs::ABS_MT_TRACKING_ID, -1),
+            syn(),
+        ],
+    );
+    assert_eq!(touches(&first_up), [(0, TouchEventType::Up, 400, 120)]);
+    assert_eq!(panel.contacts().collect::<Vec<_>>(), [(600.0, 240.0)]);
+}
+
+#[test]
+fn a_frame_that_changes_nothing_emits_nothing() {
+    let mut panel = touchscreen();
+    decode(&mut panel, &first_finger_down(100, 100));
+    assert!(decode(&mut panel, &[syn()]).is_empty());
+}
+
+#[test]
+fn a_touchpad_is_not_a_touchscreen() {
+    // Same axes as the panel, but not INPUT_PROP_DIRECT.
+    let role = AbsoluteRole::classify(
+        [
+            (Abs::ABS_MT_POSITION_X, range(1216)),
+            (Abs::ABS_MT_POSITION_Y, range(680)),
+        ],
+        true,
+        false,
+    );
+    assert_eq!(role, AbsoluteRole::None);
+}
+
+#[test]
+fn single_touch_panel_reports_through_btn_touch() {
+    let role = AbsoluteRole::classify(
+        [(Abs::ABS_X, range(1023)), (Abs::ABS_Y, range(1023))],
+        true,
+        true,
+    );
+    let mut panel = EvdevDecoder::new(role, SCREEN);
+    let down = decode(
+        &mut panel,
+        &[
+            abs(Abs::ABS_X, 512),
+            abs(Abs::ABS_Y, 512),
+            key(KeyCode::BTN_TOUCH, 1),
+            syn(),
+        ],
+    );
+    assert_eq!(touches(&down), [(0, TouchEventType::Down, 400, 240)]);
+    let up = decode(&mut panel, &[key(KeyCode::BTN_TOUCH, 0), syn()]);
+    assert_eq!(touches(&up), [(0, TouchEventType::Up, 400, 240)]);
+}
+
+#[test]
+fn mouse_motion_merges_axes_and_clamps_to_the_screen() {
+    let mut mouse = mouse();
+    let mut cursor = (790.0, 10.0);
+    let events = decode_with_cursor(
+        &mut mouse,
+        &mut cursor,
+        &[rel(Rel::REL_X, 25), rel(Rel::REL_Y, -30), syn()],
+    );
+    assert_eq!(cursor, (800.0, 0.0));
+    assert!(matches!(
+        events[..],
+        [InputEvent::PointerMotion { x, y, dx, dy }]
+            if (x, y, dx, dy) == (800.0, 0.0, 25.0, -30.0)
+    ));
+}
+
+#[test]
+fn a_click_that_arrives_with_motion_lands_after_it() {
+    let mut mouse = mouse();
+    let events = decode(
+        &mut mouse,
+        &[key(KeyCode::BTN_LEFT, 1), rel(Rel::REL_X, 5), syn()],
+    );
+    assert!(matches!(
+        events[..],
+        [
+            InputEvent::PointerMotion { .. },
+            InputEvent::ButtonPress {
+                button: buttons::BTN_LEFT
+            }
+        ]
+    ));
+}
+
+#[test]
+fn keys_report_press_repeat_and_release() {
+    let mut keyboard = mouse();
+    let events = decode(
+        &mut keyboard,
+        &[
+            key(KeyCode::KEY_A, 1),
+            syn(),
+            key(KeyCode::KEY_A, 2),
+            syn(),
+            key(KeyCode::KEY_A, 0),
+            syn(),
+        ],
+    );
+    assert!(matches!(
+        events[..],
+        [
+            InputEvent::KeyPress {
+                key: keys::KEY_A,
+                repeat: false
+            },
+            InputEvent::KeyPress {
+                key: keys::KEY_A,
+                repeat: true
+            },
+            InputEvent::KeyRelease { key: keys::KEY_A },
+        ]
+    ));
+}
+
+#[test]
+fn wheel_clicks_become_scroll() {
+    let mut mouse = mouse();
+    let events = decode(&mut mouse, &[rel(Rel::REL_WHEEL, -1), syn()]);
+    assert!(matches!(
+        events[..],
+        [InputEvent::Scroll { dx, dy }] if (dx, dy) == (0.0, -1.0)
+    ));
+}
+
+// ============================================================================
+// evdev into the ViewTree
+//
+// The same raw sequences, decoded and dispatched the way `kiosk_demo` does it.
+// ============================================================================
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use lumina::{EventResult, InteractionContext, KeyEvent, Style, View, ViewTree};
+
+/// A full-screen tree with one 200x100 button whose top-left is (300, 190):
+/// centred on the 800x480 screen.
+fn button_tree(clicks: &Rc<Cell<u32>>) -> ViewTree {
+    let clicks = Rc::clone(clicks);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(480.0).center())
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(100.0))
+                .on_click(move || clicks.set(clicks.get() + 1)),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 480.0).expect("layout");
+    tree
+}
+
+fn dispatch(tree: &mut ViewTree, state: &mut InteractionContext, events: &[InputEvent]) {
+    for event in events {
+        tree.handle_evdev_event(state, event);
+    }
+}
+
+fn finger_up() -> Vec<evdev::InputEvent> {
+    vec![
+        abs(Abs::ABS_MT_TRACKING_ID, -1),
+        key(KeyCode::BTN_TOUCH, 0),
+        syn(),
+    ]
+}
+
+#[test]
+fn a_tap_on_the_panel_clicks_the_button_under_it() {
+    let clicks = Rc::new(Cell::new(0));
+    let mut tree = button_tree(&clicks);
+    let mut state = InteractionContext::new();
+    let mut panel = touchscreen();
+
+    // Panel centre is screen centre, inside the button.
+    let mut raw = first_finger_down(2048, 2048);
+    raw.extend(finger_up());
+    dispatch(&mut tree, &mut state, &decode(&mut panel, &raw));
+
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn a_tap_beside_the_button_clicks_nothing() {
+    let clicks = Rc::new(Cell::new(0));
+    let mut tree = button_tree(&clicks);
+    let mut state = InteractionContext::new();
+    let mut panel = touchscreen();
+
+    // (100, 100) on the panel is about (20, 12) on screen.
+    let mut raw = first_finger_down(100, 100);
+    raw.extend(finger_up());
+    dispatch(&mut tree, &mut state, &decode(&mut panel, &raw));
+
+    assert_eq!(clicks.get(), 0);
+}
+
+#[test]
+fn touch_positions_are_divided_by_the_scale_factor() {
+    let clicks = Rc::new(Cell::new(0));
+    let mut tree = button_tree(&clicks);
+    tree.set_scale_factor(2.0);
+    let mut state = InteractionContext::new();
+    // A 1600x960 display showing the 800x480 logical tree at 2x.
+    let mut panel = touchscreen();
+    panel.set_screen_size(1600, 960);
+
+    let mut raw = first_finger_down(2048, 2048);
+    raw.extend(finger_up());
+    dispatch(&mut tree, &mut state, &decode(&mut panel, &raw));
+
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn a_second_finger_does_not_click() {
+    let clicks = Rc::new(Cell::new(0));
+    let mut tree = button_tree(&clicks);
+    let mut state = InteractionContext::new();
+    let mut panel = touchscreen();
+
+    // First finger rests off the button; a second taps the button.
+    let mut raw = first_finger_down(100, 100);
+    raw.extend([
+        abs(Abs::ABS_MT_SLOT, 1),
+        abs(Abs::ABS_MT_TRACKING_ID, 42),
+        abs(Abs::ABS_MT_POSITION_X, 2048),
+        abs(Abs::ABS_MT_POSITION_Y, 2048),
+        syn(),
+        abs(Abs::ABS_MT_TRACKING_ID, -1),
+        syn(),
     ]);
-    let connectors = device.connectors().unwrap();
-    assert_eq!(connectors.len(), 3);
+    dispatch(&mut tree, &mut state, &decode(&mut panel, &raw));
+
+    assert_eq!(clicks.get(), 0, "the tree's touch model is single-pointer");
 }
 
 #[test]
-fn mock_device_fail_next_causes_error() {
-    let mut device = MockDrmDevice::new();
-    device.fail_next();
-    assert!(device.connectors().is_err());
+fn a_mouse_click_lands_where_the_cursor_was_moved() {
+    let clicks = Rc::new(Cell::new(0));
+    let mut tree = button_tree(&clicks);
+    let mut state = InteractionContext::new();
+    let mut mouse = mouse();
+
+    let raw = [
+        rel(Rel::REL_X, 400),
+        rel(Rel::REL_Y, 240),
+        syn(),
+        key(KeyCode::BTN_LEFT, 1),
+        syn(),
+        key(KeyCode::BTN_LEFT, 0),
+        syn(),
+    ];
+    dispatch(&mut tree, &mut state, &decode(&mut mouse, &raw));
+
+    assert_eq!(clicks.get(), 1);
 }
 
 #[test]
-fn mock_connector_1080p_has_correct_resolution() {
-    let connector = MockConnector::connected_1080p();
-    let preferred = connector.modes.iter().find(|m| m.preferred).unwrap();
-    assert_eq!(preferred.width, 1920);
-    assert_eq!(preferred.height, 1080);
-    assert_eq!(preferred.refresh_hz, 60);
-}
+fn typing_reaches_the_focused_view_with_shift_applied() {
+    let typed = Rc::new(RefCell::new(String::new()));
+    let sink = Rc::clone(&typed);
+    let root = View::new()
+        .style(Style::new().width(800.0).height(480.0))
+        .child(
+            View::new()
+                .style(Style::new().width(200.0).height(100.0))
+                .focusable(true)
+                .on_key_down(move |event| {
+                    if let KeyEvent::Char { ch, .. } = event {
+                        sink.borrow_mut().push(*ch);
+                    }
+                    EventResult::Consume
+                }),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 480.0).expect("layout");
+    let mut state = InteractionContext::new();
+    let mut keyboard = mouse();
 
-#[test]
-fn mock_connector_4k_has_correct_resolution() {
-    let connector = MockConnector::connected_4k();
-    let preferred = connector.modes.iter().find(|m| m.preferred).unwrap();
-    assert_eq!(preferred.width, 3840);
-    assert_eq!(preferred.height, 2160);
-}
+    let tap = |code: KeyCode| [key(code, 1), syn(), key(code, 0), syn()];
+    let mut raw = Vec::new();
+    raw.extend(tap(KeyCode::KEY_TAB));
+    raw.extend([key(KeyCode::KEY_LEFTSHIFT, 1), syn()]);
+    raw.extend(tap(KeyCode::KEY_H));
+    raw.extend([key(KeyCode::KEY_LEFTSHIFT, 0), syn()]);
+    raw.extend(tap(KeyCode::KEY_I));
+    raw.extend(tap(KeyCode::KEY_1));
+    // Ctrl+A is a command, not text.
+    raw.extend([key(KeyCode::KEY_LEFTCTRL, 1), syn()]);
+    raw.extend(tap(KeyCode::KEY_A));
+    raw.extend([key(KeyCode::KEY_LEFTCTRL, 0), syn()]);
+    dispatch(&mut tree, &mut state, &decode(&mut keyboard, &raw));
 
-#[test]
-fn mock_connector_144hz_has_high_refresh() {
-    let connector = MockConnector::connected_144hz();
-    let preferred = connector.modes.iter().find(|m| m.preferred).unwrap();
-    assert_eq!(preferred.refresh_hz, 144);
-}
-
-#[test]
-fn mock_connector_laptop_is_edp() {
-    let connector = MockConnector::laptop_display();
-    assert_eq!(connector.connector_type, ConnectorType::Edp);
-}
-
-#[test]
-fn mock_connector_disconnected_has_no_modes() {
-    let connector = MockConnector::disconnected();
-    assert!(!connector.connected);
-    assert!(connector.modes.is_empty());
-}
-
-// ============================================================================
-// Mode Tests
-// ============================================================================
-
-#[test]
-fn mock_mode_1080p60_values() {
-    let mode = MockMode::mode_1080p60();
-    assert_eq!(mode.width, 1920);
-    assert_eq!(mode.height, 1080);
-    assert_eq!(mode.refresh_hz, 60);
-    assert!(mode.preferred);
-}
-
-#[test]
-fn mock_mode_4k60_values() {
-    let mode = MockMode::mode_4k60();
-    assert_eq!(mode.width, 3840);
-    assert_eq!(mode.height, 2160);
-    assert_eq!(mode.refresh_hz, 60);
-}
-
-#[test]
-fn mock_mode_720p_values() {
-    let mode = MockMode::mode_720p();
-    assert_eq!(mode.width, 1280);
-    assert_eq!(mode.height, 720);
-}
-
-#[test]
-fn mock_mode_1440p144_values() {
-    let mode = MockMode::mode_1440p144();
-    assert_eq!(mode.width, 2560);
-    assert_eq!(mode.height, 1440);
-    assert_eq!(mode.refresh_hz, 144);
-}
-
-// ============================================================================
-// Dumb Buffer Tests
-// ============================================================================
-
-#[test]
-fn mock_dumb_buffer_creation() {
-    let buffer = MockDumbBuffer::new(1920, 1080, 32);
-    assert_eq!(buffer.width, 1920);
-    assert_eq!(buffer.height, 1080);
-    assert_eq!(buffer.bpp, 32);
-}
-
-#[test]
-fn mock_dumb_buffer_stride_calculation() {
-    let buffer = MockDumbBuffer::new(1920, 1080, 32);
-    assert!(buffer.pitch >= 1920 * 4); // At least width * bytes_per_pixel
-}
-
-#[test]
-fn mock_dumb_buffer_size_calculation() {
-    let buffer = MockDumbBuffer::new(1920, 1080, 32);
-    assert!(buffer.size >= 1920 * 1080 * 4);
-}
-
-// ============================================================================
-// Input Device Tests
-// ============================================================================
-
-#[test]
-fn mock_input_device_default_capabilities() {
-    let device = MockInputDevice::keyboard();
-    assert!(device.has_keys);
-    assert!(!device.has_touch);
-}
-
-#[test]
-fn mock_input_device_touchscreen() {
-    let device = MockInputDevice::touchscreen();
-    assert!(device.has_touch);
-    assert!(!device.has_keys);
-}
-
-#[test]
-fn mock_input_device_mouse() {
-    let device = MockInputDevice::mouse();
-    assert!(device.has_relative);
-    assert!(!device.has_touch);
-}
-
-// ============================================================================
-// Touch State Tests
-// ============================================================================
-
-#[test]
-fn touch_state_initial_empty() {
-    let state = TouchState::new();
-    assert!(state.active_touches().is_empty());
-}
-
-#[test]
-fn touch_state_touch_down() {
-    let mut state = TouchState::new();
-    state.touch_down(0, 100.0, 200.0, 0);
-    assert_eq!(state.active_touches().len(), 1);
-}
-
-#[test]
-fn touch_state_touch_move() {
-    let mut state = TouchState::new();
-    state.touch_down(0, 100.0, 200.0, 0);
-    state.touch_move(0, 150.0, 250.0, 1);
-    let touches = state.active_touches();
-    assert_eq!(touches[0].current_x, 150.0);
-    assert_eq!(touches[0].current_y, 250.0);
-}
-
-#[test]
-fn touch_state_touch_up() {
-    let mut state = TouchState::new();
-    state.touch_down(0, 100.0, 200.0, 0);
-    state.touch_up(0, 1);
-    assert!(state.active_touches().is_empty());
-}
-
-#[test]
-fn touch_state_multitouch() {
-    let mut state = TouchState::new();
-    state.touch_down(0, 100.0, 200.0, 0);
-    state.touch_down(1, 300.0, 400.0, 0);
-    assert_eq!(state.active_touches().len(), 2);
-}
-
-// ============================================================================
-// Gesture Recognition Tests
-// ============================================================================
-
-#[test]
-fn gesture_recognizer_tap() {
-    let mut recognizer = GestureRecognizer::new();
-    let mut state = TouchState::new();
-
-    state.touch_down(0, 100.0, 100.0, 0);
-    assert!(recognizer.process(&state).is_none());
-
-    state.touch_up(0, 100);
-    let gesture = recognizer.process(&state);
-    assert!(matches!(gesture, Some(TouchGesture::Tap { .. })));
-}
-
-#[test]
-fn gesture_recognizer_swipe_right() {
-    let mut recognizer = GestureRecognizer::new();
-    let mut state = TouchState::new();
-
-    state.touch_down(0, 100.0, 100.0, 0);
-    recognizer.process(&state);
-
-    state.touch_move(0, 300.0, 100.0, 50);
-    recognizer.process(&state);
-
-    state.touch_up(0, 100);
-    let gesture = recognizer.process(&state);
-
-    match gesture {
-        Some(TouchGesture::Swipe { direction, .. }) => {
-            assert_eq!(direction, SwipeDirection::Right);
-        }
-        _ => panic!("Expected swipe right gesture"),
-    }
-}
-
-#[test]
-fn gesture_recognizer_swipe_down() {
-    let mut recognizer = GestureRecognizer::new();
-    let mut state = TouchState::new();
-
-    state.touch_down(0, 100.0, 100.0, 0);
-    recognizer.process(&state);
-
-    state.touch_move(0, 100.0, 300.0, 50);
-    recognizer.process(&state);
-
-    state.touch_up(0, 100);
-    let gesture = recognizer.process(&state);
-
-    match gesture {
-        Some(TouchGesture::Swipe { direction, .. }) => {
-            assert_eq!(direction, SwipeDirection::Down);
-        }
-        _ => panic!("Expected swipe down gesture"),
-    }
-}
-
-#[test]
-fn gesture_recognizer_pinch_zoom() {
-    let mut recognizer = GestureRecognizer::new();
-    let mut state = TouchState::new();
-
-    // Two fingers starting close
-    state.touch_down(0, 100.0, 100.0, 0);
-    state.touch_down(1, 120.0, 100.0, 0);
-    recognizer.process(&state);
-
-    // Move fingers apart
-    state.touch_move(0, 50.0, 100.0, 50);
-    state.touch_move(1, 170.0, 100.0, 50);
-    let gesture = recognizer.process(&state);
-
-    match gesture {
-        Some(TouchGesture::Pinch { scale, .. }) => {
-            assert!(scale > 1.0); // Zooming out
-        }
-        _ => panic!("Expected pinch gesture"),
-    }
+    assert_eq!(*typed.borrow(), "Hi1");
 }

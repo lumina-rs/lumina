@@ -1,86 +1,80 @@
-# Embedded DRM/KMS Route: Not Yet Possible
+# Embedded DRM/KMS Route: Builds and Tested, Not Yet Run on a Device
 
-**Date:** 2026-09-06
+**Date:** 2026-09-17 (replaces the 2026-09-06 "not yet possible" note)
 **Scope:** User Story 5 (Embedded Kiosk Developer) in `docs/reference/user_stories.md`
 **Tracking:** [lumina-rs/lumina#3](https://github.com/lumina-rs/lumina/issues/3)
 
-User Story 5 describes a touch UI running on a DRM/KMS framebuffer with no
-display server, taking input from evdev. That route cannot be exercised today,
-on any hardware. The blocker is software, not a missing board.
+User Story 5 is a touch UI on a DRM/KMS display with no display server, taking
+input from evdev. The three software blockers are closed. What remains is
+running it on a screen.
 
-## What blocks it
+## What exists
 
-### 1. The `platform-drm` feature does not compile
+| Piece | Where | How it is checked |
+|-------|-------|-------------------|
+| `platform-drm` / `platform-gbm` compile against drm 0.15, evdev 0.13, gbm 0.18 | `src/platform/drm/`, `src/platform/input/` | CI: `--all-features` check and clippy, `cargo hack --each-feature` with no exclusions |
+| Renderer output on a DRM display | `DrmPresenter`: GPU render (`HeadlessContext`), `read_pixels`, `FrameMut::copy_from_rgba` into the off-screen `DumbBuffer`, page flip, wait for the flip event | Unit tests for byte order, stride padding, clipping. Hardware tests (`--ignored`) for buffer create/map/destroy |
+| evdev into the tree | `EvdevDecoder` (SYN_REPORT framing, protocol-B slots, axis-range scaling) → `ViewTree::handle_evdev_event` | `tests/platform/linux.rs`: raw kernel event sequences through to `on_click` and typed characters |
+| A real UI on the route | `examples/platform/kiosk_demo.rs`: Views, text, pressed transitions, tap targets | Compiles in CI; **never run on a display** |
 
-```
-cargo check --example kiosk_demo --features platform-drm
-error: could not compile `lumina` (lib) due to 29 previous errors
-```
+On 2026-09-17 the `--ignored` hardware tests passed on an AMD iGPU
+(`/dev/dri/card0`, amdgpu) with nothing connected: dumb buffer create, map,
+write, destroy; GBM buffer creation; connector enumeration. Nothing that needs
+a connected display (mode set, page flip, flip event) has run anywhere.
 
-The code in `src/platform/drm/` and `src/platform/input/` was written against
-older crate APIs than the ones pinned in `Cargo.toml` (drm 0.15, evdev 0.13,
-gbm 0.18). CI excludes `platform-drm`, `platform-gbm`, `platform-full`,
-`embedded`, and `embedded-minimal` for this reason. The errors fall into three
-groups:
+## Decisions
 
-| Group | Files | Symptoms |
-|-------|-------|----------|
-| drm 0.15 API drift | `drm/device.rs`, `drm/modesetting.rs`, `drm/buffer.rs` | Handle tuple fields are private; `From<u32>` for handles is gone; `DumbBuffer::pitch()` renamed; `Interface::EDP` removed; `libc` not imported |
-| evdev 0.13 API drift | `input/evdev.rs` | `AbsoluteAxisType`, `RelativeAxisType`, `Key`, `InputEventKind`, and `InputEvent::kind()` no longer exist under those names |
-| Borrow-checker errors | `drm/buffer.rs`, `input/touch.rs`, `input/evdev.rs` | `self.width`/`self.stride` used while mutably borrowed; `*self` borrowed mutably twice |
+- **Presentation is by copy.** One GPU readback and one CPU pass per frame. The
+  readback is RGBA and XRGB8888 is blue-green-red in memory; the reorder happens
+  inside the stride-aware row copy that is needed anyway, so rendering to a BGRA
+  target would save nothing and would fork the headless renderer's format.
+- **The flip-completion event is the frame clock.** `DisplayConfig::page_flip`
+  flips with `PageFlipFlags::EVENT`, and the next frame waits for
+  `Event::PageFlip`. The vblank ioctls are not a fallback: nvidia-drm ships with
+  `vblank=0` and answers them with `ENOTSUP`.
+- **`GbmBuffer` reaches KMS through PRIME.** gbm 0.18 implements the buffer
+  traits of drm 0.14, not 0.15, and a GEM handle is otherwise only readable
+  from libgbm's C union. Export as a dma-buf, import on the same device.
+- **No keymap library.** evdev reports physical keys; xkbcommon is a C
+  library. `platform::input::keymap` types US QWERTY and ignores Caps Lock.
 
-The third group fails on every compiler version, which means this code has
-never been compiled against the pinned crates. The mock-backed tests in
-`tests/platform/` do not cover it either, because the library itself does not
-build with the feature on.
+## Open
 
-### 2. Nothing connects the renderer to a DRM display
-
-Even once it builds, the DRM path presents only CPU-filled pixels:
-
-- `examples/platform/kiosk_demo.rs` draws rectangles with `DumbBuffer::fill_rect`
-  and page-flips them. No `View`, no `Renderer`, no text.
-- `GbmBuffer` exists behind `platform-gbm`, but the wgpu side is a placeholder
-  comment (`buffer.rs`: "integration with wgpu would go here"). There is no
-  surface, swapchain, or import path from a wgpu texture to a DRM framebuffer.
-
-So a lumina-ui widget tree cannot reach a DRM display through any API in the
-crate. The story's "60fps scrolling" and "resolution independence" claims are
-about the wgpu renderer, which is unreachable from this route.
-
-## What it takes to open the route
-
-1. **Port the platform code to the pinned crates** and fix the borrow errors.
-   Then fold the excluded features back into CI's `cargo hack` run.
-2. **Wire the renderer to the display.** First cut: render through the headless
-   backend (`src/backend/headless.rs`, which already does GPU render plus
-   `read_pixels`) and copy the result into a `DumbBuffer` each frame. That is a
-   full-frame CPU copy, but it proves the route end to end with widgets, text,
-   and touch. Second cut: import a `GbmBuffer` into wgpu for zero-copy
-   presentation.
-3. **Drive `ViewTree` from `InputProcessor`.** Map evdev pointer, key, and
-   touch events onto the event types the tree already handles for winit.
-
-Step 1 is roughly a day. Step 2's first cut is small once step 1 lands. Only
-then does hardware add information.
+1. **Device verification.** Mode set, page flip, flip-event delivery, touch
+   axis scaling and orientation on a real panel. Do not describe the route as
+   working until `kiosk_demo` has run from a TTY.
+2. **Cost of the copy**, measured on that device at its native mode. That
+   number decides item 3.
+3. **Zero-copy presentation.** wgpu 30 offers only `SurfaceTargetUnsafe::Drm`,
+   which needs `unsafe`. The crate has none; adding it is the project lead's
+   call.
+4. **Per-frame tree ticking in the kiosk loop.** The demo advances interaction
+   animations only. Scroll momentum, overlay and presence animations need the
+   same per-frame calls `AppLoop` makes; a DRM counterpart of `AppLoop` is the
+   proper home, once item 1 shows what the loop needs.
+5. **Hotplug.** `InputProcessor` opens devices once. `InputEvent::DeviceAdded`
+   and `DeviceRemoved` are never emitted.
+6. **Touchpads** are ignored (`AbsoluteRole::None`): turning pad motion into
+   pointer motion is libinput's job. Mice, keyboards, touchscreens and
+   absolute pointers work.
+7. **Layouts other than US QWERTY.**
+8. **VT switching and session handling** (libseat/logind): the demo assumes it
+   owns the console it was started from.
 
 ## What hardware proves what
 
-None of the above needs a board. Once the route builds and presents widgets:
-
 | Hardware | Proves | Does not prove |
 |----------|--------|----------------|
-| HDMI + USB capacitive touch panel on a desktop's secondary GPU output, run from a TTY | DRM modesetting and page flip, evdev multi-touch, gestures, 480p-class layout | ARM64, constrained RAM, embedded GPU drivers |
-| Raspberry Pi 4 (the board `BUILDROOT_INTEGRATION.md` targets) plus the same panel | Everything above plus ARM64, RAM budget, V3D via `embedded,gles`, Buildroot/Yocto image | Nothing further for this story |
+| HDMI + USB capacitive touch panel on a desktop GPU no compositor is presenting on, run from a TTY | Mode set, page flip, flip events, evdev multi-touch, the copy's cost on a desktop GPU | ARM64, constrained RAM, embedded GPU drivers |
+| Raspberry Pi 4 or 5 plus the same panel | Everything above plus ARM64, RAM budget, V3D via `embedded,gles`, a Buildroot/Yocto image | Nothing further for this story |
 
-The desktop route needs a GPU the compositor is not presenting on, membership
-in the `video` and `input` groups, and a virtual console. The DRM driver must
-support dumb buffers (amdgpu and i915 do; the proprietary NVIDIA driver is
-unreliable here).
+The desktop route needs membership in the `video` and `input` groups and a
+virtual console. `LUMINA_DRM_CARD=/dev/dri/cardN` picks the GPU for
+`kiosk_demo`. A Raspberry Pi 3 or Zero 2 W cannot run it: their GPUs stop at
+GLES 2.
 
 ## Related documents
 
 - `docs/analyses/USER_STORY_API_AUDIT.md` — Story 5 rows link back here.
-- `docs/reference/CROSS_COMPILATION.md` — build and deploy steps that apply
-  once the route works.
+- `docs/reference/CROSS_COMPILATION.md` — build and deploy steps.
 - `docs/reference/BUILDROOT_INTEGRATION.md` — Pi 4 image configuration.

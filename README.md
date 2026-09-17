@@ -65,7 +65,7 @@ Lumina targets Linux/Vulkan as its *primary* platform:
 - **SteamOS/Steam Deck optimized** — efficient GPU usage for battery life, consistent frame times
 - **Occlusion-aware, zero-power idle** — the frame pacer sleeps the event loop when nothing changed and stops rendering entirely while the window is hidden, on macOS/Wayland/Windows alike; a static UI draws no frames, an animation resumes in place after being covered
 - **Wayland-ready architecture** — no X11 assumptions baked in
-- **DRM/KMS planned** for embedded and kiosk deployments (Phase 9)
+- **DRM/KMS without a display server** for embedded and kiosk deployments: GPU-rendered frames presented by copy, evdev touch/mouse/keyboard into the view tree (builds and passes its tests as of September 2026; not yet verified on a device)
 - **Tested on real Linux hardware**, not just CI containers
 
 ### Consistent Visual Effects Everywhere
@@ -409,7 +409,7 @@ Advanced capabilities we're working on that others don't have:
 | Phase 7 | API Ergonomics | 🔄 In Progress |
 | Phase 8 | WASM/Web Platform | ✅ Complete |
 | Phase 8.5 | IME & International Input | ✅ Complete |
-| Phase 9 | DRM/KMS (Embedded/Kiosk) | ✅ Complete |
+| Phase 9 | DRM/KMS (Embedded/Kiosk) | 🔶 Builds and tested; on-device verification pending |
 | Phase 10 | Desktop Integration | ✅ Complete |
 | Phase 11 | Developer Tooling | 🔄 In Progress |
 | Phase 12 | Game Engine Integration | Planned |
@@ -514,7 +514,7 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 
 Lumina's architecture eliminates entire vulnerability classes by design:
 
-- **`#![deny(unsafe_code)]`** enforced crate-wide — one platform-specific exception for Linux DRM file descriptor duplication, with documented safety invariants
+- **`#![deny(unsafe_code)]`** enforced crate-wide, with no exceptions
 - **No panics in production code** — `Result` and `Option` everywhere, enforced by audit (see `docs/PANIC_AUDIT.md`)
 - **Dependencies scanned** with `cargo-deny` (advisories, licenses, bans) and `cargo-audit` (RustSec CVE database)
 - **Bounded GPU buffers** with compile-time size limits — no unbounded allocations in the render hot path

@@ -1,15 +1,14 @@
-//! Embedded kiosk demo - runs without a window manager.
+//! Embedded kiosk demo - a touch UI with no display server.
 //!
-//! This example demonstrates how to use Lumina in DRM/KMS mode for
-//! embedded kiosk applications, digital signage, or industrial HMIs.
+//! The full embedded route: a `ViewTree` rendered by the GPU, read back,
+//! copied into a DRM dumb buffer and page-flipped (`DrmPresenter`), with
+//! touch, mouse and keyboard arriving from evdev
+//! (`ViewTree::handle_evdev_event`).
 //!
 //! # Requirements
 //!
-//! - Linux with DRM/KMS support
+//! - Linux with DRM/KMS support, on a GPU no display server is presenting on
 //! - User must be in the `video` and `input` groups
-//! - No display server running (or use a separate TTY)
-//!
-//! # Permissions
 //!
 //! ```bash
 //! sudo usermod -a -G video,input $USER
@@ -18,184 +17,167 @@
 //!
 //! # Running
 //!
-//! ```bash
-//! # Build with platform-drm feature
-//! cargo build --example kiosk_demo --features platform-drm
+//! From a virtual console (Ctrl+Alt+F3):
 //!
-//! # Run from a virtual console (Ctrl+Alt+F3)
-//! cargo run --example kiosk_demo --features platform-drm
+//! ```bash
+//! cargo run --release --example kiosk_demo --features embedded
 //! ```
 //!
-//! Press ESC to exit.
+//! Set `LUMINA_DRM_CARD=/dev/dri/card0` to choose the GPU that drives the
+//! display. Tap the buttons; press ESC to exit.
 
-#[cfg(all(target_os = "linux", feature = "platform-drm"))]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use lumina::platform::input::keys::KEY_ESC;
-    use lumina::platform::{DisplayConfig, DrmDevice, DumbBuffer, InputEvent, InputProcessor};
+use std::cell::Cell;
+use std::error::Error;
+use std::rc::Rc;
 
-    println!("Lumina Kiosk Demo");
-    println!("=================\n");
+use lumina::backend::{HeadlessConfig, HeadlessContext};
+use lumina::platform::input::keys::KEY_ESC;
+use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
+use lumina::{AlignItems, Color, JustifyContent, Style, StyleOverride, Transition, View, ViewTree};
+use web_time::Instant;
 
-    // Open DRM device
-    println!("Opening DRM device...");
-    let device = DrmDevice::open_default()?;
-    println!("  Device: {}", device.path());
-    println!("  Dumb buffers: {}", device.supports_dumb_buffers());
-    println!("  PRIME: {}", device.supports_prime());
+const BACKGROUND: Color = Color::rgb(20, 20, 31);
+const PANEL: Color = Color::rgb(31, 31, 46);
+const ACCENT: Color = Color::rgb(59, 130, 245);
+const ACCENT_PRESSED: Color = Color::rgb(38, 102, 217);
+const TEXT: Color = Color::WHITE;
+const TEXT_MUTED: Color = Color::rgb(153, 153, 179);
 
-    // Find connected displays
-    println!("\nEnumerating displays...");
+/// A finger-sized button that adds `step` to `count`.
+fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32) -> View {
+    let count = Rc::clone(count);
+    View::new()
+        .key(key)
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(96.0)
+                .background(ACCENT)
+                .corner_radius(16.0)
+                .center(),
+        )
+        .pressed_style(StyleOverride::new().background(ACCENT_PRESSED).scale(0.97))
+        .transition(Transition::SNAPPY)
+        .on_click(move || count.set(count.get() + step))
+        .child(View::new().text(label).font_size(40.0).text_color(TEXT))
+}
+
+fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, Box<dyn Error>> {
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(width)
+                .height(height)
+                .background(BACKGROUND)
+                .column()
+                .align(AlignItems::Center)
+                .justify(JustifyContent::Center)
+                .gap(32.0),
+        )
+        .children([
+            View::new()
+                .text("Lumina on DRM/KMS")
+                .font_size(36.0)
+                .text_color(TEXT),
+            View::new()
+                .text("No display server. Tap a button; ESC exits.")
+                .font_size(18.0)
+                .text_color(TEXT_MUTED),
+            View::new()
+                .style(
+                    Style::new()
+                        .background(PANEL)
+                        .corner_radius(24.0)
+                        .padding(32.0)
+                        .row()
+                        .align(AlignItems::Center)
+                        .gap(32.0),
+                )
+                .children([
+                    step_button("-", "decrement", count, -1),
+                    View::new().style(Style::new().width(160.0).center()).child(
+                        View::new()
+                            .text(count.get().to_string())
+                            .font_size(64.0)
+                            .text_color(TEXT),
+                    ),
+                    step_button("+", "increment", count, 1),
+                ]),
+        ]);
+
+    let mut tree = ViewTree::new(root)?;
+    tree.compute_layout(width, height)?;
+    Ok(tree)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let device = match std::env::var_os("LUMINA_DRM_CARD") {
+        Some(path) => DrmDevice::open(path)?,
+        None => DrmDevice::open_default()?,
+    };
+    println!("Opened DRM device: {}", device.path());
+
     let connectors = device.connectors()?;
-
-    for conn in &connectors {
-        println!("  {}: {:?}", conn.name, conn.connector_type);
-        println!("    Connected: {}", conn.connected);
-        println!("    Physical size: {:?} mm", conn.physical_size_mm);
-        for mode in &conn.modes {
-            let pref = if mode.preferred { " (preferred)" } else { "" };
-            println!(
-                "    Mode: {}x{}@{}Hz{}",
-                mode.width, mode.height, mode.refresh_hz, pref
-            );
-        }
-    }
-
-    // Find first connected display with modes
-    let conn = connectors
+    let connector = connectors
         .iter()
-        .find(|c| c.connected && !c.modes.is_empty())
-        .ok_or("No display connected")?;
-
-    // Use preferred mode or first available
-    let mode = conn
+        .find(|c| c.connected)
+        .ok_or("no connected display found")?;
+    let mode = connector
         .modes
         .iter()
         .find(|m| m.preferred)
-        .or(conn.modes.first())
-        .ok_or("No display modes available")?;
-
+        .or_else(|| connector.modes.first())
+        .ok_or("the connected display reports no modes")?;
     println!(
-        "\nUsing: {} at {}x{}@{}Hz",
-        conn.name, mode.width, mode.height, mode.refresh_hz
+        "{}: {}x{}@{}Hz",
+        connector.name, mode.width, mode.height, mode.refresh_hz
     );
 
-    // Configure display
-    println!("Configuring display output...");
-    let mut display = DisplayConfig::new(&device, conn.handle, mode.clone())?;
+    let mut presenter = DrmPresenter::new(&device, connector.handle, mode.clone())?;
+    let (width, height) = presenter.size();
+    let mut gpu = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(width, height).with_text(),
+    ))?;
+    println!("Rendering on {}", gpu.adapter_info().name);
 
-    // Create double-buffered framebuffers
-    println!("Creating framebuffers...");
-    let mut buffer_a = DumbBuffer::new(&device, mode.width, mode.height)?;
-    let mut buffer_b = DumbBuffer::new(&device, mode.width, mode.height)?;
-    let mut use_buffer_a = true;
-
-    // Initialize input
-    println!("Initializing input devices...");
-    let mut input = match InputProcessor::with_screen_size(mode.width, mode.height) {
-        Ok(i) => {
-            println!("  Found {} input devices", i.device_count());
-            Some(i)
-        }
+    // A kiosk may have no input attached yet; it still has a screen to draw.
+    let mut input = match InputProcessor::new(width, height) {
+        Ok(input) => Some(input),
         Err(e) => {
-            println!("  Warning: Could not initialize input: {}", e);
-            println!("  Running in display-only mode");
+            eprintln!("Input unavailable: {e}");
             None
         }
     };
 
-    // Set initial framebuffer
-    buffer_a.clear(0xFF1a1a2e); // Dark blue background
-    display.set_framebuffer(buffer_a.framebuffer())?;
+    let count = Rc::new(Cell::new(0));
+    let mut shown = count.get();
+    let mut tree = build_ui(width as f32, height as f32, &count)?;
+    let clear = wgpu::Color::BLACK;
+    let mut last_frame = Instant::now();
 
-    println!("\nRunning! Press ESC to exit.\n");
-
-    // Animation state
-    let mut frame = 0u64;
-    let mut pointer = (mode.width as f32 / 2.0, mode.height as f32 / 2.0);
-    let mut running = true;
-
-    // Main loop
-    while running {
-        // Process input
-        if let Some(ref mut processor) = input {
-            for event in processor.poll() {
-                match event {
-                    InputEvent::KeyPress { key, .. } if key == KEY_ESC => {
-                        println!("ESC pressed, exiting...");
-                        running = false;
-                    }
-                    InputEvent::PointerMotion { x, y, .. } => {
-                        pointer = (x as f32, y as f32);
-                    }
-                    InputEvent::Touch { x, y, .. } => {
-                        pointer = (
-                            (x * mode.width as f64) as f32,
-                            (y * mode.height as f64) as f32,
-                        );
-                    }
-                    _ => {}
-                }
+    'frames: loop {
+        for event in input.iter_mut().flat_map(|input| input.poll()) {
+            if matches!(event, InputEvent::KeyPress { key: KEY_ESC, .. }) {
+                break 'frames;
             }
+            tree.handle_evdev_event(gpu.interaction_state_mut(), &event);
         }
 
-        // Get the back buffer
-        let buffer = if use_buffer_a {
-            &mut buffer_a
-        } else {
-            &mut buffer_b
-        };
-
-        // Clear to background color
-        buffer.clear(0xFF1a1a2e);
-
-        // Draw animated content
-        let w = mode.width;
-        let h = mode.height;
-
-        // Animated rectangle (bouncing)
-        let time = frame as f32 * 0.02;
-        let rect_x = ((time.sin() * 0.5 + 0.5) * (w as f32 - 200.0)) as u32;
-        let rect_y = ((time.cos() * 0.5 + 0.5) * (h as f32 - 150.0)) as u32;
-        buffer.fill_rect(rect_x, rect_y, 200, 150, 0xFF4a9eff); // Blue rectangle
-
-        // Secondary animated rectangle
-        let rect2_x = (((time * 1.3).cos() * 0.5 + 0.5) * (w as f32 - 150.0)) as u32;
-        let rect2_y = (((time * 1.7).sin() * 0.5 + 0.5) * (h as f32 - 100.0)) as u32;
-        buffer.fill_rect(rect2_x, rect2_y, 150, 100, 0xFFff6b6b); // Red rectangle
-
-        // Draw cursor/pointer
-        let cursor_x = pointer.0 as u32;
-        let cursor_y = pointer.1 as u32;
-        if cursor_x >= 10 && cursor_y >= 10 && cursor_x < w - 10 && cursor_y < h - 10 {
-            buffer.fill_rect(cursor_x - 10, cursor_y - 10, 20, 20, 0xFFffffff);
+        if count.get() != shown {
+            shown = count.get();
+            tree = build_ui(width as f32, height as f32, &count)?;
         }
 
-        // Present the frame
-        if display.is_mode_set() {
-            display.page_flip(buffer.framebuffer())?;
-        } else {
-            display.set_framebuffer(buffer.framebuffer())?;
-        }
+        let now = Instant::now();
+        let dt = now.duration_since(last_frame).as_secs_f32();
+        last_frame = now;
+        gpu.interaction_state_mut().update_animations(dt);
 
-        // Swap buffers
-        use_buffer_a = !use_buffer_a;
-        frame += 1;
-
-        // Simple frame pacing (vsync via page flip, but add a small sleep for CPU)
-        std::thread::sleep(std::time::Duration::from_micros(1000));
+        let rgba = gpu.render_frame_api_path(&[&tree], &[], clear)?;
+        // Blocks until the previous flip lands, pacing the loop to the display.
+        presenter.present_rgba(&rgba)?;
     }
 
-    println!("Kiosk demo finished.");
+    println!("Kiosk demo exited cleanly.");
     Ok(())
-}
-
-#[cfg(not(all(target_os = "linux", feature = "platform-drm")))]
-fn main() {
-    eprintln!("This example requires Linux with the platform-drm feature enabled.");
-    eprintln!();
-    eprintln!("Build with:");
-    eprintln!("  cargo build --example kiosk_demo --features platform-drm");
-    eprintln!();
-    eprintln!("Run from a virtual console (Ctrl+Alt+F3) on Linux.");
-    std::process::exit(1);
 }

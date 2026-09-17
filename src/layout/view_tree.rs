@@ -312,6 +312,10 @@ pub struct ViewTree {
     pub(super) scale_factor: f32,
     /// Current cursor position in logical coordinates
     pub(super) cursor_position: (f32, f32),
+    /// Modifier keys held on evdev keyboards, which report no modifier state
+    /// of their own.
+    #[cfg(all(target_os = "linux", feature = "platform-drm"))]
+    pub(super) evdev_modifiers: crate::platform::input::keymap::HeldModifiers,
     /// Pixels per line for mouse wheel `LineDelta` conversion.
     ///
     /// Mouse wheels report scroll in discrete "lines." This multiplier converts
@@ -516,6 +520,8 @@ impl ViewTree {
             modifiers: Modifiers::default(),
             scale_factor: 1.0,
             cursor_position: (0.0, 0.0),
+            #[cfg(all(target_os = "linux", feature = "platform-drm"))]
+            evdev_modifiers: Default::default(),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,
             scroll_momentum: false,
             last_scroll_phase: ScrollPhase::Unknown,

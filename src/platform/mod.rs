@@ -41,10 +41,16 @@
 //!
 //! // Configure the display with its preferred mode
 //! let mode = display.modes.iter().find(|m| m.preferred).unwrap();
-//! let config = DisplayConfig::new(device, display.handle, mode.clone())?;
+//! let mut presenter = DrmPresenter::new(&device, display.handle, mode.clone())?;
 //!
-//! // Set up input handling
-//! let input = InputProcessor::new()?;
+//! // Set up input handling, positioned onto that mode
+//! let mut input = InputProcessor::new(mode.width, mode.height)?;
+//!
+//! // Each frame: evdev into the tree, GPU render, copy to the display
+//! for event in input.poll() {
+//!     tree.handle_evdev_event(gpu.interaction_state_mut(), &event);
+//! }
+//! presenter.present_rgba(&gpu.render_view_tree(&tree, wgpu::Color::BLACK)?)?;
 //! ```
 //!
 //! # Desktop Integration Usage
@@ -102,8 +108,8 @@ pub mod desktop;
 // Re-export DRM types for convenience
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub use drm::{
-    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig, DrmDevice, DrmError, DumbBuffer,
-    ModeInfo,
+    ConnectorHandle, ConnectorInfo, CrtcHandle, DisplayConfig, DrmDevice, DrmError, DrmPresenter,
+    DumbBuffer, ModeInfo,
 };
 
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]

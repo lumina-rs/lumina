@@ -352,39 +352,39 @@ impl GestureRecognizer {
         }
 
         // Check for swipe
-        if self.start_positions.len() == 1 {
-            if let Some((end_x, end_y)) = self.prev_state.positions.first() {
-                let (start_x, start_y) = self.start_positions[0];
-                let dx = end_x - start_x;
-                let dy = end_y - start_y;
-                let distance = (dx * dx + dy * dy).sqrt();
-                let velocity = distance / duration.as_secs_f64();
+        if self.start_positions.len() == 1
+            && let Some((end_x, end_y)) = self.prev_state.positions.first().copied()
+        {
+            let (start_x, start_y) = self.start_positions[0];
+            let dx = end_x - start_x;
+            let dy = end_y - start_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let velocity = distance / duration.as_secs_f64();
 
-                if distance > self.swipe_threshold && velocity > self.swipe_velocity_threshold {
-                    let direction = if dx.abs() > dy.abs() {
-                        if dx > 0.0 {
-                            SwipeDirection::Right
-                        } else {
-                            SwipeDirection::Left
-                        }
+            if distance > self.swipe_threshold && velocity > self.swipe_velocity_threshold {
+                let direction = if dx.abs() > dy.abs() {
+                    if dx > 0.0 {
+                        SwipeDirection::Right
                     } else {
-                        if dy > 0.0 {
-                            SwipeDirection::Down
-                        } else {
-                            SwipeDirection::Up
-                        }
-                    };
+                        SwipeDirection::Left
+                    }
+                } else {
+                    if dy > 0.0 {
+                        SwipeDirection::Down
+                    } else {
+                        SwipeDirection::Up
+                    }
+                };
 
-                    self.reset();
-                    return Some(TouchGesture::Swipe {
-                        start_x,
-                        start_y,
-                        end_x: *end_x,
-                        end_y: *end_y,
-                        direction,
-                        velocity,
-                    });
-                }
+                self.reset();
+                return Some(TouchGesture::Swipe {
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    direction,
+                    velocity,
+                });
             }
         }
 
@@ -392,17 +392,17 @@ impl GestureRecognizer {
         if let Some(active) = self.active_gesture.take() {
             match active {
                 ActiveGesture::Pan => {
-                    if let Some((start_x, start_y)) = self.start_positions.first() {
-                        if let Some((x, y)) = self.prev_state.positions.first() {
-                            self.reset();
-                            return Some(TouchGesture::Pan {
-                                dx: x - start_x,
-                                dy: y - start_y,
-                                x: *x,
-                                y: *y,
-                                state: GestureState::Ended,
-                            });
-                        }
+                    if let Some((start_x, start_y)) = self.start_positions.first().copied()
+                        && let Some((x, y)) = self.prev_state.positions.first().copied()
+                    {
+                        self.reset();
+                        return Some(TouchGesture::Pan {
+                            dx: x - start_x,
+                            dy: y - start_y,
+                            x,
+                            y,
+                            state: GestureState::Ended,
+                        });
                     }
                 }
                 ActiveGesture::Pinch | ActiveGesture::PinchRotate => {
@@ -471,12 +471,8 @@ impl GestureRecognizer {
                 return None;
             }
 
-            let Some(initial_dist) = self.initial_distance else {
-                return None;
-            };
-            let Some(initial_ang) = self.initial_angle else {
-                return None;
-            };
+            let initial_dist = self.initial_distance?;
+            let initial_ang = self.initial_angle?;
 
             let scale = current_distance / initial_dist;
             let angle_delta = current_angle - initial_ang;
