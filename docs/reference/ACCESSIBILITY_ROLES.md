@@ -88,6 +88,14 @@ pixels, the same shape a slider reports.
 This is why `scroll_view` publishes its bars rather than an attribute on the container, and why the
 bars must be in the tree even when idle. Their *opacity* is what fades.
 
+**A bar that is not on screen is not in the tree.** `scroll_view` builds its bars only while they
+are visible (`bar_build_state`: `opacity > 0.001`), and they rest hidden until the user scrolls — so
+a container at rest publishes no bar and therefore no position. A screen-reader user has no way to
+make one appear. Closing that means building the bar whenever there is something to scroll and
+letting the fade alone hide it, which is a visual change to weigh: a golden renders at rest without
+the runner's `drive_fades`, so an always-built bar would appear fully opaque in every baseline
+unless the harness drives the fade too.
+
 The number itself cannot come from the build. Scrolling a cached container costs no rebuild by
 design, so a position copied into the bar when it was built would be the position the content held
 then — usually zero, forever. `View::a11y_scroll_position(key, axis)` names the scrolling view
@@ -127,6 +135,11 @@ because nothing reads them on the primary platform — `accesskit_atspi_common` 
 interface, only the role mapping. Sort direction *is* published, because a reader needs to know
 which way a column is sorted before choosing to sort it again, and `aria-sort` carries it on web.
 An unsorted column carries no direction at all: the absence is what says "sortable, not sorted".
+
+Linux is the platform that cannot hear it: `accesskit_atspi_common` exposes no sort property, so the
+direction reaches AccessKit and a browser but not AT-SPI. Verified on the bus — a column header
+publishes no attributes there at all. It is published anyway, because the node is right and the
+platform will catch up.
 
 ### The window is named by its title
 
