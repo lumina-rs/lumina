@@ -88,13 +88,16 @@ pixels, the same shape a slider reports.
 This is why `scroll_view` publishes its bars rather than an attribute on the container, and why the
 bars must be in the tree even when idle. Their *opacity* is what fades.
 
-**A bar that is not on screen is not in the tree.** `scroll_view` builds its bars only while they
-are visible (`bar_build_state`: `opacity > 0.001`), and they rest hidden until the user scrolls — so
-a container at rest publishes no bar and therefore no position. A screen-reader user has no way to
-make one appear. Closing that means building the bar whenever there is something to scroll and
-letting the fade alone hide it, which is a visual change to weigh: a golden renders at rest without
-the runner's `drive_fades`, so an always-built bar would appear fully opaque in every baseline
-unless the harness drives the fade too.
+**A bar is in the tree whenever there is something to scroll**, whether or not anyone can see it,
+because a screen-reader user has no way to make one appear and the position is exactly what they
+came for. The fade decides only how visible it is and whether it answers the pointer: a bar at zero
+opacity is `pointer_events(false)`, so the strip it occupies still belongs to the content beneath.
+`BarBuildState::interactive` carries that, and it flips twice per fade rather than every tick.
+
+The consequence for anything that renders a tree without the app runner: a bar is *built* fully
+opaque and faded by `scroll_registry::drive_fades`, so a harness that skips that step draws every
+resting bar at full strength. lumina-ui's golden harness drives it for exactly this reason — eleven
+baselines change without it.
 
 The number itself cannot come from the build. Scrolling a cached container costs no rebuild by
 design, so a position copied into the bar when it was built would be the position the content held
