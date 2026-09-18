@@ -2392,9 +2392,19 @@ mod tests {
         let pointer = event.dyn_ref::<web_sys::PointerEvent>().unwrap();
         let client_x = js_sys::Reflect::get(pointer, &"clientX".into()).unwrap();
         let client_y = js_sys::Reflect::get(pointer, &"clientY".into()).unwrap();
+        // Winit reads a move's positions from its coalesced events.
+        let samples = pointer
+            .get_coalesced_events()
+            .iter()
+            .map(|sample| {
+                let sample = web_sys::PointerEvent::from(sample);
+                format!("({},{})", sample.offset_x(), sample.offset_y())
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         format!(
             "{} id={} type={} primary={} button={} buttons={} client=({},{}) offset=({},{}) \
-             pressure={} bubbles={}",
+             pressure={} bubbles={} samples=[{samples}]",
             event.type_(),
             pointer.pointer_id(),
             pointer.pointer_type(),
@@ -2438,7 +2448,8 @@ mod tests {
     /// into the canvas, at full precision — non-bubbling, with the original
     /// default-prevented so the element takes no focus and the browser
     /// starts no gesture. A move carries `button == -1`, as the browser's
-    /// does, or winit would read a chorded press from it.
+    /// does, or winit would read a chorded press from it, and one coalesced
+    /// sample, which is where winit reads a move's position.
     #[wasm_bindgen_test]
     fn a_press_on_an_element_reaches_the_canvas() {
         let harness = CanvasHarness::new();
@@ -2458,11 +2469,12 @@ mod tests {
             harness.heard(),
             [
                 "pointerdown id=7 type=touch primary=true button=0 buttons=1 \
-                 client=(12.5,20.25) offset=(12,20) pressure=0.5 bubbles=false",
+                 client=(12.5,20.25) offset=(12,20) pressure=0.5 bubbles=false samples=[]",
                 "pointermove id=7 type=touch primary=true button=-1 buttons=1 \
-                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false",
+                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false \
+                 samples=[(14,22)]",
                 "pointerup id=7 type=touch primary=true button=0 buttons=0 \
-                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false",
+                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false samples=[]",
             ]
         );
         harness.finish();

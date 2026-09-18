@@ -43,7 +43,23 @@ pub(crate) fn redispatch_pointer_to_canvas(
     init.set_cancelable(true);
     set_client_position(&init, event);
 
-    match web_sys::PointerEvent::new_with_event_init_dict(&event.type_(), &init) {
+    let event_type = event.type_();
+    // Winit reads a move through `getCoalescedEvents()`, which is empty on
+    // an untrusted event, so the clone is its own coalesced event — one
+    // sample, at the position the move reports.
+    if event_type == "pointermove" {
+        match web_sys::PointerEvent::new_with_event_init_dict(&event_type, &init) {
+            Ok(sample) => {
+                let samples = js_sys::Array::of1(&sample);
+                let _ = js_sys::Reflect::set(&init, &"coalescedEvents".into(), &samples);
+            }
+            Err(error) => {
+                tracing::warn!(?error, "failed to synthesize pointer sample for winit");
+            }
+        }
+    }
+
+    match web_sys::PointerEvent::new_with_event_init_dict(&event_type, &init) {
         Ok(clone) => {
             let _ = canvas.dispatch_event(&clone);
         }
