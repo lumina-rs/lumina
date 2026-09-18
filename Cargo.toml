@@ -108,6 +108,8 @@ unicode-segmentation = "1.12.0"
 
 [dev-dependencies]
 pollster = "1.0.1"
+# Reference-set manifests for the glass fit report
+serde_json = "1.0"
 # Testing utilities
 # Temporary files for hot-reload tests
 tempfile = "3.10"
@@ -597,6 +599,12 @@ required-features = ["testing", "platform-drm"]
 
 [[test]]
 name = "headless"
+required-features = ["testing"]
+
+# Glass probe mirror: a GPU check of the renderer, and the `--ignored` fit
+# report against a reference set named by GLASS_REFERENCE_DIR.
+[[test]]
+name = "glass_fit"
 required-features = ["testing"]
 
 [[test]]

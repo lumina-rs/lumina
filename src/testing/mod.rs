@@ -11,6 +11,8 @@
 //! - [`GoldenTest`]: Golden image comparison utility
 //! - [`TestSceneBuilder`]: Factory for creating common test scenes
 //! - [`BlurQualityAnalyzer`]: Blur quality analysis (halo detection, etc.)
+//! - [`Probe`], [`ProbeRenderer`], [`FitReport`]: the glass probe suite, its
+//!   headless mirror and the CIEDE2000 fit report against reference frames
 //!
 //! # Example
 //!
@@ -39,17 +41,23 @@
 
 mod blur_quality;
 mod compositor_harness;
+mod fit_report;
 mod golden;
 mod harness;
 #[cfg(test)]
 mod no_text_parity_tests;
+mod probe;
+mod probe_render;
 mod scene_builder;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
 pub use compositor_harness::{CompositorHarnessError, CompositorTestHarness};
+pub use fit_report::{FitError, FitReport, FitRow, FitStats, Frame, compare_region};
 pub use golden::{
     BaselineProvenance, ComparisonResult, GoldenTest, GoldenTestError, compute_ssim,
     update_golden_requested,
 };
 pub use harness::{HarnessError, HeadlessTestHarness};
+pub use probe::{Probe, ProbeImage};
+pub use probe_render::{ElementRect, PixelRect, ProbeGeometry, ProbeRenderError, ProbeRenderer};
 pub use scene_builder::TestSceneBuilder;
