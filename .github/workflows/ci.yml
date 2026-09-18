@@ -155,6 +155,17 @@ jobs:
       # still compiles WGSL through Tint, so validation is unaffected.
       - name: Validate every WGSL shader in a browser
         run: cargo test --test wgsl_web_validation -- --ignored
+      # The web accessibility bridge's tests run against a real DOM. The
+      # runner is wasm-bindgen's own, at the version Cargo.lock pins for
+      # wasm-bindgen so the generated glue matches; chromedriver ships with
+      # the runner image's Chrome.
+      - name: Install wasm-bindgen-test-runner
+        run: |
+          version=$(cargo metadata --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Run the browser tests
+        run: ./scripts/test_web.sh
       - name: Install trunk
         run: |
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \

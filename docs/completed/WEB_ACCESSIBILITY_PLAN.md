@@ -1,10 +1,29 @@
 # Web accessibility: publishing the tree to the browser
 
-**Status:** not started. Scheduled after the desktop role work
-(`docs/reference/ACCESSIBILITY_ROLES.md`), which settles what each widget claims to be; this plan is
-about getting those claims to a browser's assistive technology at all.
+**Status:** complete, 2026-09-18. All six slices landed together with the walk they share:
+`a11y::publish` walks the reachable trees once and both bridges are sinks over it. What the slices
+decided, where it departs from the text below:
 
-**What is wrong today:** on web there is no accessibility tree.
+- The walk became a shared function (`PublishedTrees::of`) producing platform-neutral nodes, not a
+  trait: `build_node`, `advertise_actions` and the DOM sink each convert a `PublishedNode`. The
+  relation rule lives in the walk, so both platforms drop a relation whose caption is unpublished
+  and clear the control's own label only when the relation is applied.
+- `Role::Label` publishes no ARIA role, like static text: a label is a text node, and a control
+  names itself by `aria-labelledby` against it.
+- `<input>`, `<img>`, `<dialog>` and `<progress>` are no longer used as element tags — each brings
+  behaviour the ARIA role does not need (no content, no children, hidden until opened). Text fields
+  are `div[role=textbox][contenteditable]` carrying their text as content.
+- Elements sit over their views (option two of slice 4), positioned within their parent's element
+  and clipped where the view clips; the container is placed over the canvas on each republish.
+- Focus is roving: the focused view's element is the one `tabindex="0"`, or the first focusable
+  element when nothing is focused, so a Tab from the browser's chrome lands in the app. While the
+  text-input driver's hidden input holds focus for a text field, the bridge leaves DOM focus there
+  (`DomFocusOwner`). Keys pressed on an element are re-dispatched to the canvas as the driver's are.
+- Increment/Decrement have no DOM event; the arrow keys, re-dispatched, already step the control.
+- Not done, and not part of the plan: a session with a real screen reader (VoiceOver, TalkBack,
+  NVDA) over cloudflared. The tests assert what the DOM carries, not what a reader says.
+
+**What was wrong before:** on web there was no accessibility tree.
 `a11y::web::WebAccessibilityBridge` takes a flat `&[AccessibilityAttrs]` and builds one
 visually-hidden DOM element per entry. Nothing in Lumina or lumina-ui calls it with a `ViewTree`, so
 an app published to the browser presents a canvas and nothing else: a screen reader finds one
@@ -140,10 +159,11 @@ That also settles ownership: the bridge belongs to the `Renderer`, as on desktop
 this needs `wasm-pack test --headless --chrome` (or `wasm-bindgen-test-runner`) added to that job,
 which is the one piece of CI work in this plan.
 
-What the tests must cover, at the shape a browser produces: a tree walk nesting as the views nest; a
-hidden subtree absent; an overlay layer published beside the main tree and lower layers omitted
-under a focus trap; an element surviving a second `update` with the same key (identity); focus
-moving both ways; a click on an element reaching the view's handler.
+What the tests cover, at the shape a browser produces (`src/a11y/web.rs`, run with
+`./scripts/test_web.sh a11y::web`): a tree walk nesting as the views nest; a hidden subtree absent;
+an overlay layer published beside the main tree and lower layers omitted under a focus trap; an
+element surviving a second `update` with the same key (identity); focus moving both ways; a click
+on an element reaching the view's handler; an edit becoming a `SetValue`; bounds; the caption rule.
 
 ## Out of scope
 
