@@ -956,7 +956,7 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
 
     if let Some(tc) = &view.text_content
-        && !tc.text.is_empty()
+        && tc.is_laid_out()
     {
         // Padding in scaled space
         let padding_scaled = [

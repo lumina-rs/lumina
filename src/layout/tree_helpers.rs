@@ -59,7 +59,7 @@ pub struct DiffStats {
     pub fully_reused: usize,
 }
 
-/// The sizing pre-pass over one tree: every non-empty text run is measured
+/// The sizing pre-pass over one tree: every laid-out text run is measured
 /// unbounded — the intrinsic size flex sizing wants — and recorded by view
 /// in `measurements`. A run whose key, text, and font match a `stale` entry
 /// moves that entry into `live` unmeasured; what remains in `stale`
@@ -74,7 +74,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     measurements: &mut HashMap<ViewId, TextRunSize>,
 ) {
     if let Some(tc) = &view.text_content
-        && !tc.text.is_empty()
+        && tc.is_laid_out()
     {
         let font_weight = tc.weight.map(|w| w.to_value());
         let wraps = matches!(tc.overflow, TextOverflow::Wrap { .. });

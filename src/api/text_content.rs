@@ -1083,6 +1083,14 @@ impl TextContent {
         }
     }
 
+    /// Whether this text is measured and rendered at all.
+    ///
+    /// Empty text takes no space and draws nothing, unless it carries edit
+    /// state: an empty field still has a line, and its caret sits on it.
+    pub fn is_laid_out(&self) -> bool {
+        !self.text.is_empty() || self.edit_info.is_some()
+    }
+
     /// Sets the font size in logical pixels.
     ///
     /// Also updates line height proportionally using [`DEFAULT_LINE_HEIGHT_RATIO`].

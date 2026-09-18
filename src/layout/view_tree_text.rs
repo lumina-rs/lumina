@@ -243,7 +243,7 @@ fn generate_text_recursive(
     let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
 
     if let Some(tc) = &view.text_content
-        && !tc.text.is_empty()
+        && tc.is_laid_out()
     {
         // Base text measurements (unscaled — matches base font_size for cosmic-text)
         let (text_width_base, text_height_base) = tree
@@ -608,7 +608,7 @@ fn generate_clipped_text_recursive(
     };
 
     if let Some(tc) = &view.text_content
-        && !tc.text.is_empty()
+        && tc.is_laid_out()
     {
         // Base text measurements (unscaled — matches base font_size for cosmic-text)
         let (text_width_base, text_height_base) = tree
@@ -907,6 +907,31 @@ mod tests {
         let tree = make_tree_with_text(root, 100.0, 50.0);
         let items = generate_positioned_text(&tree, None, true);
         assert!(items.is_empty());
+    }
+
+    /// An empty field is still a line with a caret on it: its text item is
+    /// generated so the compositor can place the caret from real metrics.
+    #[test]
+    fn empty_text_with_edit_state_is_still_a_text_item() {
+        let root = View::new()
+            .style(Style::new().width(100.0).height(50.0))
+            .text("")
+            .font_size(16.0)
+            .text_edit_info(Some(crate::api::text_content::TextEditInfo {
+                caret: Some(crate::api::text_content::CaretInfo {
+                    byte_offset: 0,
+                    color: Color::BLACK,
+                    width: 2.0,
+                    corner_radius: 1.0,
+                    height_padding: 0.0,
+                }),
+                selection: None,
+            }));
+        let tree = make_tree_with_text(root, 100.0, 50.0);
+        let items = generate_positioned_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "");
+        assert!(items[0].edit_info.is_some());
     }
 
     #[test]
@@ -1264,6 +1289,38 @@ mod tests {
         let clip = items[0].clip_bounds.unwrap();
         assert!((clip[2] - 200.0).abs() < 0.1); // parent width
         assert!((clip[3] - 100.0).abs() < 0.1); // parent height
+    }
+
+    /// An empty field's edit node is a zero-width box on the clip's edge;
+    /// its caret still paints, so the node is not culled as invisible.
+    #[test]
+    fn empty_edit_text_on_the_clip_edge_is_not_culled() {
+        let caret = crate::api::text_content::CaretInfo {
+            byte_offset: 0,
+            color: Color::BLACK,
+            width: 2.0,
+            corner_radius: 1.0,
+            height_padding: 2.0,
+        };
+        let field = View::new().text("").font_size(14.0).text_edit_info(Some(
+            crate::api::text_content::TextEditInfo {
+                caret: Some(caret),
+                selection: None,
+            },
+        ));
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .overflow(Overflow::Hidden),
+            )
+            .child(field);
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].edit_info.is_some());
+        assert_eq!(items[0].x, 0.0);
     }
 
     // === Hover style text color override ===

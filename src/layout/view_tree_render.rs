@@ -932,11 +932,16 @@ fn generate_animated_quads_recursive(
 // Utility Functions
 // ==========================================================================
 
-/// Returns true if a child's layout bounds are completely outside the clip rect.
+/// Returns true if what a child paints lies completely outside the clip rect.
 ///
 /// Used for visibility culling: when a scroll container clips its children,
 /// skip quad/text generation for children whose bounds don't intersect the
 /// visible area. This turns O(total_children) into O(visible_children).
+///
+/// A child paints its layout box, plus the caret an edit node carries: the
+/// caret is centered on its insertion point and padded vertically, so at the
+/// start or end of the text it straddles the box's edge — and an empty
+/// field's box is nothing but that edge.
 ///
 /// Returns `false` (don't cull) when there's no clip rect or when layout
 /// information is unavailable — erring on the side of rendering.
@@ -960,10 +965,19 @@ pub(super) fn is_child_outside_clip(
         return false;
     };
 
-    let base_cx = parent_x + layout.location.x * scale;
-    let base_cy = parent_y + layout.location.y * scale;
-    let mut cw = layout.size.width * scale;
-    let mut ch = layout.size.height * scale;
+    let (caret_x, caret_y) = child
+        .text_content
+        .as_ref()
+        .and_then(|tc| tc.edit_info.as_ref())
+        .and_then(|edit| edit.caret.as_ref())
+        .map_or((0.0, 0.0), |caret| {
+            (caret.width / 2.0, caret.height_padding)
+        });
+
+    let base_cx = parent_x + (layout.location.x - caret_x) * scale;
+    let base_cy = parent_y + (layout.location.y - caret_y) * scale;
+    let mut cw = (layout.size.width + 2.0 * caret_x) * scale;
+    let mut ch = (layout.size.height + 2.0 * caret_y) * scale;
 
     // Clip rect is in post-transform space; transform child bounds to match
     let (cx, cy) = if let Some(transform) = tree.effective_render_transform() {
