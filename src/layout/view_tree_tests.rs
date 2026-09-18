@@ -6914,6 +6914,7 @@ mod relayout_gate {
 // Property Tests for Keyed Reuse Correctness
 // =============================================================================
 
+#[cfg(not(target_arch = "wasm32"))]
 mod keyed_reuse_proptests {
     use super::*;
     use proptest::prelude::*;

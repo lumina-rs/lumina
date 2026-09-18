@@ -1735,7 +1735,7 @@ fn css_rounded_box_boundary(b: [f32; 2], r: [f32; 4], steps: usize) -> Vec<Bound
     samples
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod proptests {
     use super::*;
     use proptest::prelude::*;

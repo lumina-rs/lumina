@@ -48,7 +48,7 @@ pub fn anchored_scale_offset(scale: f32, anchor: [f32; 2], size: (f32, f32)) -> 
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use proptest::prelude::*;

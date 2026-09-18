@@ -544,7 +544,7 @@ impl WithCallbacks for TimedAnimation {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod proptests {
     use super::*;
     use proptest::prelude::*;
