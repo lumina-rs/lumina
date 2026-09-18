@@ -321,6 +321,7 @@ impl ViewTree {
             // render path; the Renderer joins it in (`attach_ime_caret`).
             ime_cursor_rect: None,
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),
+            ime_summon: ime.is_some() && state.take_ime_summon(),
             ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
         }
     }

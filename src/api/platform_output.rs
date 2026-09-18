@@ -91,6 +91,12 @@ pub struct PlatformOutput {
     /// itself a password (its text never leaves the widget), or when the
     /// field renders no caret/selection to anchor the window.
     pub ime_surrounding_text: Option<super::ime::ImeSurroundingText>,
+
+    /// The focused editable view was pressed again, so a soft keyboard that
+    /// was dismissed without the field losing focus is to be shown again.
+    /// Meaningful only with `ime_allowed`; a platform whose keyboard cannot
+    /// be dismissed independently of focus ignores it.
+    pub ime_summon: bool,
 }
 
 impl PlatformOutput {

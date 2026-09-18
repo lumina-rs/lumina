@@ -1940,6 +1940,8 @@ impl<'window> Renderer<'window> {
             } else {
                 ime.disable();
             }
+        } else if output.ime_summon {
+            ime.summon_keyboard();
         }
         if output.ime_allowed {
             if let Some(rect) = &output.ime_cursor_rect {
@@ -4295,6 +4297,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             ime_allowed,
             ime_cursor_rect,
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),
+            // A summon rides the output of the press that asked for it.
+            ime_summon: false,
             ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
         })
     }

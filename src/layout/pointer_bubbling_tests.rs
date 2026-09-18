@@ -472,7 +472,7 @@ fn a_press_focuses_the_nearest_focusable_view_on_the_path() {
 }
 
 #[test]
-fn a_press_with_nothing_focusable_leaves_focus_where_it_was() {
+fn a_press_with_nothing_focusable_clears_focus() {
     let field = View::new()
         .key("field")
         .style(sized(100.0, 50.0))
@@ -487,7 +487,30 @@ fn a_press_with_nothing_focusable_leaves_focus_where_it_was() {
 
     // The label sits at x 100..200.
     press(&mut tree, &mut state, 150.0, 10.0);
-    assert_eq!(state.focused(), Some("field"));
+    assert_eq!(state.focused(), None);
+}
+
+/// A press on the editable view that already has focus asks the platform
+/// for the soft keyboard again, once; a press that focuses it afresh does
+/// not, since enabling text input shows the keyboard by itself.
+#[test]
+fn a_press_on_the_focused_field_summons_the_keyboard_again() {
+    let field = View::new()
+        .key("field")
+        .style(sized(100.0, 50.0))
+        .focusable(true)
+        .on_ime(|_| EventResult::Consume);
+    let mut tree = tree_of(vec![field]);
+    let mut state = InteractionContext::new();
+
+    press(&mut tree, &mut state, 10.0, 10.0);
+    let output = tree.platform_output(&state);
+    assert!(output.ime_allowed);
+    assert!(!output.ime_summon, "the first press enables text input");
+
+    press(&mut tree, &mut state, 10.0, 10.0);
+    assert!(tree.platform_output(&state).ime_summon);
+    assert!(!tree.platform_output(&state).ime_summon, "taken once");
 }
 
 // ==========================================================================

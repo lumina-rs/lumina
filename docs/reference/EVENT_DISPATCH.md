@@ -105,8 +105,12 @@ view does not count. `platform_output` and the renderer both read it, and `platf
 
 A press focuses the first view on the hit path that `is_view_focusable` accepts (the predicate Tab
 traversal uses), independent of the press owner: pressing a non-focusable tile focuses the pane
-around it. With nothing focusable on the path, focus stays where it was, as in Qt, AppKit and GTK.
-Focus changes before any press handler runs, and a press hides the focus ring.
+around it. With nothing focusable on the path, focus is cleared, as a click on a page's background
+blurs its field: on a phone that is how a tap outside the field dismisses the keyboard. Focus
+changes before any press handler runs, and a press hides the focus ring. A press on the editable
+view that already has focus asks for the soft keyboard again (`PlatformOutput::ime_summon`,
+`InteractionContext::request_ime_summon`), since a keyboard can be dismissed by its own key without
+the field losing focus; the web driver shows it at the release, inside the tap's user activation.
 
 ## Drag and drop
 

@@ -810,17 +810,28 @@ impl ViewTree {
 
         // Focus goes to the nearest focusable view on the path, independent
         // of which view owns the press: pressing a tile focuses the pane it
-        // sits in. With nothing focusable on the path, focus stays put.
-        // Before the press handlers, which may read what focus changed.
-        let focus_key = path
+        // sits in. With nothing focusable on the path, focus is cleared, as
+        // a click on a page's background blurs its field. Before the press
+        // handlers, which may read what focus changed.
+        let focused_view = path
             .iter()
             .filter_map(|&id| self.view_at(id))
-            .find(|view| self.is_view_focusable(view))
+            .find(|view| self.is_view_focusable(view));
+        let focus_key = focused_view
             .and_then(|view| view.get_key())
             .map(|key| std::borrow::Cow::Owned(key.to_owned()));
-        if focus_key.is_some() {
-            self.change_focus(state, focus_key);
+        // A press on the field that already has focus asks for the soft
+        // keyboard again: it can have been dismissed without the field
+        // losing focus.
+        if let Some(view) = focused_view
+            && state
+                .focused()
+                .is_some_and(|focused| Some(focused) == view.get_key())
+            && self.focused_view_wants_ime(state)
+        {
+            state.request_ime_summon();
         }
+        self.change_focus(state, focus_key);
         state.set_focus_visible(false);
 
         let walk = if exclusive { &path[..1] } else { &path[..] };

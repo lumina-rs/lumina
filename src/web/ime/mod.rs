@@ -327,6 +327,17 @@ impl WebIme {
         }
     }
 
+    /// Owes the soft keyboard again for the current text input, as when the
+    /// focused field is pressed after the keyboard was dismissed by its own
+    /// key; [`settle_focus`](Self::settle_focus) pays it inside the next
+    /// user activation — the release of that press.
+    pub fn summon_keyboard(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.enabled {
+            state.keyboard_owed = true;
+        }
+    }
+
     /// Whether the soft keyboard is still owed for the current text input.
     pub fn owes_keyboard(&self) -> bool {
         self.state.borrow().keyboard_owed
@@ -971,6 +982,8 @@ mod tests {
 
         ime.disable();
         assert!(!ime.owes_keyboard());
+        ime.summon_keyboard();
+        assert!(!ime.owes_keyboard(), "nothing to summon for while disabled");
         drop(ime);
         canvas.remove();
     }

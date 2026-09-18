@@ -78,6 +78,10 @@ pub struct InteractionContext {
     /// True if focus came from keyboard navigation (show focus ring).
     focus_visible: bool,
 
+    /// Set by a press on the focused editable view, taken by the next
+    /// platform output: the soft keyboard is to be shown again.
+    ime_summon: std::cell::Cell<bool>,
+
     /// Views in pressed state (by stable key).
     pressed: HashSet<Cow<'static, str>>,
 
@@ -158,6 +162,7 @@ impl InteractionContext {
             hovered: Vec::new(),
             focused: None,
             focus_visible: false,
+            ime_summon: std::cell::Cell::new(false),
             pressed: HashSet::new(),
             selected: HashSet::new(),
             disabled: HashSet::new(),
@@ -255,6 +260,18 @@ impl InteractionContext {
             self.focused = key;
             self.state_changed = true;
         }
+    }
+
+    /// Asks the platform to show the soft keyboard for the focused editable
+    /// view again, as a press on it does; read once by
+    /// [`PlatformOutput::ime_summon`](crate::api::PlatformOutput::ime_summon).
+    pub fn request_ime_summon(&self) {
+        self.ime_summon.set(true);
+    }
+
+    /// Takes a pending keyboard summon, leaving none.
+    pub fn take_ime_summon(&self) -> bool {
+        self.ime_summon.take()
     }
 
     /// Returns the stable key of the currently focused view, if any.
