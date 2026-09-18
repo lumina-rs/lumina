@@ -316,6 +316,10 @@ pub struct WebAccessibilityBridge {
     /// Set while the bridge itself moves DOM focus, so the `focusin` it
     /// causes is not taken for a screen reader's.
     focusing: Rc<Cell<bool>>,
+    /// The element DOM focus was last given to, while the bridge owns focus;
+    /// [`keep_dom_focus`](Self::keep_dom_focus) gives it back after the
+    /// canvas takes it.
+    dom_focus: Cell<Option<PublishedNodeId>>,
     /// Asks for a frame when a request arrives, so it is performed promptly
     /// rather than on the next pointer move.
     redraw: RedrawHook,
@@ -430,6 +434,7 @@ impl WebAccessibilityBridge {
             gate: ResendGate::new(),
             requests: Rc::new(RefCell::new(Vec::new())),
             focusing: Rc::new(Cell::new(false)),
+            dom_focus: Cell::new(None),
             redraw: Rc::new(RefCell::new(None)),
             listeners: Vec::new(),
         };
@@ -592,10 +597,32 @@ impl WebAccessibilityBridge {
             }
         }
 
-        if focus_owner == DomFocusOwner::Bridge {
-            self.move_dom_focus(focused_id);
+        match focus_owner {
+            DomFocusOwner::Bridge => self.move_dom_focus(focused_id),
+            DomFocusOwner::TextInput => self.dom_focus.set(None),
         }
         Ok(())
+    }
+
+    /// Gives DOM focus back to the focused view's element after the canvas
+    /// has taken it.
+    ///
+    /// Winit focuses the canvas on every `pointerdown` — its keys come from
+    /// there — but with the bridge in place keys reach the canvas by
+    /// re-dispatch, and focus on the canvas is a loss: a screen reader
+    /// follows DOM focus, and the canvas is hidden from it. Called after
+    /// every dispatched event, so the browser never acts on the loss.
+    pub fn keep_dom_focus(&self) {
+        let Some(canvas) = &self.canvas else {
+            return;
+        };
+        let canvas_has_focus = self
+            .document
+            .active_element()
+            .is_some_and(|active| active == *canvas.as_ref());
+        if canvas_has_focus {
+            self.move_dom_focus(self.dom_focus.get());
+        }
     }
 
     /// Places the container over the canvas, where there is one.
@@ -670,6 +697,7 @@ impl WebAccessibilityBridge {
     /// Gives DOM focus to the focused view's element, if it does not have it
     /// already.
     fn move_dom_focus(&self, focused: Option<PublishedNodeId>) {
+        self.dom_focus.set(focused);
         let Some(element) = focused
             .and_then(|id| self.elements.get(&id))
             .and_then(|shadow| shadow.element.dyn_ref::<HtmlElement>())
@@ -2323,6 +2351,7 @@ mod tests {
                     View::new()
                         .key("save")
                         .role(Role::Button)
+                        .focusable(true)
                         .style(Style::new().width(100.0).height(40.0))
                         .on_click(|| {}),
                 ),
@@ -2549,6 +2578,51 @@ mod tests {
         assert!(
             harness.heard().is_empty(),
             "an activation forwards no pointer"
+        );
+        harness.finish();
+    }
+
+    /// After winit has focused the canvas for a press, the bridge gives DOM
+    /// focus back to the focused view's element; without a canvas, or with
+    /// the canvas not focused, it does nothing.
+    #[wasm_bindgen_test]
+    fn focus_taken_by_the_canvas_goes_back_to_the_element() {
+        let mut harness = CanvasHarness::new();
+        let mut state = InteractionContext::new();
+        state.set_focused(Some("save"));
+        let focused = harness.tree.accessibility_focus(&state);
+        // As input does before a publish: the harness has published once.
+        harness.bridge.mark_dirty();
+        harness
+            .bridge
+            .update(&harness.tree, focused, DomFocusOwner::Bridge)
+            .unwrap();
+        let save = harness.save();
+        assert_eq!(document().active_element().as_ref(), Some(&save));
+
+        harness.canvas.focus().unwrap();
+        assert_eq!(
+            document().active_element().unwrap(),
+            *harness.canvas.as_ref()
+        );
+        harness.bridge.keep_dom_focus();
+        assert_eq!(document().active_element().as_ref(), Some(&save));
+        assert!(
+            harness.bridge.drain_actions(&harness.tree).is_empty(),
+            "not a request"
+        );
+
+        // Focus the text-input driver holds is not the bridge's to move.
+        harness.bridge.mark_dirty();
+        harness
+            .bridge
+            .update(&harness.tree, focused, DomFocusOwner::TextInput)
+            .unwrap();
+        harness.canvas.focus().unwrap();
+        harness.bridge.keep_dom_focus();
+        assert_eq!(
+            document().active_element().unwrap(),
+            *harness.canvas.as_ref()
         );
         harness.finish();
     }

@@ -1819,11 +1819,20 @@ impl<'window> Renderer<'window> {
             #[cfg(target_arch = "wasm32")]
             self.apply_web_ime(&output);
         }
-        // The soft keyboard owed by a press is summoned at the release,
-        // the first dispatch inside the tap's user activation.
+        // Winit focused the canvas if this was a press; DOM focus goes back
+        // to its owner before the browser can act on the change: the hidden
+        // input while text input is enabled (which also summons the soft
+        // keyboard owed by a press, at the release inside the tap's user
+        // activation), otherwise the focused view's element.
         #[cfg(target_arch = "wasm32")]
-        if let Some(ime) = &self.web_ime {
-            ime.settle_keyboard();
+        {
+            let ime_enabled = self.web_ime.as_ref().is_some_and(|ime| ime.is_enabled());
+            if let Some(ime) = &self.web_ime {
+                ime.settle_focus();
+            }
+            if !ime_enabled && let Some(bridge) = &self.web_a11y {
+                bridge.keep_dom_focus();
+            }
         }
 
         // Mark accessibility tree dirty on events that can change the tree

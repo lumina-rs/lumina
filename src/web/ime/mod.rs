@@ -32,9 +32,15 @@
 //! touch's activation at the release, so the `focus()` that
 //! [`enable`](WebIme::enable) makes on the press takes DOM focus but summons
 //! no keyboard. The driver notes that the keyboard is owed and
-//! [`settle_keyboard`](WebIme::settle_keyboard), called after every
-//! dispatched event, re-focuses the input the first time it runs inside an
-//! activation — the release of the same tap.
+//! [`settle_focus`](WebIme::settle_focus), called after every dispatched
+//! event, re-focuses the input the first time it runs inside an activation
+//! — the release of the same tap.
+//!
+//! The same call keeps DOM focus on the input while text input is enabled.
+//! Winit focuses the canvas on every `pointerdown`, which would blur the
+//! input and close the keyboard on any tap while Lumina still has the field
+//! focused; restoring focus synchronously, inside the same dispatch, means
+//! the browser never sees the input lose it.
 
 mod keys;
 
@@ -286,26 +292,39 @@ impl WebIme {
         self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
     }
 
-    /// Summons the soft keyboard owed since [`enable`](Self::enable), if
-    /// this call is inside a user activation.
+    /// Keeps DOM focus on the input while text input is enabled, and
+    /// summons the soft keyboard owed since [`enable`](Self::enable) once a
+    /// call is inside a user activation.
     ///
-    /// Re-focusing the input is what asks the browser for the keyboard; a
-    /// `focus()` on the element that already has focus is a no-op, so it is
-    /// blurred first. Nothing else observes the blur: the driver's listeners
-    /// hear composition, keys and edits, not focus.
-    pub fn settle_keyboard(&self) {
-        {
-            let state = self.state.borrow();
-            if !state.enabled || !state.keyboard_owed {
-                return;
-            }
-        }
-        if !user_activation_is_active() {
+    /// Focus taken by the canvas (winit focuses it on every `pointerdown`)
+    /// is taken back. Re-focusing the input is what asks the browser for the
+    /// keyboard; a `focus()` on the element that already has focus is a
+    /// no-op, so an owed keyboard is paid with a blur first. Nothing else
+    /// observes the blur: the driver's listeners hear composition, keys and
+    /// edits, not focus.
+    pub fn settle_focus(&self) {
+        if !self.state.borrow().enabled {
             return;
         }
-        self.state.borrow_mut().keyboard_owed = false;
-        let _ = self.input.blur();
-        let _ = self.input.focus();
+        let active = user_activation_is_active();
+        let document = self.input.owner_document();
+        let holds_focus = document
+            .and_then(|document| document.active_element())
+            .is_some_and(|element| element == *self.input.as_ref());
+        let mut state = self.state.borrow_mut();
+        if !holds_focus {
+            let _ = self.input.focus();
+            state.keyboard_owed = state.keyboard_owed || !active;
+            if active {
+                state.keyboard_owed = false;
+            }
+            return;
+        }
+        if state.keyboard_owed && active {
+            state.keyboard_owed = false;
+            let _ = self.input.blur();
+            let _ = self.input.focus();
+        }
     }
 
     /// Whether the soft keyboard is still owed for the current text input.
@@ -921,23 +940,34 @@ mod tests {
     }
 
     /// A test runs outside any user activation, as a press does on Android:
-    /// enabling takes DOM focus and owes the keyboard, and settling outside
-    /// an activation neither pays it nor disturbs focus. Disabling forgets
-    /// the debt.
+    /// enabling takes DOM focus and owes the keyboard; settling outside an
+    /// activation neither pays it nor disturbs focus, and takes focus back
+    /// from the canvas when winit has taken it. Disabling forgets the debt.
     #[wasm_bindgen_test]
     fn a_keyboard_owed_outside_an_activation_waits_for_one() {
         let canvas = canvas();
+        canvas.set_attribute("tabindex", "-1").unwrap();
         let ime = WebIme::new(&canvas).unwrap();
         assert!(!user_activation_is_active());
         ime.enable();
         assert!(ime.owes_keyboard());
         let document = web_sys::window().unwrap().document().unwrap();
-        let active = document.active_element().unwrap();
-        assert_eq!(active.tag_name(), "INPUT");
+        let input = document.active_element().unwrap();
+        assert_eq!(input.tag_name(), "INPUT");
 
-        ime.settle_keyboard();
+        ime.settle_focus();
         assert!(ime.owes_keyboard(), "no activation, still owed");
-        assert_eq!(document.active_element().unwrap(), active, "focus kept");
+        assert_eq!(document.active_element().unwrap(), input, "focus kept");
+
+        canvas.focus().unwrap();
+        assert_eq!(document.active_element().unwrap(), *canvas.as_ref());
+        ime.settle_focus();
+        assert_eq!(
+            document.active_element().unwrap(),
+            input,
+            "focus taken back"
+        );
+        assert!(ime.owes_keyboard());
 
         ime.disable();
         assert!(!ime.owes_keyboard());
