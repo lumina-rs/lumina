@@ -27,6 +27,8 @@
 
 mod keys;
 
+pub(crate) use keys::{is_clipboard_combo, redispatch_to_canvas};
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;

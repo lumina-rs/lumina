@@ -1,0 +1,46 @@
+//! What assistive technology asks a view to do.
+
+use crate::api::ViewId;
+
+/// Action requested by assistive technology, resolved to a view in the
+/// current tree or one of its overlay layers. Performed by
+/// [`ViewTree::perform_accessibility_action`](crate::layout::ViewTree::perform_accessibility_action).
+///
+/// The desktop bridge resolves AccessKit's requests to these; the web bridge
+/// resolves DOM events on its shadow elements to the same ones, so the frame
+/// loop performs both through one path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccessibilityAction {
+    /// Focus the specified view
+    Focus(ViewId),
+    /// Click/activate the specified view
+    Click(ViewId),
+    /// Replace the text of the specified editable view
+    SetValue {
+        /// Target view
+        view: ViewId,
+        /// New value
+        value: String,
+    },
+    /// Step the specified numeric control up by one of its own steps
+    Increment(ViewId),
+    /// Step the specified numeric control down by one of its own steps
+    Decrement(ViewId),
+    /// Bring the specified view into the visible region of whatever scrolls
+    /// around it
+    Reveal(ViewId),
+}
+
+impl AccessibilityAction {
+    /// The view the action is for.
+    pub fn target(&self) -> ViewId {
+        match self {
+            Self::Focus(view)
+            | Self::Click(view)
+            | Self::SetValue { view, .. }
+            | Self::Increment(view)
+            | Self::Decrement(view)
+            | Self::Reveal(view) => *view,
+        }
+    }
+}

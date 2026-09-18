@@ -54,7 +54,6 @@ mod timer;
 pub(crate) mod tree_helpers;
 mod types;
 mod view_tree;
-#[cfg(feature = "a11y")]
 mod view_tree_accessibility;
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 mod view_tree_evdev;

@@ -1,0 +1,662 @@
+//! What a [`ViewTree`] publishes to assistive technology, before any platform
+//! hears it.
+//!
+//! The desktop bridge (AccessKit) and the web bridge (ARIA) publish the same
+//! thing: every tree assistive technology can reach, its views nested as they
+//! are laid out, each with the attributes, bounds, live scroll position and
+//! answerable actions a screen reader needs. Only the sink differs, so the
+//! walk lives here once and each bridge converts [`PublishedNode`]s into its
+//! own vocabulary.
+
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+
+use crate::a11y::node::{AccessibilityAttrs, Role, ScrollAxis};
+use crate::api::View;
+use crate::layout::{Rect, ViewTree};
+
+/// Marks an id derived from a view's key, keeping it apart from the
+/// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
+const KEYED_NODE_BIT: u64 = 1 << 63;
+
+/// The identity of a published node, the same on every platform.
+///
+/// A keyed view's id comes from its key, so it is the same across rebuilds:
+/// a rebuild replaces every `ViewId`, and ids derived from those would
+/// renumber the whole tree each time — the screen reader would lose its
+/// place, and an action it sent for the old id would find nothing. The layer
+/// is part of the id because each tree scopes its own keys, and two nodes
+/// sharing an id make an update AccessKit rejects. Every view in a laid-out
+/// tree carries a key (explicit or positional), so the `ViewId` fallback only
+/// covers a view that was never added to a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PublishedNodeId(pub u64);
+
+impl PublishedNodeId {
+    /// The node every published tree hangs from, where the platform has one
+    /// (the desktop window node). Clear of both id families: keyed ids carry
+    /// [`KEYED_NODE_BIT`], and `ViewId`s count up from zero and never reach it.
+    pub const WINDOW: Self = Self(!KEYED_NODE_BIT);
+
+    /// The id of the view keyed `key` in the main tree (`layer: None`) or in
+    /// that overlay layer, derived from the key alone.
+    ///
+    /// This is how a relation between views is published: it names its target
+    /// by key, and the key is enough to say which node that would be. Whether
+    /// such a node is in the tree is a separate question, and the caller's to
+    /// answer.
+    pub fn for_key(layer: Option<&str>, key: &str) -> Self {
+        let mut hasher = crate::hash::FastHasher::default();
+        if let Some(layer) = layer {
+            layer.hash(&mut hasher);
+        }
+        key.hash(&mut hasher);
+        Self(hasher.finish() | KEYED_NODE_BIT)
+    }
+
+    /// The id of a view of the main tree (`layer: None`) or of the overlay
+    /// layer with that key.
+    pub fn for_view(layer: Option<&str>, view: &View) -> Self {
+        match view.get_key() {
+            Some(key) => Self::for_key(layer, key),
+            None => Self(view.id().0 & !KEYED_NODE_BIT),
+        }
+    }
+}
+
+/// The actions a view answers, which its attributes alone do not show.
+///
+/// Screen readers offer only what a node advertises, and each of these is
+/// advertised from the evidence that it can be answered: a click handler for
+/// activation, being focusable for focus, a numeric value and a key handler
+/// for stepping (which rides the arrow keys), and a scroll container above for
+/// revealing. Replacing a value is advertised from the attributes themselves
+/// (`editable`), so it is not repeated here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Advertised {
+    /// The view has a click handler, so it can be activated.
+    pub click: bool,
+    /// Focus can land on the view.
+    pub focus: bool,
+    /// The view publishes a number and answers keys, so it can be stepped.
+    pub step: bool,
+    /// Something scrolls around the view, so it can be brought into view.
+    pub reveal: bool,
+}
+
+impl Advertised {
+    /// What `view`, in the reachable `tree` that holds it, answers.
+    pub fn of(view: &View, tree: &ViewTree) -> Self {
+        Self {
+            click: view.handlers().is_some_and(|h| h.on_click.is_some()),
+            focus: tree.is_view_focusable(view),
+            step: view.a11y().numeric_value.is_some()
+                && view.handlers().is_some_and(|h| h.on_key_down.is_some()),
+            reveal: view
+                .get_key()
+                .is_some_and(|key| !tree.scroll_ancestors_of_key(key).is_empty()),
+        }
+    }
+}
+
+/// One view as assistive technology should hear it.
+pub(crate) struct PublishedNode<'a> {
+    /// The node's identity, from its layer and key.
+    pub id: PublishedNodeId,
+    /// The overlay layer the view belongs to; `None` for the main tree.
+    pub layer: Option<&'a str>,
+    /// The view itself.
+    pub view: &'a View,
+    /// What the view says of itself, with static text derived for a view that
+    /// only shows text ([`published_attrs`]), and the label dropped where a
+    /// caption names it instead (see [`Sink::into_nodes`]).
+    pub attrs: Cow<'a, AccessibilityAttrs>,
+    /// The caption that names this node, present only when the caption is
+    /// itself published.
+    pub labelled_by: Option<PublishedNodeId>,
+    /// Where the view is, in window space and logical pixels.
+    pub bounds: Option<Rect>,
+    /// Where the view this one reports on has scrolled to, read from the live
+    /// offsets ([`scroll_position`]).
+    pub scroll_position: Option<f64>,
+    /// The actions the view answers.
+    pub actions: Advertised,
+    /// The node's children, in paint order, hidden subtrees omitted.
+    pub children: Vec<PublishedNodeId>,
+}
+
+/// Every tree assistive technology can reach, walked.
+///
+/// The trees are [`ViewTree::accessible_trees`] in paint order: the main
+/// tree, then its overlay layers from back to front, with the focus-trap rule
+/// already applied. A layer is not a child of the view that opened it — like a
+/// document's popups, it is laid out and painted above the whole window — so
+/// each tree's root is a sibling at the top, and its bounds are mapped to
+/// where the tree is placed in the window.
+pub(crate) struct PublishedTrees<'a> {
+    /// The root of each reachable tree, in paint order.
+    pub roots: Vec<PublishedNodeId>,
+    /// Every published node, each tree in pre-order, trees in paint order.
+    pub nodes: Vec<PublishedNode<'a>>,
+}
+
+impl<'a> PublishedTrees<'a> {
+    /// Walks `tree` and every overlay layer within reach.
+    pub fn of(tree: &'a ViewTree) -> Self {
+        let mut sink = Sink::default();
+        let mut roots = Vec::new();
+        for reachable in tree.accessible_trees() {
+            let root = reachable.tree.root();
+            roots.push(PublishedNodeId::for_view(reachable.layer, root));
+            walk(reachable.layer, reachable.tree, root, (0.0, 0.0), &mut sink);
+        }
+        Self {
+            roots,
+            nodes: sink.into_nodes(),
+        }
+    }
+}
+
+/// Recursively publishes one tree — the main tree, or the overlay layer keyed
+/// `layer` — computing bounds from the layout as it traverses.
+///
+/// `parent_origin` accumulates ancestor positions in the tree's own layout
+/// space; each node's bounds are then mapped to where the tree is placed in
+/// the window (an overlay layer's transform), matching the coordinate space of
+/// hit testing and rendering.
+fn walk<'a>(
+    layer: Option<&'a str>,
+    tree: &'a ViewTree,
+    view: &'a View,
+    parent_origin: (f32, f32),
+    sink: &mut Sink<'a>,
+) {
+    let (parent_x, parent_y) = parent_origin;
+    let children: Vec<PublishedNodeId> = view
+        .child_views()
+        .iter()
+        .filter(|c| !c.a11y().hidden)
+        .map(|c| PublishedNodeId::for_view(layer, c))
+        .collect();
+
+    // The position accumulates parent offsets so the bounds come out in
+    // tree-local coordinates in a single pass.
+    let layout_info = tree
+        .get_node_for_view(view.id())
+        .and_then(|taffy_node| tree.get_layout(taffy_node).ok())
+        .map(|layout| {
+            let x = parent_x + layout.location.x;
+            let y = parent_y + layout.location.y;
+            (x, y, layout.size.width, layout.size.height)
+        });
+    let bounds = layout_info.map(|(x, y, w, h)| {
+        let (x0, y0) = tree.tree_to_window(x, y);
+        let (x1, y1) = tree.tree_to_window(x + w, y + h);
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    });
+
+    let attrs = published_attrs(view);
+    let caption = attrs
+        .labelled_by
+        .as_deref()
+        .map(|key| PublishedNodeId::for_key(layer, key));
+    let scroll_position = scroll_position(tree, &attrs);
+    sink.push(
+        PublishedNode {
+            id: PublishedNodeId::for_view(layer, view),
+            layer,
+            view,
+            attrs,
+            labelled_by: None,
+            bounds,
+            scroll_position,
+            actions: Advertised::of(view, tree),
+            children,
+        },
+        caption,
+    );
+
+    // Children are laid out from the view's origin, translated by however far
+    // it has scrolled.
+    let child_origin = match layout_info {
+        Some((x, y, _, _)) => match tree.get_scroll_offset_current(view.id()) {
+            Some((scroll_x, scroll_y)) => (x + scroll_x, y + scroll_y),
+            None => (x, y),
+        },
+        None => (parent_x, parent_y),
+    };
+    for child in view.child_views() {
+        if !child.a11y().hidden {
+            walk(layer, tree, child, child_origin, sink);
+        }
+    }
+}
+
+/// The attributes a view publishes: its own, and for a view that only shows
+/// text, the role and name that text implies.
+///
+/// Text on screen is text a reader can hear, and a view built from
+/// [`text`](View::text) alone says nothing about itself — no role, no name —
+/// so it would reach a screen reader as an empty container. Every caption,
+/// heading and line of copy in a lumina-ui tree is such a view.
+///
+/// Derived rather than declared, as `editable` and `multiline` are: a second
+/// way to say a thing is a second way to get it wrong. A view that gives
+/// itself a role or a name has said what it is, and keeps it.
+pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
+    let attrs = view.a11y();
+    if attrs.role != Role::GenericContainer || attrs.label.is_some() {
+        return Cow::Borrowed(attrs);
+    }
+    let text = view
+        .text_content()
+        .map(|content| content.text.as_str())
+        .filter(|text| !text.is_empty());
+    match text {
+        Some(text) => {
+            let mut derived = attrs.clone();
+            derived.role = Role::StaticText;
+            derived.label = Some(text.to_owned());
+            Cow::Owned(derived)
+        }
+        None => Cow::Borrowed(attrs),
+    }
+}
+
+/// Where the view a control reports on currently stands, read from the tree's
+/// live scroll offsets rather than from the build.
+///
+/// The offsets translate a node's children, so scrolling a page down the
+/// content is a negative translation; a position is its negation. A key that
+/// names nothing scrolling yields nothing, and the node keeps whatever number
+/// its attributes gave it.
+fn scroll_position(tree: &ViewTree, attrs: &AccessibilityAttrs) -> Option<f64> {
+    let source = attrs.scroll_position.as_ref()?;
+    let id = tree.id_for_key(&source.key)?;
+    let (x, y) = tree.get_scroll_offset_current(id)?;
+    Some(match source.axis {
+        ScrollAxis::Horizontal => -x as f64,
+        ScrollAxis::Vertical => -y as f64,
+    })
+}
+
+/// The nodes of a walk as it is built, with the `labelled_by` relations
+/// waiting on them.
+///
+/// A relation can only be published once the whole walk is known: AccessKit's
+/// consumer resolves every id a node is labelled by and panics on one that is
+/// not in the tree, and ARIA silently names the element nothing, so a caption
+/// that is not published has to be dropped rather than pointed at.
+#[derive(Default)]
+struct Sink<'a> {
+    nodes: Vec<PublishedNode<'a>>,
+    /// Where the named node sits in `nodes`, and the caption's id.
+    labelled_by: Vec<(usize, PublishedNodeId)>,
+}
+
+impl<'a> Sink<'a> {
+    fn push(&mut self, node: PublishedNode<'a>, labelled_by: Option<PublishedNodeId>) {
+        if let Some(caption) = labelled_by {
+            self.labelled_by.push((self.nodes.len(), caption));
+        }
+        self.nodes.push(node);
+    }
+
+    /// The nodes, with every relation whose caption is in the walk applied
+    /// and the rest dropped.
+    ///
+    /// Applying a relation also drops the node's own label: assistive
+    /// technology takes a node's label first and never follows the relation
+    /// (AccessKit's `write_label_direct`; ARIA's `aria-label` outranks
+    /// `aria-labelledby` in no browser, but the fallback below is the same),
+    /// so a widget's fallback name would shadow the caption. A relation that
+    /// is dropped leaves the label, which is then the only name the control
+    /// has.
+    fn into_nodes(mut self) -> Vec<PublishedNode<'a>> {
+        let published: std::collections::HashSet<PublishedNodeId> =
+            self.nodes.iter().map(|node| node.id).collect();
+        for (index, caption) in self.labelled_by {
+            if !published.contains(&caption) {
+                continue;
+            }
+            if let Some(node) = self.nodes.get_mut(index) {
+                node.labelled_by = Some(caption);
+                node.attrs.to_mut().label = None;
+            }
+        }
+        self.nodes
+    }
+}
+
+/// Whether the trees have to be published again.
+///
+/// A tree is re-sent after input (`dirty`), after any rebuild, on every frame
+/// a layer is open, and on a frame that moved scroll offsets. A rebuild the
+/// app makes on its own — a timer, data arriving — changes what the screen
+/// reader should see without any input event to mark it dirty, so the main
+/// tree's rebuild counter is compared. A resolver builds its layers' trees
+/// afresh every frame, so no counter tells whether their content changed;
+/// while any are published, every frame re-sends. And a scroll position is
+/// read from the live offsets when published, which move without an input
+/// event — a fling, a spring, a reveal — so [`ViewTree::scroll_offsets_changed`]
+/// re-sends too; that flag is set by whoever writes the offsets and cleared by
+/// scene generation, which runs after the update.
+#[derive(Debug)]
+pub(crate) struct ResendGate {
+    dirty: bool,
+    sent: Option<SentTrees>,
+}
+
+/// What the last update was built from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SentTrees {
+    rebuild: u64,
+    layers: usize,
+}
+
+impl ResendGate {
+    /// A gate that sends the first update it is asked about.
+    pub fn new() -> Self {
+        Self {
+            dirty: true,
+            sent: None,
+        }
+    }
+
+    /// Marks the trees as needing to be sent again.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Whether `tree` has to be sent now, recording that it was.
+    pub fn take(&mut self, tree: &ViewTree) -> bool {
+        let now = SentTrees {
+            rebuild: tree.rebuild_counter(),
+            layers: tree
+                .accessible_trees()
+                .filter(|t| t.layer.is_some())
+                .count(),
+        };
+        if !needs_resend(self.dirty, tree.scroll_offsets_changed(), self.sent, now) {
+            return false;
+        }
+        self.dirty = false;
+        self.sent = Some(now);
+        true
+    }
+}
+
+fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: SentTrees) -> bool {
+    dirty || scroll_moved || sent != Some(now) || now.layers > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Style;
+    use crate::layout::{OverlayLayer, RenderTransform};
+
+    fn make_view_tree(root: View, width: f32, height: f32) -> ViewTree {
+        let mut tree = ViewTree::new(root).expect("layout tree creation");
+        tree.compute_layout(width, height)
+            .expect("layout computation");
+        tree
+    }
+
+    fn node<'a, 'b>(trees: &'a PublishedTrees<'b>, key: &str) -> &'a PublishedNode<'b> {
+        trees
+            .nodes
+            .iter()
+            .find(|node| node.id == PublishedNodeId::for_key(None, key))
+            .expect("published node")
+    }
+
+    /// The offsets a scroll position is read from move without any input
+    /// event — a fling, a spring, a reveal — so a frame that moved them
+    /// re-sends what an unchanged tree would otherwise not.
+    #[test]
+    fn a_scroll_that_moved_without_input_is_re_sent() {
+        let at_rest = SentTrees {
+            rebuild: 3,
+            layers: 0,
+        };
+        assert!(!needs_resend(false, false, Some(at_rest), at_rest));
+        assert!(needs_resend(false, true, Some(at_rest), at_rest));
+        assert!(needs_resend(true, false, Some(at_rest), at_rest));
+        assert!(needs_resend(false, false, None, at_rest));
+        assert!(needs_resend(
+            false,
+            false,
+            Some(at_rest),
+            SentTrees {
+                rebuild: 4,
+                layers: 0
+            }
+        ));
+        let with_layer = SentTrees {
+            rebuild: 3,
+            layers: 1,
+        };
+        assert!(needs_resend(false, false, Some(with_layer), with_layer));
+    }
+
+    /// The gate sends once for a quiet tree, again after input, and again
+    /// after a rebuild nothing marked dirty.
+    #[test]
+    fn keyed_and_unkeyed_node_ids_never_meet() {
+        let unkeyed = View::new();
+        assert_eq!(
+            PublishedNodeId::for_view(None, &unkeyed).0 & KEYED_NODE_BIT,
+            0
+        );
+        assert_ne!(
+            PublishedNodeId::for_view(None, &View::new().key("a")).0 & KEYED_NODE_BIT,
+            0
+        );
+        assert_ne!(
+            PublishedNodeId::WINDOW,
+            PublishedNodeId::for_view(None, &unkeyed)
+        );
+    }
+
+    #[test]
+    fn the_gate_sends_the_first_time_and_then_only_on_change() {
+        let mut tree = make_view_tree(View::new().key("app"), 100.0, 100.0);
+        let mut gate = ResendGate::new();
+        assert!(gate.take(&tree));
+        assert!(!gate.take(&tree));
+        gate.mark_dirty();
+        assert!(gate.take(&tree));
+        assert!(!gate.take(&tree));
+        tree.set_root(View::new().key("app").child(View::new().key("new")))
+            .expect("rebuild");
+        assert!(gate.take(&tree));
+    }
+
+    /// Text on screen is text a reader can hear: a view that shows text and
+    /// claims no role of its own is published as static text carrying it.
+    #[test]
+    fn a_view_that_only_shows_text_publishes_it() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Temperature"))
+            .child(View::new().key("named").label("Save").text("Save"));
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let caption = node(&trees, "caption");
+        assert_eq!(caption.attrs.role, Role::StaticText);
+        assert_eq!(caption.attrs.label.as_deref(), Some("Temperature"));
+        let named = node(&trees, "named");
+        assert_eq!(named.attrs.role, Role::GenericContainer, "said what it is");
+    }
+
+    /// A control that names itself would shadow its caption, so the caption
+    /// replaces the label when it is published; a caption that is not
+    /// published cannot name anything, so the label stays.
+    #[test]
+    fn a_caption_replaces_the_label_only_when_it_is_published() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Model"))
+            .child(
+                View::new()
+                    .key("choice")
+                    .role(Role::ComboBox)
+                    .label("Select")
+                    .a11y_labelled_by("caption"),
+            )
+            .child(
+                View::new()
+                    .key("orphan")
+                    .role(Role::ComboBox)
+                    .label("Select")
+                    .a11y_labelled_by("no-such-caption"),
+            );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let choice = node(&trees, "choice");
+        assert_eq!(
+            choice.labelled_by,
+            Some(PublishedNodeId::for_key(None, "caption"))
+        );
+        assert_eq!(choice.attrs.label, None, "the caption is the name now");
+        let orphan = node(&trees, "orphan");
+        assert_eq!(orphan.labelled_by, None);
+        assert_eq!(orphan.attrs.label.as_deref(), Some("Select"));
+    }
+
+    /// A hidden subtree is neither a child nor a node.
+    #[test]
+    fn hidden_subtrees_are_left_out() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("shown").role(Role::Button))
+            .child(
+                View::new()
+                    .key("hidden")
+                    .role(Role::Button)
+                    .a11y_hidden(true)
+                    .child(View::new().key("inside")),
+            );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let keys: Vec<PublishedNodeId> = trees.nodes.iter().map(|n| n.id).collect();
+        assert_eq!(
+            keys,
+            [
+                PublishedNodeId::for_key(None, "app"),
+                PublishedNodeId::for_key(None, "shown")
+            ]
+        );
+        assert_eq!(
+            node(&trees, "app").children,
+            [PublishedNodeId::for_key(None, "shown")]
+        );
+    }
+
+    /// A layer is published beside the main tree, at its window position,
+    /// and a key both trees hold gets a node in each.
+    #[test]
+    fn layers_are_published_beside_the_main_tree() {
+        let save = || {
+            View::new()
+                .key("save")
+                .role(Role::Button)
+                .style(Style::new().width(80.0).height(30.0))
+        };
+        let mut layer_tree = ViewTree::new(
+            View::new()
+                .key("sheet")
+                .style(Style::new().padding_left(10.0).padding_top(5.0))
+                .child(save()),
+        )
+        .expect("layer tree");
+        layer_tree
+            .compute_layout(200.0, 100.0)
+            .expect("layer layout");
+        layer_tree.set_transform(RenderTransform::with_offset(100.0, 50.0));
+        let mut tree = make_view_tree(View::new().key("app").child(save()), 400.0, 300.0);
+        tree.set_overlay(OverlayLayer::new("dialog", layer_tree));
+        tree.compute_layout(400.0, 300.0).expect("layout");
+
+        let trees = PublishedTrees::of(&tree);
+        assert_eq!(
+            trees.roots,
+            [
+                PublishedNodeId::for_key(None, "app"),
+                PublishedNodeId::for_key(Some("dialog"), "sheet")
+            ]
+        );
+        let layer_save = trees
+            .nodes
+            .iter()
+            .find(|n| n.id == PublishedNodeId::for_key(Some("dialog"), "save"))
+            .expect("layer button");
+        let bounds = layer_save.bounds.expect("bounds");
+        assert_eq!(
+            (bounds.x, bounds.y),
+            (110.0, 55.0),
+            "layer offset + padding"
+        );
+        assert_eq!((bounds.width, bounds.height), (80.0, 30.0));
+        assert_eq!(layer_save.layer, Some("dialog"));
+        assert!(node(&trees, "save").bounds.is_some(), "main tree's too");
+    }
+
+    /// Each action is advertised from the evidence it can be answered.
+    #[test]
+    fn actions_are_advertised_from_what_a_view_answers() {
+        use crate::api::EventResult;
+
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("save").on_click(|| {}))
+            .child(View::new().key("pane").focusable(true))
+            .child(
+                View::new()
+                    .key("volume")
+                    .role(Role::Slider)
+                    .a11y_number(0.5, 0.0..=1.0)
+                    .on_key_down(|_| EventResult::Consume),
+            )
+            .child(
+                View::new()
+                    .key("list")
+                    .style(Style::new().overflow(crate::api::Overflow::Scroll))
+                    .child(View::new().key("row")),
+            );
+        let tree = make_view_tree(root, 400.0, 300.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let save = node(&trees, "save").actions;
+        assert!(save.click && save.focus);
+        assert!(!save.step && !save.reveal);
+        let pane = node(&trees, "pane").actions;
+        assert!(pane.focus && !pane.click);
+        assert!(node(&trees, "volume").actions.step);
+        assert!(node(&trees, "row").actions.reveal);
+        assert!(!node(&trees, "volume").actions.reveal);
+    }
+
+    /// A scrollbar's number is where its container stands *now*.
+    #[test]
+    fn a_scrollbar_reports_where_the_content_has_scrolled_to() {
+        let root = View::new().key("app").child(
+            View::new().key("content").child(
+                View::new()
+                    .key("bar")
+                    .role(Role::ScrollBar)
+                    .a11y_number(0.0, 0.0..=1200.0)
+                    .a11y_scroll_position("content", ScrollAxis::Vertical),
+            ),
+        );
+        let mut tree = make_view_tree(root, 400.0, 200.0);
+        tree.set_scroll_offset_current_by_key("content", 0.0, -320.0);
+
+        let trees = PublishedTrees::of(&tree);
+        assert_eq!(node(&trees, "bar").scroll_position, Some(320.0));
+    }
+}

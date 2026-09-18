@@ -25,17 +25,9 @@
 //!
 //! # Accessibility
 //!
-//! For screen reader support, use the [`WebAccessibilityBridge`]:
-//!
-//! ```ignore
-//! use lumina::web::WebAccessibilityBridge;
-//! use lumina::a11y::{AccessibilityAttrs, Role};
-//!
-//! let mut bridge = WebAccessibilityBridge::create_with_container("a11y")?;
-//! bridge.sync(&[
-//!     AccessibilityAttrs::new().role(Role::Button).label("Click me"),
-//! ])?;
-//! ```
+//! A [`Renderer`](crate::backend::Renderer) publishes its view tree to the
+//! browser as ARIA elements through [`WebAccessibilityBridge`], created for
+//! the canvas when the window is set; see [`crate::a11y`].
 //!
 //! # Text Input
 //!
@@ -67,7 +59,8 @@ pub use preferences::{
 };
 pub use viewport::VisualViewportWatcher;
 
-// Re-export accessibility bridge for convenience (when a11y feature is enabled)
+// Re-export the accessibility bridge for convenience
 pub use crate::a11y::{
-    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
+    DomFocusOwner, WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string,
+    role_to_aria_string,
 };

@@ -16,10 +16,6 @@ use super::view_tree_events::handled;
 pub(crate) struct AccessibleTree<'a> {
     /// The overlay layer's key; `None` for the main tree. View keys are scoped
     /// to their tree, so a layer can repeat one of the main tree's.
-    ///
-    /// Read by the AccessKit bridge, which is native-only (see
-    /// [`WINDOW_NODE_ID`](crate::a11y::tree::WINDOW_NODE_ID)).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) layer: Option<&'a str>,
     /// The tree itself.
     pub(crate) tree: &'a ViewTree,
@@ -67,8 +63,8 @@ impl ViewTree {
     }
 
     /// Performs an action an assistive technology requested, resolved to a
-    /// view by [`AccessibilityBridge::drain_actions`](crate::a11y::AccessibilityBridge::drain_actions),
-    /// in whichever reachable tree holds that view. Returns whether it did
+    /// view by the platform bridge's `drain_actions`, in whichever reachable
+    /// tree holds that view. Returns whether it did
     /// anything; a view beneath a focus trap is out of reach and is left alone.
     ///
     /// - **Click** activates the view as Space or Enter would: a click that

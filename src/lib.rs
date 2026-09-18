@@ -285,7 +285,8 @@ pub use memory::{
 // Web-specific re-exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub use a11y::{
-    WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string, role_to_aria_string,
+    DomFocusOwner, WebA11yError, WebA11yResult, WebAccessibilityBridge, live_to_aria_string,
+    role_to_aria_string,
 };
 #[cfg(target_arch = "wasm32")]
 pub use backend::{WebContext, WebError};

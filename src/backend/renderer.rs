@@ -454,6 +454,12 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_ime_allowed: bool,
 
+    // Web accessibility bridge (ARIA elements laid over the canvas). Created
+    // in `set_window`; drained and published from `sync_accessibility`, as
+    // the desktop bridge is.
+    #[cfg(target_arch = "wasm32")]
+    web_a11y: Option<crate::a11y::WebAccessibilityBridge>,
+
     // Keyboard-occlusion tracking via visualViewport (None where the API is
     // unsupported; insets read as zero).
     #[cfg(target_arch = "wasm32")]
@@ -465,9 +471,9 @@ pub struct Renderer<'window> {
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
     font_fallback: Option<crate::web::WebFontFallback>,
 
-    // Accessibility bridge for delivering the view tree to the OS (desktop only).
+    // Accessibility bridge for delivering the view tree to the OS (desktop only;
+    // `web_a11y` is its counterpart in the browser).
     // Created automatically when using `from_arc_window` with an invisible window.
-    // On WASM, accessibility is handled via WebAccessibilityBridge at the app level.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
 
@@ -936,6 +942,8 @@ impl<'window> Renderer<'window> {
             #[cfg(target_arch = "wasm32")]
             web_ime_allowed: false,
             #[cfg(target_arch = "wasm32")]
+            web_a11y: None,
+            #[cfg(target_arch = "wasm32")]
             web_viewport: None,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
@@ -968,12 +976,48 @@ impl<'window> Renderer<'window> {
         }
         self.window = Some(window);
         #[cfg(target_arch = "wasm32")]
-        self.init_web_ime();
+        {
+            self.init_web_ime();
+            self.init_web_a11y();
+        }
         // Font fallback may have been enabled before the window existed
         // (setup callbacks often run first) — its wake-on-arrival hook
         // needs the window, so (re)install it now.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
         self.install_font_fallback_redraw_hook();
+    }
+
+    /// Creates the web accessibility bridge for the window's canvas.
+    ///
+    /// Idempotent; skips silently when the window has no canvas. Failures
+    /// are logged rather than propagated — an app a screen reader cannot
+    /// read should still render.
+    #[cfg(target_arch = "wasm32")]
+    fn init_web_a11y(&mut self) {
+        use winit::platform::web::WindowExtWebSys;
+
+        if self.web_a11y.is_some() {
+            return;
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        let Some(canvas) = window.canvas() else {
+            tracing::warn!("window has no canvas; web accessibility unavailable");
+            return;
+        };
+        match crate::a11y::WebAccessibilityBridge::for_canvas(&canvas) {
+            Ok(bridge) => {
+                // A screen reader's request arrives outside winit's event
+                // stream; waking the loop gets it performed by the next frame.
+                let wake = Arc::clone(window);
+                bridge.set_redraw_hook(move || wake.request_redraw());
+                self.web_a11y = Some(bridge);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "web accessibility bridge failed to initialize");
+            }
+        }
     }
 
     /// Creates the web text-input driver for the window's canvas.
@@ -1781,6 +1825,10 @@ impl<'window> Renderer<'window> {
         if let Some(bridge) = &mut self.a11y_bridge {
             bridge.mark_dirty();
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(bridge) = &mut self.web_a11y {
+            bridge.mark_dirty();
+        }
 
         response.consumed
     }
@@ -1830,6 +1878,10 @@ impl<'window> Renderer<'window> {
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.a11y_bridge {
+            bridge.mark_dirty();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(bridge) = &mut self.web_a11y {
             bridge.mark_dirty();
         }
 
@@ -3231,14 +3283,15 @@ impl<'r, 'window> Frame<'r, 'window> {
     }
 
     /// Performs what assistive technology asked for since the last frame, then
-    /// publishes the tree to the OS (desktop AccessKit bridge).
+    /// publishes the tree — to the OS through AccessKit on desktop, to the DOM
+    /// as ARIA elements in the browser.
     ///
     /// Runs on the laid-out tree an animated frame renders, on either render
     /// path: after layout, so an activation's synthesized click lands on the
     /// view as painted; before scene generation, so a focus it moves shows
     /// this frame and the published tree already carries it.
     #[cfg_attr(
-        any(not(feature = "a11y"), target_arch = "wasm32"),
+        all(not(feature = "a11y"), not(target_arch = "wasm32")),
         allow(unused_variables, clippy::unused_self)
     )]
     fn sync_accessibility(&mut self, tree: &mut crate::layout::ViewTree) {
@@ -3253,6 +3306,32 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
             let focused = tree.accessibility_focus(&self.renderer.interaction_state);
             bridge.update(tree, focused);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(bridge) = &mut self.renderer.web_a11y {
+            let actions = bridge.drain_actions(tree);
+            if !actions.is_empty() {
+                for action in actions {
+                    tree.perform_accessibility_action(&mut self.renderer.interaction_state, action);
+                }
+                bridge.mark_dirty();
+            }
+            let focused = tree.accessibility_focus(&self.renderer.interaction_state);
+            // While a text field is focused the hidden input holds DOM focus
+            // for typing and composition; taking it would close the keyboard.
+            let focus_owner = if self
+                .renderer
+                .web_ime
+                .as_ref()
+                .is_some_and(|ime| ime.is_enabled())
+            {
+                crate::a11y::DomFocusOwner::TextInput
+            } else {
+                crate::a11y::DomFocusOwner::Bridge
+            };
+            if let Err(error) = bridge.update(tree, focused, focus_owner) {
+                tracing::warn!(%error, "web accessibility tree not published");
+            }
         }
     }
 

@@ -599,39 +599,20 @@ For projects without a framework:
 
 ## Accessibility
 
-Lumina includes a `WebAccessibilityBridge` for screen reader support:
+An app published to the browser presents the same accessibility tree the desktop build does.
+The `Renderer` creates a `WebAccessibilityBridge` for its canvas when the window is set and, every
+frame after layout, publishes each reachable view as a DOM element laid over it — roles and state
+as ARIA attributes, text as content, `aria-labelledby` for captions, the focused view's element
+holding DOM focus. A screen reader's activation, focus move or edit on those elements comes back
+as the same `AccessibilityAction` desktop performs. Nothing is required of the app beyond what the
+desktop build needs: roles, labels and captions on its views
+(see `docs/reference/ACCESSIBILITY_ROLES.md`).
 
-```typescript
-import { WebAccessibilityBridge } from 'lumina-wasm';
+The canvas itself is marked `aria-hidden` and taken out of the tab order by the bridge; leave both
+attributes alone in the page. An app that drives the `Compositor` directly creates its own bridge
+with `WebAccessibilityBridge::create_with_container` and calls `update` after its own layout.
 
-// Create accessibility bridge
-const bridge = WebAccessibilityBridge.create_with_container('lumina-a11y');
-
-// Sync accessibility state each frame
-const nodes = [
-  {
-    role: 'Button',
-    label: 'Submit Form',
-    description: 'Click to submit the contact form',
-  },
-  {
-    role: 'Slider',
-    label: 'Volume',
-    value: '50',
-    valueMin: 0,
-    valueMax: 100,
-  },
-];
-
-bridge.sync(nodes);
-```
-
-### Best Practices
-
-1. **Update on state changes**: Call `bridge.sync()` whenever UI state changes
-2. **Use semantic roles**: Match roles to the visual element's purpose
-3. **Provide labels**: Every interactive element should have a label
-4. **Announce live regions**: Use `live: 'Polite'` or `'Assertive'` for dynamic updates
+The bridge's browser tests run in headless Chrome: `./scripts/test_web.sh a11y::web`.
 
 ## Performance Tips
 

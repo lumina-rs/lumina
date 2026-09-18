@@ -6,56 +6,31 @@
 use accesskit::{ActionData, ActionRequest, Node, NodeId, Role as AkRole, TreeId};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
+use crate::a11y::action::AccessibilityAction;
 use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role, SortDirection};
+use crate::a11y::publish::{Advertised, PublishedNodeId};
 use crate::api::{View, ViewId};
 use crate::layout::{Rect, ViewTree};
 
-/// Marks a node id derived from a view's key, keeping it apart from the
-/// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
-const KEYED_NODE_BIT: u64 = 1 << 63;
-
-/// The node of the window every published tree hangs from. Clear of both id
-/// families: keyed ids carry [`KEYED_NODE_BIT`], and `ViewId`s count up from
-/// zero and never reach it.
-// Read by the AccessKit bridge, which is native-only; the web ARIA bridge
-// takes a flat attribute list and publishes no layers yet.
+/// The node of the window every published tree hangs from
+/// ([`PublishedNodeId::WINDOW`]).
+// Read by the AccessKit bridge, which is native-only.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub const WINDOW_NODE_ID: NodeId = NodeId(!KEYED_NODE_BIT);
+pub const WINDOW_NODE_ID: NodeId = NodeId(PublishedNodeId::WINDOW.0);
 
 /// The AccessKit node id for a view of the main tree (`layer: None`) or of the
-/// overlay layer with that key.
-///
-/// A keyed view's id comes from its key, so it is the same across rebuilds:
-/// a rebuild replaces every `ViewId`, and ids derived from those would renumber
-/// the whole tree each time — the screen reader would lose its place, and an
-/// action it sent for the old id would find nothing. The layer is part of the
-/// id because each tree scopes its own keys, and two nodes sharing an id make
-/// an update AccessKit rejects. Every view in a laid-out tree carries a key
-/// (explicit or positional), so the `ViewId` fallback only covers a view that
-/// was never added to a tree.
+/// overlay layer with that key — [`PublishedNodeId::for_view`] as AccessKit
+/// names it.
 pub fn node_id_for(layer: Option<&str>, view: &View) -> NodeId {
-    match view.get_key() {
-        Some(key) => node_id_for_key(layer, key),
-        None => NodeId(view.id().0 & !KEYED_NODE_BIT),
-    }
+    NodeId(PublishedNodeId::for_view(layer, view).0)
 }
 
 /// The AccessKit node id of the view keyed `key` in the main tree
-/// (`layer: None`) or in that overlay layer — the id [`node_id_for`] gives a
-/// keyed view, derived from the key alone.
-///
-/// This is how a relation between views is published: it names its target by
-/// key, and the key is enough to say which node that would be. Whether such a
-/// node is in the tree is a separate question, and the caller's to answer.
+/// (`layer: None`) or in that overlay layer — [`PublishedNodeId::for_key`] as
+/// AccessKit names it.
 pub fn node_id_for_key(layer: Option<&str>, key: &str) -> NodeId {
-    let mut hasher = crate::hash::FastHasher::default();
-    if let Some(layer) = layer {
-        layer.hash(&mut hasher);
-    }
-    key.hash(&mut hasher);
-    NodeId(hasher.finish() | KEYED_NODE_BIT)
+    NodeId(PublishedNodeId::for_key(layer, key).0)
 }
 
 /// Converts a Lumina Role to an AccessKit Role.
@@ -160,37 +135,6 @@ pub fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Re
         y0: rect.y as f64 * scale_factor,
         x1: (rect.x + rect.width) as f64 * scale_factor,
         y1: (rect.y + rect.height) as f64 * scale_factor,
-    }
-}
-
-/// The attributes a view publishes: its own, and for a view that only shows
-/// text, the role and name that text implies.
-///
-/// Text on screen is text a reader can hear, and a view built from
-/// [`text`](View::text) alone says nothing about itself — no role, no name —
-/// so it would reach a screen reader as an empty container. Every caption,
-/// heading and line of copy in a lumina-ui tree is such a view.
-///
-/// Derived rather than declared, as `editable` and `multiline` are: a second
-/// way to say a thing is a second way to get it wrong. A view that gives
-/// itself a role or a name has said what it is, and keeps it.
-pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
-    let attrs = view.a11y();
-    if attrs.role != Role::GenericContainer || attrs.label.is_some() {
-        return Cow::Borrowed(attrs);
-    }
-    let text = view
-        .text_content()
-        .map(|content| content.text.as_str())
-        .filter(|text| !text.is_empty());
-    match text {
-        Some(text) => {
-            let mut derived = attrs.clone();
-            derived.role = Role::StaticText;
-            derived.label = Some(text.to_owned());
-            Cow::Owned(derived)
-        }
-        None => Cow::Borrowed(attrs),
     }
 }
 
@@ -545,68 +489,21 @@ impl Default for AccessibilityTreeBuilder {
     }
 }
 
-/// Action requested by assistive technology, resolved to a view in the
-/// current tree or one of its overlay layers. Performed by
-/// [`ViewTree::perform_accessibility_action`](crate::layout::ViewTree::perform_accessibility_action).
-#[derive(Debug, Clone, PartialEq)]
-pub enum AccessibilityAction {
-    /// Focus the specified view
-    Focus(ViewId),
-    /// Click/activate the specified view
-    Click(ViewId),
-    /// Replace the text of the specified editable view
-    SetValue {
-        /// Target view
-        view: ViewId,
-        /// New value
-        value: String,
-    },
-    /// Step the specified numeric control up by one of its own steps
-    Increment(ViewId),
-    /// Step the specified numeric control down by one of its own steps
-    Decrement(ViewId),
-    /// Bring the specified view into the visible region of whatever scrolls
-    /// around it
-    Reveal(ViewId),
-}
-
-impl AccessibilityAction {
-    /// The view the action is for.
-    pub fn target(&self) -> ViewId {
-        match self {
-            Self::Focus(view)
-            | Self::Click(view)
-            | Self::SetValue { view, .. }
-            | Self::Increment(view)
-            | Self::Decrement(view)
-            | Self::Reveal(view) => *view,
-        }
-    }
-}
-
-/// Advertises the actions a view answers, which the node's attributes alone do
-/// not show: a view with a click handler can be activated, and a view focus can
-/// land on can be focused. Screen readers only offer what a node advertises.
-pub fn advertise_actions(node: &mut Node, view: &View, tree: &ViewTree) {
-    if view.handlers().is_some_and(|h| h.on_click.is_some()) {
+/// Advertises the actions a view answers ([`Advertised`]), which the node's
+/// attributes alone do not show. Screen readers only offer what a node
+/// advertises.
+pub fn advertise_actions(node: &mut Node, actions: &Advertised) {
+    if actions.click {
         node.add_action(accesskit::Action::Click);
     }
-    if tree.is_view_focusable(view) {
+    if actions.focus {
         node.add_action(accesskit::Action::Focus);
     }
-    // Stepping a numeric control rides the arrow keys it already answers, so
-    // a control that publishes a value and takes keys can be stepped.
-    if view.a11y().numeric_value.is_some()
-        && view.handlers().is_some_and(|h| h.on_key_down.is_some())
-    {
+    if actions.step {
         node.add_action(accesskit::Action::Increment);
         node.add_action(accesskit::Action::Decrement);
     }
-    // Only a view something scrolls around can be brought into view.
-    if view
-        .get_key()
-        .is_some_and(|key| !tree.scroll_ancestors_of_key(key).is_empty())
-    {
+    if actions.reveal {
         node.add_action(accesskit::Action::ScrollIntoView);
     }
 }
@@ -734,16 +631,6 @@ mod tests {
             node_id_for(Some("dialog"), &save),
             node_id_for(Some("dialog"), &View::new().key("save")),
             "stable across the layer's rebuilds"
-        );
-    }
-
-    #[test]
-    fn keyed_and_unkeyed_node_ids_never_meet() {
-        let unkeyed = View::new();
-        assert_eq!(node_id_for(None, &unkeyed).0 & KEYED_NODE_BIT, 0);
-        assert_ne!(
-            node_id_for(None, &View::new().key("a")).0 & KEYED_NODE_BIT,
-            0
         );
     }
 

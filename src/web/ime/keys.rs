@@ -52,7 +52,7 @@ pub(super) fn swallow_post_composition_key(
 /// the only clipboard path on the web that needs no permission prompt.
 /// The resulting edits (cut's deletion, paste's insertion) come back
 /// through `beforeinput`.
-pub(super) fn is_clipboard_combo(event: &web_sys::KeyboardEvent) -> bool {
+pub(crate) fn is_clipboard_combo(event: &web_sys::KeyboardEvent) -> bool {
     if !(event.meta_key() || event.ctrl_key()) || event.alt_key() {
         return false;
     }
@@ -64,7 +64,7 @@ pub(super) fn is_clipboard_combo(event: &web_sys::KeyboardEvent) -> bool {
 /// The clone does not bubble (winit listens on the canvas itself) and is
 /// cancelable so winit's own `preventDefault` call is a harmless no-op —
 /// synthetic events have no default action.
-pub(super) fn redispatch_to_canvas(
+pub(crate) fn redispatch_to_canvas(
     event: &web_sys::KeyboardEvent,
     canvas: &web_sys::HtmlCanvasElement,
 ) {

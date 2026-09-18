@@ -20,17 +20,18 @@
 //!
 //! # Web/WASM Usage
 //!
-//! On WASM targets, use [`WebAccessibilityBridge`] to sync accessibility
-//! state to the browser DOM:
+//! In the browser the same tree is published as ARIA elements laid over the
+//! canvas by [`WebAccessibilityBridge`]. A [`Renderer`](crate::backend::Renderer)
+//! creates one for its canvas and publishes every frame, exactly as it does
+//! through AccessKit on desktop; an app that drives the compositor itself
+//! creates its own:
 //!
 //! ```ignore
-//! use lumina::a11y::{WebAccessibilityBridge, AccessibilityAttrs, Role};
+//! use lumina::a11y::{DomFocusOwner, WebAccessibilityBridge};
 //!
 //! let mut bridge = WebAccessibilityBridge::create_with_container("a11y")?;
-//! let nodes = vec![
-//!     AccessibilityAttrs::new().role(Role::Button).label("Submit"),
-//! ];
-//! bridge.sync(&nodes)?;
+//! // After layout, each frame:
+//! bridge.update(&tree, focused, DomFocusOwner::Bridge)?;
 //! ```
 //!
 //! # Text Accessibility
@@ -50,30 +51,34 @@
 //! }
 //! ```
 
+mod action;
 mod announcer;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod bridge;
 mod node;
+pub(crate) mod publish;
 #[cfg(feature = "a11y")]
 mod tree;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+pub use action::AccessibilityAction;
 pub use announcer::TextAnnouncer;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use bridge::AccessibilityBridge;
 pub use node::{
     AccessibilityAttrs, HasPopup, Live, Role, ScrollAxis, ScrollPositionSource, SortDirection,
 };
+pub use publish::{Advertised, PublishedNodeId, published_attrs};
 #[cfg(feature = "a11y")]
 pub use tree::{
-    AccessibilityAction, AccessibilityTreeBuilder, advertise_actions, build_node, convert_live,
-    convert_role, convert_text_field_role, node_id_for,
+    AccessibilityTreeBuilder, advertise_actions, build_node, convert_live, convert_role,
+    convert_text_field_role, node_id_for, node_id_for_key,
 };
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    WebA11yError, WebA11yResult, WebAccessibilityBridge, has_popup_to_aria_string,
+    DomFocusOwner, WebA11yError, WebA11yResult, WebAccessibilityBridge, has_popup_to_aria_string,
     live_to_aria_string, role_to_aria_string,
 };

@@ -134,6 +134,7 @@ web-sys = { version = "0.3.83", features = [
     "HtmlCollection",
     "FocusEvent",
     "FocusOptions",
+    "EventInit",
     # For animation loop
     "HtmlElement",
     # For text input (IME bridge, key re-dispatch, caret placement)

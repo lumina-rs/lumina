@@ -15,11 +15,10 @@
 use accesskit::{ActionRequest, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::a11y::tree::{
-    AccessibilityAction, AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node,
-    node_id_for_key, published_attrs,
-};
-use crate::api::{View, ViewId};
+use crate::a11y::action::AccessibilityAction;
+use crate::a11y::publish::{PublishedTrees, ResendGate};
+use crate::a11y::tree::{AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node};
+use crate::api::ViewId;
 use crate::layout::ViewTree;
 
 /// Bridges Lumina's view tree to the OS accessibility system via AccessKit.
@@ -31,35 +30,8 @@ pub struct AccessibilityBridge {
     tree_builder: AccessibilityTreeBuilder,
     /// Pending action requests from assistive technology.
     pending_actions: Arc<Mutex<Vec<ActionRequest>>>,
-    /// Whether the tree needs to be re-sent.
-    dirty: bool,
-    /// What was last sent, to tell whether it can have changed since.
-    sent: Option<SentTrees>,
-}
-
-/// What the last update was built from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SentTrees {
-    /// The main tree's rebuild counter. A rebuild the app makes on its own (a
-    /// timer, data arriving) changes what the screen reader should see without
-    /// any input event to mark it dirty.
-    rebuild: u64,
-    /// How many overlay layers were published. A resolver builds its layers'
-    /// trees afresh every frame, so no counter tells whether their content
-    /// changed; while any are published, every frame re-sends.
-    layers: usize,
-}
-
-/// Whether the trees have to be sent again.
-///
-/// `scroll_moved` is [`ViewTree::scroll_offsets_changed`]: a scroll position
-/// is read from the live offsets when published, and those move without an
-/// input event — a fling, a spring, a reveal — so a frame that moved them
-/// re-sends even though nothing marked the tree dirty. The flag is set by
-/// whoever writes the offsets and cleared by scene generation, which runs
-/// after the update.
-fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: SentTrees) -> bool {
-    dirty || scroll_moved || sent != Some(now) || now.layers > 0
+    /// Whether the trees have to be sent again.
+    gate: ResendGate,
 }
 
 /// Activation handler that returns `None` — the first real tree is sent
@@ -137,8 +109,7 @@ impl AccessibilityBridge {
             adapter,
             tree_builder,
             pending_actions,
-            dirty: true,
-            sent: None,
+            gate: ResendGate::new(),
         }
     }
 
@@ -155,7 +126,7 @@ impl AccessibilityBridge {
 
     /// Marks the accessibility tree as needing an update.
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.gate.mark_dirty();
     }
 
     /// Pushes the accessibility tree of `tree` and its reachable overlay
@@ -163,18 +134,9 @@ impl AccessibilityBridge {
     /// changed. `focused_view_id` is the view to report focused, as
     /// [`ViewTree::accessibility_focus`] finds it.
     pub fn update(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
-        let now = SentTrees {
-            rebuild: tree.rebuild_counter(),
-            layers: tree
-                .accessible_trees()
-                .filter(|t| t.layer.is_some())
-                .count(),
-        };
-        if !needs_resend(self.dirty, tree.scroll_offsets_changed(), self.sent, now) {
+        if !self.gate.take(tree) {
             return;
         }
-        self.dirty = false;
-        self.sent = Some(now);
 
         let builder = &mut self.tree_builder;
 
@@ -201,40 +163,40 @@ impl AccessibilityBridge {
     }
 }
 
-/// Builds a full [`TreeUpdate`] by walking every tree assistive technology can
-/// reach ([`ViewTree::accessible_trees`]).
+/// Builds a full [`TreeUpdate`] from every tree assistive technology can
+/// reach ([`PublishedTrees`]).
 ///
-/// Each tree hangs from one window node, in paint order: the main tree, then
-/// its overlay layers from back to front. A layer is not a child of the view
-/// that opened it — like a document's popups, it is laid out and painted above
-/// the whole window. Element bounds come from the layout, in window space, so
-/// assistive technology (VoiceOver, NVDA, Orca) can draw focus highlights.
+/// Each tree hangs from one window node, in paint order. Element bounds come
+/// from the layout, in window space, so assistive technology (VoiceOver,
+/// NVDA, Orca) can draw focus highlights.
 fn build_tree_update(
     builder: &mut AccessibilityTreeBuilder,
     tree: &ViewTree,
     focused_view_id: Option<ViewId>,
 ) -> TreeUpdate {
-    let mut sink = NodeSink::default();
-    let mut tree_roots = Vec::new();
-    for reachable in tree.accessible_trees() {
-        let root = reachable.tree.root();
-        tree_roots.push(builder.get_or_create_node_id(reachable.layer, root));
-        build_nodes_recursive(
-            builder,
-            reachable.layer,
-            reachable.tree,
-            root,
-            (0.0, 0.0),
-            &mut sink,
-        );
+    let published = PublishedTrees::of(tree);
+    let scale_factor = tree.scale_factor() as f64;
+    let mut nodes = Vec::with_capacity(published.nodes.len() + 1);
+    for node in &published.nodes {
+        let node_id = builder.get_or_create_node_id(node.layer, node.view);
+        let children = node.children.iter().map(|child| NodeId(child.0)).collect();
+        let mut ak_node = build_node(&node.attrs, children, node.bounds.as_ref(), scale_factor);
+        if let Some(position) = node.scroll_position {
+            ak_node.set_numeric_value(position);
+        }
+        advertise_actions(&mut ak_node, &node.actions);
+        if let Some(caption) = node.labelled_by {
+            ak_node.set_labelled_by(vec![NodeId(caption.0)]);
+        }
+        nodes.push((node_id, ak_node));
     }
-    let mut nodes = sink.into_nodes();
 
     let mut window = Node::new(Role::Window);
     if let Some(label) = builder.window_label() {
         window.set_label(label.to_owned());
     }
-    window.set_children(tree_roots);
+    let roots: Vec<NodeId> = published.roots.iter().map(|root| NodeId(root.0)).collect();
+    window.set_children(roots);
     nodes.push((WINDOW_NODE_ID, window));
 
     let focus = focused_view_id
@@ -249,147 +211,12 @@ fn build_tree_update(
     }
 }
 
-/// Recursively builds AccessKit nodes from one tree — the main tree, or the
-/// overlay layer keyed `layer` — computing bounds from the layout as it
-/// traverses.
-///
-/// `parent_x` and `parent_y` accumulate ancestor positions in the tree's own
-/// layout space; each node's bounds are then mapped to where the tree is
-/// placed in the window (an overlay layer's transform), matching the
-/// coordinate space of hit testing and rendering.
-fn build_nodes_recursive(
-    builder: &mut AccessibilityTreeBuilder,
-    layer: Option<&str>,
-    tree: &ViewTree,
-    view: &View,
-    parent_origin: (f32, f32),
-    sink: &mut NodeSink,
-) {
-    let (parent_x, parent_y) = parent_origin;
-    let node_id = builder.get_or_create_node_id(layer, view);
-
-    let child_ids: Vec<NodeId> = view
-        .child_views()
-        .iter()
-        .filter(|c| !c.a11y().hidden)
-        .map(|c| builder.get_or_create_node_id(layer, c))
-        .collect();
-
-    // Compute bounds from layout data. The position accumulates parent offsets
-    // so we get tree-local coordinates in a single O(N) pass.
-    let layout_info = tree
-        .get_node_for_view(view.id())
-        .and_then(|taffy_node| tree.get_layout(taffy_node).ok())
-        .map(|layout| {
-            let x = parent_x + layout.location.x;
-            let y = parent_y + layout.location.y;
-            (x, y, layout.size.width, layout.size.height)
-        });
-
-    let scale_factor = tree.scale_factor() as f64;
-    let bounds = layout_info.map(|(x, y, w, h)| {
-        let (x0, y0) = tree.tree_to_window(x, y);
-        let (x1, y1) = tree.tree_to_window(x + w, y + h);
-        crate::layout::Rect::new(x0, y0, x1 - x0, y1 - y0)
-    });
-    let attrs = published_attrs(view);
-    let mut node = build_node(&attrs, child_ids, bounds.as_ref(), scale_factor);
-    if let Some(position) = scroll_position(tree, &attrs) {
-        node.set_numeric_value(position);
-    }
-    advertise_actions(&mut node, view, tree);
-    let caption = attrs
-        .labelled_by
-        .as_deref()
-        .map(|key| node_id_for_key(layer, key));
-    sink.push(node_id, node, caption);
-
-    // Determine the origin for children, applying scroll offsets if present
-    let (child_x, child_y) = if let Some((x, y, _, _)) = layout_info {
-        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (x + scroll_x, y + scroll_y)
-        } else {
-            (x, y)
-        }
-    } else {
-        (parent_x, parent_y)
-    };
-
-    for child in view.child_views() {
-        if !child.a11y().hidden {
-            build_nodes_recursive(builder, layer, tree, child, (child_x, child_y), sink);
-        }
-    }
-}
-
-/// Where the view a control reports on currently stands, read from the tree's
-/// live scroll offsets rather than from the build.
-///
-/// The offsets translate a node's children, so scrolling a page down the
-/// content is a negative translation; a position is its negation. A key that
-/// names nothing scrolling yields nothing, and the node keeps whatever number
-/// its attributes gave it.
-fn scroll_position(tree: &ViewTree, attrs: &crate::a11y::AccessibilityAttrs) -> Option<f64> {
-    let source = attrs.scroll_position.as_ref()?;
-    let id = tree.id_for_key(&source.key)?;
-    let (x, y) = tree.get_scroll_offset_current(id)?;
-    Some(match source.axis {
-        crate::a11y::ScrollAxis::Horizontal => -x as f64,
-        crate::a11y::ScrollAxis::Vertical => -y as f64,
-    })
-}
-
-/// The nodes of an update as it is built, with the `labelled_by` relations
-/// waiting on them.
-///
-/// A relation can only be published once the whole update is known: AccessKit's
-/// consumer resolves every id a node is labelled by and panics on one that is
-/// not in the tree, so a caption that is not published has to be dropped rather
-/// than pointed at.
-#[derive(Default)]
-struct NodeSink {
-    nodes: Vec<(NodeId, Node)>,
-    /// Where the named node sits in `nodes`, and the caption's id.
-    labelled_by: Vec<(usize, NodeId)>,
-}
-
-impl NodeSink {
-    fn push(&mut self, id: NodeId, node: Node, labelled_by: Option<NodeId>) {
-        if let Some(caption) = labelled_by {
-            self.labelled_by.push((self.nodes.len(), caption));
-        }
-        self.nodes.push((id, node));
-    }
-
-    /// The nodes, with every relation whose caption is in the update applied
-    /// and the rest dropped.
-    ///
-    /// Applying a relation also drops the node's own label: assistive
-    /// technology takes a node's label first and never follows the relation
-    /// (`write_label_direct`), so a widget's fallback name would shadow the
-    /// caption. A relation that is dropped leaves the label, which is then
-    /// the only name the control has.
-    fn into_nodes(mut self) -> Vec<(NodeId, Node)> {
-        let published: std::collections::HashSet<NodeId> =
-            self.nodes.iter().map(|(id, _)| *id).collect();
-        for (index, caption) in self.labelled_by {
-            if !published.contains(&caption) {
-                continue;
-            }
-            if let Some((_, node)) = self.nodes.get_mut(index) {
-                node.set_labelled_by(vec![caption]);
-                node.clear_label();
-            }
-        }
-        self.nodes
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::a11y::node::Role;
-    use crate::api::Style;
+    use crate::a11y::tree::node_id_for_key;
+    use crate::api::{Style, View};
     use crate::layout::{OverlayLayer, RenderTransform};
 
     fn make_view() -> View {
@@ -1136,35 +963,6 @@ mod tests {
         let choice = published(&update, node_id_for_key(None, "choice"));
         assert!(choice.labelled_by().is_empty());
         assert_eq!(choice.label(), Some("Select"));
-    }
-
-    /// The offsets a scroll position is read from move without any input
-    /// event — a fling, a spring, a reveal — so a frame that moved them
-    /// re-sends what an unchanged tree would otherwise not.
-    #[test]
-    fn a_scroll_that_moved_without_input_is_re_sent() {
-        let at_rest = SentTrees {
-            rebuild: 3,
-            layers: 0,
-        };
-        assert!(!needs_resend(false, false, Some(at_rest), at_rest));
-        assert!(needs_resend(false, true, Some(at_rest), at_rest));
-        assert!(needs_resend(true, false, Some(at_rest), at_rest));
-        assert!(needs_resend(false, false, None, at_rest));
-        assert!(needs_resend(
-            false,
-            false,
-            Some(at_rest),
-            SentTrees {
-                rebuild: 4,
-                layers: 0
-            }
-        ));
-        let with_layer = SentTrees {
-            rebuild: 3,
-            layers: 1,
-        };
-        assert!(needs_resend(false, false, Some(with_layer), with_layer));
     }
 
     /// Text on screen is text a reader can hear: a view that shows text and

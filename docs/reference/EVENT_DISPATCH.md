@@ -236,6 +236,18 @@ A view's static text is published as the node's **value**, not only its label: A
 label node's platform name from the value (`label_comes_from_value`), so text carried only as a
 label reaches Orca as an empty string.
 
+**The web publishes the same walk.** `a11y::publish` walks the reachable trees once — node ids,
+bounds, live scroll positions, advertised actions, and the caption rule (a published caption
+replaces the control's own label; a missing one leaves it) — and each platform is a sink:
+`AccessibilityBridge` converts the nodes to an AccessKit update, `WebAccessibilityBridge` to DOM
+elements laid over the views. The web elements are keyed by the same `(layer, key)` ids and
+reconciled in place, so DOM focus and a screen reader's cursor survive the frame; the focused view's
+element takes DOM focus (unless the text-input driver's hidden input must keep it), a `focusin` from
+the browser becomes a Focus action, a `click` a Click, an `input` on an editable element a SetValue,
+and keys pressed on an element are re-dispatched to the canvas so winit hears them. Both bridges
+drain and publish from `Frame::sync_accessibility`, and both resend through the same gate
+(`ResendGate`).
+
 ## The cursor
 
 `ViewTree::hovered_cursor` walks from the deepest hovered view to the root and takes the first
