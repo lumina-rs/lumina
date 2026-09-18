@@ -34,12 +34,19 @@
 //! }
 //! ```
 //!
+//! With `GLASS_FIT_DUMP=1` the report job also writes lumina's frame for
+//! each capture beside it as `<file>.lumina.png`, for side-by-side
+//! inspection of a stage.
+//!
 //! `seed`, `level` and `tint` are optional. Captures with an accessibility
 //! preference on, an inactive window or a non-default opacity preference
 //! are scored too, labelled by those axes, since the presets today have no
 //! state for them.
 
 use std::path::{Path, PathBuf};
+
+#[path = "glass_fit/colour.rs"]
+mod colour;
 
 use lumina::Material;
 use lumina::api::Color;
@@ -146,11 +153,166 @@ fn export_probe_suite() {
     }
 }
 
+/// Where a frame differs from the probe by more than `threshold` in any
+/// channel, over `region`: the glass silhouette plus whatever the material
+/// adds outside it (shadow, rim).
+fn silhouette_mask(frame: &Frame, probe: &Frame, region: PixelRect, threshold: f32) -> Vec<bool> {
+    let mut mask = Vec::with_capacity((region.width * region.height) as usize);
+    for y in region.y..region.y + region.height {
+        for x in region.x..region.x + region.width {
+            let i = (y * frame.width + x) as usize;
+            let (a, b) = (frame.rgb[i], probe.rgb[i]);
+            mask.push((0..3).any(|c| (a[c] - b[c]).abs() > threshold));
+        }
+    }
+    mask
+}
+
+/// Shape stage: sweeps `corner_smoothing` and reports, per P5 capture, the
+/// fraction of pixels whose silhouette membership disagrees with the
+/// reference inside each corner box. The reference and lumina masks are
+/// both taken at half the interior contrast so shadow and rim, which are
+/// fainter, fall outside the mask on both sides.
+#[test]
+#[ignore = "needs GLASS_REFERENCE_DIR pointing at a reference set"]
+fn glass_fit_shape() {
+    let dir = PathBuf::from(
+        std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
+    );
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
+    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let candidates = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+
+    println!(
+        "| capture | {} |",
+        candidates.map(|c| format!("s={c}")).join(" | ")
+    );
+    let mut renderer: Option<ProbeRenderer> = None;
+    let mut totals = vec![0.0f64; candidates.len()];
+    let mut count = 0usize;
+    for capture in captures
+        .iter()
+        .filter(|c| c.probe == Probe::ContrastSilhouette)
+    {
+        let Some(material) = capture.material() else {
+            continue;
+        };
+        if renderer.as_ref().map(|r| r.geometry()) != Some(capture.geometry) {
+            renderer =
+                Some(pollster::block_on(ProbeRenderer::new(capture.geometry)).expect("renderer"));
+        }
+        let Some(r) = renderer.as_mut() else { continue };
+        let g = capture.geometry;
+        let (pw, ph) = g.physical_size();
+        let probe_img = capture.probe.render(pw, ph);
+        let probe = Frame::from(&probe_img);
+        let reference = load_reference(&dir.join(&capture.file)).expect("reference");
+        let element = g.element_physical();
+        let corner = ((g.element.radius * g.scale).ceil() as u32 + 4).min(element.width / 2);
+        let boxes: [PixelRect; 4] = [
+            (element.x, element.y),
+            (element.x + element.width - corner, element.y),
+            (element.x, element.y + element.height - corner),
+            (
+                element.x + element.width - corner,
+                element.y + element.height - corner,
+            ),
+        ]
+        .map(|(x, y)| PixelRect {
+            x,
+            y,
+            width: corner,
+            height: corner,
+        });
+        // Each corner box lies on one uniform checker field, so its own inner
+        // corner gives the interior contrast that sets the mask threshold.
+        // A box whose field the fill barely changes (dark glass on black)
+        // has no silhouette to read and is skipped.
+        let inner = |b: PixelRect| {
+            let (x, y) = (
+                if b.x == element.x {
+                    b.x + b.width - 1
+                } else {
+                    b.x
+                },
+                if b.y == element.y {
+                    b.y + b.height - 1
+                } else {
+                    b.y
+                },
+            );
+            let i = (y * pw + x) as usize;
+            (0..3)
+                .map(|c| (reference.rgb[i][c] - probe.rgb[i][c]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let boxes: Vec<(PixelRect, f32)> = boxes
+            .into_iter()
+            .map(|b| (b, inner(b) / 2.0))
+            .filter(|(_, t)| *t > 0.05)
+            .collect();
+
+        let mut row = Vec::new();
+        for (i, smoothing) in candidates.iter().enumerate() {
+            let frame = r
+                .render(&probe_img, &material.clone().corner_smoothing(*smoothing))
+                .expect("render");
+            if std::env::var_os("GLASS_FIT_DUMP").is_some() {
+                let path = dir.join(format!("{}.s{smoothing}.png", capture.file));
+                image::RgbaImage::from_raw(pw, ph, frame.rgba.clone())
+                    .and_then(|img| img.save(&path).ok())
+                    .expect("write candidate frame");
+            }
+            let frame = Frame::from(&frame);
+            let (mut wrong, mut n) = (0usize, 0usize);
+            for &(b, threshold) in &boxes {
+                let a = silhouette_mask(&reference, &probe, b, threshold);
+                let l = silhouette_mask(&frame, &probe, b, threshold);
+                wrong += a.iter().zip(&l).filter(|(x, y)| x != y).count();
+                n += a.len();
+            }
+            let pct = 100.0 * wrong as f64 / n.max(1) as f64;
+            totals[i] += pct;
+            row.push(format!("{pct:.2}%"));
+        }
+        count += 1;
+        println!(
+            "| {} ({} corners) | {} |",
+            capture.file,
+            boxes.len(),
+            row.join(" | ")
+        );
+    }
+    let means: Vec<String> = totals
+        .iter()
+        .map(|t| format!("{:.2}%", t / count.max(1) as f64))
+        .collect();
+    println!("| mean | {} |", means.join(" | "));
+    let best = totals
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| candidates[i]);
+    println!("best corner_smoothing: {best:?}");
+}
+
+/// Colour stage; see `colour.rs`.
+#[test]
+#[ignore = "needs GLASS_REFERENCE_DIR pointing at a reference set"]
+fn glass_fit_colour() {
+    let dir = PathBuf::from(
+        std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
+    );
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
+    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    colour::run(&dir, &captures);
+}
+
 /// One entry of the reference manifest.
-struct Capture {
-    file: String,
-    probe: Probe,
-    geometry: ProbeGeometry,
+pub struct Capture {
+    pub file: String,
+    pub probe: Probe,
+    pub geometry: ProbeGeometry,
     variant: String,
     appearance: String,
     tint: Option<Color>,
@@ -158,7 +320,7 @@ struct Capture {
 }
 
 impl Capture {
-    fn preset_label(&self) -> String {
+    pub fn preset_label(&self) -> String {
         let mut label = format!("{}/{}", self.variant, self.appearance);
         if self.tint.is_some() {
             label.push_str("/tinted");
@@ -170,13 +332,13 @@ impl Capture {
         label
     }
 
-    /// The current preset standing in for this variant and appearance.
-    /// `clear` has no dark counterpart yet, so both appearances share it.
-    fn material(&self) -> Option<Material> {
+    /// The current preset for this variant and appearance.
+    pub fn material(&self) -> Option<Material> {
         let base = match (self.variant.as_str(), self.appearance.as_str()) {
             ("regular", "light") => Material::glass_regular(),
             ("regular", "dark") => Material::glass_regular_dark(),
-            ("clear", _) => Material::glass_clear(),
+            ("clear", "light") => Material::glass_clear(),
+            ("clear", "dark") => Material::glass_clear_dark(),
             _ => return None,
         };
         Some(match self.tint {
@@ -273,7 +435,7 @@ fn parse_capture(e: &serde_json::Value) -> Result<Capture, String> {
     })
 }
 
-fn load_reference(path: &Path) -> Result<Frame, String> {
+pub fn load_reference(path: &Path) -> Result<Frame, String> {
     let image = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h) = (image.width(), image.height());
     let frame = match image {
@@ -311,6 +473,7 @@ fn glass_fit_report() {
         .header
         .push(format!("score region: element + {SCORE_MARGIN} logical px"));
 
+    let dump = std::env::var_os("GLASS_FIT_DUMP").is_some();
     let mut renderer: Option<ProbeRenderer> = None;
     for capture in &captures {
         let row = |result| FitRow {
@@ -338,6 +501,12 @@ fn glass_fit_report() {
         let result = load_reference(&dir.join(&capture.file)).and_then(|reference| {
             let probe = capture.probe.render(pw, ph);
             let frame = r.render(&probe, &material).map_err(|e| e.to_string())?;
+            if dump {
+                let path = dir.join(format!("{}.lumina.png", capture.file));
+                image::RgbaImage::from_raw(pw, ph, frame.rgba.clone())
+                    .and_then(|img| img.save(&path).ok())
+                    .ok_or_else(|| format!("could not write {}", path.display()))?;
+            }
             let region: PixelRect = capture.geometry.element_physical().expanded(
                 (SCORE_MARGIN * capture.geometry.scale) as u32,
                 pw,

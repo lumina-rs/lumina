@@ -1760,17 +1760,17 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(48.0)
-            .vibrancy(1.05)
-            .brightness(0.02);
+            .vibrancy(2.05)
+            .brightness(0.42);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.72);
-        backdrop.effect_strength = 0.85;
+        backdrop.glass_fill_color = Color::srgb(0.856, 0.856, 0.856).with_alpha(0.47);
+        backdrop.effect_strength = 0.96;
 
         Self::new()
-            .corner_smoothing(0.6)
+            .corner_smoothing(0.0)
             .backdrop_blur(backdrop)
             .specular(0.25, 20.0)
             .fresnel(0.3)
@@ -1792,17 +1792,17 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(48.0)
-            .vibrancy(1.0)
-            .brightness(-0.30);
+            .vibrancy(2.4)
+            .brightness(-0.5);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::linear(0.18, 0.18, 0.20, 0.82);
-        backdrop.effect_strength = 0.85;
+        backdrop.glass_fill_color = Color::srgb(0.244, 0.244, 0.244).with_alpha(0.67);
+        backdrop.effect_strength = 0.99;
 
         Self::new()
-            .corner_smoothing(0.6)
+            .corner_smoothing(0.0)
             .backdrop_blur(backdrop)
             .specular(0.25, 20.0)
             .fresnel(0.3)
@@ -1824,17 +1824,47 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(4.0)
-            .vibrancy(1.05)
-            .brightness(0.02);
+            .vibrancy(1.75)
+            .brightness(0.07);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::linear(1.0, 1.0, 1.0, 0.06);
-        backdrop.effect_strength = 0.25;
+        backdrop.glass_fill_color = Color::srgb(0.95, 0.95, 0.95).with_alpha(0.154);
+        backdrop.effect_strength = 0.90;
 
         Self::new()
-            .corner_smoothing(0.6)
+            .corner_smoothing(0.0)
+            .backdrop_blur(backdrop)
+            .specular(0.15, 24.0)
+            .fresnel(0.5)
+            .light_position(0.5, -0.3)
+            .dynamic_lighting(LightingMode::Cursor, 0.2)
+            .bevel(0.06, 20.0)
+            .shadow(16.0, Color::BLACK.with_alpha(0.25), [0.0, 3.0])
+            .border(0.8, Color::WHITE.with_alpha(0.20))
+    }
+
+    /// Translucent refractive glass for dark appearance: the dark
+    /// counterpart of [`glass_clear()`](Self::glass_clear). Its interior
+    /// colour is measured, not set by eye; the edge and shadow stack is
+    /// carried over from the light variant until those stages are fitted.
+    pub fn glass_clear_dark() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(4.0)
+            .vibrancy(1.07)
+            .brightness(-0.43);
+        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
+        backdrop.displacement_strength = 0.65;
+        backdrop.displacement_edge_strength = 0.40;
+        backdrop.displacement_ior = 1.50;
+        backdrop.glass_fill_color = Color::srgb(0.894, 0.894, 0.894).with_alpha(0.031);
+        backdrop.effect_strength = 0.70;
+
+        Self::new()
+            .corner_smoothing(0.0)
             .backdrop_blur(backdrop)
             .specular(0.15, 24.0)
             .fresnel(0.5)

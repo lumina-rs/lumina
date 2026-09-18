@@ -3,7 +3,8 @@
 > **Status:** Slices 1–2 done (2026-09-18). Probe suite, mirror and fit report are in
 > `src/testing/` (`Probe`, `ProbeRenderer`, `FitReport`) with the runner in
 > `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
-> size, all probes). Slice 3 (per-stage fit) is next.
+> size, all probes). Slice 3: shape and colour fitted (2026-09-18); colour raised a gap
+> (below). Blur, refraction, light and shadow stages remain.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -218,6 +219,41 @@ Ranking by probe: P1/P8 (colour) is furthest off on every preset; P3 (refraction
 for `regular`; P4 white is already within 1.5 mean. The worst maxima sit on P2/P4-black
 (`regular`): additive light on black is far brighter in the reference than our fill.
 Every later step must beat this table.
+
+## Slice 3 results
+
+**Shape (P5).** The reference corner is a circular arc to within one pixel at every
+size; `corner_smoothing` 0 matches it to within two pixels and is now set on all glass
+presets. The sweep also showed `sd_rounded_box_smooth` is not monotonic in its parameter:
+at 0 it is the circular SDF, at 0.2 it cuts well inside the circle, and the boundary
+grows back through the circle near 0.8. Its cubic corner curve is fixed and only its
+extent scales with smoothing, so smoothing does not control what its name says. Not
+fixed here; it is a separate primitive decision.
+
+**Colour (P1, P4).** Encoded-space affine fits the reference two to three times better
+than linear-space affine on every preset, so the reference filters in encoded space. Mean
+ΔE₀₀ over the interior samples:
+
+| preset | affine floor (encoded) | before | lumina best fit | fitted P4 | fitted P1 |
+|---|---:|---:|---:|---:|---:|
+| regular light | 3.00 | 11.58 | 2.35 | 1.67 | 2.44 |
+| regular dark | 2.45 | 16.49 | 3.56 | 2.67 | 3.68 |
+| clear light | 2.31 | 5.07 | 3.84 | 4.89 | 3.71 |
+| clear dark | 2.29 | 9.56 | 3.80 | 2.36 | 3.98 |
+
+The fitted values are in the presets, and `glass_clear_dark()` now exists. Suite means
+after the stage (mean / worst p95): regular light 3.74 / 56.9 (was 7.17), regular dark
+4.35 / 40.1 (was 10.55), clear dark 4.46 / 50.9 (was 8.15), clear light 5.34 / 48.5
+(was 4.36).
+
+**Gap gate, candidate 1 confirmed for clear light.** The reference maps black, mid-grey
+and white to 71, 158, 244 (encoded, clear light), a straight line in encoded space.
+Lumina's fill mixes in linear space regardless of `filter_space`, so it can hit any two
+of the three but not all: the best fit lifts black to about 105 and P4 black scores 8.9
+where the eye-tuned preset had it at 0.9 by luck while missing mid-grey by 18 levels.
+The missing primitive is the fill and brightness applied in the filter space, i.e. an
+encoded-space affine stage (`filter_space` today only moves vibrancy). Decision needed
+before the colour stage can close.
 
 ## Open questions
 
