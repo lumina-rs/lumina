@@ -50,6 +50,18 @@ struct SentTrees {
     layers: usize,
 }
 
+/// Whether the trees have to be sent again.
+///
+/// `scroll_moved` is [`ViewTree::scroll_offsets_changed`]: a scroll position
+/// is read from the live offsets when published, and those move without an
+/// input event — a fling, a spring, a reveal — so a frame that moved them
+/// re-sends even though nothing marked the tree dirty. The flag is set by
+/// whoever writes the offsets and cleared by scene generation, which runs
+/// after the update.
+fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: SentTrees) -> bool {
+    dirty || scroll_moved || sent != Some(now) || now.layers > 0
+}
+
 /// Activation handler that returns `None` — the first real tree is sent
 /// via `update_if_active` on the next frame.
 struct LuminaActivationHandler;
@@ -158,7 +170,7 @@ impl AccessibilityBridge {
                 .filter(|t| t.layer.is_some())
                 .count(),
         };
-        if !self.dirty && self.sent == Some(now) && now.layers == 0 {
+        if !needs_resend(self.dirty, tree.scroll_offsets_changed(), self.sent, now) {
             return;
         }
         self.dirty = false;
@@ -351,6 +363,12 @@ impl NodeSink {
 
     /// The nodes, with every relation whose caption is in the update applied
     /// and the rest dropped.
+    ///
+    /// Applying a relation also drops the node's own label: assistive
+    /// technology takes a node's label first and never follows the relation
+    /// (`write_label_direct`), so a widget's fallback name would shadow the
+    /// caption. A relation that is dropped leaves the label, which is then
+    /// the only name the control has.
     fn into_nodes(mut self) -> Vec<(NodeId, Node)> {
         let published: std::collections::HashSet<NodeId> =
             self.nodes.iter().map(|(id, _)| *id).collect();
@@ -360,6 +378,7 @@ impl NodeSink {
             }
             if let Some((_, node)) = self.nodes.get_mut(index) {
                 node.set_labelled_by(vec![caption]);
+                node.clear_label();
             }
         }
         self.nodes
@@ -1070,28 +1089,82 @@ mod tests {
 
     /// A control that names itself — a select falling back to "Select" —
     /// would shadow its caption: assistive technology takes a node's own
-    /// label first and never follows the relation. The caption replaces it.
+    /// label first and never follows the relation. The caption replaces it,
+    /// whichever of the two was declared first.
     #[test]
     fn a_caption_replaces_the_name_a_control_gave_itself() {
-        let root = View::new()
-            .key("app")
-            .child(View::new().key("caption").text("Model"))
-            .child(
-                View::new()
-                    .key("choice")
-                    .role(Role::ComboBox)
-                    .label("Select")
-                    .a11y_value("Frosted")
-                    .a11y_labelled_by("caption"),
-            );
+        let label_first = View::new()
+            .role(Role::ComboBox)
+            .label("Select")
+            .a11y_labelled_by("caption");
+        let caption_first = View::new()
+            .role(Role::ComboBox)
+            .a11y_labelled_by("caption")
+            .label("Select");
+        for choice in [label_first, caption_first] {
+            let root = View::new()
+                .key("app")
+                .child(View::new().key("caption").text("Model"))
+                .child(choice.key("choice").a11y_value("Frosted"));
+            let tree = make_view_tree(root, 400.0, 200.0);
+            let mut builder = AccessibilityTreeBuilder::new();
+            let update = build_tree_update(&mut builder, &tree, None);
+
+            let choice = published(&update, node_id_for_key(None, "choice"));
+            assert_eq!(choice.labelled_by(), [node_id_for_key(None, "caption")]);
+            assert_eq!(choice.label(), None, "the caption is the name now");
+            assert_eq!(choice.value(), Some("Frosted"), "the choice is the value");
+        }
+    }
+
+    /// A caption that is not in the update cannot name anything, so the name
+    /// the control gave itself is the one it keeps — a nameless combo box
+    /// announces as nothing at all.
+    #[test]
+    fn a_control_keeps_its_own_name_when_its_caption_is_missing() {
+        let root = View::new().key("app").child(
+            View::new()
+                .key("choice")
+                .role(Role::ComboBox)
+                .label("Select")
+                .a11y_labelled_by("no-such-caption"),
+        );
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None);
 
         let choice = published(&update, node_id_for_key(None, "choice"));
-        assert_eq!(choice.labelled_by(), [node_id_for_key(None, "caption")]);
-        assert_eq!(choice.label(), None, "the caption is the name now");
-        assert_eq!(choice.value(), Some("Frosted"), "the choice is the value");
+        assert!(choice.labelled_by().is_empty());
+        assert_eq!(choice.label(), Some("Select"));
+    }
+
+    /// The offsets a scroll position is read from move without any input
+    /// event — a fling, a spring, a reveal — so a frame that moved them
+    /// re-sends what an unchanged tree would otherwise not.
+    #[test]
+    fn a_scroll_that_moved_without_input_is_re_sent() {
+        let at_rest = SentTrees {
+            rebuild: 3,
+            layers: 0,
+        };
+        assert!(!needs_resend(false, false, Some(at_rest), at_rest));
+        assert!(needs_resend(false, true, Some(at_rest), at_rest));
+        assert!(needs_resend(true, false, Some(at_rest), at_rest));
+        assert!(needs_resend(false, false, None, at_rest));
+        assert!(needs_resend(
+            false,
+            false,
+            Some(at_rest),
+            SentTrees {
+                rebuild: 4,
+                layers: 0
+            }
+        ));
+        let with_layer = SentTrees {
+            rebuild: 3,
+            layers: 1,
+        };
+        assert!(needs_resend(false, false, Some(with_layer), with_layer));
     }
 
     /// Text on screen is text a reader can hear: a view that shows text and

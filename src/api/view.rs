@@ -2182,12 +2182,15 @@ impl View {
     /// control (a text input packed with its validation message), and a name
     /// on the container is a name the control does not have.
     ///
-    /// The caption replaces whatever name the control gave itself: assistive
-    /// technology takes a node's own label first and never follows the
-    /// relation, so a widget's fallback name would shadow the caption.
+    /// The caption replaces whatever name the control gave itself, in either
+    /// order of declaration: assistive technology takes a node's own label
+    /// first and never follows the relation, so the bridge drops the label
+    /// when it publishes the relation. A [`label`](Self::label) is still worth
+    /// setting as the fallback.
     ///
     /// The key must belong to the same tree; an overlay layer names its own
-    /// captions. A key that resolves to nothing is dropped when publishing.
+    /// captions. A key that resolves to nothing is dropped when publishing,
+    /// and the control keeps the name it gave itself.
     #[inline]
     pub fn a11y_labelled_by(mut self, caption_key: impl Into<String>) -> Self {
         let key = caption_key.into();
@@ -2207,10 +2210,6 @@ impl View {
         }
         if self.a11y.role != Role::GenericContainer {
             self.a11y.labelled_by = Some(caption_key.to_owned());
-            // The caption is now the name. A node's own label is taken first
-            // and the relation never followed (`write_label_direct`), so a
-            // widget's fallback name would quietly shadow the caption.
-            self.a11y.label = None;
             return true;
         }
         self.children

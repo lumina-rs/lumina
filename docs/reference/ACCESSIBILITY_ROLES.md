@@ -157,6 +157,13 @@ report one, nothing in Lumina changes it.
 - **A dangling `labelled_by` panics the consumer.** `accesskit_consumer` resolves an explicit
   relation with `node_by_id(..).unwrap()`. The bridge publishes a relation only when its target is
   in the same update and drops the rest.
+- **A node's own label shadows its `labelled_by`.** `write_label_direct` takes the label first and
+  never follows the relation, so the bridge drops the label when it publishes a relation — and
+  keeps it when the relation is dropped, so a control whose caption went missing still has a name.
+  Set both: the caption names the control, the label is what it falls back to.
+- **A scroll position is republished on the frames that move it**, not only on input. The bridge's
+  resend gate reads `ViewTree::scroll_offsets_changed`, because a fling or a reveal moves the
+  offsets long after the last event that marked the tree dirty.
 - **A label node's name comes from its `value`**, not its label (`label_comes_from_value`). Static
   text published only as a label reaches a screen reader as an empty string; `build_node` sets both.
 - **A view built from `.text(..)` alone has no role.** `published_attrs` derives `StaticText` and
