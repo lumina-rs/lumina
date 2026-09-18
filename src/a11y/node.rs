@@ -166,6 +166,33 @@ pub enum Live {
     Assertive,
 }
 
+/// The axis a control reports a scroll position along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAxis {
+    /// Left to right.
+    Horizontal,
+    /// Top to bottom.
+    Vertical,
+}
+
+/// The scrolling view a control reports the position of, and the axis it
+/// reports along.
+///
+/// A scrollbar's number is where its container stands, and that moves every
+/// frame without a rebuild — the tree's live scroll offsets are what carry it
+/// (`ViewTree::set_scroll_offset_current_by_key`). Naming the scrolling view
+/// rather than copying its position into the build is what keeps the published
+/// number honest: a value read at build time would be the position the content
+/// held when the list was last rebuilt, which can be any distance from where
+/// it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrollPositionSource {
+    /// The key of the view whose children the scroll offset translates.
+    pub key: String,
+    /// The axis reported.
+    pub axis: ScrollAxis,
+}
+
 /// Which way a sortable column is currently sorted.
 ///
 /// Mirrors [`accesskit::SortDirection`] and ARIA's `aria-sort`. A column that
@@ -278,6 +305,11 @@ pub struct AccessibilityAttrs {
     pub position_in_set: Option<usize>,
     /// Which way a sortable column is sorted, if it is sorted at all.
     pub sort_direction: Option<SortDirection>,
+    /// The scrolling view whose position this control reports — see
+    /// [`ScrollPositionSource`]. Resolved when the tree is published, against
+    /// the live scroll offsets, and it overrides
+    /// [`numeric_value`](Self::numeric_value).
+    pub scroll_position: Option<ScrollPositionSource>,
     /// The key of the view whose text names this one — a caption beside a
     /// control, rather than the caption's words copied onto it.
     ///
@@ -402,6 +434,16 @@ impl AccessibilityAttrs {
     pub fn in_set(mut self, position: usize, total: usize) -> Self {
         self.position_in_set = Some(position);
         self.set_size = Some(total);
+        self
+    }
+
+    /// Reports the scroll position of the view keyed `key`, along `axis` —
+    /// see [`ScrollPositionSource`].
+    pub fn scroll_position(mut self, key: impl Into<String>, axis: ScrollAxis) -> Self {
+        self.scroll_position = Some(ScrollPositionSource {
+            key: key.into(),
+            axis,
+        });
         self
     }
 

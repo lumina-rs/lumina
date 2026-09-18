@@ -63,12 +63,12 @@ The trap that comes with it: `accesskit_consumer` derives a name from descendant
 `a11y_labelled_by` at a caption on screen — or it announces as nothing at all. lumina-ui's toggle
 and select trigger already do; a new widget in this family must.
 
-### A positioning container has no role
+### A positioning container has no role, because it has no node
 
-`Dropdown`, `Popover` and the context menu wrap their content to place it on screen. They are not
-what the user reached: the content is, and it carries its own role — a `Menu` of `MenuItem`s, a
-listbox, a panel. Publishing `Group` around it would add a node a reader must step through to arrive
-at the same place.
+`Dropdown`, `Popover` and the context menu place their content on screen; the content itself is the
+layer's root, so there is no wrapper node to give a role to. That is the right shape: what the user
+reached is the menu, and it carries its own role — a `Menu` of `MenuItem`s, a listbox, a panel. A
+wrapper would be one more node to step through on the way to the same place.
 
 Presentations are the opposite case and do take a role. A modal, sheet, drawer or fullscreen surface
 traps focus and takes over interaction, so `Dialog` is what it is. The resolver supplies that role
@@ -86,6 +86,14 @@ pixels, the same shape a slider reports.
 
 This is why `scroll_view` publishes its bars rather than an attribute on the container, and why the
 bars must be in the tree even when idle. Their *opacity* is what fades.
+
+The number itself cannot come from the build. Scrolling a cached container costs no rebuild by
+design, so a position copied into the bar when it was built would be the position the content held
+then — usually zero, forever. `View::a11y_scroll_position(key, axis)` names the scrolling view
+instead, and the tree resolves it against the live scroll offsets when it publishes, the same
+offsets that translate the content at render time. A container that *does* rebuild as it scrolls —
+the table positions its rows at build — names a key that resolves to nothing, and keeps the number
+its build supplied. One declaration serves both.
 
 ### Set position is stated, never counted
 

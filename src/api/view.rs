@@ -2097,6 +2097,27 @@ impl View {
         self
     }
 
+    /// Reports the scroll position of the view keyed `key`, along `axis` — a
+    /// scrollbar saying where its container stands.
+    ///
+    /// Resolved when the tree is published, against the live scroll offsets,
+    /// so the number is where the content is now and not where it was when the
+    /// bar was last built. Pair it with
+    /// [`a11y_number`](Self::a11y_number) or the range alone: the position
+    /// comes from here, the range from the content and viewport sizes.
+    #[inline]
+    pub fn a11y_scroll_position(
+        mut self,
+        key: impl Into<String>,
+        axis: crate::a11y::ScrollAxis,
+    ) -> Self {
+        self.a11y.scroll_position = Some(crate::a11y::ScrollPositionSource {
+            key: key.into(),
+            axis,
+        });
+        self
+    }
+
     /// Reports which way a sortable column is currently sorted.
     ///
     /// A column that can be sorted but is not carries no direction — the
@@ -2161,6 +2182,10 @@ impl View {
     /// control (a text input packed with its validation message), and a name
     /// on the container is a name the control does not have.
     ///
+    /// The caption replaces whatever name the control gave itself: assistive
+    /// technology takes a node's own label first and never follows the
+    /// relation, so a widget's fallback name would shadow the caption.
+    ///
     /// The key must belong to the same tree; an overlay layer names its own
     /// captions. A key that resolves to nothing is dropped when publishing.
     #[inline]
@@ -2182,6 +2207,10 @@ impl View {
         }
         if self.a11y.role != Role::GenericContainer {
             self.a11y.labelled_by = Some(caption_key.to_owned());
+            // The caption is now the name. A node's own label is taken first
+            // and the relation never followed (`write_label_direct`), so a
+            // widget's fallback name would quietly shadow the caption.
+            self.a11y.label = None;
             return true;
         }
         self.children

@@ -270,6 +270,9 @@ fn build_nodes_recursive(
     });
     let attrs = published_attrs(view);
     let mut node = build_node(&attrs, child_ids, bounds.as_ref(), scale_factor);
+    if let Some(position) = scroll_position(tree, &attrs) {
+        node.set_numeric_value(position);
+    }
     advertise_actions(&mut node, view, tree);
     let caption = attrs
         .labelled_by
@@ -293,6 +296,23 @@ fn build_nodes_recursive(
             build_nodes_recursive(builder, layer, tree, child, (child_x, child_y), sink);
         }
     }
+}
+
+/// Where the view a control reports on currently stands, read from the tree's
+/// live scroll offsets rather than from the build.
+///
+/// The offsets translate a node's children, so scrolling a page down the
+/// content is a negative translation; a position is its negation. A key that
+/// names nothing scrolling yields nothing, and the node keeps whatever number
+/// its attributes gave it.
+fn scroll_position(tree: &ViewTree, attrs: &crate::a11y::AccessibilityAttrs) -> Option<f64> {
+    let source = attrs.scroll_position.as_ref()?;
+    let id = tree.id_for_key(&source.key)?;
+    let (x, y) = tree.get_scroll_offset_current(id)?;
+    Some(match source.axis {
+        crate::a11y::ScrollAxis::Horizontal => -x as f64,
+        crate::a11y::ScrollAxis::Vertical => -y as f64,
+    })
 }
 
 /// The nodes of an update as it is built, with the `labelled_by` relations
@@ -956,6 +976,81 @@ mod tests {
             let node = published(&update, node_id_for_key(layer, "field"));
             assert_eq!(node.labelled_by(), [node_id_for_key(layer, "caption")]);
         }
+    }
+
+    /// A scrollbar's number is where its container stands *now*. Scrolling
+    /// costs no rebuild, so a position copied into the build would be the one
+    /// the content held when the list was last built — here, 0 forever.
+    #[test]
+    fn a_scrollbar_reports_where_the_content_has_scrolled_to() {
+        let root = View::new().key("app").child(
+            View::new().key("content").child(
+                View::new()
+                    .key("bar")
+                    .role(Role::ScrollBar)
+                    .label("Vertical scrollbar")
+                    .a11y_number(0.0, 0.0..=1200.0)
+                    .a11y_scroll_position("content", crate::a11y::ScrollAxis::Vertical),
+            ),
+        );
+        let mut tree = make_view_tree(root, 400.0, 200.0);
+        // What the scroll registry writes each frame: content translated up by
+        // how far the view has scrolled down.
+        tree.set_scroll_offset_current_by_key("content", 0.0, -320.0);
+
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let bar = published(&update, node_id_for_key(None, "bar"));
+        assert_eq!(bar.numeric_value(), Some(320.0));
+        assert_eq!(bar.min_numeric_value(), Some(0.0));
+        assert_eq!(bar.max_numeric_value(), Some(1200.0));
+    }
+
+    /// A key that names nothing scrolling leaves the number the build gave.
+    #[test]
+    fn a_scroll_report_for_a_view_that_does_not_scroll_changes_nothing() {
+        let root = View::new().key("app").child(
+            View::new()
+                .key("bar")
+                .role(Role::ScrollBar)
+                .a11y_number(0.0, 0.0..=1200.0)
+                .a11y_scroll_position("nowhere", crate::a11y::ScrollAxis::Vertical),
+        );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        assert_eq!(
+            published(&update, node_id_for_key(None, "bar")).numeric_value(),
+            Some(0.0)
+        );
+    }
+
+    /// A control that names itself — a select falling back to "Select" —
+    /// would shadow its caption: assistive technology takes a node's own
+    /// label first and never follows the relation. The caption replaces it.
+    #[test]
+    fn a_caption_replaces_the_name_a_control_gave_itself() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("caption").text("Model"))
+            .child(
+                View::new()
+                    .key("choice")
+                    .role(Role::ComboBox)
+                    .label("Select")
+                    .a11y_value("Frosted")
+                    .a11y_labelled_by("caption"),
+            );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        let choice = published(&update, node_id_for_key(None, "choice"));
+        assert_eq!(choice.labelled_by(), [node_id_for_key(None, "caption")]);
+        assert_eq!(choice.label(), None, "the caption is the name now");
+        assert_eq!(choice.value(), Some("Frosted"), "the choice is the value");
     }
 
     /// Text on screen is text a reader can hear: a view that shows text and
