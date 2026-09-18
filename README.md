@@ -9,9 +9,9 @@
 
 Most software today ships a web browser to draw its interface. Slack, Discord, VS Code, Spotify, every game launcher — underneath, it's Chromium rendering HTML. Not because a browser engine is the right tool for a settings panel or a chat window, but because the native alternatives failed. Qt is massive and GPL-encumbered. GTK is Linux-centric. Win32 and Cocoa are platform-locked. The path of least resistance became embedding a 200MB browser runtime to put some buttons on screen.
 
-This happened because the hardest part of UI — GPU rendering, text shaping, visual effects, accessibility — was never properly solved as shared infrastructure. Every toolkit, every framework, every platform rebuilt these problems from scratch. The rendering layer that everyone needs was the layer nobody could reuse.
+The hardest parts of UI — GPU rendering, text shaping, visual effects, accessibility — were never solved as shared infrastructure, so every toolkit solved them again on its own.
 
-Lumina is that missing layer. A GPU-accelerated compositor where the rendering is correct, the text is native, the effects are real, the accessibility works, and the output is deterministic across every platform — so frameworks and applications can stop embedding browsers and start building native UI again.
+Lumina is that layer: a GPU-accelerated compositor with deterministic output on every platform, so frameworks and applications can stop embedding browsers.
 
 | Property | What it means |
 |----------|---------------|
@@ -22,15 +22,11 @@ Lumina is that missing layer. A GPU-accelerated compositor where the rendering i
 | **Linux-first** | Vulkan is the primary target. SteamOS, Wayland, real hardware — not an afterthought. |
 | **Web first-class** | WebGPU is a first-class target. Same code, same quality, same pixels in the browser. |
 
-### Standing on shoulders
-
-The Rust UI ecosystem has produced remarkable work. Projects like Iced, egui, Slint, Floem, Dioxus, and Tauri have pushed the boundaries of what's possible, each solving real problems for real users. Lumina exists because of their work — and because the rendering layer they all need doesn't have to be built separately each time.
-
 ### Design philosophy
 
 **Lumina is infrastructure. It should disappear.**
 
-When you build on Lumina, UI rendering becomes a solved problem. You don't debug compositor issues. You don't chase rendering glitches. You don't wait for platform support. You build your application.
+Build on it and rendering stops being your problem. You build your application.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
