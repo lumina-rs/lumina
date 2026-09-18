@@ -59,20 +59,25 @@ pub type WebA11yResult<T> = Result<T, WebA11yError>;
 
 /// Converts a Lumina [`Role`] to the corresponding ARIA role string.
 ///
-/// Returns the ARIA role attribute value for the given semantic role.
-/// Some roles don't have direct ARIA equivalents and use the closest match.
+/// `None` is a text node: [`Role::StaticText`] and [`Role::Label`] carry
+/// their words as the element's content and claim nothing else. ARIA has no
+/// role for that — a browser already reads an element's text — and every
+/// role it does have would be a claim the text cannot support. In
+/// particular `none` is *presentational*, which strips the element from the
+/// accessibility tree altogether: mapping static text to it would hide every
+/// caption on the page.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// assert_eq!(role_to_aria_string(Role::Button), "button");
-/// assert_eq!(role_to_aria_string(Role::Slider), "slider");
+/// assert_eq!(role_to_aria_string(Role::Button), Some("button"));
+/// assert_eq!(role_to_aria_string(Role::StaticText), None);
 /// ```
-pub fn role_to_aria_string(role: Role) -> &'static str {
-    match role {
+pub fn role_to_aria_string(role: Role) -> Option<&'static str> {
+    Some(match role {
         Role::GenericContainer => "group",
         Role::Button => "button",
-        Role::Label => "note", // ARIA doesn't have a direct "label" role for content
+        Role::Label | Role::StaticText => return None,
         Role::TextField => "textbox",
         Role::Checkbox => "checkbox",
         Role::Switch => "switch",
@@ -86,16 +91,8 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::ColumnHeader => "columnheader",
         Role::Image => "img",
         Role::Link => "link",
-        Role::Heading { level } => match level {
-            1 => "heading", // aria-level will be set separately
-            2 => "heading",
-            3 => "heading",
-            4 => "heading",
-            5 => "heading",
-            6 => "heading",
-            _ => "heading",
-        },
-        Role::StaticText => "none", // Presentational, text content is in element
+        // The level travels separately, as `aria-level`.
+        Role::Heading { .. } => "heading",
         Role::Group => "group",
         Role::Main => "main",
         Role::Navigation => "navigation",
@@ -123,7 +120,7 @@ pub fn role_to_aria_string(role: Role) -> &'static str {
         Role::ColorWell => "button",
         // The ARIA disclosure pattern is a button carrying aria-expanded.
         Role::DisclosureTriangle => "button",
-    }
+    })
 }
 
 /// Converts a Lumina [`HasPopup`] to its `aria-haspopup` value, which takes
@@ -365,9 +362,8 @@ impl WebAccessibilityBridge {
             .create_element(tag_name)
             .map_err(|_| WebA11yError::ElementCreationFailed)?;
 
-        let role_str = role_to_aria_string(attrs.role);
-        if role_str != "none" {
-            elem.set_attribute("role", role_str)
+        if let Some(role) = role_to_aria_string(attrs.role) {
+            elem.set_attribute("role", role)
                 .map_err(|_| WebA11yError::AttributeSetFailed("role".to_string()))?;
         }
 
@@ -513,7 +509,9 @@ impl WebAccessibilityBridge {
     /// Returns the appropriate HTML element tag for a role.
     ///
     /// Using semantic HTML elements where possible improves accessibility
-    /// baseline behavior.
+    /// baseline behavior. Only elements HTML still defines qualify:
+    /// `<menuitem>` was removed from the language and parses as an unknown
+    /// element, so a menu item is a `div` carrying `role="menuitem"`.
     fn element_tag_for_role(&self, role: Role) -> &'static str {
         match role {
             Role::Button => "button",
@@ -529,7 +527,6 @@ impl WebAccessibilityBridge {
             Role::Navigation => "nav",
             Role::Search => "search",
             Role::Menu => "menu",
-            Role::MenuItem => "menuitem",
             Role::Dialog => "dialog",
             Role::Alert => "div",
             Role::ProgressBar => "progress",
@@ -589,34 +586,90 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn role_to_aria_string_button() {
-        assert_eq!(role_to_aria_string(Role::Button), "button");
+        assert_eq!(role_to_aria_string(Role::Button), Some("button"));
     }
 
     #[wasm_bindgen_test]
     fn role_to_aria_string_slider() {
-        assert_eq!(role_to_aria_string(Role::Slider), "slider");
+        assert_eq!(role_to_aria_string(Role::Slider), Some("slider"));
     }
 
     #[wasm_bindgen_test]
     fn role_to_aria_string_heading() {
-        assert_eq!(role_to_aria_string(Role::Heading { level: 1 }), "heading");
-        assert_eq!(role_to_aria_string(Role::Heading { level: 3 }), "heading");
+        assert_eq!(
+            role_to_aria_string(Role::Heading { level: 1 }),
+            Some("heading")
+        );
+        assert_eq!(
+            role_to_aria_string(Role::Heading { level: 3 }),
+            Some("heading")
+        );
+    }
+
+    /// Text claims no role: `none` would be presentational and remove the
+    /// element from the accessibility tree, hiding every caption on the page.
+    /// The words are the element's content, which is what a browser reads
+    /// and what a caption relation points at.
+    #[wasm_bindgen_test]
+    fn static_text_is_a_text_node_with_no_role() {
+        let container = create_test_container("static-text-test");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        bridge
+            .sync(&[
+                AccessibilityAttrs::new()
+                    .role(Role::StaticText)
+                    .label("Ready to save"),
+                AccessibilityAttrs::new().role(Role::Label).label("Volume"),
+            ])
+            .unwrap();
+
+        let children = container.children();
+        let text = children.item(0).expect("static text");
+        let label = children.item(1).expect("label");
+        assert_eq!(text.get_attribute("role"), None, "presentational hides it");
+        assert_eq!(text.text_content().as_deref(), Some("Ready to save"));
+        assert_eq!(label.get_attribute("role"), None);
+        assert_eq!(label.text_content().as_deref(), Some("Volume"));
+
+        cleanup_container(&container);
+    }
+
+    /// `<menuitem>` is no longer HTML — a browser parses it as an unknown
+    /// element — so a menu item is a `div` whose semantics come from ARIA.
+    #[wasm_bindgen_test]
+    fn a_menu_item_is_a_div_with_the_aria_role() {
+        let container = create_test_container("menuitem-test");
+        let mut bridge = WebAccessibilityBridge::new(container.clone()).unwrap();
+
+        bridge
+            .sync(&[AccessibilityAttrs::new().role(Role::MenuItem).label("Cut")])
+            .unwrap();
+
+        let item = container.first_element_child().expect("menu item");
+        assert_eq!(item.tag_name().to_lowercase(), "div");
+        assert_eq!(item.get_attribute("role").as_deref(), Some("menuitem"));
+
+        cleanup_container(&container);
     }
 
     /// The roles the widget set publishes beyond the originals, each at the
     /// ARIA name a browser knows it by.
     #[wasm_bindgen_test]
     fn role_to_aria_string_widget_roles() {
-        assert_eq!(role_to_aria_string(Role::Switch), "switch");
-        assert_eq!(role_to_aria_string(Role::ComboBox), "combobox");
-        assert_eq!(role_to_aria_string(Role::Table), "table");
-        assert_eq!(role_to_aria_string(Role::Row), "row");
-        assert_eq!(role_to_aria_string(Role::Cell), "cell");
-        assert_eq!(role_to_aria_string(Role::ColumnHeader), "columnheader");
-        assert_eq!(role_to_aria_string(Role::TabList), "tablist");
-        assert_eq!(role_to_aria_string(Role::Status), "status");
-        assert_eq!(role_to_aria_string(Role::Tooltip), "tooltip");
-        assert_eq!(role_to_aria_string(Role::ScrollBar), "scrollbar");
+        assert_eq!(role_to_aria_string(Role::Switch), Some("switch"));
+        assert_eq!(role_to_aria_string(Role::ComboBox), Some("combobox"));
+        assert_eq!(role_to_aria_string(Role::Table), Some("table"));
+        assert_eq!(role_to_aria_string(Role::Row), Some("row"));
+        assert_eq!(role_to_aria_string(Role::Cell), Some("cell"));
+        assert_eq!(
+            role_to_aria_string(Role::ColumnHeader),
+            Some("columnheader")
+        );
+        assert_eq!(role_to_aria_string(Role::TabList), Some("tablist"));
+        assert_eq!(role_to_aria_string(Role::Status), Some("status"));
+        assert_eq!(role_to_aria_string(Role::Tooltip), Some("tooltip"));
+        assert_eq!(role_to_aria_string(Role::ScrollBar), Some("scrollbar"));
     }
 
     #[wasm_bindgen_test]
