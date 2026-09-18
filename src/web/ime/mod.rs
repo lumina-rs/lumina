@@ -24,6 +24,17 @@
 //!
 //! The mode is decided once at construction ([`WebInputMode`]) from the
 //! primary pointer's coarseness and touch support.
+//!
+//! # The soft keyboard and user activation
+//!
+//! A browser shows the soft keyboard for a scripted `focus()` only inside a
+//! user activation. Lumina focuses a field on the press, and Chrome grants a
+//! touch's activation at the release, so the `focus()` that
+//! [`enable`](WebIme::enable) makes on the press takes DOM focus but summons
+//! no keyboard. The driver notes that the keyboard is owed and
+//! [`settle_keyboard`](WebIme::settle_keyboard), called after every
+//! dispatched event, re-focuses the input the first time it runs inside an
+//! activation — the release of the same tap.
 
 mod keys;
 
@@ -94,6 +105,9 @@ struct SharedState {
     redraw: Option<Box<dyn Fn()>>,
     /// Whether the driver currently holds focus for text input.
     enabled: bool,
+    /// Whether the input was focused outside a user activation, so the soft
+    /// keyboard has yet to be summoned.
+    keyboard_owed: bool,
     /// True between `compositionstart` and `compositionend`.
     composing: bool,
     /// When the last composition ended (Safari post-composition key quirk).
@@ -189,6 +203,7 @@ impl WebIme {
             queue: VecDeque::new(),
             redraw: None,
             enabled: false,
+            keyboard_owed: false,
             composing: false,
             composition_ended_at: None,
             caret_rect: None,
@@ -253,10 +268,11 @@ impl WebIme {
     /// Begins text input: focuses the hidden input and queues
     /// [`ImeEvent::Enabled`].
     ///
-    /// Must be called synchronously inside a user-gesture call stack
-    /// (pointer-up dispatch) — iOS Safari only shows the keyboard when
-    /// `focus()` runs inside one. The renderer guarantees this by applying
-    /// IME state per dispatched event, not per frame.
+    /// Called synchronously inside the dispatch of the event that focused
+    /// the field, which the renderer guarantees by applying IME state per
+    /// dispatched event, not per frame. Whether that dispatch is inside a
+    /// user activation decides whether the soft keyboard appears now or is
+    /// owed to [`settle_keyboard`](Self::settle_keyboard).
     pub fn enable(&self) {
         {
             let mut state = self.state.borrow_mut();
@@ -267,6 +283,34 @@ impl WebIme {
             state.push(TextInputEvent::Ime(ImeEvent::Enabled));
         }
         let _ = self.input.focus();
+        self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
+    }
+
+    /// Summons the soft keyboard owed since [`enable`](Self::enable), if
+    /// this call is inside a user activation.
+    ///
+    /// Re-focusing the input is what asks the browser for the keyboard; a
+    /// `focus()` on the element that already has focus is a no-op, so it is
+    /// blurred first. Nothing else observes the blur: the driver's listeners
+    /// hear composition, keys and edits, not focus.
+    pub fn settle_keyboard(&self) {
+        {
+            let state = self.state.borrow();
+            if !state.enabled || !state.keyboard_owed {
+                return;
+            }
+        }
+        if !user_activation_is_active() {
+            return;
+        }
+        self.state.borrow_mut().keyboard_owed = false;
+        let _ = self.input.blur();
+        let _ = self.input.focus();
+    }
+
+    /// Whether the soft keyboard is still owed for the current text input.
+    pub fn owes_keyboard(&self) -> bool {
+        self.state.borrow().keyboard_owed
     }
 
     /// Ends text input: queues [`ImeEvent::Disabled`], blurs the hidden
@@ -280,6 +324,7 @@ impl WebIme {
             }
             state.enabled = false;
             state.composing = false;
+            state.keyboard_owed = false;
             state.push(TextInputEvent::Ime(ImeEvent::Disabled));
         }
         self.state.borrow_mut().mirror = None;
@@ -839,4 +884,64 @@ fn attach_before_input_listener(
         }
     })?;
     Ok(())
+}
+
+/// Whether the browser is inside a user activation, as `navigator.userActivation`
+/// reports it. A browser without the API is taken to be inside one, which
+/// keeps the keyboard summoned on the press as before.
+fn user_activation_is_active() -> bool {
+    let Some(navigator) = web_sys::window().map(|window| window.navigator()) else {
+        return true;
+    };
+    js_sys::Reflect::get(&navigator, &"userActivation".into())
+        .ok()
+        .filter(|activation| !activation.is_undefined())
+        .and_then(|activation| js_sys::Reflect::get(&activation, &"isActive".into()).ok())
+        .and_then(|active| active.as_bool())
+        .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn canvas() -> web_sys::HtmlCanvasElement {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas: web_sys::HtmlCanvasElement = document
+            .create_element("canvas")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        document.body().unwrap().append_child(&canvas).unwrap();
+        canvas
+    }
+
+    /// A test runs outside any user activation, as a press does on Android:
+    /// enabling takes DOM focus and owes the keyboard, and settling outside
+    /// an activation neither pays it nor disturbs focus. Disabling forgets
+    /// the debt.
+    #[wasm_bindgen_test]
+    fn a_keyboard_owed_outside_an_activation_waits_for_one() {
+        let canvas = canvas();
+        let ime = WebIme::new(&canvas).unwrap();
+        assert!(!user_activation_is_active());
+        ime.enable();
+        assert!(ime.owes_keyboard());
+        let document = web_sys::window().unwrap().document().unwrap();
+        let active = document.active_element().unwrap();
+        assert_eq!(active.tag_name(), "INPUT");
+
+        ime.settle_keyboard();
+        assert!(ime.owes_keyboard(), "no activation, still owed");
+        assert_eq!(document.active_element().unwrap(), active, "focus kept");
+
+        ime.disable();
+        assert!(!ime.owes_keyboard());
+        drop(ime);
+        canvas.remove();
+    }
 }

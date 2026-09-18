@@ -1819,6 +1819,12 @@ impl<'window> Renderer<'window> {
             #[cfg(target_arch = "wasm32")]
             self.apply_web_ime(&output);
         }
+        // The soft keyboard owed by a press is summoned at the release,
+        // the first dispatch inside the tap's user activation.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(ime) = &self.web_ime {
+            ime.settle_keyboard();
+        }
 
         // Mark accessibility tree dirty on events that can change the tree
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
