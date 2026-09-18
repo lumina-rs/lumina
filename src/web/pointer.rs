@@ -7,9 +7,11 @@
 //! or provenance. Cloning an event that landed on an element over the canvas
 //! and dispatching the clone on the canvas therefore feeds winit's normal
 //! pipeline: presses, moves, releases and scrolls arrive exactly as if the
-//! canvas had been hit. `offsetX/Y` need no translation: the browser derives
-//! them from `clientX/Y` against the clone's target, and the elements are
-//! placed over the canvas in the viewport.
+//! canvas had been hit. Winit positions a pointer from `offsetX/Y`, which a
+//! browser derives from `clientX/Y` against the clone's target — except that
+//! Chrome on Android divides the result by the device pixel ratio for an
+//! untrusted event, so each clone carries its own `offsetX/Y`, computed
+//! here from the client position and the canvas's rect.
 
 use wasm_bindgen::JsValue;
 use web_sys::HtmlCanvasElement;
@@ -50,6 +52,7 @@ pub(crate) fn redispatch_pointer_to_canvas(
     if event_type == "pointermove" {
         match web_sys::PointerEvent::new_with_event_init_dict(&event_type, &init) {
             Ok(sample) => {
+                set_offset_position(&sample, event, canvas);
                 let samples = js_sys::Array::of1(&sample);
                 let _ = js_sys::Reflect::set(&init, &"coalescedEvents".into(), &samples);
             }
@@ -61,11 +64,42 @@ pub(crate) fn redispatch_pointer_to_canvas(
 
     match web_sys::PointerEvent::new_with_event_init_dict(&event_type, &init) {
         Ok(clone) => {
+            set_offset_position(&clone, event, canvas);
             let _ = canvas.dispatch_event(&clone);
         }
         Err(error) => {
             tracing::warn!(?error, "failed to synthesize pointer event for winit");
         }
+    }
+}
+
+/// Gives the clone its own `offsetX/Y`: the event's client position relative
+/// to the canvas's padding box, as a trusted event on the canvas reports.
+///
+/// Own data properties shadow the prototype getters, which is what winit
+/// reads. A move's coalesced sample gets the same treatment, since that is
+/// where winit takes a move's position from.
+fn set_offset_position(
+    clone: &web_sys::PointerEvent,
+    event: &web_sys::MouseEvent,
+    canvas: &HtmlCanvasElement,
+) {
+    let rect = canvas.get_bounding_client_rect();
+    for (name, origin) in [("clientX", rect.left()), ("clientY", rect.top())] {
+        let Some(client) = js_sys::Reflect::get(event, &name.into())
+            .ok()
+            .and_then(|value| value.as_f64())
+        else {
+            continue;
+        };
+        let offset_name = if name == "clientX" {
+            "offsetX"
+        } else {
+            "offsetY"
+        };
+        let descriptor = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&descriptor, &"value".into(), &(client - origin).into());
+        let _ = js_sys::Object::define_property(clone, &offset_name.into(), &descriptor);
     }
 }
 

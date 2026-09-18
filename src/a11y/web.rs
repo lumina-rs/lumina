@@ -2308,10 +2308,12 @@ mod tests {
                 .unwrap()
                 .dyn_into()
                 .unwrap();
+            // Off the viewport's origin, so an offset that merely copies the
+            // client position is caught.
             canvas
                 .set_attribute(
                     "style",
-                    "position:fixed;left:0;top:0;width:400px;height:300px;",
+                    "position:fixed;left:30px;top:20px;width:400px;height:300px;",
                 )
                 .unwrap();
             document().body().unwrap().append_child(&canvas).unwrap();
@@ -2397,11 +2399,12 @@ mod tests {
             .get_coalesced_events()
             .iter()
             .map(|sample| {
-                let sample = web_sys::PointerEvent::from(sample);
-                format!("({},{})", sample.offset_x(), sample.offset_y())
+                let (x, y) = offset_of(&web_sys::PointerEvent::from(sample));
+                format!("({x},{y})")
             })
             .collect::<Vec<_>>()
             .join(" ");
+        let (offset_x, offset_y) = offset_of(pointer);
         format!(
             "{} id={} type={} primary={} button={} buttons={} client=({},{}) offset=({},{}) \
              pressure={} bubbles={} samples=[{samples}]",
@@ -2413,11 +2416,22 @@ mod tests {
             pointer.buttons(),
             client_x.as_f64().unwrap(),
             client_y.as_f64().unwrap(),
-            pointer.offset_x(),
-            pointer.offset_y(),
+            offset_x,
+            offset_y,
             pointer.pressure(),
             event.bubbles()
         )
+    }
+
+    /// `offsetX/Y` as winit reads them, at the precision the clone carries.
+    fn offset_of(pointer: &web_sys::PointerEvent) -> (f64, f64) {
+        let read = |name: &str| {
+            js_sys::Reflect::get(pointer, &name.into())
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap()
+        };
+        (read("offsetX"), read("offsetY"))
     }
 
     /// A browser's pointer event: bubbling and cancelable, at a fractional
@@ -2444,8 +2458,8 @@ mod tests {
     }
 
     /// A press on an element reaches the canvas as the clones winit accepts:
-    /// the same pointer, button and viewport position — so the same offset
-    /// into the canvas, at full precision — non-bubbling, with the original
+    /// the same pointer, button and viewport position, and the offset into
+    /// the canvas that position means, at full precision — non-bubbling, with the original
     /// default-prevented so the element takes no focus and the browser
     /// starts no gesture. A move carries `button == -1`, as the browser's
     /// does, or winit would read a chorded press from it, and one coalesced
@@ -2454,9 +2468,9 @@ mod tests {
     fn a_press_on_an_element_reaches_the_canvas() {
         let harness = CanvasHarness::new();
         let save = harness.save();
-        let down = touch_event("pointerdown", 0, 1, 12.5, 20.25);
-        let moved = touch_event("pointermove", -1, 1, 14.5, 22.25);
-        let up = touch_event("pointerup", 0, 0, 14.5, 22.25);
+        let down = touch_event("pointerdown", 0, 1, 42.5, 40.25);
+        let moved = touch_event("pointermove", -1, 1, 44.5, 42.25);
+        let up = touch_event("pointerup", 0, 0, 44.5, 42.25);
         for event in [&down, &moved, &up] {
             save.dispatch_event(event).unwrap();
             assert!(
@@ -2469,12 +2483,12 @@ mod tests {
             harness.heard(),
             [
                 "pointerdown id=7 type=touch primary=true button=0 buttons=1 \
-                 client=(12.5,20.25) offset=(12,20) pressure=0.5 bubbles=false samples=[]",
+                 client=(42.5,40.25) offset=(12.5,20.25) pressure=0.5 bubbles=false samples=[]",
                 "pointermove id=7 type=touch primary=true button=-1 buttons=1 \
-                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false \
-                 samples=[(14,22)]",
+                 client=(44.5,42.25) offset=(14.5,22.25) pressure=0.5 bubbles=false \
+                 samples=[(14.5,22.25)]",
                 "pointerup id=7 type=touch primary=true button=0 buttons=0 \
-                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false samples=[]",
+                 client=(44.5,42.25) offset=(14.5,22.25) pressure=0.5 bubbles=false samples=[]",
             ]
         );
         harness.finish();
