@@ -1,0 +1,205 @@
+# Measured Glass Materials
+
+> **Status:** Planned, not started.
+> **Created:** 2026-09-18
+> **Repos touched:** `lumina` (presets, possible primitives, preference detection),
+> `lumina-ui` (light/dark glass theme pair)
+> **Scope:** static appearance of the glass presets, light and dark. Motion is a later plan.
+
+## Problem
+
+The glass presets in `backend/materials.rs` — `glass_regular()`, `glass_regular_dark()`,
+`glass_clear()`, `liquid_glass_v2()` — were tuned by eye. Every number in them (blur σ 48,
+a 72 % white fill, IOR 1.45, bevel 0.08, the shadow stack) is a guess that looked right on
+one screen on one day, and several are coupled: the fill opacity hides blur error, the
+bevel hides refraction error, the border hides shape error. Eye-tuning cannot separate
+them, so each correction moves a different mistake somewhere else.
+
+The coverage is uneven too:
+
+- `glass_clear()` has no dark counterpart.
+- lumina-ui's `GlassTheme` is dark-only, and `ThemeContext::system()` pairs `FrostedTheme`
+  with `ObsidianTheme`, so no light/dark glass pair follows the OS.
+- `BackdropConfig` already carries `reduced_transparency`, `solid_fallback_color` and
+  `adaptive`, but nothing supplies the system's reduce-transparency or increase-contrast
+  preference — `SystemPreferences` (desktop) and `web/preferences.rs` detect colour scheme
+  and motion only.
+
+## Goal
+
+Replace hand-set values with **measured** ones: capture a reference glass material under
+controlled conditions, decompose it stage by stage, fit Lumina's parameters to it, and
+ship the fitted presets as light/dark pairs with the fit error reported, not assumed.
+
+The bar is "tuned to reality with its error known", not pixel identity. A fit report
+states, per preset and appearance, the mean and p95 colour difference (CIEDE2000) against
+the reference over the probe suite. The first measurement pass sets the budget; a residual
+the current parameters cannot close is a finding (see [Gap gate](#gap-gate)), not something
+to tune around.
+
+## Non-goals
+
+- **Motion**: press deformation, shape merging, pointer-driven highlights, appearance
+  transitions. Static frames only.
+- **The older, non-refractive material family** (flat frosted sidebars and menus).
+  `FrostedTheme` stays as it is.
+- **Exact replication of any product.** The reference is a measurement target for
+  plausible, physically coherent parameters; public names and docs describe behaviour.
+
+## Approach
+
+```
+reference captures ──► per-stage decomposition ──► parameter fit ──► gap gate ──► presets + themes
+        ▲                                                ▲
+   probe suite ──────────────────► Lumina renders the same probes headless
+```
+
+Each stage of the glass pipeline gets a probe built to isolate it, so parameters are
+solved one at a time in closed form where possible, then refined jointly. Solving the
+stages separately is what eye-tuning cannot do and what makes the result trustworthy.
+
+## Reference capture
+
+A small native capture app, kept **outside the public repos**, renders the probe suite
+full-window and places the reference glass over it through the platform's public API. It
+captures at 2× device scale into an explicitly colour-managed buffer. The capture display
+is wide-gamut, and an unmanaged capture would put a false gamut shift into every
+measurement.
+
+Capture axes:
+
+| Axis | Values |
+|---|---|
+| Appearance | light, dark — forced per window, not by toggling the system |
+| Variant | regular, clear; each with and without a tint colour |
+| System opacity preference | the platform's two glass-opacity settings, if present |
+| Accessibility | reduce transparency on/off; increase contrast on/off |
+| Window state | key, inactive |
+| Size | small (control-sized), medium (panel), large (sheet) |
+| Corner radius | small, medium, capsule |
+
+Output is 16-bit PNG plus a JSON manifest recording every axis value, the probe id, the
+capture colour space and the OS build. The reference changes between OS releases, so a
+capture without its build is not evidence. The reference set lives with the capture app,
+not in this repo.
+
+## Probe suite
+
+Every probe is a deterministic image generated from a seed, so Lumina can render exactly
+the same backdrop.
+
+| Probe | Backdrop | Isolates | Solved for |
+|---|---|---|---|
+| **P1 colour grid** | 64 flat patches spanning the gamut, plus a 16-step gray ramp, each larger than the blur support | Colour transform (interior only) | Least-squares affine map `out = M·in + b`, fitted in both linear and encoded space. The space that fits better is the reference's filter space (sets `filter_space`). A poor affine fit in both means the reference is nonlinear, compared against `vibrancy`. |
+| **P2 impulse / line** | Single bright pixel and 1-px line on black | Blur kernel | Line-spread function → σ in logical px and kernel shape. Repeated across sizes to see whether σ scales with element size. |
+| **P3 coordinate ramp** | R = x, G = y linear ramps | Refraction | A symmetric blur leaves a linear ramp unchanged, so after inverting P1's colour map each output pixel *reads out its own source coordinate*: a direct displacement field, even under heavy blur. Profiled against edge distance, corner angle, size and radius. |
+| **P4 black / white / gray** | Uniform fields | Additive light | Output minus the P1–P3 prediction = rim, specular and edge shading, as a function of edge distance and angle. |
+| **P5 contrast silhouette** | Hard-edged high-contrast field | Shape | Corner profile → `corner_smoothing`, and the exact edge position the other probes are registered to. |
+| **P6 shadow field** | White and saturated fields outside the element | Shadow | Offset, σ, alpha, spread; whether it takes the backdrop's colour (`ShadowMode::Caustic`). |
+| **P7 luminance sweep** | Backdrop luminance stepped 0 → 1 | Adaptive appearance | Whether small glass flips light/dark with its backdrop, the threshold, and any hysteresis. |
+| **P8 content on glass** | P1 colour grid under the glass | Foreground ink | Primary/secondary label colours and their blend over glass → `VibrancyBlendMode` and the theme's on-glass text colours. |
+
+## Lumina-side mirror
+
+A `testing/` helper renders any probe with a given `Material` through
+`CompositorTestHarness` at the same logical size, scale and element geometry as the
+capture, and returns the frame in the same colour space. The fitter compares these
+frames with the references and writes the fit report. The helper and the fitter know
+nothing about the reference's origin: they take probe images and reference images.
+
+The first fit is the **current presets as-is**, which gives the baseline error every later
+step must beat.
+
+## Parameter mapping
+
+| Stage | Probe | Lumina parameters |
+|---|---|---|
+| Colour | P1 | `vibrancy`, `brightness`, `glass_fill_color`, `effect_strength`, `tint`, `filter_space` |
+| Blur | P2 | `blur_radius` (Gaussian-equivalent σ); algorithm unchanged, it is calibrated to σ |
+| Refraction | P3 | `displacement_shape`, `displacement_strength`, `displacement_edge_strength`, `displacement_ior` |
+| Light | P4 | `specular`, `fresnel`, `light_position`, `bevel`, `border` |
+| Shape | P5 | `corner_smoothing` |
+| Shadow | P6 | `box_shadow` list, `shadow_mode` |
+| Adaptive | P7 | `AdaptiveVibrancyConfig` |
+| Ink | P8 | lumina-ui theme text/separator colours, `VibrancyBlendMode` |
+
+`dynamic_lighting(LightingMode::Cursor, …)` is motion and is held at its rest state for
+every static capture.
+
+## Gap gate
+
+If a stage's residual stays above budget with its parameters at their best fit, the model
+cannot express the reference. **Stop and name the missing primitive**; do not bend other
+parameters to hide it. Likely candidates, to be confirmed or dismissed by the data:
+
+1. **General backdrop colour matrix.** Needed if P1 shows an affine transform that
+   vibrancy + brightness + fill cannot reach. It would also serve CSS `backdrop-filter`
+   parity, which today lacks arbitrary colour matrices.
+2. **Measured refraction profile.** Needed if P3's displacement-versus-edge-distance curve
+   is not the convex-lens/Snell shape, e.g. a narrow edge band with a flat interior. That
+   would call for a profile curve rather than more lens parameters.
+3. **Luminance-driven adaptive appearance.** Needed if P7 shows switching that
+   `AdaptiveVibrancyConfig` does not model.
+4. **Inactive-window material state.** Needed if key and inactive captures differ beyond
+   budget.
+
+Each confirmed gap goes to the project lead as a decision before any work on it.
+
+## Shipping shape
+
+**Lumina.** The fitted values replace the preset bodies, and the variant/appearance axes
+become explicit instead of a growing list of `_dark()` functions:
+
+```rust
+Material::glass(GlassVariant::Regular, ColorScheme::Dark)
+Material::glass(GlassVariant::Clear, ColorScheme::Light).glass_tint(accent)
+```
+
+`glass_regular()`/`glass_regular_dark()`/`glass_clear()` are deleted, not kept as aliases.
+The project is pre-1.0 and callers move to the explicit form. `liquid_glass_v2()` is an
+effects showcase, not a measured material, and is left alone.
+
+**Preferences.** `SystemPreferences` and `web/preferences.rs` gain reduce-transparency and
+increase-contrast detection beside colour scheme and motion, feeding `reduced_transparency` / `solid_fallback_color`
+and the border strength fitted from the increase-contrast captures:
+
+- desktop: the platform preference APIs
+- web: the `prefers-reduced-transparency` and `prefers-contrast` media queries
+- Linux: the settings portal's contrast key
+
+**lumina-ui.** A light glass theme joins the dark `GlassTheme`. Their surface materials
+come from `Material::glass(…, scheme)` and their on-glass text colours from P8.
+`ThemeContext` gains a glass-pair constructor that follows the system appearance and the
+two accessibility preferences live.
+
+**Docs.** Rustdoc in `materials.rs` describes several items by naming another vendor's
+product (the displacement shapes, the presets). Restate each as behaviour.
+
+## Tests
+
+- Unit: each `Material::glass` combination's fitted constants round-trip through
+  `QuadMaterial` unchanged. The preference detectors map every platform value.
+- Golden: every variant × appearance over P1, P3 and P5 at two sizes, plus reduce
+  transparency and increase contrast. These pin Lumina's own output against regression;
+  the reference comparison is the fit report, re-run whenever the presets change or the
+  reference OS updates.
+- The fit report is kept with the reference set, and its headline numbers go in this
+  plan's as-built notes when it moves to `completed/`.
+
+## Slices
+
+1. **Probe suite + Lumina mirror + baseline fit report** of the current presets. The report
+   alone ranks which stages are furthest off.
+2. **Reference capture set**, all axes above.
+3. **Per-stage fit** in order: shape → colour → blur → refraction → light → shadow. Each
+   stage is registered against the one before it.
+4. **Gap gate** decision, if any stage misses budget.
+5. **`Material::glass` API**, fitted presets, doc restatement, goldens.
+6. **Preference detection** (reduce transparency, increase contrast) on desktop, web and Linux.
+7. **lumina-ui glass pair**, `ThemeContext` constructor, on-glass ink colours, goldens.
+
+## Open questions
+
+- Budget numbers, set after slice 1–2 data exists.
+- Whether the reference's tinted variant is a fill colour or a colour-matrix bias. P1 on
+  tinted captures decides it, and the answer decides whether `glass_tint` stays an overlay.
