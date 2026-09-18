@@ -1,6 +1,9 @@
 # Measured Glass Materials
 
-> **Status:** Planned, not started.
+> **Status:** Slices 1–2 done (2026-09-18). Probe suite, mirror and fit report are in
+> `src/testing/` (`Probe`, `ProbeRenderer`, `FitReport`) with the runner in
+> `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
+> size, all probes). Slice 3 (per-stage fit) is next.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -78,7 +81,8 @@ Capture axes:
 | Size | small (control-sized), medium (panel), large (sheet) |
 | Corner radius | small, medium, capsule |
 
-Output is 16-bit PNG plus a JSON manifest recording every axis value, the probe id, the
+Output is PNG (a 16-bit container; the platform's screenshot API delivers 8 bits per
+channel, recorded in the manifest) plus a JSON manifest recording every axis value, the probe id, the
 capture colour space and the OS build. The reference changes between OS releases, so a
 capture without its build is not evidence. The reference set lives with the capture app,
 not in this repo.
@@ -197,6 +201,23 @@ product (the displacement shapes, the presets). Restate each as behaviour.
 5. **`Material::glass` API**, fitted presets, doc restatement, goldens.
 6. **Preference detection** (reduce transparency, increase contrast) on desktop, web and Linux.
 7. **lumina-ui glass pair**, `ThemeContext` constructor, on-glass ink colours, goldens.
+
+## Baseline (slice 1 result)
+
+Current presets as-is, scored over the element plus 32 logical px, mean of per-capture
+means and worst p95/max over 30 captures each (3 sizes × 10 probes, key window, untinted):
+
+| preset | mean ΔE₀₀ | p95 | max |
+|---|---:|---:|---:|
+| regular / light | 7.17 | 77.20 | 93.82 |
+| clear / light | 4.36 | 48.56 | 97.74 |
+| regular / dark | 10.55 | 36.15 | 49.50 |
+| clear / dark (scored with the light preset) | 8.15 | 54.18 | 97.13 |
+
+Ranking by probe: P1/P8 (colour) is furthest off on every preset; P3 (refraction) next
+for `regular`; P4 white is already within 1.5 mean. The worst maxima sit on P2/P4-black
+(`regular`): additive light on black is far brighter in the reference than our fill.
+Every later step must beat this table.
 
 ## Open questions
 
