@@ -92,12 +92,18 @@ impl accesskit::DeactivationHandler for LuminaDeactivationHandler {
 impl AccessibilityBridge {
     /// Creates a new bridge. Must be called before the window is visible.
     ///
+    /// `window_title` names the published window node. It is passed in rather
+    /// than read back from the window because `Window::title()` returns an
+    /// empty string on X11 and Wayland — the compositor owns the title there,
+    /// and winit never asks for it back.
+    ///
     /// # Panics
     ///
     /// Panics if the window is already visible (AccessKit requirement).
     pub fn new(
         event_loop: &winit::event_loop::ActiveEventLoop,
         window: &Arc<winit::window::Window>,
+        window_title: impl Into<String>,
     ) -> Self {
         let pending_actions = Arc::new(Mutex::new(Vec::new()));
 
@@ -112,9 +118,12 @@ impl AccessibilityBridge {
             LuminaDeactivationHandler,
         );
 
+        let mut tree_builder = AccessibilityTreeBuilder::new();
+        tree_builder.set_window_label(window_title);
+
         Self {
             adapter,
-            tree_builder: AccessibilityTreeBuilder::new(),
+            tree_builder,
             pending_actions,
             dirty: true,
             sent: None,
@@ -210,6 +219,9 @@ fn build_tree_update(
     let mut nodes = sink.into_nodes();
 
     let mut window = Node::new(Role::Window);
+    if let Some(label) = builder.window_label() {
+        window.set_label(label.to_owned());
+    }
     window.set_children(tree_roots);
     nodes.push((WINDOW_NODE_ID, window));
 
@@ -976,6 +988,35 @@ mod tests {
             let node = published(&update, node_id_for_key(layer, "field"));
             assert_eq!(node.labelled_by(), [node_id_for_key(layer, "caption")]);
         }
+    }
+
+    /// Orca announces the frame a reader is in; without a name it announces
+    /// an unnamed one. The title cannot be read back from the window on X11
+    /// or Wayland, so it is carried from where the window was created.
+    #[test]
+    fn the_window_node_is_named_by_the_windows_title() {
+        let tree = make_view_tree(View::new().key("app"), 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        builder.set_window_label("Image Viewer");
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        assert_eq!(window(&update).label(), Some("Image Viewer"));
+
+        // A rebuild resets node identity, not what the window is called.
+        builder.clear();
+        let update = build_tree_update(&mut builder, &tree, None);
+        assert_eq!(window(&update).label(), Some("Image Viewer"));
+    }
+
+    /// A window with no title publishes no name rather than an empty one.
+    #[test]
+    fn an_untitled_window_node_is_left_unnamed() {
+        let tree = make_view_tree(View::new().key("app"), 400.0, 200.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        builder.set_window_label("");
+        let update = build_tree_update(&mut builder, &tree, None);
+
+        assert_eq!(window(&update).label(), None);
     }
 
     /// A scrollbar's number is where its container stands *now*. Scrolling

@@ -2770,6 +2770,10 @@ impl Renderer<'static> {
         // this application, and a caller has no way to supply one through
         // `attrs`. Any app id the caller already set is left alone.
         let attrs = crate::platform::winit::apply_desktop_identity(attrs, event_loop, None);
+        // The title is taken here because it cannot be taken back from the
+        // window: `Window::title()` is empty on X11 and Wayland.
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        let window_title = attrs.title.clone();
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
 
         let size = window.inner_size();
@@ -2780,7 +2784,11 @@ impl Renderer<'static> {
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
-            renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
+            renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
+                event_loop,
+                &window,
+                window_title,
+            ));
         }
 
         window.set_visible(true);
@@ -2823,8 +2831,12 @@ impl Renderer<'static> {
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
             if window.is_visible() != Some(true) {
-                renderer.a11y_bridge =
-                    Some(crate::a11y::AccessibilityBridge::new(event_loop, &window));
+                // A caller who built the window itself keeps its title; every
+                // platform that can report one reports it here.
+                let title = window.title();
+                renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
+                    event_loop, &window, title,
+                ));
                 window.set_visible(true);
             } else {
                 tracing::warn!(

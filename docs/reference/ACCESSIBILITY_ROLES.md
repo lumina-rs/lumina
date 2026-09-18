@@ -38,7 +38,8 @@ a list of the others is a combo box whether it is drawn as a select, a pill, or 
 | dropdown / popover / context-menu wrapper | *none* | See below. |
 | `menu` | `Menu`, items `MenuItem` | |
 | `tabs` strip | `TabList`, tabs `Tab`, panel `TabPanel` | It was `Navigation`, which is a landmark — a document region, not a control. |
-| `list`, `virtual_list` | `List` + `a11y_set_size`, rows `ListItem` + `a11y_in_set` | |
+| `list` | `List` + `a11y_set_size`, items `ListItem` | |
+| `virtual_list` | `List` + `a11y_set_size`, rows `a11y_in_set` | What a row *is* stays the caller's — see below. |
 | `table` | `Table`, rows `Row`, cells `Cell`, header cells `ColumnHeader` + `a11y_sort_direction` | |
 | `tree_view` | `Tree`, items `TreeItem` | |
 | `scroll_view` | `ScrollView` | |
@@ -101,8 +102,13 @@ its build supplied. One declaration serves both.
 platforms read the total from different places: AccessKit walks up to the nearest ancestor that
 declares it (`size_of_set_from_container`), ARIA reads `aria-setsize` from the item.
 
-It cannot be derived from a row's place among its siblings, which is the obvious implementation and
-is wrong for the widget that needs it most: a virtual list publishes only the rows on screen, and
+A virtual list says where each row stands but never what it is. It virtualizes *rows*, and a row may
+be one item or a shelf of several — the image viewer's library is a grid — so a `ListItem` supplied
+by the list would be a claim it cannot support. A row that is one item says so itself, as `list`'s
+items do.
+
+Position cannot be derived from a row's place among its siblings, which is the obvious
+implementation and is wrong for the widget that needs it most: a virtual list publishes only the rows on screen, and
 the first of those is rarely the first of the set. AccessKit counts from zero and platforms announce
 from one — the +1 belongs to the platform layer (AT-SPI does it; `a11y::web` does it for
 `aria-posinset`), never to the caller.
@@ -121,6 +127,14 @@ because nothing reads them on the primary platform — `accesskit_atspi_common` 
 interface, only the role mapping. Sort direction *is* published, because a reader needs to know
 which way a column is sorted before choosing to sort it again, and `aria-sort` carries it on web.
 An unsorted column carries no direction at all: the absence is what says "sortable, not sorted".
+
+### The window is named by its title
+
+`Window::title()` returns an empty string on X11 and Wayland — the compositor owns the title and
+winit never asks for it back — so the name cannot be read off the window at publish time. It is
+taken where the window is created, from the attributes that set it, and handed to
+`AccessibilityBridge::new`. A title changed afterwards is not followed; on the platforms that could
+report one, nothing in Lumina changes it.
 
 ## Traps
 

@@ -354,6 +354,8 @@ pub struct AccessibilityTreeBuilder {
     /// The layer and key each keyed node was built from, so an action request
     /// can be resolved against whatever trees are current when it arrives.
     node_keys: HashMap<NodeId, NodeKey>,
+    /// What the published window node is called — the window's own title.
+    window_label: Option<String>,
 }
 
 /// Where a keyed node's view is found again: its layer (`None` for the main
@@ -370,7 +372,23 @@ impl AccessibilityTreeBuilder {
         Self {
             node_map: HashMap::new(),
             node_keys: HashMap::new(),
+            window_label: None,
         }
+    }
+
+    /// Names the published window node, so a screen reader announces the
+    /// window by its title rather than as an unnamed frame.
+    ///
+    /// Kept across [`clear`](Self::clear), which resets node identity for a
+    /// fresh update and not what the window is called.
+    pub fn set_window_label(&mut self, label: impl Into<String>) {
+        let label = label.into();
+        self.window_label = (!label.is_empty()).then_some(label);
+    }
+
+    /// The window node's name, if it has one.
+    pub fn window_label(&self) -> Option<&str> {
+        self.window_label.as_deref()
     }
 
     /// Clears the node mapping.
