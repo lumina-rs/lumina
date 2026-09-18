@@ -19,10 +19,20 @@
 //! screen reader's virtual cursor and an in-progress touch exploration sixty
 //! times a second.
 //!
-//! Each element is positioned over its view, transparent and inert to the
-//! pointer, so touch exploration (VoiceOver, TalkBack) lands on the right
-//! control and browser focus rings sit where the widget is. The elements live
-//! in a container that the bridge places over the canvas.
+//! Each element is positioned over its view, transparent, so touch
+//! exploration (VoiceOver, TalkBack) lands on the right control and browser
+//! focus rings sit where the widget is. The elements live in a container that
+//! the bridge places over the canvas.
+//!
+//! The elements are the pointer's front door as they are the keyboard's. A
+//! screen reader's touch exploration is the browser's own hit test, which
+//! skips anything that opts out of pointer events, so the elements must take
+//! them — and then every tap, drag and scroll meant for the canvas lands on
+//! an element instead, where winit hears nothing. So the bridge relays: each
+//! pointer and wheel event on an element is default-prevented (no browser
+//! scroll, text selection or focus change) and a clone is dispatched on the
+//! canvas, where winit's listeners feed it to the app as if the canvas had
+//! been hit. The bridge does no hit-testing of its own.
 //!
 //! Users of [`Renderer`](crate::backend::Renderer) get this for free — the
 //! bridge is created for the window's canvas and updated every frame from
@@ -225,7 +235,33 @@ const ELEMENT_ID_PREFIX: &str = "lumina-a11y-";
 
 /// The events the bridge listens for on its container, in the order their
 /// listeners are attached.
-const LISTENED_EVENTS: [&str; 5] = ["click", "focusin", "input", "keydown", "keyup"];
+const LISTENED_EVENTS: [&str; 14] = [
+    "click",
+    "focusin",
+    "input",
+    "keydown",
+    "keyup",
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "pointercancel",
+    "pointerover",
+    "pointerout",
+    "wheel",
+    "contextmenu",
+    "touchstart",
+];
+
+/// The pointer events forwarded to the canvas: the ones winit listens for
+/// there, in order of arrival within a press.
+const FORWARDED_POINTER_EVENTS: [&str; 6] = [
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "pointercancel",
+    "pointerover",
+    "pointerout",
+];
 
 /// The hook that asks for a frame when a request arrives.
 type RedrawHook = Rc<RefCell<Option<Box<dyn Fn()>>>>;
@@ -294,8 +330,10 @@ impl WebAccessibilityBridge {
     ///
     /// Elements are positioned absolutely within it, over the views they
     /// stand for, so the container should be positioned over the canvas.
-    /// Keyboard events on the elements are not re-dispatched: without a
-    /// canvas to send them to, the app's own listeners have to hear them.
+    /// Keyboard and pointer events on the elements are not re-dispatched:
+    /// without a canvas to send them to, the app's own listeners have to hear
+    /// them, and a click on an element becomes a Click action whatever
+    /// caused it.
     ///
     /// # Errors
     ///
@@ -340,9 +378,9 @@ impl WebAccessibilityBridge {
     /// focusable by a click, which is how winit keeps receiving keys) and
     /// hidden from assistive technology (`aria-hidden`): the tree is what a
     /// screen reader reads, and two focusable things where the user sees one
-    /// is how a Tab order goes wrong. Keyboard events on the elements are
-    /// re-dispatched to the canvas, where winit's listeners pick them up as
-    /// if the canvas were focused.
+    /// is how a Tab order goes wrong. Keyboard, pointer and wheel events on
+    /// the elements are re-dispatched to the canvas, where winit's listeners
+    /// pick them up as if the canvas had been focused or hit.
     ///
     /// # Errors
     ///
@@ -358,12 +396,7 @@ impl WebAccessibilityBridge {
             .ok_or(WebA11yError::AppendChildFailed)?;
 
         let container = Self::create_application_container(&document)?;
-        set_attribute(
-            &container,
-            "style",
-            "position:fixed;left:0;top:0;width:0;height:0;overflow:visible;\
-             opacity:0;pointer-events:none;",
-        )?;
+        set_attribute(&container, "style", &container_style(0.0, 0.0, 0.0, 0.0))?;
         parent
             .insert_before(&container, canvas.next_sibling().as_ref())
             .map_err(|_| WebA11yError::AppendChildFailed)?;
@@ -571,14 +604,7 @@ impl WebAccessibilityBridge {
             return Ok(());
         };
         let rect = canvas.get_bounding_client_rect();
-        let style = format!(
-            "position:fixed;left:{}px;top:{}px;width:{}px;height:{}px;overflow:visible;\
-             opacity:0;pointer-events:none;",
-            rect.left(),
-            rect.top(),
-            rect.width(),
-            rect.height()
-        );
+        let style = container_style(rect.left(), rect.top(), rect.width(), rect.height());
         if self.container.get_attribute("style").as_deref() != Some(style.as_str()) {
             set_attribute(&self.container, "style", &style)?;
         }
@@ -663,10 +689,20 @@ impl WebAccessibilityBridge {
     /// Wires the container's listeners. One listener per event type on the
     /// container hears every element beneath it; the target says which.
     fn attach_listeners(&mut self) -> WebA11yResult<()> {
+        // With a canvas to forward to, a tap has already clicked its view
+        // through the pointer sequence below, and the browser still
+        // synthesizes a click from it. Only a click with no pointer behind
+        // it — a screen reader's activation, `element.click()` — is a
+        // request; `detail` counts the clicks of a pointer and is zero for
+        // a synthesized one.
+        let forwards_pointer = self.canvas.is_some();
         {
             let requests = Rc::clone(&self.requests);
             let redraw = Rc::clone(&self.redraw);
             self.add_listener("click", move |event| {
+                if forwards_pointer && is_pointer_click(&event) {
+                    return;
+                }
                 if let Some(id) = node_id_of_target(&event) {
                     requests.borrow_mut().push(Request::Click(id));
                     wake(&redraw);
@@ -726,6 +762,51 @@ impl WebAccessibilityBridge {
                     crate::web::ime::redispatch_to_canvas(key_event, &canvas);
                 })?;
             }
+            self.attach_pointer_forwarding(&canvas)?;
+        }
+        Ok(())
+    }
+
+    /// Wires the listeners that relay the pointer to the canvas.
+    ///
+    /// The original is default-prevented: on `pointerdown` that keeps the
+    /// element from taking focus (a text field's `contenteditable` would
+    /// otherwise pull focus from the text-input driver's hidden input) and
+    /// suppresses the compatibility mouse events; on `wheel` it keeps the
+    /// page from scrolling; `contextmenu` is prevented as winit prevents it
+    /// on the canvas. Touch gestures are refused by `touch-action` on the
+    /// container instead, so the browser never starts a scroll or a pinch
+    /// and never cancels the pointer; `touchstart` is prevented as winit
+    /// prevents it on the canvas, which keeps a touch from selecting text
+    /// and from synthesizing mouse events, and needs a non-passive listener.
+    ///
+    /// Winit captures a mouse pointer on the canvas at `pointerdown`, so the
+    /// rest of a mouse press goes to the canvas by itself. A touch pointer is
+    /// implicitly captured by the element it went down on, so every event of
+    /// a touch press arrives here and is forwarded.
+    fn attach_pointer_forwarding(&mut self, canvas: &HtmlCanvasElement) -> WebA11yResult<()> {
+        for event_type in FORWARDED_POINTER_EVENTS {
+            let canvas = canvas.clone();
+            self.add_listener(event_type, move |event| {
+                let Some(pointer_event) = event.dyn_ref::<web_sys::PointerEvent>() else {
+                    return;
+                };
+                pointer_event.prevent_default();
+                crate::web::pointer::redispatch_pointer_to_canvas(pointer_event, &canvas);
+            })?;
+        }
+        {
+            let canvas = canvas.clone();
+            self.add_listener("wheel", move |event| {
+                let Some(wheel_event) = event.dyn_ref::<web_sys::WheelEvent>() else {
+                    return;
+                };
+                wheel_event.prevent_default();
+                crate::web::pointer::redispatch_wheel_to_canvas(wheel_event, &canvas);
+            })?;
+        }
+        for event_type in ["contextmenu", "touchstart"] {
+            self.add_listener(event_type, |event| event.prevent_default())?;
         }
         Ok(())
     }
@@ -737,9 +818,17 @@ impl WebAccessibilityBridge {
     ) -> WebA11yResult<()> {
         debug_assert!(LISTENED_EVENTS.contains(&event_type));
         let closure = Closure::wrap(Box::new(handler) as Box<dyn FnMut(web_sys::Event)>);
+        // Browsers register `wheel` and `touchstart` listeners passive by
+        // default, which makes their `preventDefault` a no-op.
+        let options = web_sys::AddEventListenerOptions::new();
+        options.set_passive(false);
         let target: &web_sys::EventTarget = self.container.as_ref();
         target
-            .add_event_listener_with_callback(event_type, closure.as_ref().unchecked_ref())
+            .add_event_listener_with_callback_and_add_event_listener_options(
+                event_type,
+                closure.as_ref().unchecked_ref(),
+                &options,
+            )
             .map_err(|_| WebA11yError::ListenerFailed(event_type.to_owned()))?;
         self.listeners.push((event_type, closure));
         Ok(())
@@ -781,6 +870,26 @@ fn node_id_of_element(element: &Element) -> Option<PublishedNodeId> {
 fn node_id_of_target(event: &web_sys::Event) -> Option<PublishedNodeId> {
     let element = event.target()?.dyn_into::<Element>().ok()?;
     node_id_of_element(&element)
+}
+
+/// Whether a `click` was synthesized by the browser from a pointer press,
+/// rather than requested outright by a script or assistive technology.
+fn is_pointer_click(event: &web_sys::Event) -> bool {
+    event
+        .dyn_ref::<web_sys::MouseEvent>()
+        .is_some_and(|click| click.detail() != 0)
+}
+
+/// The style that places the container over the canvas.
+///
+/// `touch-action:none` tells the browser no gesture of its own starts on the
+/// elements, so a drag reaches the app as pointer moves instead of scrolling
+/// the page, and a two-finger pinch is the app's too.
+fn container_style(left: f64, top: f64, width: f64, height: f64) -> String {
+    format!(
+        "position:fixed;left:{left}px;top:{top}px;width:{width}px;height:{height}px;\
+         overflow:visible;opacity:0;touch-action:none;"
+    )
 }
 
 fn wake(redraw: &RedrawHook) {
@@ -2179,5 +2288,257 @@ mod tests {
         );
         assert_eq!(password.text_content().as_deref(), Some("Password"));
         finish(bridge);
+    }
+
+    /// A canvas in the body with a bridge over it, and a button published
+    /// over the canvas. The listener on the canvas records what winit would
+    /// hear: one line per pointer or wheel event with the fields it reads.
+    struct CanvasHarness {
+        canvas: HtmlCanvasElement,
+        bridge: WebAccessibilityBridge,
+        tree: ViewTree,
+        heard: Rc<RefCell<Vec<String>>>,
+        listener: Closure<dyn FnMut(web_sys::Event)>,
+    }
+
+    impl CanvasHarness {
+        fn new() -> Self {
+            let canvas: HtmlCanvasElement = document()
+                .create_element("canvas")
+                .unwrap()
+                .dyn_into()
+                .unwrap();
+            canvas
+                .set_attribute(
+                    "style",
+                    "position:fixed;left:0;top:0;width:400px;height:300px;",
+                )
+                .unwrap();
+            document().body().unwrap().append_child(&canvas).unwrap();
+            let mut bridge = WebAccessibilityBridge::for_canvas(&canvas).unwrap();
+            let tree = make_view_tree(
+                View::new().key("app").child(
+                    View::new()
+                        .key("save")
+                        .role(Role::Button)
+                        .style(Style::new().width(100.0).height(40.0))
+                        .on_click(|| {}),
+                ),
+                400.0,
+                300.0,
+            );
+            bridge.update(&tree, None, DomFocusOwner::Bridge).unwrap();
+
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let record = Rc::clone(&heard);
+            let listener = Closure::wrap(Box::new(move |event: web_sys::Event| {
+                record.borrow_mut().push(describe(&event));
+            }) as Box<dyn FnMut(web_sys::Event)>);
+            for event_type in FORWARDED_POINTER_EVENTS.iter().chain(&["wheel"]) {
+                canvas
+                    .add_event_listener_with_callback(event_type, listener.as_ref().unchecked_ref())
+                    .unwrap();
+            }
+            Self {
+                canvas,
+                bridge,
+                tree,
+                heard,
+                listener,
+            }
+        }
+
+        fn save(&self) -> Element {
+            self.bridge.element_for_key(None, "save").unwrap().clone()
+        }
+
+        fn heard(&self) -> Vec<String> {
+            self.heard.borrow_mut().drain(..).collect()
+        }
+
+        fn finish(self) {
+            let Self {
+                canvas,
+                bridge,
+                listener,
+                ..
+            } = self;
+            for event_type in FORWARDED_POINTER_EVENTS.iter().chain(&["wheel"]) {
+                canvas
+                    .remove_event_listener_with_callback(
+                        event_type,
+                        listener.as_ref().unchecked_ref(),
+                    )
+                    .unwrap();
+            }
+            drop(bridge);
+            canvas.remove();
+        }
+    }
+
+    /// The fields winit reads from a pointer or wheel event on the canvas.
+    fn describe(event: &web_sys::Event) -> String {
+        if let Some(wheel) = event.dyn_ref::<web_sys::WheelEvent>() {
+            return format!(
+                "{} delta=({},{},{}) mode={} bubbles={}",
+                event.type_(),
+                wheel.delta_x(),
+                wheel.delta_y(),
+                wheel.delta_z(),
+                wheel.delta_mode(),
+                event.bubbles()
+            );
+        }
+        let pointer = event.dyn_ref::<web_sys::PointerEvent>().unwrap();
+        let client_x = js_sys::Reflect::get(pointer, &"clientX".into()).unwrap();
+        let client_y = js_sys::Reflect::get(pointer, &"clientY".into()).unwrap();
+        format!(
+            "{} id={} type={} primary={} button={} buttons={} client=({},{}) offset=({},{}) \
+             pressure={} bubbles={}",
+            event.type_(),
+            pointer.pointer_id(),
+            pointer.pointer_type(),
+            pointer.is_primary(),
+            pointer.button(),
+            pointer.buttons(),
+            client_x.as_f64().unwrap(),
+            client_y.as_f64().unwrap(),
+            pointer.offset_x(),
+            pointer.offset_y(),
+            pointer.pressure(),
+            event.bubbles()
+        )
+    }
+
+    /// A browser's pointer event: bubbling and cancelable, at a fractional
+    /// viewport position, from a touch pointer with id 7.
+    fn touch_event(
+        event_type: &str,
+        button: i16,
+        buttons: u16,
+        x: f64,
+        y: f64,
+    ) -> web_sys::PointerEvent {
+        let init = web_sys::PointerEventInit::new();
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        init.set_pointer_id(7);
+        init.set_pointer_type("touch");
+        init.set_is_primary(true);
+        init.set_pressure(0.5);
+        init.set_button(button);
+        init.set_buttons(buttons);
+        js_sys::Reflect::set(&init, &"clientX".into(), &x.into()).unwrap();
+        js_sys::Reflect::set(&init, &"clientY".into(), &y.into()).unwrap();
+        web_sys::PointerEvent::new_with_event_init_dict(event_type, &init).unwrap()
+    }
+
+    /// A press on an element reaches the canvas as the clones winit accepts:
+    /// the same pointer, button and viewport position — so the same offset
+    /// into the canvas, at full precision — non-bubbling, with the original
+    /// default-prevented so the element takes no focus and the browser
+    /// starts no gesture. A move carries `button == -1`, as the browser's
+    /// does, or winit would read a chorded press from it.
+    #[wasm_bindgen_test]
+    fn a_press_on_an_element_reaches_the_canvas() {
+        let harness = CanvasHarness::new();
+        let save = harness.save();
+        let down = touch_event("pointerdown", 0, 1, 12.5, 20.25);
+        let moved = touch_event("pointermove", -1, 1, 14.5, 22.25);
+        let up = touch_event("pointerup", 0, 0, 14.5, 22.25);
+        for event in [&down, &moved, &up] {
+            save.dispatch_event(event).unwrap();
+            assert!(
+                event.default_prevented(),
+                "{} default-prevented",
+                event.type_()
+            );
+        }
+        assert_eq!(
+            harness.heard(),
+            [
+                "pointerdown id=7 type=touch primary=true button=0 buttons=1 \
+                 client=(12.5,20.25) offset=(12,20) pressure=0.5 bubbles=false",
+                "pointermove id=7 type=touch primary=true button=-1 buttons=1 \
+                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false",
+                "pointerup id=7 type=touch primary=true button=0 buttons=0 \
+                 client=(14.5,22.25) offset=(14,22) pressure=0.5 bubbles=false",
+            ]
+        );
+        harness.finish();
+    }
+
+    /// A wheel on an element reaches the canvas with its deltas and mode,
+    /// and the original is default-prevented so the page does not scroll.
+    #[wasm_bindgen_test]
+    fn a_wheel_on_an_element_reaches_the_canvas() {
+        let harness = CanvasHarness::new();
+        let init = web_sys::WheelEventInit::new();
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        init.set_delta_x(3.0);
+        init.set_delta_y(-120.0);
+        init.set_delta_mode(web_sys::WheelEvent::DOM_DELTA_LINE);
+        let wheel = web_sys::WheelEvent::new_with_event_init_dict("wheel", &init).unwrap();
+        harness.save().dispatch_event(&wheel).unwrap();
+        assert!(wheel.default_prevented());
+        assert_eq!(
+            harness.heard(),
+            ["wheel delta=(3,-120,0) mode=1 bubbles=false"]
+        );
+        harness.finish();
+    }
+
+    /// A tap clicks its view through the forwarded press, so the click the
+    /// browser synthesizes from it is not a request too; a screen reader's
+    /// activation, which has no press behind it, is exactly one.
+    #[wasm_bindgen_test]
+    fn a_tap_is_one_click_and_so_is_an_activation() {
+        let mut harness = CanvasHarness::new();
+        let save = harness.save();
+        save.dispatch_event(&touch_event("pointerdown", 0, 1, 10.0, 10.0))
+            .unwrap();
+        save.dispatch_event(&touch_event("pointerup", 0, 0, 10.0, 10.0))
+            .unwrap();
+        // What the browser synthesizes after the press: a bubbling click
+        // whose `detail` counts the tap.
+        let init = web_sys::PointerEventInit::new();
+        init.set_bubbles(true);
+        init.set_detail(1);
+        let tap_click = web_sys::PointerEvent::new_with_event_init_dict("click", &init).unwrap();
+        save.dispatch_event(&tap_click).unwrap();
+        assert_eq!(harness.heard().len(), 2, "the press was forwarded");
+        assert!(
+            harness.bridge.drain_actions(&harness.tree).is_empty(),
+            "the click behind a forwarded press is not a request"
+        );
+
+        save.dyn_ref::<HtmlElement>().unwrap().click();
+        assert_eq!(
+            harness.bridge.drain_actions(&harness.tree),
+            [AccessibilityAction::Click(
+                harness.tree.find_view_by_key("save").unwrap()
+            )]
+        );
+        assert!(
+            harness.heard().is_empty(),
+            "an activation forwards no pointer"
+        );
+        harness.finish();
+    }
+
+    /// Touch gestures are refused on the container, so a drag over the
+    /// elements is the app's and the browser neither scrolls nor cancels
+    /// the pointer.
+    #[wasm_bindgen_test]
+    fn the_container_refuses_browser_touch_gestures() {
+        let harness = CanvasHarness::new();
+        let style = web_sys::window()
+            .unwrap()
+            .get_computed_style(harness.bridge.container())
+            .unwrap()
+            .unwrap();
+        assert_eq!(style.get_property_value("touch-action").unwrap(), "none");
+        harness.finish();
     }
 }

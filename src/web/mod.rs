@@ -43,6 +43,7 @@ pub mod cursor;
 #[cfg(feature = "text")]
 mod font_loader;
 pub mod ime;
+pub(crate) mod pointer;
 mod preferences;
 pub mod viewport;
 

@@ -20,6 +20,14 @@ decided, where it departs from the text below:
   text-input driver's hidden input holds focus for a text field, the bridge leaves DOM focus there
   (`DomFocusOwner`). Keys pressed on an element are re-dispatched to the canvas as the driver's are.
 - Increment/Decrement have no DOM event; the arrow keys, re-dispatched, already step the control.
+- The elements take pointer events (2026-09-18, after TalkBack on a Pixel found nothing: Chrome's
+  touch exploration is an ordinary hit test, and `pointer-events: none` opts out of it). Every
+  pointer and wheel event on an element is default-prevented and cloned onto the canvas, where
+  winit reads it as the original; a click is a Click action only when no press precedes it
+  (`detail == 0`). The container is `touch-action: none`. Rejected: turning `pointer-events` off
+  while no screen reader runs (there is no reliable signal that one does), positioning the elements
+  off-screen (exploration needs the boxes), and hit-testing the tree from DOM coordinates in the
+  bridge (winit and the tree already do).
 - Not done, and not part of the plan: a session with a real screen reader (VoiceOver, TalkBack,
   NVDA) over cloudflared. The tests assert what the DOM carries, not what a reader says.
 

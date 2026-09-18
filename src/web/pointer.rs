@@ -1,0 +1,95 @@
+//! Pointer re-dispatch: keeps winit's pointer path alive while the
+//! accessibility bridge's elements sit over the canvas.
+//!
+//! Winit's web backend listens for pointer and wheel events on the canvas
+//! element and reads only the event's fields (`pointerId`, `pointerType`,
+//! `button`, `offsetX/Y`, deltas, modifiers) — it does not check `isTrusted`
+//! or provenance. Cloning an event that landed on an element over the canvas
+//! and dispatching the clone on the canvas therefore feeds winit's normal
+//! pipeline: presses, moves, releases and scrolls arrive exactly as if the
+//! canvas had been hit. `offsetX/Y` need no translation: the browser derives
+//! them from `clientX/Y` against the clone's target, and the elements are
+//! placed over the canvas in the viewport.
+
+use wasm_bindgen::JsValue;
+use web_sys::HtmlCanvasElement;
+
+/// Clones a pointer event and dispatches the clone on the canvas.
+///
+/// The clone does not bubble (winit listens on the canvas itself) and is
+/// cancelable so winit's own `preventDefault` call is a harmless no-op —
+/// synthetic events have no default action.
+pub(crate) fn redispatch_pointer_to_canvas(
+    event: &web_sys::PointerEvent,
+    canvas: &HtmlCanvasElement,
+) {
+    let init = web_sys::PointerEventInit::new();
+    init.set_pointer_id(event.pointer_id());
+    init.set_pointer_type(&event.pointer_type());
+    init.set_is_primary(event.is_primary());
+    init.set_pressure(event.pressure());
+    init.set_width(event.width());
+    init.set_height(event.height());
+    // `button` is -1 on a move with no button change, and winit reads a
+    // pressed button from anything else — the dictionary's default of 0
+    // would turn every move into a chorded left press.
+    init.set_button(event.button());
+    init.set_buttons(event.buttons());
+    init.set_ctrl_key(event.ctrl_key());
+    init.set_shift_key(event.shift_key());
+    init.set_alt_key(event.alt_key());
+    init.set_meta_key(event.meta_key());
+    init.set_bubbles(false);
+    init.set_cancelable(true);
+    set_client_position(&init, event);
+
+    match web_sys::PointerEvent::new_with_event_init_dict(&event.type_(), &init) {
+        Ok(clone) => {
+            let _ = canvas.dispatch_event(&clone);
+        }
+        Err(error) => {
+            tracing::warn!(?error, "failed to synthesize pointer event for winit");
+        }
+    }
+}
+
+/// Clones a wheel event and dispatches the clone on the canvas.
+pub(crate) fn redispatch_wheel_to_canvas(event: &web_sys::WheelEvent, canvas: &HtmlCanvasElement) {
+    let init = web_sys::WheelEventInit::new();
+    init.set_delta_x(event.delta_x());
+    init.set_delta_y(event.delta_y());
+    init.set_delta_z(event.delta_z());
+    init.set_delta_mode(event.delta_mode());
+    init.set_ctrl_key(event.ctrl_key());
+    init.set_shift_key(event.shift_key());
+    init.set_alt_key(event.alt_key());
+    init.set_meta_key(event.meta_key());
+    init.set_bubbles(false);
+    init.set_cancelable(true);
+    set_client_position(&init, event);
+
+    match web_sys::WheelEvent::new_with_event_init_dict(&event.type_(), &init) {
+        Ok(clone) => {
+            let _ = canvas.dispatch_event(&clone);
+        }
+        Err(error) => {
+            tracing::warn!(?error, "failed to synthesize wheel event for winit");
+        }
+    }
+}
+
+/// Copies `clientX/Y` from the event to the init dictionary at full
+/// precision.
+///
+/// web-sys binds `clientX`/`clientY` as integers from an older IDL, on the
+/// event and in the dictionary; browsers carry doubles, and a touch on a
+/// high-DPR screen lands on fractions of a CSS pixel, so both sides go
+/// through the objects' own properties.
+fn set_client_position(init: &JsValue, event: &web_sys::MouseEvent) {
+    for name in ["clientX", "clientY"] {
+        let key = JsValue::from(name);
+        if let Ok(value) = js_sys::Reflect::get(event, &key) {
+            let _ = js_sys::Reflect::set(init, &key, &value);
+        }
+    }
+}

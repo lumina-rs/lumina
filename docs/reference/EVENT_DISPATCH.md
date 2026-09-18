@@ -243,9 +243,15 @@ replaces the control's own label; a missing one leaves it) — and each platform
 elements laid over the views. The web elements are keyed by the same `(layer, key)` ids and
 reconciled in place, so DOM focus and a screen reader's cursor survive the frame; the focused view's
 element takes DOM focus (unless the text-input driver's hidden input must keep it), a `focusin` from
-the browser becomes a Focus action, a `click` a Click, an `input` on an editable element a SetValue,
-and keys pressed on an element are re-dispatched to the canvas so winit hears them. Both bridges
-drain and publish from `Frame::sync_accessibility`, and both resend through the same gate
+the browser becomes a Focus action, a `click` with no pointer press behind it (`detail == 0`: a
+screen reader's activation, `element.click()`) a Click, an `input` on an editable element a
+SetValue. The elements take pointer events, because a screen reader's touch exploration is the
+browser's own hit test and skips anything that opts out; so every pointer, wheel and key event on
+an element is default-prevented and re-dispatched to the canvas as a clone winit reads like the
+original (`web::pointer`, `web::ime::redispatch_to_canvas`). A tap therefore clicks its view
+through winit and the tree, and the click the browser synthesizes from the tap is ignored. The
+container refuses browser touch gestures (`touch-action: none`) so a drag is the app's. Both
+bridges drain and publish from `Frame::sync_accessibility`, and both resend through the same gate
 (`ResendGate`).
 
 ## The cursor
