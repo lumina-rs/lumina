@@ -49,6 +49,8 @@ use std::path::{Path, PathBuf};
 mod blur;
 #[path = "glass_fit/colour.rs"]
 mod colour;
+#[path = "glass_fit/light.rs"]
+mod light;
 #[path = "glass_fit/refraction.rs"]
 mod refraction;
 
@@ -324,6 +326,18 @@ fn glass_fit_blur() {
     blur::run(&dir, &captures);
 }
 
+/// Light stage; see `light.rs`.
+#[test]
+#[ignore = "needs GLASS_REFERENCE_DIR pointing at a reference set"]
+fn glass_fit_light() {
+    let dir = PathBuf::from(
+        std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
+    );
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
+    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    light::run(&dir, &captures);
+}
+
 /// Refraction stage; see `refraction.rs`.
 #[test]
 #[ignore = "needs GLASS_REFERENCE_DIR pointing at a reference set"]
@@ -367,6 +381,8 @@ impl Capture {
             ("regular", "dark") => Material::glass_regular_dark(),
             ("clear", "light") => Material::glass_clear(),
             ("clear", "dark") => Material::glass_clear_dark(),
+            ("menu", "light") => Material::glass_menu(),
+            ("menu", "dark") => Material::glass_menu_dark(),
             _ => return None,
         };
         Some(match self.tint {

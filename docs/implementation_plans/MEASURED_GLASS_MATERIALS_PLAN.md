@@ -150,6 +150,8 @@ parameters to hide it. Likely candidates, to be confirmed or dismissed by the da
    `AdaptiveVibrancyConfig` does not model.
 4. **Inactive-window material state.** Needed if key and inactive captures differ beyond
    budget.
+5. **Backdrop-driven rim.** Confirmed by the menu captures (dark appearance); see the
+   menu chrome section.
 
 Each confirmed gap goes to the project lead as a decision before any work on it.
 
@@ -329,16 +331,51 @@ context, which is also where the animation belongs. The thresholds were not meas
 they would need heights between 44 and 240 over black and the small element at several
 positions over P7.
 
-## Menu chrome (next)
+## Menu chrome (measured)
 
-The reference's menus carry chrome that its plain glass shapes do not: a 1 px light rim
-inside the edge, brighter at the top, a half-px dark outline outside it, and a small
-shadow. None of it is in the probe captures, which were plain shapes, so none of it is in
-the presets, and lumina-ui's menu and panel widgets take a theme material as the whole
-look and drop the theme's declared border and shadow. Next: capture the reference menu
-over the probes, fit rim, outline and shadow on P4 and P6, and layer the result in the
-theme, since it is chrome, not material. If an outset stroke turns out to be needed, that
-is a primitive decision, not a shadow faked into one.
+The reference's menus were expected to carry chrome its plain glass shapes do not, and
+lumina-ui's menu and panel widgets took a theme material as the whole look, dropping the
+theme's declared border and shadow. The capture tool gained a menu mode: a real system
+menu popped over the probe window and captured as a display region (a menu is its own
+window), its frame read from the window list, over P1, P4, P5 and P6 in both appearances.
+
+**What a menu is.** Not regular glass under chrome: a surface of its own. Its interior
+colour map differs from `regular` in both appearances (light 179/219/250 over black, grey
+and white against regular's 163/210/255; dark 15/60/94 against 33/66/99), its blur is
+lighter (σ 5.5 logical px against 8) and its corners are circular at 12.75 logical px.
+Outside the element every pixel equals the probe on P4 and P6 in both appearances: the
+reference draws **no outline and no shadow** around a menu. Inside the edge it draws a rim
+two device pixels deep, the same on all four sides. In the light appearance the rim is a
+white overlay at a fixed alpha (0.71 on the outer pixel, 0.40 on the inner, over the
+interior), which a one-logical-pixel `border` reproduces at α 0.55 (edge-profile RMS 4.6
+levels against 12.6 without). In the dark appearance the rim is an affine function of the
+interior with a slope above one (outer pixel 31 + 1.32 × interior; 51 over black, 110
+over grey, 155 over white), so it brightens with the backdrop; every rim term lumina has
+(border, bevel, specular, fresnel) blends white over the result and can only lower the
+slope, so the best flat border scores 14.0 against 19.6 with none and is wrong in both
+directions (69 over black, 109 over white). The dark preset carries no rim.
+
+**Shipped.** `Material::glass_menu()` / `glass_menu_dark()`: the fitted colour stage
+(light fill white @ 0.676, vibrancy 2.31, brightness 0.088, effect 0.40; dark fill 0.239
+@ 0.613, vibrancy 2.83, brightness −0.35, effect 0.92), blur radius 6.0 / 5.7, the edge
+band, and the light rim. Menu-set means: light 1.31 ΔE₀₀, dark 2.16. The job is
+`glass_fit_light`, which prints the edge profiles inside and outside the element and
+sweeps the rim. In lumina-ui the menu and panel widgets now layer the theme's declared
+border and shadow onto a theme material instead of dropping them, and the dark glass
+theme declares zero for both, takes `glass_menu_dark()` for menus and the measured radius.
+
+**Side finding, fixed.** A material's pixel lengths (border width, shadow offset, σ and
+spread, bevel spread) were read by the SDF shader in the instance's device-pixel space
+without conversion, and the border was then divided back to logical, so at 2× every
+material border rendered at half its width and every material shadow at half its size.
+The shader now converts at the point of use; `material_lengths_hidpi.rs` pins it. Goldens
+rendered at 2× with a material border or shadow move.
+
+**Gap #4, named, not taken up: a backdrop-driven rim.** The dark rim is a gain on the
+glass result confined to the edge, not a blend over it. It would be an edge band in the
+colour stage rather than in the light stack: a second set of fill/brightness parameters
+applied inside a width, which is what the reference's outer and inner rim pixels each
+are. Decision for the project lead; the light rim does not need it.
 
 ## Open questions
 

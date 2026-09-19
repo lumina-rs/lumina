@@ -1858,6 +1858,49 @@ impl Material {
         Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
+    /// The reference's menu surface, light appearance: regular glass with
+    /// the menu's own fill and a light rim just inside the edge. Measured
+    /// from the reference menu over the probe suite; it draws no outline
+    /// and no shadow, and its corners are circular at 12.75 logical px.
+    ///
+    /// Best for: Menus, popovers and other transient panels
+    pub fn glass_menu() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(6.0)
+            .vibrancy(2.31)
+            .brightness(0.088)
+            .filter_space(crate::backend::BlendSpace::Srgb);
+        backdrop = backdrop.edge_band(51.5, 5.8);
+        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.676);
+        backdrop.effect_strength = 0.40;
+
+        Self::new()
+            .corner_smoothing(0.0)
+            .backdrop_blur(backdrop)
+            .border(1.0, Color::WHITE.with_alpha(0.55))
+    }
+
+    /// The reference's menu surface, dark appearance: the dark counterpart
+    /// of [`glass_menu()`](Self::glass_menu). Its fill is measured; the
+    /// reference's dark rim brightens with the backdrop behind it, which a
+    /// flat border cannot express, so this preset carries no rim.
+    pub fn glass_menu_dark() -> Self {
+        use crate::compositor::BackdropConfig;
+
+        let mut backdrop = BackdropConfig::default()
+            .blur_radius(5.7)
+            .vibrancy(2.83)
+            .brightness(-0.35)
+            .filter_space(crate::backend::BlendSpace::Srgb);
+        backdrop = backdrop.edge_band(51.5, 5.8);
+        backdrop.glass_fill_color = Color::srgb(0.239, 0.239, 0.239).with_alpha(0.613);
+        backdrop.effect_strength = 0.92;
+
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
+    }
+
     /// Apply a tint color to glass, like Apple's `.tint(.blue)`.
     ///
     /// The tint is overlaid on the fully-processed glass surface.
