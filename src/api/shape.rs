@@ -1431,11 +1431,37 @@ impl Shape {
         width: f32,
         height: f32,
     ) -> Self {
-        let pos = config
-            .position
-            .clamp(CALLOUT_POSITION_MIN, CALLOUT_POSITION_MAX);
-        let pw_px = config.pointer_width.max(CALLOUT_POINTER_WIDTH_MIN);
         let ph_px = config.pointer_height.max(CALLOUT_POINTER_HEIGHT_MIN);
+        // The pointer's base sits on the straight run of its edge, between
+        // the two corner arcs: a base wider than that run would cut into
+        // the arcs and the shape would no longer read as a rounded
+        // rectangle with a pointer. The run is the edge minus the corners
+        // as the body (the element less the pointer) can actually round
+        // them, and the base is clamped to it and kept on it.
+        let (edge_len, body_short) = match config.edge {
+            Edge::Top | Edge::Bottom => (width, width.min(height - ph_px)),
+            Edge::Left | Edge::Right => (height, height.min(width - ph_px)),
+        };
+        let corner_px = config.corner_radius.max(0.0).min(body_short / 2.0);
+        let straight = (edge_len - 2.0 * corner_px).max(CALLOUT_POINTER_WIDTH_MIN);
+        let pw_px = config
+            .pointer_width
+            .max(CALLOUT_POINTER_WIDTH_MIN)
+            .min(straight);
+        let pos = if edge_len > 0.0 {
+            let reach = (corner_px + pw_px / 2.0) / edge_len;
+            let (lo, hi) = (
+                CALLOUT_POSITION_MIN.max(reach),
+                CALLOUT_POSITION_MAX.min(1.0 - reach),
+            );
+            if lo <= hi {
+                config.position.clamp(lo, hi)
+            } else {
+                0.5
+            }
+        } else {
+            0.5
+        };
 
         // Convert pixel dimensions to normalized (0–1) coordinates.
         // For Top/Bottom: pointer base is along x-axis, height along y-axis.
@@ -1596,9 +1622,15 @@ impl Shape {
             }
         };
 
-        // Corner radii: rectangle corners get full radius, pointer apex gets half,
-        // pointer base vertices get zero (they're on the edge, not corners)
-        let apex_radius = corner_radius * 0.5;
+        // Corner radii: rectangle corners get full radius, pointer base
+        // vertices get zero (they're on the edge, not corners), and the apex
+        // gets half the corner radius, bounded by half the pointer's height
+        // so a short pointer keeps a tip rather than becoming a bump.
+        let apex_radius = (corner_radius * 0.5).min(if min_dim > 0.0 {
+            ph_px * 0.5 / min_dim
+        } else {
+            0.0
+        });
         let radii = match config.edge {
             Edge::Top => [
                 corner_radius,
@@ -2025,6 +2057,58 @@ fn compute_perpendicular(
 
 #[cfg(test)]
 mod tests {
+    /// A short tooltip with capsule corners: the pointer base is clamped to
+    /// the straight run between the arcs and stays centred on it.
+    #[test]
+    fn callout_pointer_base_stays_between_the_corners() {
+        let (w, h) = (50.0, 32.5);
+        let shape = CalloutConfig::new(Edge::Bottom)
+            .pointer_size(30.0, 6.5)
+            .corner_radius(13.0)
+            .build(w, h);
+        let Shape::Polygon {
+            vertices,
+            count,
+            radii,
+            ..
+        } = shape
+        else {
+            panic!("a callout is a polygon");
+        };
+        assert_eq!(count, 7);
+        // Base vertices are 3 (right) and 5 (left), in normalized x.
+        let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
+        assert!(
+            left >= 13.0 - 1e-3 && right <= w - 13.0 + 1e-3,
+            "base {left}..{right}"
+        );
+        assert!(
+            (right - left - 24.0).abs() < 1e-3,
+            "base width {}",
+            right - left
+        );
+        assert!(((left + right) / 2.0 - 25.0).abs() < 1e-3, "base centre");
+        // The apex rounds by at most half the pointer's height.
+        assert!(radii[4] * w.min(h) <= 6.5 * 0.5 + 1e-3);
+    }
+
+    /// A wide callout keeps the pointer it asked for, at its position.
+    #[test]
+    fn callout_pointer_keeps_its_size_when_it_fits() {
+        let (w, h) = (119.0, 32.5);
+        let shape = CalloutConfig::new(Edge::Bottom)
+            .pointer_size(30.0, 6.5)
+            .corner_radius(13.0)
+            .position(0.3)
+            .build(w, h);
+        let Shape::Polygon { vertices, .. } = shape else {
+            panic!("a callout is a polygon");
+        };
+        let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
+        assert!((right - left - 30.0).abs() < 1e-3);
+        assert!(((left + right) / 2.0 - 0.3 * w).abs() < 1e-3);
+    }
+
     use super::*;
 
     #[test]

@@ -417,14 +417,20 @@ RMS 0.32 (dark: width 0.734, fill 0.502 @ 0.612, brightness −0.25) and 1.00 (l
 that a black drop shadow with no offset reproduces: dark σ 22 @ 0.07 (RMS 0.27 against
 1.33 without), light σ 36 @ 0.25 (0.49 against 4.06); the outside profile is flat to
 16 device px and gone by 64, so σ is bounded below more firmly than above. The pointer is
-6.5 logical px tall and about 30 wide with a rounded tip.
+6.5 logical px tall and about 18 wide with a rounded tip; where it meets the pill the join
+is filleted, so the base reads wider (28) on the first row. A short label ("Warp") keeps the
+same pointer and pads its text by 14 px a side, so the pill is 61 wide.
 
 **Shipped.** `GlassVariant::Tooltip`; the fit gains an edge band and a halo slot so a
 variant can carry neither band nor light stack and still a shadow. Set means: dark 0.46
 ΔE₀₀, light 0.56, over all ten probes with ink and pointer masked. lumina-ui's tooltip takes
 a theme material now (layering the theme's border and shadow onto it like menus and
-panels), and the dark glass theme's tooltip is this surface as a 26 px capsule with the
-measured pointer, 30 wide by 6.5 tall.
+panels), and the dark glass theme's tooltip is this surface as a 26 px capsule with 14 px
+side padding and the measured pointer, 18 wide by 6.5 tall. The callout shape now keeps
+its pointer base on the straight run between the corner arcs and bounds the apex radius
+by the pointer's height, so a short tooltip with capsule corners stays a capsule with a
+tip instead of a hull. The fillet at the pointer's base is not modelled: the callout's
+base vertices are sharp.
 
 **Side finding, fixed.** A polygon-shaped backdrop region (a callout, a triangle) rendered
 nothing on the clipped render path while the auto-backdrop path drew it. The material
