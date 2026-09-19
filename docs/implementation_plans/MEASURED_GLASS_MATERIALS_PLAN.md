@@ -150,8 +150,8 @@ parameters to hide it. Likely candidates, to be confirmed or dismissed by the da
    `AdaptiveVibrancyConfig` does not model.
 4. **Inactive-window material state.** Needed if key and inactive captures differ beyond
    budget.
-5. **Backdrop-driven rim.** Confirmed by the menu captures (dark appearance); see the
-   menu chrome section.
+5. **Backdrop-driven rim.** Confirmed by the menu captures (dark appearance) and closed:
+   `BackdropConfig::rim`, the colour stage's rim band; see the menu chrome section.
 
 Each confirmed gap goes to the project lead as a decision before any work on it.
 
@@ -371,11 +371,21 @@ material border rendered at half its width and every material shadow at half its
 The shader now converts at the point of use; `material_lengths_hidpi.rs` pins it. Goldens
 rendered at 2× with a material border or shadow move.
 
-**Gap #4, named, not taken up: a backdrop-driven rim.** The dark rim is a gain on the
-glass result confined to the edge, not a blend over it. It would be an edge band in the
-colour stage rather than in the light stack: a second set of fill/brightness parameters
-applied inside a width, which is what the reference's outer and inner rim pixels each
-are. Decision for the project lead; the light rim does not need it.
+**Gap #4, closed: the rim band of the colour stage.** The dark rim is a gain on the
+glass result confined to the edge, not a blend over it, so it lives in the colour stage
+rather than in the light stack. `BackdropConfig::rim(width, fill, brightness)` runs the
+same stage (fill, vibrancy, brightness, effect strength) with its own fill and brightness
+inside `width` logical px of the edge; a pixel the band partly covers takes the
+coverage-weighted mean of the two results, which is what an anti-aliased band two device
+pixels deep is. The band is a fixed depth in device pixels at any scale
+(`tests/material_rim.rs`). `glass_fit_light` now fits it by coordinate descent from the
+interior's own values beside the flat-border sweep. Edge-profile RMS over the three P4
+levels: light 2.55 (flat border 4.62, none 12.6), dark 3.83 (flat border 14.0, none 19.6);
+the dark outer pixel lands at 57/107/155 against 51/110/155 and the inner at 44/86/128
+against 36/88/128. Fitted: light width 0.78, fill white @ 0.88, brightness +0.10; dark
+width 0.74, fill 0.464 @ 0.557, brightness −0.144. Both menu presets now carry the rim
+this way and no `border`; menu-set means light 1.31, dark 2.06; the core set is unchanged
+to the byte, since regular and clear have no rim.
 
 ## Slice 5 results
 

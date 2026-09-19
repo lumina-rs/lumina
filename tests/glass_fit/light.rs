@@ -10,11 +10,18 @@
 //! inside pixels in 8-bit levels, and anything the reference leaves
 //! outside the element shows up as an outside residual against the probe
 //! (P6 as well, whose fields tell a solid shadow from a caustic one).
+//!
+//! Two rim models are fitted: a flat white `border` blended over the
+//! result, and the colour stage's rim band (`BackdropConfig::rim`), a
+//! second fill and brightness inside a width, found by coordinate descent
+//! from the interior's own values. The band can brighten with the backdrop
+//! faster than the interior does, which a blend cannot.
 
 use std::path::Path;
 
 use lumina::Material;
 use lumina::api::Color;
+use lumina::compositor::BackdropConfig;
 use lumina::testing::{Frame, Probe, ProbeRenderer};
 
 use super::{Capture, SCORE_MARGIN, load_reference};
@@ -31,9 +38,104 @@ const OUTSIDE: [u32; 5] = [1, 2, 4, 8, 16];
 /// half-pixel steps are distinct.
 const WIDTHS: [f32; 4] = [0.25, 0.5, 1.0, 1.5];
 
-/// The preset with its rim removed: the surface the rim is fitted on.
+/// The preset with its rim removed, both models: the surface the rim is
+/// fitted on.
 fn without_rim(preset: Material) -> Material {
-    preset.border(0.0, Color::TRANSPARENT)
+    let cfg = BackdropConfig::from_material(preset.quad()).rim(0.0, Color::TRANSPARENT, 0.0);
+    preset.backdrop_blur(cfg).border(0.0, Color::TRANSPARENT)
+}
+
+/// The rim band's parameters: what the descent walks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RimParams {
+    width: f32,
+    fill_gray: f32,
+    fill_alpha: f32,
+    brightness: f32,
+}
+
+impl RimParams {
+    /// The interior's own colour stage inside a band: invisible, the
+    /// descent's starting point.
+    fn interior(base: &Material) -> Self {
+        let cfg = BackdropConfig::from_material(base.quad());
+        let f = cfg.glass_fill_color;
+        let gray = (f.r + f.g + f.b) / 3.0;
+        Self {
+            width: 0.8,
+            fill_gray: linear_to_srgb(gray),
+            fill_alpha: f.a,
+            brightness: cfg.brightness,
+        }
+    }
+
+    fn apply(&self, base: &Material) -> Material {
+        let g = self.fill_gray;
+        let cfg = BackdropConfig::from_material(base.quad()).rim(
+            self.width,
+            Color::srgb(g, g, g).with_alpha(self.fill_alpha),
+            self.brightness,
+        );
+        base.clone().backdrop_blur(cfg)
+    }
+
+    fn get(&self, i: usize) -> f32 {
+        [self.width, self.fill_gray, self.fill_alpha, self.brightness][i]
+    }
+
+    fn set(&mut self, i: usize, v: f32) {
+        let bounds = [(0.25, 2.0), (0.0, 1.0), (0.0, 1.0), (-1.0, 3.0)];
+        let v = v.clamp(bounds[i].0, bounds[i].1);
+        match i {
+            0 => self.width = v,
+            1 => self.fill_gray = v,
+            2 => self.fill_alpha = v,
+            _ => self.brightness = v,
+        }
+    }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Coordinate descent with halving steps on the rim band; returns the
+/// best parameters and their score.
+fn descend(
+    score: &mut dyn FnMut(&Material) -> f32,
+    base: &Material,
+    start: RimParams,
+) -> (RimParams, f32) {
+    let mut best = start;
+    let mut best_score = score(&start.apply(base));
+    let mut steps = [0.25f32, 0.1, 0.1, 0.2];
+    for _round in 0..8 {
+        for (i, step) in steps.iter_mut().enumerate() {
+            let mut improved = false;
+            for dir in [1.0, -1.0] {
+                let mut candidate = best;
+                candidate.set(i, best.get(i) + dir * *step);
+                if candidate == best {
+                    continue;
+                }
+                let s = score(&candidate.apply(base));
+                if s < best_score - 1e-3 {
+                    best = candidate;
+                    best_score = s;
+                    improved = true;
+                    break;
+                }
+            }
+            if !improved {
+                *step /= 2.0;
+            }
+        }
+    }
+    (best, best_score)
 }
 
 /// Mean grey level (0–255) at `distance` device pixels in from the outer
@@ -226,11 +328,35 @@ pub fn run(dir: &Path, captures: &[Capture]) {
             println!("| {width} | {} |", row.join(" | "));
         }
         let (s, width, alpha) = best;
-        println!("\nbest: border({width}, white α {alpha:.2}) rms {s:.2}");
+        println!("\nbest flat border: border({width}, white α {alpha:.2}) rms {s:.2}");
         score(
             &base.clone().border(width, Color::WHITE.with_alpha(alpha)),
             true,
         );
+
+        println!("\n## {appearance}: rim band fit (coordinate descent)\n");
+        let mut best_band: Option<(RimParams, f32)> = None;
+        for width in [0.5, 0.75, 1.0] {
+            let start = RimParams {
+                width,
+                ..RimParams::interior(&base)
+            };
+            let (p, s) = descend(&mut |m| score(m, false), &base, start);
+            println!(
+                "from width {width}: rim({:.3}, gray {:.3} α {:.3}, brightness {:.3}) rms {s:.2}",
+                p.width, p.fill_gray, p.fill_alpha, p.brightness
+            );
+            if best_band.is_none_or(|(_, b)| s < b) {
+                best_band = Some((p, s));
+            }
+        }
+        if let Some((p, s)) = best_band {
+            println!(
+                "\nbest rim band: rim({:.3}, gray {:.3} α {:.3}, brightness {:.3}) rms {s:.2}",
+                p.width, p.fill_gray, p.fill_alpha, p.brightness
+            );
+            score(&p.apply(&base), true);
+        }
         println!("\ncurrent preset: rms {:.2}", score(&preset, true));
     }
 }

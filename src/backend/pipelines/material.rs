@@ -36,7 +36,7 @@ use super::region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator
 const UNIFORM_ALIGNMENT: u64 = 256;
 
 /// Size of MaterialUniforms padded to alignment boundary.
-const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 160 bytes padded to 256
+const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 240 bytes padded to 256
 
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -111,6 +111,12 @@ pub struct MaterialUniforms {
     /// Tint overlay [r, g, b, a] laid over the finished blur; alpha is the
     /// overlay's opacity. Default [0,0,0,0] = no tint.
     pub tint: [f32; 4],
+    /// Fill of the colour stage's rim band [r, g, b, a], mixed over the
+    /// blur in place of `glass_fill_color` inside the band.
+    pub rim_fill_color: [f32; 4],
+    /// Rim band: x = width in physical px (0 = none), y = brightness offset
+    /// inside the band; z, w unused.
+    pub rim: [f32; 4],
 }
 
 impl Default for MaterialUniforms {
@@ -133,6 +139,8 @@ impl Default for MaterialUniforms {
             edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
+            rim_fill_color: [0.0; 4],
+            rim: [0.0; 4],
         }
     }
 }
@@ -193,6 +201,8 @@ impl MaterialUniforms {
             edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
+            rim_fill_color: [0.0; 4],
+            rim: [0.0; 4],
         }
     }
 
@@ -2062,12 +2072,12 @@ mod tests {
 
     #[test]
     fn material_uniforms_size() {
-        // Verify uniform struct is 192 bytes (48 x f32)
-        // tint(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
+        // effect(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
         // + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4)
         // + composite_uv_scale(4) + vertex_count(1) + rotation(1) + _pad2(2) + edge_band(4)
-        // + glass_fill_color(4) + glass_tint_color(4)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 208);
+        // + glass_fill_color(4) + tint(4) + rim_fill_color(4) + rim(4) = 60 x f32
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 240);
+        assert!(std::mem::size_of::<MaterialUniforms>() as u64 <= ALIGNED_UNIFORM_SIZE);
     }
 
     #[test]

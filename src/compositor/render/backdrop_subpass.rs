@@ -329,6 +329,8 @@ pub(crate) fn build_material_uniforms(
     uniform.rotation = region.rotation;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.tint = config.tint.into();
+    uniform.rim_fill_color = config.rim_fill_color.into();
+    uniform.rim = [config.rim_width * scale, config.rim_brightness, 0.0, 0.0];
 
     uniform
 }

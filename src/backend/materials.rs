@@ -197,8 +197,9 @@ pub enum GlassVariant {
     Regular,
     /// Light frosting: content behind it stays readable. Toolbars, tab bars.
     Clear,
-    /// The menu surface: its own fill, a lighter blur than `Regular`, and in
-    /// the light scheme a one-pixel rim inside the edge. Menus, popovers.
+    /// The menu surface: its own fill, a lighter blur than `Regular`, and a
+    /// rim inside the edge that brightens with the backdrop. Menus,
+    /// popovers.
     Menu,
 }
 
@@ -212,8 +213,19 @@ struct GlassFit {
     fill: f32,
     fill_alpha: f32,
     effect_strength: f32,
-    /// White rim alpha for a one-logical-pixel border, or none.
-    rim_alpha: Option<f32>,
+    /// The colour stage's rim band inside the edge, or none.
+    rim: Option<GlassRim>,
+}
+
+/// A fitted [`BackdropConfig::rim`](crate::compositor::BackdropConfig::rim):
+/// the band's width in logical px and the grey fill and brightness the
+/// stage runs with inside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlassRim {
+    width: f32,
+    fill: f32,
+    fill_alpha: f32,
+    brightness: f32,
 }
 
 impl GlassFit {
@@ -228,7 +240,7 @@ impl GlassFit {
                 fill: 0.928,
                 fill_alpha: 0.651,
                 effect_strength: 0.61,
-                rim_alpha: None,
+                rim: None,
             },
             (Regular, Dark) => Self {
                 blur_radius: 8.6,
@@ -237,7 +249,7 @@ impl GlassFit {
                 fill: 0.37,
                 fill_alpha: 0.576,
                 effect_strength: 0.98,
-                rim_alpha: None,
+                rim: None,
             },
             (Clear, Light) => Self {
                 blur_radius: 18.1,
@@ -246,7 +258,7 @@ impl GlassFit {
                 fill: 1.0,
                 fill_alpha: 0.298,
                 effect_strength: 0.66,
-                rim_alpha: None,
+                rim: None,
             },
             (Clear, Dark) => Self {
                 blur_radius: 17.9,
@@ -255,7 +267,7 @@ impl GlassFit {
                 fill: 0.916,
                 fill_alpha: 0.134,
                 effect_strength: 0.55,
-                rim_alpha: None,
+                rim: None,
             },
             (Menu, Light) => Self {
                 blur_radius: 6.0,
@@ -264,10 +276,13 @@ impl GlassFit {
                 fill: 1.0,
                 fill_alpha: 0.676,
                 effect_strength: 0.40,
-                rim_alpha: Some(0.55),
+                rim: Some(GlassRim {
+                    width: 0.781,
+                    fill: 1.0,
+                    fill_alpha: 0.882,
+                    brightness: 0.1,
+                }),
             },
-            // The reference's dark rim brightens with the backdrop, which a
-            // flat border cannot express; see the plan's gap #4.
             (Menu, Dark) => Self {
                 blur_radius: 5.7,
                 vibrancy: 2.83,
@@ -275,7 +290,12 @@ impl GlassFit {
                 fill: 0.239,
                 fill_alpha: 0.613,
                 effect_strength: 0.92,
-                rim_alpha: None,
+                rim: Some(GlassRim {
+                    width: 0.742,
+                    fill: 0.464,
+                    fill_alpha: 0.557,
+                    brightness: -0.144,
+                }),
             },
         }
     }
@@ -622,6 +642,12 @@ pub struct QuadMaterial {
     /// `[center.x, center.y, inner, outer]` when bit 5 marks it radial.
     /// Carried for `BackdropConfig::from_material`; the shader never reads it.
     pub backdrop_ramp: [f32; 4],
+    /// `BackdropConfig::rim`: `x` = width in logical px (0 = none), `y` =
+    /// brightness inside the band; `z`, `w` unused. Carried for
+    /// `from_material`; the material shader reads it from its own uniforms.
+    pub backdrop_rim: [f32; 4],
+    /// `BackdropConfig::rim_fill_color` [r, g, b, a].
+    pub backdrop_rim_fill_color: [f32; 4],
 }
 
 /// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
@@ -683,7 +709,7 @@ impl Default for QuadMaterial {
 /// + 16 (blur dispatch: algorithm/capture scale/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 560;
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 592;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -916,6 +942,8 @@ impl QuadMaterial {
         adaptive_blend_mode: 0,
         _pad_backdrop_ext: [0.0; 3],
         backdrop_ramp: [0.0; 4],
+        backdrop_rim: [0.0; 4],
+        backdrop_rim_fill_color: [0.0; 4],
     };
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).
@@ -1016,6 +1044,12 @@ impl QuadMaterial {
             c.to_bits().hash(&mut hasher);
         }
         for c in &self.backdrop_effect {
+            c.to_bits().hash(&mut hasher);
+        }
+        for c in &self.backdrop_rim {
+            c.to_bits().hash(&mut hasher);
+        }
+        for c in &self.backdrop_rim_fill_color {
             c.to_bits().hash(&mut hasher);
         }
 
@@ -1431,6 +1465,8 @@ impl Material {
         ];
         self.inner.backdrop_glass_fill_color = config.glass_fill_color.into();
         self.inner.backdrop_effect = [config.effect_strength, 0.0, 0.0, 0.0];
+        self.inner.backdrop_rim = [config.rim_width, config.rim_brightness, 0.0, 0.0];
+        self.inner.backdrop_rim_fill_color = config.rim_fill_color.into();
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
         // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
         if config.corner_smoothing > 0.0 {
@@ -1872,8 +1908,9 @@ impl Material {
     /// the result was fitted to captures of the reference over the probe
     /// suite (`tests/glass_fit.rs`), not set by eye: the interior colour
     /// stage in encoded sRGB, the blur, the edge band, and for the menu
-    /// surface its rim. The corners are circular; the shapes carry no light
-    /// stack and no shadow, because the reference draws none at rest.
+    /// surface the rim band of that same colour stage. The corners are
+    /// circular; the shapes carry no light stack and no shadow, because
+    /// the reference draws none at rest.
     pub fn glass(variant: GlassVariant, scheme: ColorScheme) -> Self {
         use crate::compositor::BackdropConfig;
 
@@ -1886,12 +1923,15 @@ impl Material {
             .edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(f.fill, f.fill, f.fill).with_alpha(f.fill_alpha);
         backdrop.effect_strength = f.effect_strength;
-
-        let material = Self::new().corner_smoothing(0.0).backdrop_blur(backdrop);
-        match f.rim_alpha {
-            Some(alpha) => material.border(1.0, Color::WHITE.with_alpha(alpha)),
-            None => material,
+        if let Some(rim) = f.rim {
+            backdrop = backdrop.rim(
+                rim.width,
+                Color::srgb(rim.fill, rim.fill, rim.fill).with_alpha(rim.fill_alpha),
+                rim.brightness,
+            );
         }
+
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
     /// Apply a tint color to glass.
@@ -2665,8 +2705,17 @@ mod tests {
                     "{label}"
                 );
                 assert_eq!(quad.corner_smoothing, 0.0, "{label}");
-                let rim = if fit.rim_alpha.is_some() { 1.0 } else { 0.0 };
-                assert_eq!(quad.border_width, rim, "{label}");
+                let rim = fit.rim.map_or(0.0, |r| r.width);
+                assert_eq!(cfg.rim_width, rim, "{label}");
+                assert_eq!(
+                    cfg.rim_brightness,
+                    fit.rim.map_or(0.0, |r| r.brightness),
+                    "{label}"
+                );
+                assert_eq!(
+                    quad.border_width, 0.0,
+                    "{label} draws its rim in the colour stage"
+                );
                 assert_eq!(quad.shadow_count, 0, "{label} carries no shadow");
             }
         }
@@ -2818,6 +2867,25 @@ mod tests {
     }
 
     #[test]
+    fn content_hash_sees_the_rim() {
+        use crate::compositor::BackdropConfig;
+        let rim = |width: f32, alpha: f32, brightness: f32| {
+            Material::new()
+                .backdrop_blur(BackdropConfig::default().rim(
+                    width,
+                    Color::WHITE.with_alpha(alpha),
+                    brightness,
+                ))
+                .build()
+                .expect("builds")
+                .content_hash()
+        };
+        assert_ne!(rim(1.0, 0.5, 0.1), rim(0.5, 0.5, 0.1));
+        assert_ne!(rim(1.0, 0.5, 0.1), rim(1.0, 0.6, 0.1));
+        assert_ne!(rim(1.0, 0.5, 0.1), rim(1.0, 0.5, 0.2));
+    }
+
+    #[test]
     fn content_hash_sees_the_edge_band() {
         use crate::compositor::BackdropConfig;
         let a = Material::new()
@@ -2856,8 +2924,8 @@ mod tests {
         // + 16 (blur dispatch: algorithm/capture scale/flags/layer)
         // + 16 (solid fallback) + 16 (adaptive scalars)
         // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
-        // + 16 (edge-band displacement) = 560
-        assert_eq!(size, 560, "QuadMaterial size changed unexpectedly");
+        // + 16 (edge-band displacement) + 32 (colour-stage rim) = 592
+        assert_eq!(size, 592, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -3021,8 +3089,12 @@ mod tests {
         // Row 33: backdrop_ramp (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 544);
 
-        // Final size check (35 rows × 16 bytes = 560 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 560);
+        // Rows 34-35: colour-stage rim (32 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_rim), 560);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_rim_fill_color), 576);
+
+        // Final size check (37 rows × 16 bytes = 592 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 592);
     }
 
     #[test]

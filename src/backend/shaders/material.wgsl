@@ -111,6 +111,12 @@ struct MaterialUniforms {
     glass_fill_color: vec4<f32>,
     // Tint laid over the finished blur; alpha is the overlay's opacity.
     tint: vec4<f32>,
+    // Rim band of the colour stage: the fill mixed over the blur inside
+    // `rim.x` physical px of the edge, in place of glass_fill_color.
+    rim_fill_color: vec4<f32>,
+    // x: rim width in physical px (0 = no rim), y: rim brightness offset
+    // (replaces material.y inside the band); z, w unused.
+    rim: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -1359,6 +1365,35 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
     return clip_mask_alpha(frag_pos, 1.0);
 }
 
+// Signed distance from this fragment's centre to the clip shape's edge in
+// device pixels, negative inside. Without a clip rect there is no edge, so
+// every fragment is deep inside.
+fn clip_sdf_distance(frag_pos: vec2<f32>) -> f32 {
+    let clip_size = uniforms.clip_rect.zw;
+    if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
+        return -1e6;
+    }
+    let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
+    var p = frag_pos - clip_center;
+    if abs(uniforms.rotation) > 0.001 {
+        let cos_r = cos(uniforms.rotation);
+        let sin_r = sin(uniforms.rotation);
+        p = vec2<f32>(p.x * cos_r + p.y * sin_r, -p.x * sin_r + p.y * cos_r);
+    }
+    return sdf_for_shape(p, clip_size * 0.5, uniforms.corner_radii, uniforms.corner_smoothing.x, u32(uniforms.shape_type));
+}
+
+// Fraction of this pixel that lies within `width` device pixels of the
+// edge, inside the shape: the pixel box [d - 0.5, d + 0.5] on the inward
+// axis against the band [0, width]. A band of 1.6 px therefore covers the
+// outermost pixel fully and the next one at 0.6, which is how a measured
+// rim two device pixels deep reads.
+fn rim_coverage(frag_pos: vec2<f32>, width: f32) -> f32 {
+    let inward = -clip_sdf_distance(frag_pos);
+    let covered = min(width, inward + 0.5) - max(0.0, inward - 0.5);
+    return clamp(covered, 0.0, 1.0) * step(0.001, width);
+}
+
 // ============================================================================
 // Adaptive Vibrancy Functions
 // ============================================================================
@@ -1543,6 +1578,49 @@ fn apply_border_blend(frag_pos: vec2<f32>, border_blend: f32) -> f32 {
     return clip_mask_alpha(frag_pos, max(feather, 1.0));
 }
 
+// One run of the glass colour stage on a blurred sample: the fill mixed
+// in, then vibrancy and brightness, all in the working space (`working` is
+// encoded when the stage runs in gamma mode or the samples arrive
+// encoded). `raw_blur` is the filled blur before vibrancy and brightness,
+// in linear light, which effect strength mixes the processed result over.
+struct ColourStage {
+    processed: vec3<f32>,
+    raw_blur: vec3<f32>,
+}
+
+fn glass_colour_stage(
+    sample: vec3<f32>,
+    fill_color: vec4<f32>,
+    vibrancy: f32,
+    brightness: f32,
+    mix_encoded: bool,
+    use_linear: bool,
+) -> ColourStage {
+    var color = sample;
+    if fill_color.a > 0.001 {
+        var fill = fill_color.rgb;
+        if mix_encoded {
+            fill = linear_to_srgb(fill);
+        }
+        color = mix(color, fill, fill_color.a);
+    }
+    let raw_blur = color;
+    if abs(vibrancy - 1.0) > 0.001 {
+        color = apply_vibrancy(color, vibrancy);
+    }
+    if abs(brightness) > 0.001 {
+        color = apply_brightness(color, brightness);
+    }
+    var out: ColourStage;
+    out.processed = color;
+    out.raw_blur = raw_blur;
+    if !use_linear {
+        out.processed = srgb_to_linear(color);
+        out.raw_blur = srgb_to_linear(raw_blur);
+    }
+    return out;
+}
+
 // Main material composite fragment shader
 @fragment
 fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -1635,32 +1713,15 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let mix_encoded = !use_linear || samples_encoded;
 
-    // Glass fill: the semi-opaque base colour, mixed in the working space.
-    if uniforms.glass_fill_color.a > 0.001 {
-        var fill = uniforms.glass_fill_color.rgb;
-        if mix_encoded {
-            fill = linear_to_srgb(fill);
-        }
-        color = vec4(mix(color.rgb, fill, uniforms.glass_fill_color.a), color.a);
-    }
-
-    // The filled blur before vibrancy and brightness: effect strength mixes
-    // the processed result over this, never over the sharp scene.
-    let raw_blur = color.rgb;
-
-    if abs(vibrancy - 1.0) > 0.001 {
-        color = vec4(apply_vibrancy(color.rgb, vibrancy), color.a);
-    }
-
-    if abs(brightness) > 0.001 {
-        color = vec4(apply_brightness(color.rgb, brightness), color.a);
-    }
-
-    var raw_blur_linear = raw_blur;
-    if !use_linear {
-        color = vec4(srgb_to_linear(color.rgb), color.a);
-        raw_blur_linear = srgb_to_linear(raw_blur);
-    }
+    // The rim is the same stage with its own fill and brightness inside a
+    // band at the edge; a pixel the band partly covers is the coverage-
+    // weighted mean of the two results, as it would be if the band were
+    // painted, so both are run and mixed rather than their parameters.
+    let interior = glass_colour_stage(color.rgb, uniforms.glass_fill_color, vibrancy, brightness, mix_encoded, use_linear);
+    let rim = glass_colour_stage(color.rgb, uniforms.rim_fill_color, vibrancy, uniforms.rim.y, mix_encoded, use_linear);
+    let rim_t = rim_coverage(in.position.xy, uniforms.rim.x);
+    color = vec4(mix(interior.processed, rim.processed, rim_t), color.a);
+    let raw_blur_linear = mix(interior.raw_blur, rim.raw_blur, rim_t);
 
     // Apply noise for anti-banding (always in sRGB)
     if noise_intensity > 0.001 {

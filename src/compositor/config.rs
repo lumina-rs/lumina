@@ -485,10 +485,20 @@ pub struct BackdropConfig {
     /// Alpha controls blend strength. Default: transparent (disabled).
     pub glass_fill_color: Color,
 
-    /// Tint laid over the finished blur, the way Apple's `.tint(.blue)`
+    /// Tint laid over the finished blur, the way a platform's tint modifier
     /// colours a material. Alpha is the overlay's opacity.
     /// Default: transparent (no tint).
     pub tint: Color,
+
+    /// Width of the colour stage's rim band inside the edge, logical px.
+    /// `0` = no rim. See [`rim`](Self::rim).
+    pub rim_width: f32,
+    /// Fill mixed over the blur inside the rim band, in place of
+    /// [`glass_fill_color`](Self::glass_fill_color); alpha is its strength.
+    pub rim_fill_color: Color,
+    /// Brightness offset inside the rim band, in place of
+    /// [`brightness`](Self::brightness).
+    pub rim_brightness: f32,
 }
 
 impl Default for BackdropConfig {
@@ -518,6 +528,9 @@ impl Default for BackdropConfig {
             corner_smoothing: 0.0,
             glass_fill_color: Color::TRANSPARENT,
             tint: Color::TRANSPARENT,
+            rim_width: 0.0,
+            rim_fill_color: Color::TRANSPARENT,
+            rim_brightness: 0.0,
         }
     }
 }
@@ -915,6 +928,21 @@ impl BackdropConfig {
         self
     }
 
+    /// Gives the colour stage a rim: inside `width` logical px of the edge
+    /// the blur is filled with `fill` and brightened by `brightness` in
+    /// place of the interior's fill and brightness, through the same
+    /// vibrancy and effect strength. The rim is therefore a function of the
+    /// backdrop like the interior is, and can be brighter than the interior
+    /// by more than a blend over it could reach, which is how a measured
+    /// menu surface's edge behaves. A pixel the band partly covers takes
+    /// the coverage-weighted mean of the two results.
+    pub fn rim(mut self, width: f32, fill: Color, brightness: f32) -> Self {
+        self.rim_width = width.max(0.0);
+        self.rim_fill_color = fill;
+        self.rim_brightness = brightness;
+        self
+    }
+
     /// Logical px the backdrop may be pulled in from beyond the region by
     /// its displacement, or `None` when nothing is displaced. Composite
     /// scissors expand by this so the pulled-in pixels are captured.
@@ -988,6 +1016,7 @@ impl BackdropConfig {
             || self.displacement_shape > 0
             || self.glass_fill_color.a > 0.001
             || self.tint.a > 0.001
+            || self.rim_width > 0.001
     }
 
     /// Returns the pipelines required to render this backdrop configuration.
@@ -1204,6 +1233,14 @@ impl BackdropConfig {
                 crate::backend::BlendSpace::Linear
             },
             layer: material.backdrop_layer,
+            rim_width: material.backdrop_rim[0],
+            rim_brightness: material.backdrop_rim[1],
+            rim_fill_color: Color::linear(
+                material.backdrop_rim_fill_color[0],
+                material.backdrop_rim_fill_color[1],
+                material.backdrop_rim_fill_color[2],
+                material.backdrop_rim_fill_color[3],
+            ),
             solid_fallback_color: Color::linear(
                 material.backdrop_solid_fallback[0],
                 material.backdrop_solid_fallback[1],
@@ -1407,6 +1444,22 @@ mod tests {
         let cfg = BackdropConfig::from_material(&qm);
         assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
         assert!((cfg.capture_scale - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rim_round_trips_and_needs_the_material_pipeline() {
+        let fill = Color::linear(0.9, 0.8, 0.7, 0.6);
+        let config = BackdropConfig::default().rim(0.75, fill, 0.3);
+        assert!(config.has_material_effects());
+        assert!(!BackdropConfig::default().has_material_effects());
+        let material = crate::backend::materials::Material::new()
+            .backdrop_blur(config)
+            .build()
+            .expect("material builds");
+        let back = BackdropConfig::from_material(&material);
+        assert_eq!(back.rim_width, 0.75);
+        assert_eq!(back.rim_brightness, 0.3);
+        assert_eq!(back.rim_fill_color, fill);
     }
 
     #[test]
