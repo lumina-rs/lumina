@@ -139,7 +139,10 @@ impl ProbeRenderer {
         let compositor = Compositor::builder()
             .size(pw, ph)
             .scale(geometry.scale)
-            .prewarm(PipelineSet::standard())
+            // Every blur algorithm: the planner escalates Kawase to the
+            // dual-filter pyramid for large σ, and a missing pipeline would
+            // silently clamp the blur under measurement.
+            .prewarm(PipelineSet::all())
             .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())?;
         let textures = TextureManager::new(ctx.device());
         Ok(Self {

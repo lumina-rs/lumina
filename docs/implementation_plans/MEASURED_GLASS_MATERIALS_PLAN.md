@@ -3,8 +3,9 @@
 > **Status:** Slices 1–2 done (2026-09-18). Probe suite, mirror and fit report are in
 > `src/testing/` (`Probe`, `ProbeRenderer`, `FitReport`) with the runner in
 > `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
-> size, all probes). Slice 3: shape and colour fitted (2026-09-18); colour raised a gap
-> (below). Blur, refraction, light and shadow stages remain.
+> size, all probes). Slice 3: shape, colour and blur fitted (2026-09-18); the colour gap
+> was closed by running the colour stage in the filter space. Refraction, light and
+> shadow stages remain.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -246,14 +247,28 @@ after the stage (mean / worst p95): regular light 3.74 / 56.9 (was 7.17), regula
 4.35 / 40.1 (was 10.55), clear dark 4.46 / 50.9 (was 8.15), clear light 5.34 / 48.5
 (was 4.36).
 
-**Gap gate, candidate 1 confirmed for clear light.** The reference maps black, mid-grey
-and white to 71, 158, 244 (encoded, clear light), a straight line in encoded space.
-Lumina's fill mixes in linear space regardless of `filter_space`, so it can hit any two
-of the three but not all: the best fit lifts black to about 105 and P4 black scores 8.9
-where the eye-tuned preset had it at 0.9 by luck while missing mid-grey by 18 levels.
-The missing primitive is the fill and brightness applied in the filter space, i.e. an
-encoded-space affine stage (`filter_space` today only moves vibrancy). Decision needed
-before the colour stage can close.
+**Gap gate, candidate 1: confirmed and closed.** The reference maps black, mid-grey
+and white to 71, 158, 244 (encoded, clear light), a straight line in encoded space, and
+lumina's fill mixed in linear space regardless of `filter_space`, so it could hit two of
+the three but not all. The material composite now runs fill, vibrancy and brightness on
+encoded values when `filter_space` is sRGB, and the flag is carried on the material
+(`backdrop_flags::FILTER_SRGB`), which it never was before. Re-fitted in that space, the
+interior means are 1.1 (regular light), 1.5 (regular dark), 2.4 (clear light) and 3.2
+(clear dark), below the per-channel affine floor on three of four, with P4 fields at
+0.0–1.6.
+
+**Blur (P5 edge).** P2's one-pixel impulse is two levels above the floor in an 8-bit
+capture, so σ is read from the edge-spread function across P5's vertical edge in linear
+light (16–84 % width = 2σ), on rows clear of the seam and the element edge. The reference
+is the opposite of the eye-tuned guess: `regular` blurs at σ ≈ 8 logical px and `clear`
+at σ ≈ 15.5; regular hides content with its fill, not its blur. `blur_radius` is fitted
+by bisection through the mirror (regular 8.0 / 7.5, clear 15.5 / 15.7). The mirror had
+to prewarm every blur pipeline: with the standard set the planner's escalation to the
+dual-filter pyramid silently fell back to Kawase's deepest chain and σ capped near 12
+slot texels.
+
+Suite means after shape + colour + blur (baseline in brackets): regular light 3.02
+(7.17), clear light 2.69 (4.36), regular dark 3.34 (10.55), clear dark 3.07 (8.15).
 
 ## Open questions
 

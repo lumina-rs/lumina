@@ -1765,16 +1765,16 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(48.0)
-            .vibrancy(2.5)
-            .brightness(0.107)
+            .blur_radius(8.0)
+            .vibrancy(2.6)
+            .brightness(0.094)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::srgb(0.931, 0.931, 0.931).with_alpha(0.632);
-        backdrop.effect_strength = 0.58;
+        backdrop.glass_fill_color = Color::srgb(0.934, 0.934, 0.934).with_alpha(0.645);
+        backdrop.effect_strength = 0.60;
 
         Self::new()
             .corner_smoothing(0.0)
@@ -1798,7 +1798,7 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(48.0)
+            .blur_radius(7.5)
             .vibrancy(3.8)
             .brightness(-0.4)
             .filter_space(crate::backend::BlendSpace::Srgb);
@@ -1806,7 +1806,7 @@ impl Material {
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::srgb(0.356, 0.356, 0.356).with_alpha(0.545);
+        backdrop.glass_fill_color = Color::srgb(0.368, 0.368, 0.368).with_alpha(0.57);
         backdrop.effect_strength = 0.98;
 
         Self::new()
@@ -1831,16 +1831,16 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(4.0)
-            .vibrancy(1.75)
-            .brightness(-0.08)
+            .blur_radius(15.5)
+            .vibrancy(1.74)
+            .brightness(-0.074)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.304);
-        backdrop.effect_strength = 0.70;
+        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.298);
+        backdrop.effect_strength = 0.68;
 
         Self::new()
             .corner_smoothing(0.0)
@@ -1862,15 +1862,15 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(4.0)
-            .vibrancy(2.47)
+            .blur_radius(15.7)
+            .vibrancy(3.22)
             .brightness(-0.38)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::srgb(0.919, 0.919, 0.919).with_alpha(0.134);
+        backdrop.glass_fill_color = Color::srgb(0.91, 0.91, 0.91).with_alpha(0.134);
         backdrop.effect_strength = 0.55;
 
         Self::new()

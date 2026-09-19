@@ -45,6 +45,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "glass_fit/blur.rs"]
+mod blur;
 #[path = "glass_fit/colour.rs"]
 mod colour;
 
@@ -306,6 +308,18 @@ fn glass_fit_colour() {
     let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
     let (_, captures) = parse_manifest(&manifest).expect("manifest");
     colour::run(&dir, &captures);
+}
+
+/// Blur stage; see `blur.rs`.
+#[test]
+#[ignore = "needs GLASS_REFERENCE_DIR pointing at a reference set"]
+fn glass_fit_blur() {
+    let dir = PathBuf::from(
+        std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
+    );
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
+    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    blur::run(&dir, &captures);
 }
 
 /// One entry of the reference manifest.
