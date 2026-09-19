@@ -5,7 +5,9 @@
 > `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
 > size, all probes). Slice 3: shape, colour and blur fitted (2026-09-18); the colour gap
 > was closed by running the colour stage in the filter space, the refraction gap by the
-> edge-band primitive; both are fitted. Light and shadow stages remain.
+> edge-band primitive; both are fitted. Light and shadow are fitted (to nothing: the
+> reference adds no light and casts no shadow at rest). Open: the adaptive stage (P7),
+> gap candidate 3 confirmed for small `regular` elements, decision pending.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -296,6 +298,28 @@ test), and the readout needed every non-geometric stage off, which is now what
 Suite means after shape + colour + blur + refraction (baseline in brackets): regular
 light 1.97 (7.17), clear light 1.14 (4.36), regular dark 2.23 (10.55), clear dark 1.46
 (8.15).
+
+**Light (P4) and shadow (P6): fitted to zero.** On black, mid-grey and white the
+reference's interior value holds to the edge pixel on every side, for all four presets,
+and the backdrop outside the element is untouched to 48 px out on P4 and P6 alike, white
+and saturated fields included. At rest in a key window the reference adds no rim, no
+specular, no bevel, no border and no shadow; what reads as a rim on structured content is
+the edge band refracting the surroundings, which is already modelled. Lumina's light
+stack (a bright border pixel, a bevel gradient reaching 48 px in, the cursor light's rest
+state) and its drop shadow are removed from the four presets. Colour and blur were
+re-fitted afterwards, since the bevel had been contaminating the interior samples and the
+border widening the edge-spread. Suite means now (baseline in brackets): regular light
+1.85 (7.17), clear light 0.76 (4.36), regular dark 1.54 (10.55), clear dark 0.93 (8.15).
+
+**Adaptive (P7): gap gate, candidate 3 confirmed.** The small (120×44) `regular` element
+flips with its backdrop: light appearance over black renders at 30 (dark glass) where the
+large element renders at 172, and dark appearance over white renders at 239 where the
+large element renders at 99. `clear` does not switch at any size, and the medium and
+large `regular` elements do not switch either. The residual is the largest left in the
+suite (small regular on black: mean 12.6). `AdaptiveVibrancyConfig` adjusts vibrancy, not
+the whole colour stage, and knows nothing of element size, so it cannot model this. The
+missing primitive is a luminance-driven appearance switch for small elements; P7 (the
+luminance sweep) has the threshold data. Decision needed.
 
 ## Open questions
 

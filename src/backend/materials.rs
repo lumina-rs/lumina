@@ -1786,24 +1786,15 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(8.0)
-            .vibrancy(2.6)
+            .blur_radius(8.8)
+            .vibrancy(2.68)
             .brightness(0.094)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.934, 0.934, 0.934).with_alpha(0.645);
-        backdrop.effect_strength = 0.60;
+        backdrop.glass_fill_color = Color::srgb(0.928, 0.928, 0.928).with_alpha(0.651);
+        backdrop.effect_strength = 0.61;
 
-        Self::new()
-            .corner_smoothing(0.0)
-            .backdrop_blur(backdrop)
-            .specular(0.25, 20.0)
-            .fresnel(0.3)
-            .light_position(0.5, -0.3)
-            .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .bevel(0.08, 20.0)
-            .shadow(20.0, Color::BLACK.with_alpha(0.25), [0.0, 4.0])
-            .border(1.0, Color::WHITE.with_alpha(0.18))
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
     /// Heavy frosted glass — Apple's `.regular` variant (dark mode).
@@ -1816,24 +1807,15 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(7.5)
-            .vibrancy(3.8)
+            .blur_radius(8.6)
+            .vibrancy(3.83)
             .brightness(-0.4)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.368, 0.368, 0.368).with_alpha(0.57);
+        backdrop.glass_fill_color = Color::srgb(0.37, 0.37, 0.37).with_alpha(0.576);
         backdrop.effect_strength = 0.98;
 
-        Self::new()
-            .corner_smoothing(0.0)
-            .backdrop_blur(backdrop)
-            .specular(0.25, 20.0)
-            .fresnel(0.3)
-            .light_position(0.5, -0.3)
-            .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .bevel(0.08, 20.0)
-            .shadow(20.0, Color::BLACK.with_alpha(0.35), [0.0, 4.0])
-            .border(1.0, Color::WHITE.with_alpha(0.12))
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
     /// Translucent refractive glass — Apple's `.clear` variant.
@@ -1846,24 +1828,15 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(15.5)
-            .vibrancy(1.74)
-            .brightness(-0.074)
+            .blur_radius(18.1)
+            .vibrancy(1.99)
+            .brightness(-0.072)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop = backdrop.edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.298);
-        backdrop.effect_strength = 0.68;
+        backdrop.effect_strength = 0.66;
 
-        Self::new()
-            .corner_smoothing(0.0)
-            .backdrop_blur(backdrop)
-            .specular(0.15, 24.0)
-            .fresnel(0.5)
-            .light_position(0.5, -0.3)
-            .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .bevel(0.06, 20.0)
-            .shadow(16.0, Color::BLACK.with_alpha(0.25), [0.0, 3.0])
-            .border(0.8, Color::WHITE.with_alpha(0.20))
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
     /// Translucent refractive glass for dark appearance: the dark
@@ -1874,24 +1847,15 @@ impl Material {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(15.7)
-            .vibrancy(3.22)
+            .blur_radius(17.9)
+            .vibrancy(2.92)
             .brightness(-0.38)
             .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.91, 0.91, 0.91).with_alpha(0.134);
+        backdrop.glass_fill_color = Color::srgb(0.916, 0.916, 0.916).with_alpha(0.134);
         backdrop.effect_strength = 0.55;
 
-        Self::new()
-            .corner_smoothing(0.0)
-            .backdrop_blur(backdrop)
-            .specular(0.15, 24.0)
-            .fresnel(0.5)
-            .light_position(0.5, -0.3)
-            .dynamic_lighting(LightingMode::Cursor, 0.2)
-            .bevel(0.06, 20.0)
-            .shadow(16.0, Color::BLACK.with_alpha(0.25), [0.0, 3.0])
-            .border(0.8, Color::WHITE.with_alpha(0.20))
+        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
     }
 
     /// Apply a tint color to glass, like Apple's `.tint(.blue)`.
