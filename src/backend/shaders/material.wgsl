@@ -1623,18 +1623,22 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
 
-    // Samples arrive linear (the textures are sRGB-format). Gamma mode
-    // encodes first so the fill, vibrancy and brightness below all run on
-    // encoded values: one affine stage in the filter space, which is what
-    // a measured glass material's colour transform is.
+    // Flag 8: under gamma compositing the samples are already encoded, so
+    // the colour stage runs on them as they are and the colours it mixes in
+    // (fill, tint) have to be encoded to match. Otherwise gamma filter mode
+    // encodes the linear samples first so fill, vibrancy and brightness form
+    // one affine stage in encoded space, which is what a measured glass
+    // material's colour transform is.
+    let samples_encoded = (flags & 8u) != 0u;
     if !use_linear {
         color = vec4(linear_to_srgb(color.rgb), color.a);
     }
+    let mix_encoded = !use_linear || samples_encoded;
 
-    // Glass fill: the semi-opaque base colour, mixed in the filter space.
+    // Glass fill: the semi-opaque base colour, mixed in the working space.
     if uniforms.glass_fill_color.a > 0.001 {
         var fill = uniforms.glass_fill_color.rgb;
-        if !use_linear {
+        if mix_encoded {
             fill = linear_to_srgb(fill);
         }
         color = vec4(mix(color.rgb, fill, uniforms.glass_fill_color.a), color.a);
@@ -1667,9 +1671,13 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // the sharp scene, which alpha blending would let bleed through.
     var final_rgb = mix(raw_blur_linear, color.rgb, uniforms.effect.x);
 
-    // The tint lies over the finished surface, matching Apple's `.tint`.
+    // The tint lies over the finished surface.
     if uniforms.tint.a > 0.001 {
-        final_rgb = mix(final_rgb, uniforms.tint.rgb, uniforms.tint.a);
+        var tint = uniforms.tint.rgb;
+        if samples_encoded {
+            tint = linear_to_srgb(tint);
+        }
+        final_rgb = mix(final_rgb, tint, uniforms.tint.a);
     }
 
     return vec4<f32>(final_rgb, mask_alpha);

@@ -254,6 +254,7 @@ pub(crate) fn build_material_uniforms(
     time: f32,
     rtt_transform: Option<&RttCoordinateTransform>,
     placement: SlotPlacement,
+    blend_space: crate::backend::BlendSpace,
 ) -> MaterialUniforms {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
@@ -283,7 +284,7 @@ pub(crate) fn build_material_uniforms(
 
     let composite_uv = placed.composite_uv_rect();
 
-    let mut uniform = MaterialUniforms::from_config(
+    let uniform = MaterialUniforms::from_config(
         config.effect_strength,
         config.vibrancy,
         config.brightness,
@@ -293,6 +294,7 @@ pub(crate) fn build_material_uniforms(
         config.blue_noise,
         time,
     );
+    let mut uniform = uniform.with_blend_space(blend_space);
     uniform.source_rect = geometry.source_rect;
     uniform.clip_rect = clip_rect;
     uniform.corner_radii = geometry.corner_radii;

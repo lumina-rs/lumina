@@ -5240,6 +5240,7 @@ impl Compositor {
                             let group_source_dims = layer_geometry
                                 .map(|(_, dims)| dims)
                                 .unwrap_or((source_w, source_h));
+                            let blend_space = self.blend_space();
                             // Regions compositing into an offscreen layer take
                             // its pixel space — the transform that layer's
                             // sub-pass target carries. A filtered group's
@@ -5272,6 +5273,7 @@ impl Compositor {
                                         region, scale, group_source_dims, time,
                                         rtt_transform.as_ref(),
                                         placement,
+                                        blend_space,
                                     )
                                 })
                         })

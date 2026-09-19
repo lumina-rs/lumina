@@ -2107,7 +2107,7 @@ impl Compositor {
                         composite_source_rects.push(adjusted_source_rect);
                         composite_corner_radii.push(physical_corner_radii);
 
-                        let mut uniform = MaterialUniforms::from_config(
+                        let uniform = MaterialUniforms::from_config(
                             config.effect_strength,
                             config.vibrancy,
                             config.brightness,
@@ -2117,6 +2117,7 @@ impl Compositor {
                             config.blue_noise,
                             time,
                         );
+                        let mut uniform = uniform.with_blend_space(self.blend_space());
                         uniform.source_rect = adjusted_source_rect;
                         // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
                         // centered at the region center (same for rotated and un-rotated).

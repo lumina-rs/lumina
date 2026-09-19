@@ -161,6 +161,9 @@ impl MaterialUniforms {
         blue_noise: bool,
         time: f32,
     ) -> Self {
+        // Flag bits, read by material.wgsl: 1 = filter in linear light,
+        // 2 = stable noise, 4 = blue noise, 8 = samples arrive encoded
+        // (set by `with_blend_space` under gamma compositing).
         let mut flags = 0.0f32;
         if filter_space.is_linear() {
             flags += 1.0;
@@ -191,6 +194,42 @@ impl MaterialUniforms {
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
         }
+    }
+
+    /// Fits the uniform to the textures it will sample. Under gamma
+    /// compositing the blur texture holds encoded bytes: the filter request
+    /// collapses to pass-through (the rule the blur pipelines apply, see
+    /// [`BlendSpace::effective_filter_space`]) and the shader is told its
+    /// samples, and so the space it mixes fill and tint into, are encoded.
+    ///
+    /// [`BlendSpace::effective_filter_space`]: crate::backend::BlendSpace::effective_filter_space
+    pub fn with_blend_space(mut self, blend_space: crate::backend::BlendSpace) -> Self {
+        let mut flags = self.material[3] as u32;
+        let requested = if flags & 1 != 0 {
+            crate::backend::BlendSpace::Linear
+        } else {
+            crate::backend::BlendSpace::Srgb
+        };
+        let effective = crate::backend::BlendSpace::effective_filter_space(requested, blend_space);
+        flags &= !1;
+        if effective.is_linear() {
+            flags |= 1;
+        }
+        if !blend_space.is_linear() {
+            flags |= 8;
+        }
+        self.material[3] = flags as f32;
+        self
+    }
+
+    /// Whether the shader will run its colour stage on linear-light values.
+    pub fn filters_in_linear(&self) -> bool {
+        (self.material[3] as u32) & 1 != 0
+    }
+
+    /// Whether the shader is told its samples arrive encoded.
+    pub fn samples_encoded(&self) -> bool {
+        (self.material[3] as u32) & 8 != 0
     }
 
     /// Sets the clip rect and corner radii for SDF masking.
@@ -2029,6 +2068,21 @@ mod tests {
         // + composite_uv_scale(4) + vertex_count(1) + rotation(1) + _pad2(2) + edge_band(4)
         // + glass_fill_color(4) + glass_tint_color(4)
         assert_eq!(std::mem::size_of::<MaterialUniforms>(), 208);
+    }
+
+    #[test]
+    fn blend_space_collapses_the_filter_request_and_marks_encoded_samples() {
+        use crate::backend::BlendSpace;
+        let make =
+            |space| MaterialUniforms::from_config(1.0, 1.0, 0.0, 0.0, space, true, false, 0.0);
+        let u = make(BlendSpace::Srgb).with_blend_space(BlendSpace::Linear);
+        assert!(!u.filters_in_linear() && !u.samples_encoded());
+        let u = make(BlendSpace::Linear).with_blend_space(BlendSpace::Linear);
+        assert!(u.filters_in_linear() && !u.samples_encoded());
+        // Gamma compositing: pass-through filtering on encoded samples.
+        let u = make(BlendSpace::Srgb).with_blend_space(BlendSpace::Srgb);
+        assert!(u.filters_in_linear() && u.samples_encoded());
+        assert_eq!(u.material[3] as u32 & 2, 2, "other flags survive");
     }
 
     #[test]
