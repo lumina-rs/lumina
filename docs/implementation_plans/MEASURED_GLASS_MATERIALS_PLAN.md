@@ -329,6 +329,17 @@ context, which is also where the animation belongs. The thresholds were not meas
 they would need heights between 44 and 240 over black and the small element at several
 positions over P7.
 
+## Menu chrome (next)
+
+The reference's menus carry chrome that its plain glass shapes do not: a 1 px light rim
+inside the edge, brighter at the top, a half-px dark outline outside it, and a small
+shadow. None of it is in the probe captures, which were plain shapes, so none of it is in
+the presets, and lumina-ui's menu and panel widgets take a theme material as the whole
+look and drop the theme's declared border and shadow. Next: capture the reference menu
+over the probes, fit rim, outline and shadow on P4 and P6, and layer the result in the
+theme, since it is chrome, not material. If an outset stroke turns out to be needed, that
+is a primitive decision, not a shadow faked into one.
+
 ## Open questions
 
 - Budget numbers, set after slice 1–2 data exists.
