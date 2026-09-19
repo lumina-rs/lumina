@@ -360,6 +360,18 @@ struct ShadowInstance {
     _pad0: u32, _pad1: u32, _pad2: u32,
 }
 
+// A shadow's lengths converted from logical to device pixels. Materials are
+// shared across instances and hold logical lengths, while the fragment
+// works in the instance's device-pixel space.
+fn device_shadow(s: ShadowInstance, scale: f32) -> ShadowInstance {
+    var d = s;
+    d.offset_x = s.offset_x * scale;
+    d.offset_y = s.offset_y * scale;
+    d.sigma = s.sigma * scale;
+    d.spread = s.spread * scale;
+    return d;
+}
+
 // Shadow storage buffer - indexed by the (shadow_offset, shadow_count) range
 // on QuadMaterial. Read in both the vertex (quad expansion) and fragment stages.
 @group(1) @binding(4)
@@ -441,7 +453,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // inset shadows live inside the shape and never expand the quad.
     var shadow_expand = 0.0;
     for (var i = 0u; i < mat.shadow_count; i = i + 1u) {
-        let s = shadows[mat.shadow_offset + i];
+        let s = device_shadow(shadows[mat.shadow_offset + i], frame.scale);
         if (s.inset == 0u) {
             let reach = length(vec2<f32>(s.offset_x, s.offset_y))
                 + 3.0 * s.sigma + max(s.spread, 0.0);
@@ -2132,10 +2144,11 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // already at least one device pixel are rounded; a genuinely sub-pixel border
     // (e.g. a 0.5px glass rim) is left exact, so quantising never *thickens* an
     // intentionally-hairline stroke — it is uniformly faint, which is not the
-    // snapper bug. `border_width` is logical and `frame.scale` is logical→device.
-    // A no-op at integer scale with integer widths; it bites at fractional scale.
+    // snapper bug. `border_width` is logical; the shape SDF, like every
+    // instance length, is in device pixels, so the width stays in device
+    // pixels once converted.
     let dev_bw = mat.border_width * frame.scale;
-    let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0) / frame.scale;
+    let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0);
 
     // The shape's coverage is a conserved partition: the border annulus takes
     // `shape_alpha - fill_cov` and the fill takes `fill_cov`, so the two never
@@ -2167,7 +2180,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // A bevel is the one contribution coverage cannot speak for, since it
     // fades over its own spread inward from the edge.
     // =====================================================================
-    let bevel_reach = mat.bevel_spread * step(0.001, mat.bevel_intensity);
+    let bevel_spread = mat.bevel_spread * frame.scale;
+    let bevel_reach = bevel_spread * step(0.001, mat.bevel_intensity);
 
     if fill_cov >= 1.0
         && dist < -bevel_reach
@@ -2230,7 +2244,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     }
 
     for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
-        let s = shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)];
+        let s = device_shadow(shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)], frame.scale);
         if (s.inset != 0u) {
             continue;
         }
@@ -2295,7 +2309,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
 
         let bevel = calculate_bevel(
             dist,
-            mat.bevel_spread,
+            bevel_spread,
             mat.bevel_intensity,
             mat.bevel_color,
             wall_dir,
@@ -2351,7 +2365,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // shape. First-listed paints on top, so the range is walked in reverse.
     // -------------------------------------------------------------------------
     for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
-        let s = shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)];
+        let s = device_shadow(shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)], frame.scale);
         if (s.inset == 0u) {
             continue;
         }
