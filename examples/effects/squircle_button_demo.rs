@@ -107,6 +107,10 @@ impl Default for ButtonSettings {
     }
 }
 
+/// The edge band the measured glass presets use, logical px.
+const MEASURED_EDGE_PULL: f32 = 51.5;
+const MEASURED_EDGE_WIDTH: f32 = 5.8;
+
 impl ButtonSettings {
     fn displacement_name(&self) -> &'static str {
         match self.displacement_shape {
@@ -116,6 +120,7 @@ impl ButtonSettings {
             DisplacementShape::Ripple => "Ripple (Animated)",
             DisplacementShape::HeatHaze => "HeatHaze (Animated)",
             DisplacementShape::Swirl => "Swirl (Animated)",
+            DisplacementShape::EdgeBand => "EdgeBand (measured glass)",
         }
     }
 
@@ -127,6 +132,7 @@ impl ButtonSettings {
             DisplacementShape::Ripple => "Ripple",
             DisplacementShape::HeatHaze => "HeatHaze",
             DisplacementShape::Swirl => "Swirl",
+            DisplacementShape::EdgeBand => "EdgeBand",
         }
     }
 
@@ -155,7 +161,8 @@ impl ButtonSettings {
             DisplacementShape::ConcaveLens => DisplacementShape::Ripple,
             DisplacementShape::Ripple => DisplacementShape::HeatHaze,
             DisplacementShape::HeatHaze => DisplacementShape::Swirl,
-            DisplacementShape::Swirl => DisplacementShape::None,
+            DisplacementShape::Swirl => DisplacementShape::EdgeBand,
+            DisplacementShape::EdgeBand => DisplacementShape::None,
         };
     }
 
@@ -178,6 +185,9 @@ impl ButtonSettings {
         backdrop_config.displacement_edge_strength = self.displacement_edge_strength;
         backdrop_config.displacement_ior = self.displacement_ior;
         backdrop_config.corner_smoothing = self.corner_smoothing;
+        if self.displacement_shape == DisplacementShape::EdgeBand {
+            backdrop_config = backdrop_config.edge_band(MEASURED_EDGE_PULL, MEASURED_EDGE_WIDTH);
+        }
 
         let mut material = Material::new()
             .corner_smoothing(self.corner_smoothing)
@@ -202,6 +212,9 @@ impl ButtonSettings {
         preview_backdrop.displacement_shape = shape as u32;
         preview_backdrop.displacement_strength = 0.2;
         preview_backdrop.displacement_ior = 1.5;
+        if shape == DisplacementShape::EdgeBand {
+            preview_backdrop = preview_backdrop.edge_band(MEASURED_EDGE_PULL, MEASURED_EDGE_WIDTH);
+        }
 
         Material::new()
             .corner_smoothing(0.6)
