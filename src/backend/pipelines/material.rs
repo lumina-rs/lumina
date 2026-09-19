@@ -102,6 +102,9 @@ pub struct MaterialUniforms {
     pub rotation: f32,
     /// Padding for alignment.
     pub _pad2: [f32; 2],
+    /// `DisplacementShape::EdgeBand` in physical px: x = e-fold width,
+    /// y = pull at the edge; z, w unused.
+    pub edge_band: [f32; 4],
     /// Glass fill color [r, g, b, a]. Blended over blurred backdrop before processing.
     /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
     pub glass_fill_color: [f32; 4],
@@ -127,6 +130,7 @@ impl Default for MaterialUniforms {
             vertex_count: 0.0,
             rotation: 0.0,
             _pad2: [0.0; 2],
+            edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
         }
@@ -183,6 +187,7 @@ impl MaterialUniforms {
             vertex_count: 0.0,
             rotation: 0.0,
             _pad2: [0.0; 2],
+            edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
         }
@@ -2021,9 +2026,9 @@ mod tests {
         // Verify uniform struct is 192 bytes (48 x f32)
         // tint(4) + source_rect(4) + material(4) + screen_offset(2) + shape_type(1) + polygon_id(1)
         // + clip_rect(4) + corner_radii(4) + corner_smoothing(4) + displacement(4)
-        // + composite_uv_scale(4) + vertex_count(1) + rotation(1) + _pad2(2)
+        // + composite_uv_scale(4) + vertex_count(1) + rotation(1) + _pad2(2) + edge_band(4)
         // + glass_fill_color(4) + glass_tint_color(4)
-        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 192);
+        assert_eq!(std::mem::size_of::<MaterialUniforms>(), 208);
     }
 
     #[test]

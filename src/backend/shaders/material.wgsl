@@ -104,6 +104,8 @@ struct MaterialUniforms {
     // Padding for alignment
     _pad2a: f32,
     _pad2b: f32,
+    // EdgeBand displacement in physical px: x = e-fold width, y = pull at the edge.
+    edge_band: vec4<f32>,
     // Glass fill color (blended over blurred backdrop before processing).
     // Alpha controls blend strength. Default (0,0,0,0) = no fill.
     glass_fill_color: vec4<f32>,
@@ -517,6 +519,49 @@ fn displacement_convex_lens_sdf(
     return result_uv;
 }
 
+// Edge-band displacement: a fixed-width inward pull along the element edge.
+// The backdrop is drawn toward the interior by `pull` px at the edge, decaying
+// as exp(-distance / width); width and pull are in physical px and do not
+// depend on the element's size, which is how a measured glass material
+// refracts. Inside the band the pull follows the SDF gradient, so corners
+// pull diagonally like the straight edges pull inward.
+fn displacement_edge_band_sdf(
+    uv: vec2<f32>,
+    width: f32,
+    pull: f32,
+    frag_pos: vec2<f32>,
+    clip_pos: vec2<f32>,
+    clip_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32,
+    shape_type: u32
+) -> vec2<f32> {
+    let center = clip_pos + clip_size * 0.5;
+    var p = frag_pos - center;
+    let half_size = clip_size * 0.5;
+    let rot = uniforms.rotation;
+    let has_rotation = abs(rot) > 0.001;
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        p = vec2<f32>(p.x * cos_r + p.y * sin_r, -p.x * sin_r + p.y * cos_r);
+    }
+    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
+    if sdf_dist >= 0.0 || width <= 0.0 || pull <= 0.0 {
+        return uv;
+    }
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    if has_rotation {
+        let cos_r = cos(rot);
+        let sin_r = sin(rot);
+        gradient = vec2<f32>(gradient.x * cos_r - gradient.y * sin_r, gradient.x * sin_r + gradient.y * cos_r);
+    }
+    let grad_len = length(gradient);
+    let inward = select(vec2<f32>(0.0), -gradient / grad_len, grad_len > 0.001);
+    let offset_px = inward * pull * exp(sdf_dist / width);
+    return uv + offset_px / clip_size;
+}
+
 // Concave lens displacement - HYBRID: center minification + edge refraction
 // Combines two effects for fisheye/wide-angle style:
 //
@@ -820,11 +865,20 @@ fn apply_displacement_sdf(
     geom_shape_type: u32
 ) -> vec2<f32> {
     // Shape 0 = None (no displacement)
-    if shape == 0u || strength < 0.001 {
+    if shape == 0u {
         return uv;
     }
 
     let frag_pos = frag_pos_in;
+
+    // Shape 6 = EdgeBand: parameters come from their own uniform, not strength.
+    if shape == 6u {
+        return displacement_edge_band_sdf(uv, uniforms.edge_band.x, uniforms.edge_band.y, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
+    }
+
+    if strength < 0.001 {
+        return uv;
+    }
 
     // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {

@@ -275,28 +275,23 @@ impl Compositor {
             ];
 
             // Calculate scissor rect - expanded when displacement is enabled
-            let scissor_rect = if config.displacement_strength > 0.001 {
-                let effective_strength = config
-                    .displacement_strength
-                    .max(config.displacement_edge_strength);
-                let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
-                let region_size = rw.max(rh);
-                let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
-                let padding = displacement_padding * scale;
+            let scissor_rect =
+                if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
+                    let padding = displacement_padding * scale;
 
-                let sx = (physical_rect_f[0] - padding).max(0.0);
-                let sy = (physical_rect_f[1] - padding).max(0.0);
-                let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
-                let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
-                [
-                    sx as u32,
-                    sy as u32,
-                    (sr - sx).ceil() as u32,
-                    (sb - sy).ceil() as u32,
-                ]
-            } else {
-                physical_rect
-            };
+                    let sx = (physical_rect_f[0] - padding).max(0.0);
+                    let sy = (physical_rect_f[1] - padding).max(0.0);
+                    let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
+                    let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
+                    [
+                        sx as u32,
+                        sy as u32,
+                        (sr - sx).ceil() as u32,
+                        (sb - sy).ceil() as u32,
+                    ]
+                } else {
+                    physical_rect
+                };
 
             // Calculate adjusted source_rect for proper UV mapping
             let scissor_rect_f = [

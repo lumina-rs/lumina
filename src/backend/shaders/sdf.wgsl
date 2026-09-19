@@ -109,6 +109,7 @@ struct QuadMaterial {
     displacement_strength: f32,       // center magnification (0.0-1.0)
     displacement_ior: f32,            // index of refraction (1.0-3.0)
     displacement_edge_strength: f32,  // edge refraction (0.0 = use center)
+    displacement_edge_band: vec4<f32>, // EdgeBand: x = width, y = pull (logical px)
     // Glass fill & tint (Liquid Glass presets)
     backdrop_glass_fill_color: vec4<f32>,  // blended over blur before processing
     backdrop_effect: vec4<f32>,            // x = effect strength (flags bit 6)

@@ -4,9 +4,8 @@
 > `src/testing/` (`Probe`, `ProbeRenderer`, `FitReport`) with the runner in
 > `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
 > size, all probes). Slice 3: shape, colour and blur fitted (2026-09-18); the colour gap
-> was closed by running the colour stage in the filter space. Refraction is measured and
-> stopped at the gap gate (candidate 2 confirmed, decision pending). Light and shadow
-> stages remain.
+> was closed by running the colour stage in the filter space, the refraction gap by the
+> edge-band primitive; both are fitted. Light and shadow stages remain.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -271,20 +270,32 @@ slot texels.
 Suite means after shape + colour + blur (baseline in brackets): regular light 3.02
 (7.17), clear light 2.69 (4.36), regular dark 3.34 (10.55), clear dark 3.07 (8.15).
 
-**Refraction (P3): gap gate, candidate 2 confirmed.** Reading the displacement field out
-of P3 (invert the interior colour map, then each pixel reports its source column) gives
-the same profile on all four presets and on both the medium and large elements: an
-inward pull of about 95 physical px (47 logical) at the edge, decaying to nothing by
-about 40 physical px in, e-fold roughly 7 logical px, and a flat interior with no centre
-magnification. Lumina's convex lens cannot express that: its edge band is a smoothstep
-over a thickness fixed at a quarter of the element's smaller side, so the band is 60
-logical px wide on the medium element and 110 on the large, and its amplitude is a UV
-offset that scales with the element too. With the centre strength off and the edge
-strength at its smallest useful value the band is already wider than the reference on
-the medium element and twice as wide on the large one. The missing primitive is an edge
-band with its width and amplitude in logical pixels and the measured falloff, independent
-of element size; the centre lens can stay as a separate, optional term. Decision needed
-before the refraction stage can be fitted. `glass_fit_refraction` prints both profiles.
+**Refraction (P3): gap gate, candidate 2 confirmed and closed.** Reading the
+displacement field out of P3 (invert the interior colour map, then each pixel reports
+its source column) gives the same profile on all four presets and on both the medium
+and large elements: an inward pull of about 95 physical px (47 logical) at the edge,
+decaying to nothing by about 40 physical px in, with a flat interior and no centre
+magnification. Lumina's convex lens could not express that: its edge band was a
+smoothstep over a quarter of the element's smaller side, and its amplitude a UV offset,
+so both scaled with the element. `DisplacementShape::EdgeBand` is the new primitive:
+`BackdropConfig::edge_band(pull, width)` in logical px, profile
+`pull · exp(−distance / width)` along the SDF gradient, size-independent, with its own
+uniform (`MaterialUniforms::edge_band`) and its own material field. The three composite
+scissor sites now share `BackdropConfig::displacement_padding`. Fitted with lumina's
+colour and light stages neutralised (both corrupt the readout: vibrancy bends the ramp,
+bevel/specular/fresnel/border and the cursor light's rest state brighten the edge), all
+four presets land on the same band, pull 51.5 / width 5.8 logical px, at 2.4–2.8 px RMS
+against the reference profile. One reference frame (regular light, large, P3) has a
+long tail no other capture shows and is treated as a capture glitch.
+
+Two defects surfaced on the way: the material content hash did not include the new
+field, so the material cache returned the first band for every candidate (fixed, with a
+test), and the readout needed every non-geometric stage off, which is now what
+`glass_fit_refraction` does.
+
+Suite means after shape + colour + blur + refraction (baseline in brackets): regular
+light 1.97 (7.17), clear light 1.14 (4.36), regular dark 2.23 (10.55), clear dark 1.46
+(8.15).
 
 ## Open questions
 

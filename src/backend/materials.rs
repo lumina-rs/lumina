@@ -164,6 +164,14 @@ pub enum DisplacementShape {
     /// - `strength`: Distortion amount (0.0-0.2, typical: 0.03-0.08)
     /// - `ior`: Noise scale (higher = finer detail)
     HeatHaze = 4,
+    /// A fixed-width inward pull along the element's edge, the refraction
+    /// of thick glass measured on a reference material: the backdrop is
+    /// drawn inward by `displacement_edge_pull` logical px at the edge,
+    /// decaying as `exp(-distance / displacement_edge_width)`, with a flat
+    /// interior. Width and pull are in logical pixels and do not scale with
+    /// the element, unlike the lens shapes. See
+    /// [`BackdropConfig::edge_band`](crate::compositor::BackdropConfig::edge_band).
+    EdgeBand = 6,
     /// Rotational displacement (vortex).
     ///
     /// Creates a swirling effect that rotates UVs around the center.
@@ -439,6 +447,9 @@ pub struct QuadMaterial {
     /// Only applies to lens shapes (ConvexLens, ConcaveLens).
     /// When 0.0, the shader uses `displacement_strength` for both center and edge.
     pub displacement_edge_strength: f32,
+    /// [`DisplacementShape::EdgeBand`] parameters in logical px:
+    /// `x` = e-fold width, `y` = pull at the edge; `z`, `w` unused.
+    pub displacement_edge_band: [f32; 4],
 
     // === Glass Fill & Tint (Liquid Glass presets) ===
     /// Glass fill color [r, g, b, a] blended over blurred backdrop before processing.
@@ -576,7 +587,7 @@ impl Default for QuadMaterial {
 /// + 16 (blur dispatch: algorithm/capture scale/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 544;
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 560;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -779,6 +790,7 @@ impl QuadMaterial {
         displacement_strength: 0.0,
         displacement_ior: 1.5, // Glass-like when enabled
         displacement_edge_strength: 0.0,
+        displacement_edge_band: [0.0; 4],
         backdrop_glass_fill_color: [0.0; 4],
         backdrop_effect: [0.0; 4],
 
@@ -901,6 +913,9 @@ impl QuadMaterial {
         self.displacement_strength.to_bits().hash(&mut hasher);
         self.displacement_ior.to_bits().hash(&mut hasher);
         self.displacement_edge_strength.to_bits().hash(&mut hasher);
+        for c in &self.displacement_edge_band {
+            c.to_bits().hash(&mut hasher);
+        }
         for c in &self.backdrop_glass_fill_color {
             c.to_bits().hash(&mut hasher);
         }
@@ -1312,6 +1327,12 @@ impl Material {
         self.inner.displacement_strength = config.displacement_strength;
         self.inner.displacement_edge_strength = config.displacement_edge_strength;
         self.inner.displacement_ior = config.displacement_ior;
+        self.inner.displacement_edge_band = [
+            config.displacement_edge_width,
+            config.displacement_edge_pull,
+            0.0,
+            0.0,
+        ];
         self.inner.backdrop_glass_fill_color = config.glass_fill_color.into();
         self.inner.backdrop_effect = [config.effect_strength, 0.0, 0.0, 0.0];
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
@@ -1769,10 +1790,7 @@ impl Material {
             .vibrancy(2.6)
             .brightness(0.094)
             .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.55;
-        backdrop.displacement_edge_strength = 0.35;
-        backdrop.displacement_ior = 1.45;
+        backdrop = backdrop.edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(0.934, 0.934, 0.934).with_alpha(0.645);
         backdrop.effect_strength = 0.60;
 
@@ -1802,10 +1820,7 @@ impl Material {
             .vibrancy(3.8)
             .brightness(-0.4)
             .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.55;
-        backdrop.displacement_edge_strength = 0.35;
-        backdrop.displacement_ior = 1.45;
+        backdrop = backdrop.edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(0.368, 0.368, 0.368).with_alpha(0.57);
         backdrop.effect_strength = 0.98;
 
@@ -1835,10 +1850,7 @@ impl Material {
             .vibrancy(1.74)
             .brightness(-0.074)
             .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.65;
-        backdrop.displacement_edge_strength = 0.40;
-        backdrop.displacement_ior = 1.50;
+        backdrop = backdrop.edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.298);
         backdrop.effect_strength = 0.68;
 
@@ -1866,10 +1878,7 @@ impl Material {
             .vibrancy(3.22)
             .brightness(-0.38)
             .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
-        backdrop.displacement_strength = 0.65;
-        backdrop.displacement_edge_strength = 0.40;
-        backdrop.displacement_ior = 1.50;
+        backdrop = backdrop.edge_band(51.5, 5.8);
         backdrop.glass_fill_color = Color::srgb(0.91, 0.91, 0.91).with_alpha(0.134);
         backdrop.effect_strength = 0.55;
 
@@ -2774,6 +2783,20 @@ mod tests {
     }
 
     #[test]
+    fn content_hash_sees_the_edge_band() {
+        use crate::compositor::BackdropConfig;
+        let a = Material::new()
+            .backdrop_blur(BackdropConfig::default().edge_band(40.0, 8.0))
+            .build()
+            .expect("builds");
+        let b = Material::new()
+            .backdrop_blur(BackdropConfig::default().edge_band(32.0, 4.0))
+            .build()
+            .expect("builds");
+        assert_ne!(a.content_hash(), b.content_hash());
+    }
+
+    #[test]
     fn test_material_content_hash_different() {
         let mat1 = Material::new().border(2.0, RED).build().unwrap();
         let mat2 = Material::new().border(3.0, RED).build().unwrap();
@@ -2797,8 +2820,9 @@ mod tests {
         // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
         // + 16 (blur dispatch: algorithm/capture scale/flags/layer)
         // + 16 (solid fallback) + 16 (adaptive scalars)
-        // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
-        assert_eq!(size, 544, "QuadMaterial size changed unexpectedly");
+        // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
+        // + 16 (edge-band displacement) = 560
+        assert_eq!(size, 560, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2913,57 +2937,57 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 316);
 
         // Row 20: glass fill color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 320);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 336);
 
         // Row 21: backdrop effect strength (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_effect), 336);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_effect), 352);
 
         // Row 22: ripple_count + _pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_count), 352);
-        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 356);
+        assert_eq!(offset_of!(QuadMaterial, ripple_count), 368);
+        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 372);
 
         // Row 23: ripple_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_color), 368);
+        assert_eq!(offset_of!(QuadMaterial, ripple_color), 384);
 
         // Row 24: ripple_0 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_0), 384);
+        assert_eq!(offset_of!(QuadMaterial, ripple_0), 400);
 
         // Row 25: ripple_1 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_1), 400);
+        assert_eq!(offset_of!(QuadMaterial, ripple_1), 416);
 
         // Row 26: ripple_2 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_2), 416);
+        assert_eq!(offset_of!(QuadMaterial, ripple_2), 432);
 
         // Row 27: reveal (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal), 432);
+        assert_eq!(offset_of!(QuadMaterial, reveal), 448);
 
         // Row 28: reveal_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal_color), 448);
+        assert_eq!(offset_of!(QuadMaterial, reveal_color), 464);
 
         // Row 29: backdrop_algorithm + backdrop_capture_scale + flags + layer (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 464);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_capture_scale), 468);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 472);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 476);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 480);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_capture_scale), 484);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 488);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 492);
 
         // Row 30: backdrop_solid_fallback (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_solid_fallback), 480);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_solid_fallback), 496);
 
         // Row 31: adaptive vibrancy scalars (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, adaptive_sample_radius), 496);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_vibrancy_boost), 500);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_border_blend), 504);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_temporal_blend), 508);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_sample_radius), 512);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_vibrancy_boost), 516);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_border_blend), 520);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_temporal_blend), 524);
 
         // Row 32: adaptive_blend_mode + _pad_backdrop_ext (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 512);
-        assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 516);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 528);
+        assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 532);
 
         // Row 33: backdrop_ramp (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 528);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 544);
 
-        // Final size check (34 rows × 16 bytes = 544 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 544);
+        // Final size check (35 rows × 16 bytes = 560 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 560);
     }
 
     #[test]

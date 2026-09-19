@@ -2063,15 +2063,9 @@ impl Compositor {
                             physical_rect_f[3].ceil() as u32,
                         ];
 
-                        let scissor_rect = if config.displacement_strength > 0.001 {
-                            let effective_strength = config
-                                .displacement_strength
-                                .max(config.displacement_edge_strength);
-                            let max_uv_displacement =
-                                effective_strength * config.displacement_ior.max(1.0);
-                            let region_size = rw.max(rh);
-                            let displacement_padding =
-                                (region_size * max_uv_displacement).ceil() + 8.0;
+                        let scissor_rect = if let Some(displacement_padding) =
+                            config.displacement_padding(rw, rh)
+                        {
                             let padding = displacement_padding * scale;
                             let sx = (physical_rect_f[0] - padding).max(0.0);
                             let sy = (physical_rect_f[1] - padding).max(0.0);
@@ -2141,6 +2135,12 @@ impl Compositor {
                             config.displacement_strength,
                             config.displacement_ior,
                             time,
+                        ];
+                        uniform.edge_band = [
+                            config.displacement_edge_width * scale,
+                            config.displacement_edge_pull * scale,
+                            0.0,
+                            0.0,
                         ];
                         uniform.composite_uv_scale = [
                             composite_uv[0],

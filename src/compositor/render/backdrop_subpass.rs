@@ -308,6 +308,12 @@ pub(crate) fn build_material_uniforms(
         config.displacement_ior,
         time,
     ];
+    uniform.edge_band = [
+        config.displacement_edge_width * scale,
+        config.displacement_edge_pull * scale,
+        0.0,
+        0.0,
+    ];
     uniform.composite_uv_scale = [
         composite_uv[0],
         composite_uv[1],
@@ -814,13 +820,7 @@ fn compute_composite_geometry(
     // When displacement is enabled, the lens may pull in pixels from outside
     // the original region rect — expand the scissor to match the maximum
     // possible UV displacement so we don't clip the lens edge.
-    let scissor_rect = if config.displacement_strength > 0.001 {
-        let effective_strength = config
-            .displacement_strength
-            .max(config.displacement_edge_strength);
-        let max_uv_displacement = effective_strength * config.displacement_ior.max(1.0);
-        let region_size = rw.max(rh);
-        let displacement_padding = (region_size * max_uv_displacement).ceil() + 8.0;
+    let scissor_rect = if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
         let padding = displacement_padding * scale;
 
         let sx = (physical_rect_f[0] - padding).max(0.0);

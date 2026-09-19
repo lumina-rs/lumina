@@ -442,6 +442,16 @@ pub struct BackdropConfig {
     /// Default: 0.0
     pub displacement_edge_strength: f32,
 
+    /// E-fold width of the [`DisplacementShape::EdgeBand`] pull, logical px.
+    ///
+    /// [`DisplacementShape::EdgeBand`]: crate::backend::materials::DisplacementShape::EdgeBand
+    pub displacement_edge_width: f32,
+
+    /// Inward pull of the [`DisplacementShape::EdgeBand`] at the edge, logical px.
+    ///
+    /// [`DisplacementShape::EdgeBand`]: crate::backend::materials::DisplacementShape::EdgeBand
+    pub displacement_edge_pull: f32,
+
     /// Index of refraction / secondary parameter for displacement.
     ///
     /// The meaning varies by shape:
@@ -502,6 +512,8 @@ impl Default for BackdropConfig {
             displacement_shape: 0,
             displacement_strength: 0.0,
             displacement_edge_strength: 0.0,
+            displacement_edge_width: 0.0,
+            displacement_edge_pull: 0.0,
             displacement_ior: 1.5,
             corner_smoothing: 0.0,
             glass_fill_color: Color::TRANSPARENT,
@@ -890,6 +902,38 @@ impl BackdropConfig {
         self
     }
 
+    /// Refracts the backdrop as a fixed-width inward pull along the edge:
+    /// `pull` logical px at the edge, decaying with an e-fold of `width`
+    /// logical px, flat interior. Neither scales with the element. Selects
+    /// [`DisplacementShape::EdgeBand`].
+    ///
+    /// [`DisplacementShape::EdgeBand`]: crate::backend::materials::DisplacementShape::EdgeBand
+    pub fn edge_band(mut self, pull: f32, width: f32) -> Self {
+        self.displacement_shape = crate::backend::materials::DisplacementShape::EdgeBand as u32;
+        self.displacement_edge_pull = pull.max(0.0);
+        self.displacement_edge_width = width.max(0.0);
+        self
+    }
+
+    /// Logical px the backdrop may be pulled in from beyond the region by
+    /// its displacement, or `None` when nothing is displaced. Composite
+    /// scissors expand by this so the pulled-in pixels are captured.
+    pub fn displacement_padding(&self, region_w: f32, region_h: f32) -> Option<f32> {
+        let edge_band = crate::backend::materials::DisplacementShape::EdgeBand as u32;
+        if self.displacement_shape == edge_band {
+            return (self.displacement_edge_pull > 0.001)
+                .then_some(self.displacement_edge_pull + 8.0);
+        }
+        if self.displacement_strength <= 0.001 {
+            return None;
+        }
+        let effective_strength = self
+            .displacement_strength
+            .max(self.displacement_edge_strength);
+        let max_uv_displacement = effective_strength * self.displacement_ior.max(1.0);
+        Some((region_w.max(region_h) * max_uv_displacement).ceil() + 8.0)
+    }
+
     /// Sets the color space the blur runs in.
     ///
     /// `Linear` (default) averages light and prevents dark halos around
@@ -1129,6 +1173,8 @@ impl BackdropConfig {
             displacement_shape: material.displacement_shape,
             displacement_strength: material.displacement_strength,
             displacement_edge_strength: material.displacement_edge_strength,
+            displacement_edge_width: material.displacement_edge_band[0],
+            displacement_edge_pull: material.displacement_edge_band[1],
             displacement_ior: material.displacement_ior,
             corner_smoothing: material.corner_smoothing,
             glass_fill_color: Color::linear(
@@ -1173,7 +1219,6 @@ impl BackdropConfig {
                     blend_mode: VibrancyBlendMode::from_u32(material.adaptive_blend_mode),
                 }
             }),
-            ..Default::default()
         }
     }
 }
@@ -1362,6 +1407,46 @@ mod tests {
         let cfg = BackdropConfig::from_material(&qm);
         assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
         assert!((cfg.capture_scale - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn edge_band_round_trips_and_pads_by_its_pull() {
+        use crate::backend::materials::DisplacementShape;
+        let config = BackdropConfig::default().edge_band(23.5, 3.5);
+        assert_eq!(
+            config.displacement_shape,
+            DisplacementShape::EdgeBand as u32
+        );
+        let material = crate::backend::materials::Material::new()
+            .backdrop_blur(config)
+            .build()
+            .expect("material builds");
+        let back = BackdropConfig::from_material(&material);
+        assert_eq!(back.displacement_shape, DisplacementShape::EdgeBand as u32);
+        assert_eq!(back.displacement_edge_pull, 23.5);
+        assert_eq!(back.displacement_edge_width, 3.5);
+        // The band's reach is its pull, whatever the region size.
+        assert_eq!(back.displacement_padding(100.0, 50.0), Some(31.5));
+        assert_eq!(back.displacement_padding(1000.0, 500.0), Some(31.5));
+        assert_eq!(
+            BackdropConfig::default()
+                .edge_band(0.0, 3.5)
+                .displacement_padding(100.0, 50.0),
+            None
+        );
+    }
+
+    #[test]
+    fn lens_padding_scales_with_the_region() {
+        let mut lens = BackdropConfig::default();
+        assert_eq!(lens.displacement_padding(100.0, 50.0), None);
+        lens.displacement_shape = 1;
+        lens.displacement_strength = 0.2;
+        lens.displacement_edge_strength = 0.5;
+        lens.displacement_ior = 1.5;
+        // max(strength, edge) · ior · longest side, ceiled, plus 8.
+        assert_eq!(lens.displacement_padding(100.0, 50.0), Some(83.0));
+        assert_eq!(lens.displacement_padding(200.0, 50.0), Some(158.0));
     }
 
     #[test]
