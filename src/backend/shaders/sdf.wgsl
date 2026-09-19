@@ -1198,8 +1198,16 @@ fn sd_polygon_rounded(
         }
         let cos_half = sqrt(max((1.0 + cos_theta) * 0.5, 1e-12));
 
-        // Clamp radius so tangent points don't exceed half of either adjacent edge.
-        let max_tangent = min(lp, ln) * 0.5;
+        // Clamp the radius so the tangent points stay on the vertex's share
+        // of each adjacent edge: the edge split between its two endpoints
+        // in proportion to their radii, so two equal corners take half each
+        // and a sharp neighbour (a callout's pointer base) leaves the whole
+        // edge to this one.
+        let rp = max(r[prev_idx], 0.0);
+        let rn = max(r[next_idx], 0.0);
+        let share_p = select(lp * 0.5, lp * r[i] / (r[i] + rp), r[i] + rp > 0.0);
+        let share_n = select(ln * 0.5, ln * r[i] / (r[i] + rn), r[i] + rn > 0.0);
+        let max_tangent = min(share_p, share_n);
         let ri = min(r[i], max_tangent * sin_half / cos_half);
 
         // Arc center: vertex offset inward along the angle bisector
