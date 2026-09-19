@@ -311,15 +311,23 @@ re-fitted afterwards, since the bevel had been contaminating the interior sample
 border widening the edge-spread. Suite means now (baseline in brackets): regular light
 1.85 (7.17), clear light 0.76 (4.36), regular dark 1.54 (10.55), clear dark 0.93 (8.15).
 
-**Adaptive (P7): gap gate, candidate 3 confirmed.** The small (120×44) `regular` element
-flips with its backdrop: light appearance over black renders at 30 (dark glass) where the
-large element renders at 172, and dark appearance over white renders at 239 where the
-large element renders at 99. `clear` does not switch at any size, and the medium and
-large `regular` elements do not switch either. The residual is the largest left in the
-suite (small regular on black: mean 12.6). `AdaptiveVibrancyConfig` adjusts vibrancy, not
-the whole colour stage, and knows nothing of element size, so it cannot model this. The
-missing primitive is a luminance-driven appearance switch for small elements; P7 (the
-luminance sweep) has the threshold data. Decision needed.
+**Adaptive (P7): measured, dismissed.** The small (120×44) `regular` element flips with
+its backdrop: light appearance over black renders at 30 (dark glass) where the large
+element renders at 172, and dark appearance over white renders at 239 where the large
+renders at 99; over mid-grey each keeps its appearance, and small dark over grey is 94
+against 66 for large, so small glass also carries a thinner fill. `clear` never
+switches, and the medium and large `regular` elements do not switch either. It is the
+largest residual left in the suite (small regular over black: mean 12.6) and is left
+there on purpose: no other platform's system material switches appearance from the
+local backdrop's luminance (Android's tonal surfaces, Windows Mica/Acrylic and CSS
+`backdrop-filter` all follow the theme, not the pixels), the reference animates the
+flip with hysteresis, which is motion and out of scope, and modelling it would put a
+per-region luminance readback and a second colour stage into every frame for one
+vendor's small-control behaviour. If a control over an unknown backdrop ever needs it,
+that is a widget-level choice in lumina-ui, picking the light or dark preset from
+context, which is also where the animation belongs. The thresholds were not measured;
+they would need heights between 44 and 240 over black and the small element at several
+positions over P7.
 
 ## Open questions
 
