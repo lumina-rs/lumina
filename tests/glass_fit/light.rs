@@ -31,7 +31,7 @@ use super::{Capture, SCORE_MARGIN, load_reference};
 const INSIDE: [u32; 8] = [0, 1, 2, 3, 4, 6, 8, 12];
 /// Device pixels outward from the element at which the outside profile is
 /// reported.
-const OUTSIDE: [u32; 5] = [1, 2, 4, 8, 16];
+const OUTSIDE: [u32; 8] = [1, 2, 4, 8, 16, 32, 48, 64];
 
 /// Border widths tried for the rim, logical px. The shader rounds a border
 /// of a device pixel or more to whole device pixels, so at 2× only the
@@ -43,6 +43,61 @@ const WIDTHS: [f32; 4] = [0.25, 0.5, 1.0, 1.5];
 fn without_rim(preset: Material) -> Material {
     let cfg = BackdropConfig::from_material(preset.quad()).rim(0.0, Color::TRANSPARENT, 0.0);
     preset.backdrop_blur(cfg).border(0.0, Color::TRANSPARENT)
+}
+
+/// A black drop shadow with no offset: what the descent on the outside
+/// profile walks, σ in logical px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ShadowParams {
+    sigma: f32,
+    alpha: f32,
+}
+
+impl ShadowParams {
+    fn apply(&self, base: &Material) -> Material {
+        base.clone().clear_shadows().shadow(
+            self.sigma,
+            Color::BLACK.with_alpha(self.alpha),
+            [0.0, 0.0],
+        )
+    }
+}
+
+/// Coordinate descent on the shadow, scored on the outside profile.
+fn descend_shadow(score: &mut dyn FnMut(&Material) -> f32, base: &Material) -> (ShadowParams, f32) {
+    let mut best = ShadowParams {
+        sigma: 8.0,
+        alpha: 0.05,
+    };
+    let mut best_score = score(&best.apply(base));
+    let mut steps = [4.0f32, 0.04];
+    for _round in 0..8 {
+        for i in 0..2 {
+            let mut improved = false;
+            for dir in [1.0, -1.0] {
+                let mut candidate = best;
+                if i == 0 {
+                    candidate.sigma = (best.sigma + dir * steps[0]).clamp(0.5, 60.0);
+                } else {
+                    candidate.alpha = (best.alpha + dir * steps[1]).clamp(0.0, 1.0);
+                }
+                if candidate == best {
+                    continue;
+                }
+                let s = score(&candidate.apply(base));
+                if s < best_score - 1e-3 {
+                    best = candidate;
+                    best_score = s;
+                    improved = true;
+                    break;
+                }
+            }
+            if !improved {
+                steps[i] /= 2.0;
+            }
+        }
+    }
+    (best, best_score)
 }
 
 /// The rim band's parameters: what the descent walks.
@@ -167,13 +222,25 @@ fn level_at(frame: &Frame, capture: &Capture, distance: u32, inside: bool) -> f3
     let xs = e.x + e.width / 4..e.x + 3 * e.width / 4;
     let mut sum = 0.0;
     let mut n = 0.0;
+    let mut add = |x: u32, y: u32| {
+        if x < frame.width && y < frame.height && !capture.is_ink(x, y) {
+            sum += grey(x, y);
+            n += 1.0;
+        }
+    };
+    // Sides that run off the frame (a label captured near its bottom edge)
+    // drop out of the average by the bounds check above.
     for y in ys.clone() {
-        sum += grey(left as u32, y) + grey(right as u32, y);
-        n += 2.0;
+        if left >= 0 {
+            add(left as u32, y);
+        }
+        add(right as u32, y);
     }
     for x in xs {
-        sum += grey(x, top as u32) + grey(x, bottom as u32);
-        n += 2.0;
+        if top >= 0 {
+            add(x, top as u32);
+        }
+        add(x, bottom as u32);
     }
     sum / n
 }
@@ -358,5 +425,30 @@ pub fn run(dir: &Path, captures: &[Capture]) {
             score(&p.apply(&base), true);
         }
         println!("\ncurrent preset: rms {:.2}", score(&preset, true));
+
+        println!("\n## {appearance}: shadow fit on the outside profile\n");
+        let mut outside_score = |material: &Material, show: bool| -> f32 {
+            let mut total = 0.0;
+            for t in &targets {
+                let frame = Frame::from(&renderer.render(&t.probe_img, material).expect("render"));
+                let lum = outside_profile(&frame, t.capture);
+                let reference = outside_profile(&t.reference, t.capture);
+                total += rms(&lum, &reference);
+                if show {
+                    println!("  {:<44} ref {}", t.capture.file, fmt(&reference));
+                    println!("  {:<44} lum {}", "", fmt(&lum));
+                }
+            }
+            total / targets.len() as f32
+        };
+        let bare = preset.clone().clear_shadows();
+        println!("no shadow: rms {:.2}", outside_score(&bare, true));
+        let (p, s) = descend_shadow(&mut |m| outside_score(m, false), &bare);
+        println!(
+            "\nbest shadow: shadow({:.2}, black α {:.3}, [0, 0]) rms {s:.2}",
+            p.sigma, p.alpha
+        );
+        outside_score(&p.apply(&bare), true);
+        println!("\ncurrent preset: rms {:.2}", outside_score(&preset, true));
     }
 }

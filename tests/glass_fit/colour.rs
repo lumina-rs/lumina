@@ -63,7 +63,12 @@ fn collect(dir: &Path, captures: &[&Capture]) -> Vec<Sample> {
         let reference = load_reference(&dir.join(&capture.file)).expect("reference");
         let e = g.element_physical();
         let points: Vec<(u32, u32)> = match capture.probe {
-            Probe::UniformField { .. } => vec![(e.x + e.width / 2, e.y + e.height / 2)],
+            Probe::UniformField { .. } => {
+                let band = capture
+                    .clean_row_band(2 * BOX + 1)
+                    .expect("an ink-free band inside the element");
+                vec![(e.x + e.width / 2, band.start + BOX)]
+            }
             Probe::ColorGrid { .. } => {
                 let (cols, rows) = (10u32, 8u32);
                 let mut pts = Vec::new();

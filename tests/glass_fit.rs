@@ -58,7 +58,7 @@ use lumina::Material;
 use lumina::api::Color;
 use lumina::testing::{
     ElementRect, FitReport, FitRow, Frame, PixelRect, Probe, ProbeGeometry, ProbeRenderer,
-    compare_region,
+    compare_region_excluding,
 };
 use lumina::{ColorScheme, GlassVariant};
 
@@ -192,8 +192,7 @@ fn glass_fit_shape() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let (_, captures) = load_set(&dir).expect("manifest");
     let candidates = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
 
     println!(
@@ -316,8 +315,7 @@ fn glass_fit_colour() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let (_, captures) = load_set(&dir).expect("manifest");
     colour::run(&dir, &captures);
 }
 
@@ -328,8 +326,7 @@ fn glass_fit_blur() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let (_, captures) = load_set(&dir).expect("manifest");
     blur::run(&dir, &captures);
 }
 
@@ -340,8 +337,7 @@ fn glass_fit_light() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let (_, captures) = load_set(&dir).expect("manifest");
     light::run(&dir, &captures);
 }
 
@@ -352,9 +348,99 @@ fn glass_fit_refraction() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (_, captures) = parse_manifest(&manifest).expect("manifest");
+    let (_, captures) = load_set(&dir).expect("manifest");
     refraction::run(&dir, &captures);
+}
+
+/// Pixels of a reference frame that carry ink the mirror does not draw:
+/// the text a system label is captured with. Read once per set off the
+/// black uniform field, where the label and its text contrast most, and
+/// shared by every capture of that label.
+pub struct InkMask {
+    width: u32,
+    ink: Vec<bool>,
+}
+
+impl InkMask {
+    /// Levels a pixel must differ from the label's interior by to count as
+    /// ink, out of 255.
+    const THRESHOLD: f32 = 25.0;
+    /// Pixels the mask grows by on every side, so anti-aliased ink edges
+    /// are covered.
+    const DILATE: u32 = 2;
+
+    /// Reads the mask off `frame` inside the element's rounded rectangle
+    /// (`element` with corner `radius`, physical px), shrunk by `inset`
+    /// pixels so the rim does not count and the corners' background stays
+    /// outside.
+    pub fn read(frame: &Frame, element: PixelRect, radius: f32, inset: u32) -> Self {
+        let grey = |x: u32, y: u32| {
+            let p = frame.rgb[(y * frame.width + x) as usize];
+            (p[0] + p[1] + p[2]) / 3.0 * 255.0
+        };
+        let (cx, cy) = (
+            element.x as f32 + element.width as f32 / 2.0,
+            element.y as f32 + element.height as f32 / 2.0,
+        );
+        let (hw, hh) = (element.width as f32 / 2.0, element.height as f32 / 2.0);
+        let r = radius.min(hw).min(hh);
+        let inside = |x: u32, y: u32| {
+            let (px, py) = ((x as f32 + 0.5 - cx).abs(), (y as f32 + 0.5 - cy).abs());
+            let (qx, qy) = (px - (hw - r), py - (hh - r));
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            d <= -(inset as f32)
+        };
+        let x0 = element.x;
+        let x1 = element.x + element.width;
+        let y0 = element.y;
+        let y1 = element.y + element.height;
+        let mut levels: Vec<f32> = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| inside(x, y))
+            .map(|(x, y)| grey(x, y))
+            .collect();
+        levels.sort_by(f32::total_cmp);
+        let median = levels.get(levels.len() / 2).copied().unwrap_or(0.0);
+        let mut raw = vec![false; (frame.width * frame.height) as usize];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                raw[(y * frame.width + x) as usize] =
+                    inside(x, y) && (grey(x, y) - median).abs() > Self::THRESHOLD;
+            }
+        }
+        let mut ink = raw.clone();
+        let d = Self::DILATE as i64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if !raw[(y * frame.width + x) as usize] {
+                    continue;
+                }
+                for dy in -d..=d {
+                    for dx in -d..=d {
+                        let (xx, yy) = (x as i64 + dx, y as i64 + dy);
+                        if xx >= 0
+                            && yy >= 0
+                            && (xx as u32) < frame.width
+                            && (yy as u32) < frame.height
+                        {
+                            ink[(yy as u32 * frame.width + xx as u32) as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            width: frame.width,
+            ink,
+        }
+    }
+
+    pub fn is_ink(&self, x: u32, y: u32) -> bool {
+        self.ink
+            .get((y * self.width + x) as usize)
+            .copied()
+            .unwrap_or(false)
+    }
 }
 
 /// One entry of the reference manifest.
@@ -366,9 +452,58 @@ pub struct Capture {
     appearance: String,
     tint: Option<Color>,
     axes: Vec<String>,
+    /// Ink the capture carries that the mirror does not draw, when the
+    /// reference is a system label with text.
+    pub ink: Option<std::rc::Rc<InkMask>>,
+    /// A callout pointer below the element, (base width, height) in logical
+    /// px, which the mirror does not draw either.
+    pointer: Option<(f32, f32)>,
 }
 
 impl Capture {
+    /// Whether pixel `(x, y)` is ink to leave out of every comparison: the
+    /// label's text, or its pointer.
+    pub fn is_ink(&self, x: u32, y: u32) -> bool {
+        self.ink.as_ref().is_some_and(|m| m.is_ink(x, y)) || self.in_pointer(x, y)
+    }
+
+    /// Whether `(x, y)` lies in the pointer's box below the element, grown
+    /// by 2 px on every side for its anti-aliased edge.
+    fn in_pointer(&self, x: u32, y: u32) -> bool {
+        let Some((w, h)) = self.pointer else {
+            return false;
+        };
+        let g = self.geometry;
+        let e = g.element_physical();
+        let (w, h) = ((w * g.scale) as u32 + 4, (h * g.scale) as u32 + 2);
+        let cx = e.x + e.width / 2;
+        x + w / 2 >= cx && x < cx + w / 2 && y + 2 >= e.y + e.height && y < e.y + e.height + h
+    }
+
+    /// Whether the row `y` has ink anywhere across the element.
+    pub fn row_has_ink(&self, y: u32) -> bool {
+        let e = self.geometry.element_physical();
+        (e.x..e.x + e.width).any(|x| self.is_ink(x, y))
+    }
+
+    /// `height` consecutive ink-free rows inside the element, at least 3
+    /// pixels from its top and bottom edges, nearest its centre row: where
+    /// a job that averages rows reads an inked label. Without ink it is
+    /// the band around the centre row.
+    pub fn clean_row_band(&self, height: u32) -> Option<std::ops::Range<u32>> {
+        let e = self.geometry.element_physical();
+        let centre = e.y + e.height / 2;
+        if self.ink.is_none() {
+            return Some(centre - height / 2..centre - height / 2 + height);
+        }
+        let lo = e.y + 3;
+        let hi = (e.y + e.height).saturating_sub(3);
+        (lo..hi.saturating_sub(height))
+            .filter(|&start| (start..start + height).all(|y| !self.row_has_ink(y)))
+            .min_by_key(|&start| (start + height / 2).abs_diff(centre))
+            .map(|start| start..start + height)
+    }
+
     pub fn preset_label(&self) -> String {
         let mut label = format!("{}/{}", self.variant, self.appearance);
         if self.tint.is_some() {
@@ -390,6 +525,8 @@ impl Capture {
             ("clear", "dark") => Material::glass(GlassVariant::Clear, ColorScheme::Dark),
             ("menu", "light") => Material::glass(GlassVariant::Menu, ColorScheme::Light),
             ("menu", "dark") => Material::glass(GlassVariant::Menu, ColorScheme::Dark),
+            ("tooltip", "light") => Material::glass(GlassVariant::Tooltip, ColorScheme::Light),
+            ("tooltip", "dark") => Material::glass(GlassVariant::Tooltip, ColorScheme::Dark),
             _ => return None,
         };
         Some(match self.tint {
@@ -483,7 +620,59 @@ fn parse_capture(e: &serde_json::Value) -> Result<Capture, String> {
         appearance: str_field("appearance")?,
         tint,
         axes,
+        ink: None,
+        pointer: e.get("pointer").and_then(|p| {
+            Some((
+                p.get("width")?.as_f64()? as f32,
+                p.get("height")?.as_f64()? as f32,
+            ))
+        }),
     })
+}
+
+/// Parses the set's manifest and, for captures of a system label that
+/// carries text (`variant == "tooltip"`), attaches the ink mask read off
+/// that label's black uniform field.
+fn load_set(dir: &Path) -> Result<(Vec<String>, Vec<Capture>), String> {
+    let manifest = std::fs::read_to_string(dir.join("manifest.json"))
+        .map_err(|e| format!("manifest.json: {e}"))?;
+    let (header, mut captures) = parse_manifest(&manifest)?;
+    let mut masks: std::collections::BTreeMap<String, std::rc::Rc<InkMask>> = Default::default();
+    for appearance in captures
+        .iter()
+        .filter(|c| c.variant == "tooltip")
+        .map(|c| c.appearance.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let black = captures
+            .iter()
+            .find(|c| {
+                c.variant == "tooltip"
+                    && c.appearance == appearance
+                    && c.probe == (Probe::UniformField { level: 0.0 })
+            })
+            .ok_or(format!(
+                "{appearance} label set has no black uniform field to read ink from"
+            ))?;
+        let frame = load_reference(&dir.join(&black.file))?;
+        let g = black.geometry;
+        let inset = (3.0 * g.scale) as u32;
+        masks.insert(
+            appearance,
+            std::rc::Rc::new(InkMask::read(
+                &frame,
+                g.element_physical(),
+                g.element.radius * g.scale,
+                inset,
+            )),
+        );
+    }
+    for c in &mut captures {
+        if c.variant == "tooltip" {
+            c.ink = masks.get(&c.appearance).cloned();
+        }
+    }
+    Ok((header, captures))
 }
 
 pub fn load_reference(path: &Path) -> Result<Frame, String> {
@@ -510,8 +699,7 @@ fn glass_fit_report() {
     let dir = PathBuf::from(
         std::env::var_os("GLASS_REFERENCE_DIR").expect("GLASS_REFERENCE_DIR is not set"),
     );
-    let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json");
-    let (header, captures) = parse_manifest(&manifest).expect("manifest");
+    let (header, captures) = load_set(&dir).expect("manifest");
 
     let mut report = FitReport {
         header,
@@ -563,7 +751,10 @@ fn glass_fit_report() {
                 pw,
                 ph,
             );
-            compare_region(&reference, &Frame::from(&frame), region).map_err(|e| e.to_string())
+            compare_region_excluding(&reference, &Frame::from(&frame), region, |x, y| {
+                capture.is_ink(x, y)
+            })
+            .map_err(|e| e.to_string())
         });
         report.push(row(result));
     }

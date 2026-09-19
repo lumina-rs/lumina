@@ -114,6 +114,18 @@ pub fn compare_region(
     render: &Frame,
     region: PixelRect,
 ) -> Result<FitStats, FitError> {
+    compare_region_excluding(reference, render, region, |_, _| false)
+}
+
+/// [`compare_region`] with pixels for which `excluded` is true left out of
+/// the statistics: ink the reference carries that the render does not,
+/// such as a label's text.
+pub fn compare_region_excluding(
+    reference: &Frame,
+    render: &Frame,
+    region: PixelRect,
+    excluded: impl Fn(u32, u32) -> bool,
+) -> Result<FitStats, FitError> {
     if (reference.width, reference.height) != (render.width, render.height) {
         return Err(FitError::SizeMismatch {
             reference_width: reference.width,
@@ -130,6 +142,9 @@ pub fn compare_region(
     let mut diffs = Vec::with_capacity(((x1 - region.x) * (y1 - region.y)) as usize);
     for y in region.y..y1 {
         for x in region.x..x1 {
+            if excluded(x, y) {
+                continue;
+            }
             if let (Some(a), Some(b)) = (reference.lab(x, y), render.lab(x, y)) {
                 diffs.push(ciede2000(a, b));
             }

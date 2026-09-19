@@ -52,7 +52,9 @@ mod scene_builder;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
 pub use compositor_harness::{CompositorHarnessError, CompositorTestHarness};
-pub use fit_report::{FitError, FitReport, FitRow, FitStats, Frame, compare_region};
+pub use fit_report::{
+    FitError, FitReport, FitRow, FitStats, Frame, compare_region, compare_region_excluding,
+};
 pub use golden::{
     BaselineProvenance, ComparisonResult, GoldenTest, GoldenTestError, compute_ssim,
     update_golden_requested,

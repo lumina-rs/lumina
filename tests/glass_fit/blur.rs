@@ -31,10 +31,11 @@ fn srgb_to_linear(c: f32) -> f32 {
 
 /// σ of the line-spread function across the vertical edge at `x0`, from
 /// the 16–84 % crossings of the normalised edge-spread function, averaged
-/// over `rows`. Physical pixels. `None` when the edge is not resolved.
-pub fn edge_sigma(frame: &Frame, x0: u32, rows: std::ops::Range<u32>) -> Option<f32> {
+/// over `rows` and read `half` pixels either side of the edge. Physical
+/// pixels. `None` when the edge is not resolved.
+pub fn edge_sigma(frame: &Frame, x0: u32, half: u32, rows: std::ops::Range<u32>) -> Option<f32> {
     let n = rows.len() as f32;
-    let mut profile: Vec<f32> = (x0 - HALF..x0 + HALF)
+    let mut profile: Vec<f32> = (x0 - half..x0 + half)
         .map(|x| {
             rows.clone()
                 .map(|y| {
@@ -50,6 +51,9 @@ pub fn edge_sigma(frame: &Frame, x0: u32, rows: std::ops::Range<u32>) -> Option<
     if (hi - lo).abs() < 0.05 {
         return None;
     }
+    // Normalised from the left end's level to the right end's, the profile
+    // falls from 1 to 0 whichever side is the bright one, so rows below
+    // P5's seam, where the edge runs the other way, read the same.
     for v in &mut profile {
         *v = (*v - lo) / (hi - lo);
     }
@@ -57,7 +61,7 @@ pub fn edge_sigma(frame: &Frame, x0: u32, rows: std::ops::Range<u32>) -> Option<
         profile
             .iter()
             .position(|&v| v < level)
-            .map(|i| i as f32 - HALF as f32)
+            .map(|i| i as f32 - half as f32)
     };
     let (a, b) = (cross(0.84)?, cross(0.16)?);
     Some((b - a) / 2.0)
@@ -70,11 +74,28 @@ fn with_radius(base: &Material, radius: f32) -> Material {
 }
 
 /// Rows well inside the element and above the seam: from a quarter of the
-/// way down the element to 30 px above the seam.
+/// way down the element to 30 px above the seam. An element that lies
+/// entirely below the seam, or carries ink, reads its clean row band
+/// instead, where the edge runs white-over-black.
 fn measurement_rows(capture: &Capture) -> std::ops::Range<u32> {
     let e = capture.geometry.element_physical();
     let seam = capture.geometry.physical_size().1 / 2;
-    (e.y + e.height / 4)..seam.saturating_sub(30)
+    let above_seam = (e.y + e.height / 4)..seam.saturating_sub(30);
+    if capture.ink.is_none() && above_seam.len() >= 8 {
+        return above_seam;
+    }
+    capture
+        .clean_row_band(6)
+        .unwrap_or(e.y + e.height / 2..e.y + e.height / 2 + 1)
+}
+
+/// Half-width of the profile window: [`HALF`], or what fits inside the
+/// element on every row, clear of its rounded corners and its rim.
+fn profile_half(capture: &Capture) -> u32 {
+    let g = capture.geometry;
+    let e = g.element_physical();
+    let corner = (g.element.radius * g.scale).ceil() as u32;
+    HALF.min((e.width / 2).saturating_sub(corner + 6))
 }
 
 pub fn run(dir: &Path, captures: &[Capture]) {
@@ -95,8 +116,9 @@ pub fn run(dir: &Path, captures: &[Capture]) {
         let (pw, ph) = g.physical_size();
         let x0 = pw / 2;
         let rows = measurement_rows(capture);
+        let half = profile_half(capture);
         let reference = load_reference(&dir.join(&capture.file)).expect("reference");
-        let Some(target) = edge_sigma(&reference, x0, rows.clone()) else {
+        let Some(target) = edge_sigma(&reference, x0, half, rows.clone()) else {
             println!("| {} | unresolved | | |", capture.preset_label());
             continue;
         };
@@ -106,7 +128,7 @@ pub fn run(dir: &Path, captures: &[Capture]) {
             let frame = renderer
                 .render(&probe, &with_radius(&base, radius))
                 .expect("render");
-            edge_sigma(&Frame::from(&frame), x0, rows.clone()).unwrap_or(0.0)
+            edge_sigma(&Frame::from(&frame), x0, half, rows.clone()).unwrap_or(0.0)
         };
         let current = BackdropConfig::from_material(base.quad()).blur_radius;
         let current_sigma = sigma_of(current);

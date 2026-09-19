@@ -387,6 +387,46 @@ width 0.74, fill 0.464 @ 0.557, brightness −0.144. Both menu presets now carry
 this way and no `border`; menu-set means light 1.31, dark 2.06; the core set is unchanged
 to the byte, since regular and clear have no rim.
 
+## Tool tip (measured)
+
+The reference has two things called a tool tip. Its text-view tool tip is a flat,
+square-cornered, almost opaque panel (light 203/223/228 and dark 51/57/77 over black, grey
+and white; nothing inside the edge, nothing outside it) and is not what the theme wants.
+The label that its application dock shows over a hovered icon is, and it is a surface of
+its own. The capture tool gained a mode for it: the probe window is parked directly above
+the dock, centred on an icon found through the accessibility API, the cursor hovers the
+icon, and the label is captured where it floats over the probe. The label is drawn inside
+the dock's own full-screen window, so its frame is read off the pixels, once, over the
+black field. The dock follows the system appearance, so each appearance is one run.
+
+The label carries the application's name as ink, and its pointer below the pill. Both are
+left out of every comparison: an ink mask is read off the black uniform field (pixels
+inside the capsule that differ from its median by more than 25 levels, dilated by 2), the
+pointer is the box the capture tool measured, and every job that averages interior pixels
+reads a clean row band instead of the centre row.
+
+**What the label is.** A capsule 119×26 logical px with circular ends (corner smoothing 0
+wins the shape job at 0.22 % against 6.44 %). Its colour map is affine in encoded sRGB like
+the others (dark 30/59/89, light 173/213/252 over black, grey and white), fitted to 0.23 and
+0.14 mean ΔE₀₀ on the uniform fields. It barely blurs: edge-spread σ 3.0 (dark) and 2.5
+(light) device px against the menu's 11; the mirror's blur reaches σ 2.0 at radius 1.2 and
+0.9 and cannot land between, which is the largest remaining term. It does not refract: the
+coordinate ramp shows through unshifted. Its rim is the colour stage's rim band, fitted at
+RMS 0.32 (dark: width 0.734, fill 0.502 @ 0.612, brightness −0.25) and 1.00 (light: width
+0.781, fill 0.994 @ 0.814, brightness +0.113). Outside the edge lies a wide, faint darkening
+that a black drop shadow with no offset reproduces: dark σ 22 @ 0.07 (RMS 0.27 against
+1.33 without), light σ 36 @ 0.25 (0.49 against 4.06); the outside profile is flat to
+16 device px and gone by 64, so σ is bounded below more firmly than above. The pointer is
+6.5 logical px tall and about 30 wide with a rounded tip.
+
+**Shipped.** `GlassVariant::Tooltip`; the fit gains an edge band and a halo slot so a
+variant can carry neither band nor light stack and still a shadow. Set means: dark 0.46
+ΔE₀₀, light 0.56, over all ten probes with ink and pointer masked. lumina-ui's tooltip takes
+a theme material now (layering the theme's border and shadow onto it like menus and
+panels), and the dark glass theme's tooltip is this surface as a 26 px capsule. It has no
+pointer: a material's backdrop is masked by the rounded rectangle, not by a callout shape.
+That is a missing primitive, named, not taken up.
+
 ## Slice 5 results
 
 `Material::glass(GlassVariant, ColorScheme)` is the one entry point; `GlassVariant` is

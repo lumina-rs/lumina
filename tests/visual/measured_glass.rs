@@ -100,3 +100,15 @@ fn measured_glass_menu_light() {
 fn measured_glass_menu_dark() {
     run(GlassVariant::Menu, ColorScheme::Dark);
 }
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn measured_glass_tooltip_light() {
+    run(GlassVariant::Tooltip, ColorScheme::Light);
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn measured_glass_tooltip_dark() {
+    run(GlassVariant::Tooltip, ColorScheme::Dark);
+}

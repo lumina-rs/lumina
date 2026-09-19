@@ -29,16 +29,21 @@ const ROWS: u32 = 10;
 /// with the sign taken as positive inward.
 pub fn profile(frame: &Frame, probe: &Frame, capture: &Capture) -> Vec<f32> {
     let e = capture.geometry.element_physical();
-    let yc = e.y + e.height / 2;
+    let band = capture
+        .clean_row_band(2 * ROWS)
+        .expect("an ink-free band inside the element");
     let column = |f: &Frame, x: u32| {
-        (yc - ROWS..yc + ROWS)
+        band.clone()
             .map(|y| f.rgb[(y * f.width + x) as usize][0])
             .sum::<f32>()
-            / (2 * ROWS) as f32
+            / band.len() as f32
     };
-    // Least-squares R_out = a·R_in + b over the flat interior band.
+    // Least-squares R_out = a·R_in + b over the flat interior band: a
+    // quarter of the width in from each edge when the element is narrower
+    // than the usual margin allows.
+    let flat_margin = FLAT_MARGIN.min(e.width / 4);
     let (mut sx, mut sy, mut sxx, mut sxy, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for x in e.x + FLAT_MARGIN..e.x + e.width - FLAT_MARGIN {
+    for x in e.x + flat_margin..e.x + e.width - flat_margin {
         let (i, o) = (f64::from(column(probe, x)), f64::from(column(frame, x)));
         sx += i;
         sy += o;

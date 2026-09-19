@@ -201,6 +201,10 @@ pub enum GlassVariant {
     /// rim inside the edge that brightens with the backdrop. Menus,
     /// popovers.
     Menu,
+    /// The label surface: a translucent fill that barely blurs and does
+    /// not refract, with a rim like the menu's and a soft halo outside the
+    /// edge in its own colour. Tool tips.
+    Tooltip,
 }
 
 /// The fitted constants of one glass variant in one scheme, as
@@ -213,9 +217,26 @@ struct GlassFit {
     fill: f32,
     fill_alpha: f32,
     effect_strength: f32,
+    /// The edge band's pull and e-fold width in logical px, or none.
+    edge_band: Option<(f32, f32)>,
     /// The colour stage's rim band inside the edge, or none.
     rim: Option<GlassRim>,
+    /// A halo outside the edge, or none.
+    halo: Option<GlassHalo>,
 }
+
+/// A fitted drop shadow with no offset: a wide, faint darkening past the
+/// edge. `sigma` in logical px; `color` is a grey level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlassHalo {
+    sigma: f32,
+    color: f32,
+    alpha: f32,
+}
+
+/// The measured edge band of the glass shapes: pull and e-fold width,
+/// logical px.
+const EDGE_BAND: (f32, f32) = (51.5, 5.8);
 
 /// A fitted [`BackdropConfig::rim`](crate::compositor::BackdropConfig::rim):
 /// the band's width in logical px and the grey fill and brightness the
@@ -231,7 +252,7 @@ struct GlassRim {
 impl GlassFit {
     fn of(variant: GlassVariant, scheme: ColorScheme) -> Self {
         use ColorScheme::{Dark, Light};
-        use GlassVariant::{Clear, Menu, Regular};
+        use GlassVariant::{Clear, Menu, Regular, Tooltip};
         match (variant, scheme) {
             (Regular, Light) => Self {
                 blur_radius: 8.8,
@@ -240,7 +261,9 @@ impl GlassFit {
                 fill: 0.928,
                 fill_alpha: 0.651,
                 effect_strength: 0.61,
+                edge_band: Some(EDGE_BAND),
                 rim: None,
+                halo: None,
             },
             (Regular, Dark) => Self {
                 blur_radius: 8.6,
@@ -249,7 +272,9 @@ impl GlassFit {
                 fill: 0.37,
                 fill_alpha: 0.576,
                 effect_strength: 0.98,
+                edge_band: Some(EDGE_BAND),
                 rim: None,
+                halo: None,
             },
             (Clear, Light) => Self {
                 blur_radius: 18.1,
@@ -258,7 +283,9 @@ impl GlassFit {
                 fill: 1.0,
                 fill_alpha: 0.298,
                 effect_strength: 0.66,
+                edge_band: Some(EDGE_BAND),
                 rim: None,
+                halo: None,
             },
             (Clear, Dark) => Self {
                 blur_radius: 17.9,
@@ -267,7 +294,9 @@ impl GlassFit {
                 fill: 0.916,
                 fill_alpha: 0.134,
                 effect_strength: 0.55,
+                edge_band: Some(EDGE_BAND),
                 rim: None,
+                halo: None,
             },
             (Menu, Light) => Self {
                 blur_radius: 6.0,
@@ -282,6 +311,8 @@ impl GlassFit {
                     fill_alpha: 0.882,
                     brightness: 0.1,
                 }),
+                edge_band: Some(EDGE_BAND),
+                halo: None,
             },
             (Menu, Dark) => Self {
                 blur_radius: 5.7,
@@ -295,6 +326,48 @@ impl GlassFit {
                     fill: 0.464,
                     fill_alpha: 0.557,
                     brightness: -0.144,
+                }),
+                edge_band: Some(EDGE_BAND),
+                halo: None,
+            },
+            (Tooltip, Light) => Self {
+                blur_radius: 0.9,
+                vibrancy: 2.31,
+                brightness: -0.037,
+                fill: 1.0,
+                fill_alpha: 0.689,
+                effect_strength: 0.40,
+                edge_band: None,
+                rim: Some(GlassRim {
+                    width: 0.781,
+                    fill: 0.994,
+                    fill_alpha: 0.814,
+                    brightness: 0.113,
+                }),
+                halo: Some(GlassHalo {
+                    sigma: 36.0,
+                    color: 0.0,
+                    alpha: 0.25,
+                }),
+            },
+            (Tooltip, Dark) => Self {
+                blur_radius: 1.2,
+                vibrancy: 2.83,
+                brightness: -0.344,
+                fill: 0.277,
+                fill_alpha: 0.650,
+                effect_strength: 1.0,
+                edge_band: None,
+                rim: Some(GlassRim {
+                    width: 0.734,
+                    fill: 0.502,
+                    fill_alpha: 0.612,
+                    brightness: -0.25,
+                }),
+                halo: Some(GlassHalo {
+                    sigma: 22.0,
+                    color: 0.0,
+                    alpha: 0.07,
                 }),
             },
         }
@@ -1204,6 +1277,12 @@ impl Material {
         self
     }
 
+    /// Removes every box-shadow, leaving the rest of the material as it is.
+    pub fn clear_shadows(mut self) -> Self {
+        self.shadows.clear();
+        self
+    }
+
     /// The box-shadow list set on this builder (before interning).
     pub fn shadows(&self) -> &[Shadow] {
         &self.shadows
@@ -1919,8 +1998,10 @@ impl Material {
             .blur_radius(f.blur_radius)
             .vibrancy(f.vibrancy)
             .brightness(f.brightness)
-            .filter_space(crate::backend::BlendSpace::Srgb)
-            .edge_band(51.5, 5.8);
+            .filter_space(crate::backend::BlendSpace::Srgb);
+        if let Some((pull, width)) = f.edge_band {
+            backdrop = backdrop.edge_band(pull, width);
+        }
         backdrop.glass_fill_color = Color::srgb(f.fill, f.fill, f.fill).with_alpha(f.fill_alpha);
         backdrop.effect_strength = f.effect_strength;
         if let Some(rim) = f.rim {
@@ -1931,7 +2012,15 @@ impl Material {
             );
         }
 
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
+        let material = Self::new().corner_smoothing(0.0).backdrop_blur(backdrop);
+        match f.halo {
+            Some(h) => material.shadow(
+                h.sigma,
+                Color::srgb(h.color, h.color, h.color).with_alpha(h.alpha),
+                [0.0, 0.0],
+            ),
+            None => material,
+        }
     }
 
     /// Apply a tint color to glass.
@@ -2687,11 +2776,12 @@ mod tests {
             GlassVariant::Regular,
             GlassVariant::Clear,
             GlassVariant::Menu,
+            GlassVariant::Tooltip,
         ] {
             for scheme in [ColorScheme::Light, ColorScheme::Dark] {
                 let fit = GlassFit::of(variant, scheme);
                 let material = Material::glass(variant, scheme);
-                let quad = material.build().expect("no shadows to intern");
+                let quad = *material.quad();
                 let cfg = BackdropConfig::from_material(&quad);
                 let label = format!("{variant:?}/{scheme:?}");
                 assert_eq!(cfg.blur_radius, fit.blur_radius, "{label}");
@@ -2716,7 +2806,16 @@ mod tests {
                     quad.border_width, 0.0,
                     "{label} draws its rim in the colour stage"
                 );
-                assert_eq!(quad.shadow_count, 0, "{label} carries no shadow");
+                assert_eq!(
+                    cfg.displacement_edge_pull,
+                    fit.edge_band.map_or(0.0, |b| b.0),
+                    "{label}"
+                );
+                assert_eq!(
+                    material.shadows().len(),
+                    usize::from(fit.halo.is_some()),
+                    "{label}: a halo is its only shadow"
+                );
             }
         }
     }
