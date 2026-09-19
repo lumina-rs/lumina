@@ -195,46 +195,7 @@ impl Compositor {
         use crate::compositor::request::{BackdropRequest, RenderRequest};
 
         if let Some(resources) = self.resources.as_mut() {
-            let mat_sync = resources
-                .materials
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let grad_sync = resources
-                .gradients
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let poly_sync = resources
-                .polygons
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-
-            // Only rebuild SDF bind group if any buffer was reallocated
-            // Note: style sync is deferred until after quad upload populates the style buffer
-            if mat_sync.needs_bind_group_rebuild()
-                || grad_sync.needs_bind_group_rebuild()
-                || poly_sync.needs_bind_group_rebuild()
-            {
-                resources.materials_gradients_bind_group = resources
-                    .sdf_pipeline
-                    .create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                        resources.materials.shadow_gpu_buffer(),
-                    );
-            }
-
-            // Update material pipeline's polygon buffer when polygon data changes.
-            // Must trigger on Updated (not just Reallocated) because the material
-            // pipeline starts with a default empty buffer that must be replaced
-            // with the real polygon buffer on the first sync.
-            if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
-                && let Some(ref mut material_pipeline) = resources.material_pipeline
-            {
-                material_pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
-            }
+            resources.sync_tables(device, queue, false)?;
         }
 
         // Create a dummy slice for the request (we'll use the pre-converted instances)
@@ -354,36 +315,7 @@ impl Compositor {
             .unwrap_or_default();
 
         if let Some(resources) = self.resources.as_mut() {
-            let mat_sync = resources
-                .materials
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let grad_sync = resources
-                .gradients
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let poly_sync = resources
-                .polygons
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-
-            // Only rebuild bind group if any buffer was reallocated
-            // Note: style sync is deferred until after quad upload populates the style buffer
-            if mat_sync.needs_bind_group_rebuild()
-                || grad_sync.needs_bind_group_rebuild()
-                || poly_sync.needs_bind_group_rebuild()
-            {
-                resources.materials_gradients_bind_group = resources
-                    .sdf_pipeline
-                    .create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                        resources.materials.shadow_gpu_buffer(),
-                    );
-            }
+            resources.sync_tables(device, queue, false)?;
         }
 
         // Fast path: no backdrop effects

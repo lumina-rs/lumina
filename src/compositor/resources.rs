@@ -1424,6 +1424,54 @@ pub struct CompositorResources {
 }
 
 impl CompositorResources {
+    /// Uploads the material, gradient and polygon tables (and the style
+    /// table when `styles` is set, which is only after a quad upload has
+    /// filled it) and rebinds what reads them: the SDF pipeline's bind
+    /// group when a buffer moved, and the material pipeline's polygon
+    /// binding whenever the polygon data changed at all. That pipeline
+    /// starts on an empty placeholder, and a polygon-shaped backdrop
+    /// region composites through it, so every render path syncs here.
+    pub(crate) fn sync_tables(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        styles: bool,
+    ) -> Result<(), crate::CompositorError> {
+        fn fail(e: impl std::fmt::Display) -> crate::CompositorError {
+            crate::CompositorError::RenderFailed(e.to_string())
+        }
+        let mat_sync = self.materials.sync(device, queue).map_err(fail)?;
+        let grad_sync = self.gradients.sync(device, queue).map_err(fail)?;
+        let poly_sync = self.polygons.sync(device, queue).map_err(fail)?;
+        let mut rebuild = mat_sync.needs_bind_group_rebuild()
+            || grad_sync.needs_bind_group_rebuild()
+            || poly_sync.needs_bind_group_rebuild();
+        if styles {
+            rebuild |= self
+                .styles
+                .sync(device, queue)
+                .map_err(fail)?
+                .needs_bind_group_rebuild();
+        }
+        if rebuild {
+            self.materials_gradients_bind_group =
+                self.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    self.materials.gpu_buffer(),
+                    self.gradients.gpu_buffer(),
+                    self.polygons.gpu_buffer(),
+                    self.styles.gpu_buffer(),
+                    self.materials.shadow_gpu_buffer(),
+                );
+        }
+        if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
+            && let Some(ref mut material_pipeline) = self.material_pipeline
+        {
+            material_pipeline.update_polygon_buffer(device, self.polygons.gpu_buffer());
+        }
+        Ok(())
+    }
+
     /// The vibrant text pipeline, created on first use.
     ///
     /// Vibrant text is a per-text style, not a renderer mode, so nothing

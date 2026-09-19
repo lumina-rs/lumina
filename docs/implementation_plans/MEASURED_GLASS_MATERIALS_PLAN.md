@@ -423,9 +423,16 @@ that a black drop shadow with no offset reproduces: dark σ 22 @ 0.07 (RMS 0.27 
 variant can carry neither band nor light stack and still a shadow. Set means: dark 0.46
 ΔE₀₀, light 0.56, over all ten probes with ink and pointer masked. lumina-ui's tooltip takes
 a theme material now (layering the theme's border and shadow onto it like menus and
-panels), and the dark glass theme's tooltip is this surface as a 26 px capsule. It has no
-pointer: a material's backdrop is masked by the rounded rectangle, not by a callout shape.
-That is a missing primitive, named, not taken up.
+panels), and the dark glass theme's tooltip is this surface as a 26 px capsule with the
+measured pointer, 30 wide by 6.5 tall.
+
+**Side finding, fixed.** A polygon-shaped backdrop region (a callout, a triangle) rendered
+nothing on the clipped render path while the auto-backdrop path drew it. The material
+composite reads the polygon table through its own bind group, which starts on an empty
+placeholder; only one of the five places that uploaded the table for the SDF pipeline also
+rebound it for the material pipeline. The upload and both rebinds are now one routine
+every path runs (`CompositorResources::sync_tables`), and `backdrop_polygon_clip.rs` holds
+the two paths to the same pixels. Nothing was missing from the primitive.
 
 ## Slice 5 results
 

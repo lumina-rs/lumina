@@ -2481,47 +2481,7 @@ impl Compositor {
                 .clone()
                 .ok_or(CompositorError::NotInitialized)?;
             if let Some(resources) = self.resources.as_mut() {
-                let mat_sync = resources
-                    .materials
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let grad_sync = resources
-                    .gradients
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let poly_sync = resources
-                    .polygons
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-
-                // Only rebuild bind group if any buffer was reallocated
-                // Note: style sync is deferred until after quad upload populates the style buffer
-                if mat_sync.needs_bind_group_rebuild()
-                    || grad_sync.needs_bind_group_rebuild()
-                    || poly_sync.needs_bind_group_rebuild()
-                {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            &device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
-
-                // Update material pipeline's polygon buffer when polygon data changes.
-                // Must trigger on Updated (not just Reallocated) because the material
-                // pipeline starts with a default empty buffer that must be replaced
-                // with the real polygon buffer on the first sync.
-                if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
-                    && let Some(ref mut material_pipeline) = resources.material_pipeline
-                {
-                    material_pipeline
-                        .update_polygon_buffer(&device, resources.polygons.gpu_buffer());
-                }
+                resources.sync_tables(&device, &queue, false)?;
             }
         }
 
@@ -3242,38 +3202,7 @@ impl Compositor {
                     Some(render_data.min_z),
                     Some(render_data.max_z),
                 );
-                let mat_sync = resources
-                    .materials
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let grad_sync = resources
-                    .gradients
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let poly_sync = resources
-                    .polygons
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let style_sync = resources
-                    .styles
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if mat_sync.needs_bind_group_rebuild()
-                    || grad_sync.needs_bind_group_rebuild()
-                    || poly_sync.needs_bind_group_rebuild()
-                    || style_sync.needs_bind_group_rebuild()
-                {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            &device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
+                resources.sync_tables(&device, &queue, true)?;
             }
 
             // `first_clear` is true while the first written pass should clear:
@@ -4545,33 +4474,7 @@ impl Compositor {
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             if let Some(resources) = self.resources.as_mut() {
-                let mat_sync = resources
-                    .materials
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let grad_sync = resources
-                    .gradients
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let poly_sync = resources
-                    .polygons
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if mat_sync.needs_bind_group_rebuild()
-                    || grad_sync.needs_bind_group_rebuild()
-                    || poly_sync.needs_bind_group_rebuild()
-                {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
+                resources.sync_tables(device, queue, false)?;
 
                 // Lazily create stencil pipeline variants
                 if needs_stencil {
@@ -7158,33 +7061,7 @@ impl Compositor {
             if !coalesced_masks.is_empty()
                 && let Some(resources) = self.resources.as_mut()
             {
-                let mat_sync = resources
-                    .materials
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let grad_sync = resources
-                    .gradients
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let poly_sync = resources
-                    .polygons
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                let any_rebuild = mat_sync.needs_bind_group_rebuild()
-                    || grad_sync.needs_bind_group_rebuild()
-                    || poly_sync.needs_bind_group_rebuild();
-                if any_rebuild {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            &device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
+                resources.sync_tables(&device, &queue, false)?;
             }
 
             // Convert mask QuadInstances to CompactInstances and upload
@@ -10919,38 +10796,7 @@ impl Compositor {
             );
             rtt_instance_base = base;
 
-            let mat_sync = resources
-                .materials
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let grad_sync = resources
-                .gradients
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let poly_sync = resources
-                .polygons
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            let style_sync = resources
-                .styles
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            if mat_sync.needs_bind_group_rebuild()
-                || grad_sync.needs_bind_group_rebuild()
-                || poly_sync.needs_bind_group_rebuild()
-                || style_sync.needs_bind_group_rebuild()
-            {
-                resources.materials_gradients_bind_group = resources
-                    .sdf_pipeline
-                    .create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                        resources.materials.shadow_gpu_buffer(),
-                    );
-            }
+            resources.sync_tables(device, queue, true)?;
         }
 
         // Frame uniforms for the offscreen target size
