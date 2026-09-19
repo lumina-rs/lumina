@@ -538,6 +538,9 @@ pub mod backdrop_flags {
     pub const RAMP_RADIAL: u32 = 1 << 5;
     /// `QuadMaterial::backdrop_effect[0]` holds `BackdropConfig::effect_strength`.
     pub const EFFECT_STRENGTH_SET: u32 = 1 << 6;
+    /// The material's colour stage (fill, vibrancy, brightness) runs on
+    /// encoded values: `BackdropConfig::filter_space` is `Srgb`.
+    pub const FILTER_SRGB: u32 = 1 << 7;
     /// `BackdropConfig::adaptive.is_some()`.
     pub const ADAPTIVE: u32 = 1 << 3;
 }
@@ -1268,6 +1271,9 @@ impl Material {
         if config.reduced_transparency {
             flags |= backdrop_flags::REDUCED_TRANSPARENCY;
         }
+        if !config.filter_space.is_linear() {
+            flags |= backdrop_flags::FILTER_SRGB;
+        }
         self.inner.backdrop_layer = config.layer;
         self.inner.backdrop_solid_fallback = config.solid_fallback_color.into();
         if let Some(ref adaptive) = config.adaptive {
@@ -1760,14 +1766,15 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(48.0)
-            .vibrancy(2.05)
-            .brightness(0.42);
+            .vibrancy(2.5)
+            .brightness(0.107)
+            .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::srgb(0.856, 0.856, 0.856).with_alpha(0.47);
-        backdrop.effect_strength = 0.96;
+        backdrop.glass_fill_color = Color::srgb(0.931, 0.931, 0.931).with_alpha(0.632);
+        backdrop.effect_strength = 0.58;
 
         Self::new()
             .corner_smoothing(0.0)
@@ -1792,14 +1799,15 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(48.0)
-            .vibrancy(2.4)
-            .brightness(-0.5);
+            .vibrancy(3.8)
+            .brightness(-0.4)
+            .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.55;
         backdrop.displacement_edge_strength = 0.35;
         backdrop.displacement_ior = 1.45;
-        backdrop.glass_fill_color = Color::srgb(0.244, 0.244, 0.244).with_alpha(0.67);
-        backdrop.effect_strength = 0.99;
+        backdrop.glass_fill_color = Color::srgb(0.356, 0.356, 0.356).with_alpha(0.545);
+        backdrop.effect_strength = 0.98;
 
         Self::new()
             .corner_smoothing(0.0)
@@ -1825,13 +1833,14 @@ impl Material {
         let mut backdrop = BackdropConfig::default()
             .blur_radius(4.0)
             .vibrancy(1.75)
-            .brightness(0.07);
+            .brightness(-0.08)
+            .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::srgb(0.95, 0.95, 0.95).with_alpha(0.154);
-        backdrop.effect_strength = 0.90;
+        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.304);
+        backdrop.effect_strength = 0.70;
 
         Self::new()
             .corner_smoothing(0.0)
@@ -1854,14 +1863,15 @@ impl Material {
 
         let mut backdrop = BackdropConfig::default()
             .blur_radius(4.0)
-            .vibrancy(1.07)
-            .brightness(-0.43);
+            .vibrancy(2.47)
+            .brightness(-0.38)
+            .filter_space(crate::backend::BlendSpace::Srgb);
         backdrop.displacement_shape = DisplacementShape::ConvexLens as u32;
         backdrop.displacement_strength = 0.65;
         backdrop.displacement_edge_strength = 0.40;
         backdrop.displacement_ior = 1.50;
-        backdrop.glass_fill_color = Color::srgb(0.894, 0.894, 0.894).with_alpha(0.031);
-        backdrop.effect_strength = 0.70;
+        backdrop.glass_fill_color = Color::srgb(0.919, 0.919, 0.919).with_alpha(0.134);
+        backdrop.effect_strength = 0.55;
 
         Self::new()
             .corner_smoothing(0.0)

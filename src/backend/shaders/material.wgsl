@@ -1569,36 +1569,39 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample source texture with displaced UV
     var color = textureSample(source_texture, source_sampler, displaced_uv);
 
-    // Apply glass fill (semi-opaque base color of the glass material).
-    // This sits between the blurred backdrop and all processing, providing
-    // the base opacity that presets like glass_regular() need.
-    if uniforms.glass_fill_color.a > 0.001 {
-        color = vec4(mix(color.rgb, uniforms.glass_fill_color.rgb, uniforms.glass_fill_color.a), color.a);
-    }
-
-    // Save raw blur sample (after fill) before material processing.
-    // Used below with tint.a to control effect intensity without sharp scene bleed.
-    // Captured after fill so effect intensity mix blends filled-blur vs processed-filled-blur.
-    let raw_blur = color.rgb;
-
-    // Samples arrive linear (the textures are sRGB-format), so linear mode
-    // needs no conversion; gamma mode encodes so vibrancy runs on encoded
-    // values, consistent with the rest of the gamma filter path.
+    // Samples arrive linear (the textures are sRGB-format). Gamma mode
+    // encodes first so the fill, vibrancy and brightness below all run on
+    // encoded values: one affine stage in the filter space, which is what
+    // a measured glass material's colour transform is.
     if !use_linear {
         color = vec4(linear_to_srgb(color.rgb), color.a);
     }
 
-    // Apply vibrancy (selective saturation boost)
+    // Glass fill: the semi-opaque base colour, mixed in the filter space.
+    if uniforms.glass_fill_color.a > 0.001 {
+        var fill = uniforms.glass_fill_color.rgb;
+        if !use_linear {
+            fill = linear_to_srgb(fill);
+        }
+        color = vec4(mix(color.rgb, fill, uniforms.glass_fill_color.a), color.a);
+    }
+
+    // The filled blur before vibrancy and brightness: effect strength mixes
+    // the processed result over this, never over the sharp scene.
+    let raw_blur = color.rgb;
+
     if abs(vibrancy - 1.0) > 0.001 {
         color = vec4(apply_vibrancy(color.rgb, vibrancy), color.a);
     }
 
-    if !use_linear {
-        color = vec4(srgb_to_linear(color.rgb), color.a);
-    }
-
     if abs(brightness) > 0.001 {
         color = vec4(apply_brightness(color.rgb, brightness), color.a);
+    }
+
+    var raw_blur_linear = raw_blur;
+    if !use_linear {
+        color = vec4(srgb_to_linear(color.rgb), color.a);
+        raw_blur_linear = srgb_to_linear(raw_blur);
     }
 
     // Apply noise for anti-banding (always in sRGB)
@@ -1608,7 +1611,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Effect strength mixes the processed blur over the raw blur — never over
     // the sharp scene, which alpha blending would let bleed through.
-    var final_rgb = mix(raw_blur, color.rgb, uniforms.effect.x);
+    var final_rgb = mix(raw_blur_linear, color.rgb, uniforms.effect.x);
 
     // The tint lies over the finished surface, matching Apple's `.tint`.
     if uniforms.tint.a > 0.001 {

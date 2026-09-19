@@ -1152,6 +1152,11 @@ impl BackdropConfig {
             blue_noise: material.backdrop_flags & backdrop_flags::BLUE_NOISE != 0,
             reduced_transparency: material.backdrop_flags & backdrop_flags::REDUCED_TRANSPARENCY
                 != 0,
+            filter_space: if material.backdrop_flags & backdrop_flags::FILTER_SRGB != 0 {
+                crate::backend::BlendSpace::Srgb
+            } else {
+                crate::backend::BlendSpace::Linear
+            },
             layer: material.backdrop_layer,
             solid_fallback_color: Color::linear(
                 material.backdrop_solid_fallback[0],
@@ -1357,6 +1362,18 @@ mod tests {
         let cfg = BackdropConfig::from_material(&qm);
         assert_eq!(cfg.algorithm, BlurAlgorithm::Kawase);
         assert!((cfg.capture_scale - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn filter_space_round_trips_through_the_material() {
+        use crate::backend::BlendSpace;
+        for space in [BlendSpace::Linear, BlendSpace::Srgb] {
+            let material = crate::backend::materials::Material::new()
+                .backdrop_blur(BackdropConfig::default().filter_space(space))
+                .build()
+                .expect("material builds");
+            assert_eq!(BackdropConfig::from_material(&material).filter_space, space);
+        }
     }
 
     #[test]
