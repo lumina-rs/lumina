@@ -4,6 +4,7 @@ use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
 use lumina::layout::ClippedQuadGroup;
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 /// Checkerboard background.
 fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
@@ -30,7 +31,7 @@ fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Qu
     quads
 }
 
-/// Two identical glass_clear panels with a red circle overlapping the right
+/// Two identical clear glass panels with a red circle overlapping the right
 /// edge of the lower panel. The circle sits between the two panels in z,
 /// so if multi-stratum works, the upper panel's blur should show the red
 /// circle blurred into its frost. The circle crosses the lower panel's
@@ -67,7 +68,7 @@ fn clipped_backdrop_nested_two_panels() {
             .z(1.0)
             .size(340.0, 260.0)
             .corner_radius(24.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     );
 
     // Red quad between the two glass panels (z=1.5).
@@ -92,7 +93,7 @@ fn clipped_backdrop_nested_two_panels() {
             .size(240.0, 200.0)
             .corner_radius(24.0)
             .rotate_degrees(25.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     );
 
     let groups = vec![ClippedQuadGroup {

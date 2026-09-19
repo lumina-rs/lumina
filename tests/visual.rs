@@ -214,3 +214,6 @@ mod bloom;
 #[cfg(feature = "hdr")]
 #[path = "visual/hdr10.rs"]
 mod hdr10;
+
+#[path = "visual/measured_glass.rs"]
+mod measured_glass;

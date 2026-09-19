@@ -106,8 +106,8 @@ pub use gradients::{
 pub use hdr_resolve::HdrResolve;
 pub use headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
 pub use materials::{
-    DisplacementShape, LightingMode, Material, MaterialBuffer, MaterialCache, MaterialError,
-    QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
+    DisplacementShape, GlassVariant, LightingMode, Material, MaterialBuffer, MaterialCache,
+    MaterialError, QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use raster_decode::image_dimensions;

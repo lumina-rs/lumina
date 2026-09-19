@@ -60,6 +60,7 @@ use lumina::testing::{
     ElementRect, FitReport, FitRow, Frame, PixelRect, Probe, ProbeGeometry, ProbeRenderer,
     compare_region,
 };
+use lumina::{ColorScheme, GlassVariant};
 
 /// Logical pixels around the element scored with it, so the shadow counts.
 const SCORE_MARGIN: f32 = 32.0;
@@ -88,7 +89,10 @@ fn probe_renderer_maps_one_texel_per_device_pixel() {
 
     let probe = Probe::CoordinateRamp.render(pw, ph);
     let frame = renderer
-        .render(&probe, &Material::glass_regular())
+        .render(
+            &probe,
+            &Material::glass(GlassVariant::Regular, ColorScheme::Light),
+        )
         .expect("render");
     assert_eq!((frame.width, frame.height), (pw, ph));
 
@@ -132,7 +136,10 @@ fn probe_renderer_maps_one_texel_per_device_pixel() {
     let wrong_size = Probe::Impulse.render(pw / 2, ph);
     assert!(
         renderer
-            .render(&wrong_size, &Material::glass_clear())
+            .render(
+                &wrong_size,
+                &Material::glass(GlassVariant::Clear, ColorScheme::Light)
+            )
             .is_err()
     );
 }
@@ -377,12 +384,12 @@ impl Capture {
     /// The current preset for this variant and appearance.
     pub fn material(&self) -> Option<Material> {
         let base = match (self.variant.as_str(), self.appearance.as_str()) {
-            ("regular", "light") => Material::glass_regular(),
-            ("regular", "dark") => Material::glass_regular_dark(),
-            ("clear", "light") => Material::glass_clear(),
-            ("clear", "dark") => Material::glass_clear_dark(),
-            ("menu", "light") => Material::glass_menu(),
-            ("menu", "dark") => Material::glass_menu_dark(),
+            ("regular", "light") => Material::glass(GlassVariant::Regular, ColorScheme::Light),
+            ("regular", "dark") => Material::glass(GlassVariant::Regular, ColorScheme::Dark),
+            ("clear", "light") => Material::glass(GlassVariant::Clear, ColorScheme::Light),
+            ("clear", "dark") => Material::glass(GlassVariant::Clear, ColorScheme::Dark),
+            ("menu", "light") => Material::glass(GlassVariant::Menu, ColorScheme::Light),
+            ("menu", "dark") => Material::glass(GlassVariant::Menu, ColorScheme::Dark),
             _ => return None,
         };
         Some(match self.tint {
@@ -592,7 +599,7 @@ fn glass_colour_stage_is_independent_of_the_target_format() {
                 .z(1.0)
                 .size(200.0, 120.0)
                 .corner_radius(12.0)
-                .with_material(Material::glass_regular_dark()),
+                .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
         ]
     };
     let at = |px: &[u8], x: u32, y: u32| {

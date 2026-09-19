@@ -12,6 +12,7 @@ use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
+use lumina::{ColorScheme, GlassVariant};
 use lumina::{Material, Quad};
 
 use lumina::testing::GoldenTest;
@@ -232,7 +233,7 @@ fn golden_text_with_backdrop() {
         .expect("Failed to create compositor");
 
     // Get liquid_glass material ID
-    let liquid_glass = Material::liquid_glass();
+    let liquid_glass = Material::glass(GlassVariant::Regular, ColorScheme::Light);
     let _material_id = compositor
         .materials_mut()
         .expect("compositor initialized")
@@ -316,7 +317,7 @@ fn golden_text_with_backdrop() {
                 lumina::Style::new()
                     .background(Color::WHITE.with_alpha(0.1))
                     .corner_radius(24.0)
-                    .with_material(Material::liquid_glass()),
+                    .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
             ),
     );
 

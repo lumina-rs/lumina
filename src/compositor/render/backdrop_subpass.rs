@@ -31,7 +31,7 @@
 //! # What it doesn't handle yet
 //!
 //! - **Adaptive vibrancy** (temporal blending). The standard composite path
-//!   covers `Material::glass_regular_dark()` and the demo cases the plan is
+//!   covers `Material::glass(GlassVariant::Regular, ColorScheme::Dark)` and the demo cases the plan is
 //!   targeting. Adaptive can be added later by mirroring the executor's
 //!   `composite_region_adaptive` branch.
 

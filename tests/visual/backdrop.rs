@@ -11,6 +11,7 @@ use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 /// Test single backdrop blur region with default config
 #[test]
@@ -969,7 +970,7 @@ fn golden_preset_liquid_glass() {
         );
     }
 
-    // Create backdrop config based on Material::liquid_glass() but with
+    // Create backdrop config based on Material::glass(GlassVariant::Regular, ColorScheme::Light) but with
     // stronger displacement to clearly show the effect in the golden image
     let mut config = BackdropConfig::default()
         .blur_radius(12.0) // Less blur to show displacement more clearly
@@ -978,7 +979,7 @@ fn golden_preset_liquid_glass() {
     config.displacement_shape = 1; // ConvexLens
     config.displacement_strength = 0.25; // Higher than preset (0.06) for visibility
     config.displacement_ior = 1.5;
-    config.corner_smoothing = 0.6; // Match Material::liquid_glass() — squircle corners
+    config.corner_smoothing = 0.6; // Match Material::glass(GlassVariant::Regular, ColorScheme::Light) — squircle corners
 
     let regions = [BackdropRegion::new_rounded(
         75.0, 50.0, 250.0, 200.0, [24.0; 4], config,
@@ -1025,7 +1026,7 @@ fn golden_displacement_edge_clipping() {
         pollster::block_on(CompositorTestHarness::new(500, 400)).expect("Failed to create harness");
 
     // Register liquid_glass material (has corner_smoothing=0.6 and backdrop blur)
-    let liquid_glass = Material::liquid_glass();
+    let liquid_glass = Material::glass(GlassVariant::Regular, ColorScheme::Light);
     let material_id = harness
         .compositor_mut()
         .materials_mut()
@@ -1214,7 +1215,7 @@ fn golden_blur_stripes() {
     );
 }
 
-/// Auto-backdrop path with Material::liquid_glass() preset.
+/// Auto-backdrop path with Material::glass(GlassVariant::Regular, ColorScheme::Light) preset.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_liquid_glass_preset() {
@@ -1224,7 +1225,7 @@ fn golden_liquid_glass_preset() {
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
     // Use exact liquid_glass preset
-    let material = Material::liquid_glass();
+    let material = Material::glass(GlassVariant::Regular, ColorScheme::Light);
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1336,7 +1337,7 @@ fn golden_liquid_glass_no_displacement() {
     );
 }
 
-/// Test glass_regular() preset over white background with colored content.
+/// Test the regular glass preset over white background with colored content.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_regular() {
@@ -1345,7 +1346,7 @@ fn golden_glass_regular() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_regular();
+    let material = Material::glass(GlassVariant::Regular, ColorScheme::Light);
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1392,7 +1393,7 @@ fn golden_glass_regular() {
     );
 }
 
-/// Test glass_clear() preset over white background with colored content.
+/// Test the clear glass preset over white background with colored content.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_clear() {
@@ -1401,7 +1402,7 @@ fn golden_glass_clear() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear();
+    let material = Material::glass(GlassVariant::Clear, ColorScheme::Light);
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1448,7 +1449,7 @@ fn golden_glass_clear() {
     );
 }
 
-/// Test glass_regular() with green tint applied.
+/// Test regular glass with green tint applied.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_regular_tinted() {
@@ -1457,7 +1458,8 @@ fn golden_glass_regular_tinted() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_regular().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
+    let material = Material::glass(GlassVariant::Regular, ColorScheme::Light)
+        .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1509,7 +1511,7 @@ fn golden_glass_regular_tinted() {
     );
 }
 
-/// Test glass_clear() with green tint applied.
+/// Test clear glass with green tint applied.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_clear_tinted() {
@@ -1518,7 +1520,8 @@ fn golden_glass_clear_tinted() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
+    let material = Material::glass(GlassVariant::Clear, ColorScheme::Light)
+        .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25));
     let mat_id = harness
         .materials_mut()
         .expect("materials")
@@ -1570,7 +1573,7 @@ fn golden_glass_clear_tinted() {
     );
 }
 
-/// Test glass_regular() with circle (ellipse) shape for dome specular effect.
+/// Test regular glass with circle (ellipse) shape for dome specular effect.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_regular_circle() {
@@ -1603,7 +1606,7 @@ fn golden_glass_regular_circle() {
                 Style::new()
                     .shape(Shape::Ellipse)
                     .background(Color::TRANSPARENT)
-                    .with_material(Material::glass_regular()),
+                    .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
             ),
     ];
 
@@ -1623,7 +1626,7 @@ fn golden_glass_regular_circle() {
     );
 }
 
-/// Test glass_clear() with circle (ellipse) shape for dome specular effect.
+/// Test clear glass with circle (ellipse) shape for dome specular effect.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_clear_circle() {
@@ -1656,7 +1659,7 @@ fn golden_glass_clear_circle() {
                 Style::new()
                     .shape(Shape::Ellipse)
                     .background(Color::TRANSPARENT)
-                    .with_material(Material::glass_clear()),
+                    .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
             ),
     ];
 
@@ -1678,7 +1681,7 @@ fn golden_glass_clear_circle() {
 
 /// Test that backdrop blur region rotates with the quad when rotation is applied.
 ///
-/// Renders a 30° rotated glass_clear() panel over a checkerboard background.
+/// Renders a 30° rotated clear glass panel over a checkerboard background.
 /// The frosted glass effect (blit region, blur, SDF mask) must rotate with the
 /// quad's geometry — if only the rim/border rotates but the blur stays
 /// axis-aligned, this test will catch it.
@@ -1690,7 +1693,7 @@ fn golden_glass_clear_rotated() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::glass_clear();
+    let material = Material::glass(GlassVariant::Clear, ColorScheme::Light);
     let mat_id = harness
         .materials_mut()
         .expect("materials")

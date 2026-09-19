@@ -26,6 +26,7 @@ use lumina::{
     AlignItems, Color, Dimension, DisplacementShape, FlexDirection, JustifyContent, Material, Quad,
     Shape, Style, View, ViewTree,
 };
+use lumina::{ColorScheme, GlassVariant};
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -72,28 +73,36 @@ impl GlassShape {
 // Application State
 // ============================================================================
 
-/// Glass variant: Regular, Regular (Dark), or Clear.
+/// The glass presets the demo cycles through.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum GlassVariant {
+enum Preset {
     Regular,
     RegularDark,
     Clear,
 }
 
-impl GlassVariant {
+impl Preset {
     fn name(&self) -> &'static str {
         match self {
-            GlassVariant::Regular => "Regular",
-            GlassVariant::RegularDark => "Regular (Dark)",
-            GlassVariant::Clear => "Clear",
+            Preset::Regular => "Regular",
+            Preset::RegularDark => "Regular (Dark)",
+            Preset::Clear => "Clear",
         }
     }
 
     fn next(self) -> Self {
         match self {
-            GlassVariant::Regular => GlassVariant::RegularDark,
-            GlassVariant::RegularDark => GlassVariant::Clear,
-            GlassVariant::Clear => GlassVariant::Regular,
+            Preset::Regular => Preset::RegularDark,
+            Preset::RegularDark => Preset::Clear,
+            Preset::Clear => Preset::Regular,
+        }
+    }
+
+    fn material(self) -> Material {
+        match self {
+            Preset::Regular => Material::glass(GlassVariant::Regular, ColorScheme::Light),
+            Preset::RegularDark => Material::glass(GlassVariant::Regular, ColorScheme::Dark),
+            Preset::Clear => Material::glass(GlassVariant::Clear, ColorScheme::Light),
         }
     }
 }
@@ -105,7 +114,7 @@ struct LiquidGlassApp {
 
     // Glass shape state
     glass_shape: GlassShape,
-    glass_variant: GlassVariant,
+    glass_variant: Preset,
     glass_tinted: bool,
     glass_pos: (f32, f32),
     lens_strength: f32,    // displacement strength from preset
@@ -138,10 +147,10 @@ impl LiquidGlassApp {
             anim_time: 0.0,
 
             glass_shape: GlassShape::Squircle,
-            glass_variant: GlassVariant::Regular,
+            glass_variant: Preset::Regular,
             glass_tinted: false,
             glass_pos: (400.0, 250.0),
-            // Match glass_regular() preset defaults
+            // Match the regular glass preset defaults
             lens_strength: 0.55,
             edge_strength: 0.35,
             ior: 1.45,
@@ -331,12 +340,12 @@ impl App for LiquidGlassApp {
                         self.glass_variant = self.glass_variant.next();
                         // Reset displacement params to match new preset
                         match self.glass_variant {
-                            GlassVariant::Regular | GlassVariant::RegularDark => {
+                            Preset::Regular | Preset::RegularDark => {
                                 self.lens_strength = 0.55;
                                 self.edge_strength = 0.35;
                                 self.ior = 1.45;
                             }
-                            GlassVariant::Clear => {
+                            Preset::Clear => {
                                 self.lens_strength = 0.65;
                                 self.edge_strength = 0.40;
                                 self.ior = 1.50;
@@ -457,11 +466,7 @@ impl App for LiquidGlassApp {
         };
 
         // Use glass variant preset with configurable displacement and blur
-        let base_material = match self.glass_variant {
-            GlassVariant::Regular => Material::glass_regular(),
-            GlassVariant::RegularDark => Material::glass_regular_dark(),
-            GlassVariant::Clear => Material::glass_clear(),
-        };
+        let base_material = self.glass_variant.material();
         let glass_material = if self.glass_tinted {
             base_material.glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
         } else {

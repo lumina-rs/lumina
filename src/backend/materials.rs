@@ -6,7 +6,7 @@
 //!
 //! # Architecture
 //!
-//! Materials follow Apple's CALayer architecture with **flat orthogonal effects**:
+//! Materials are built from **flat orthogonal effects**:
 //! every effect is an independent property that can be freely combined. This avoids
 //! the artificial mutual exclusivity of enum-based approaches.
 //!
@@ -41,6 +41,7 @@ use std::hash::{Hash, Hasher};
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::ColorScheme;
 use crate::api::Color;
 
 /// Dynamic lighting mode for optical materials.
@@ -89,12 +90,15 @@ pub enum SurfaceEffect {
 /// actually distort the UV coordinates used to sample the backdrop texture,
 /// creating realistic refraction effects like a glass lens.
 ///
-/// # Liquid Glass
+/// # Lens shapes
 ///
-/// The `ConvexLens` shape is the key to Apple's Liquid Glass effect:
+/// The `ConvexLens` shape reads as a thick pane of glass:
 /// - Center of the element magnifies the backdrop (like looking through glass)
 /// - Edges compress slightly (spherical aberration)
-/// - Combined with backdrop blur, creates the signature "floating glass" look
+/// - Combined with backdrop blur, creates a "floating glass" look
+///
+/// The `EdgeBand` shape is the measured refraction of the glass presets: a
+/// fixed-width band inside the edge, in logical pixels, with a flat interior.
 ///
 /// # Animated Effects
 ///
@@ -105,8 +109,8 @@ pub enum SurfaceEffect {
 /// # Example
 ///
 /// ```ignore
-/// // Liquid Glass with convex lens displacement
-/// Material::liquid_glass()
+/// // Thick optical glass with convex lens displacement
+/// Material::liquid_glass_v2()
 ///     .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
 ///     .corner_smoothing(0.6)
 ///
@@ -124,8 +128,7 @@ pub enum DisplacementShape {
     /// Convex lens magnification - center magnifies, edges compress.
     ///
     /// Simulates looking through a thick glass lens. The center of the element
-    /// appears magnified while edges show subtle compression. This is the core
-    /// visual effect of Apple's Liquid Glass.
+    /// appears magnified while edges show subtle compression.
     ///
     /// Parameters:
     /// - `strength`: Magnification amount (0.0-0.5, typical: 0.1-0.2)
@@ -185,6 +188,99 @@ pub enum DisplacementShape {
     Swirl = 5,
 }
 
+/// Which of the reference's measured glass surfaces a [`Material::glass`]
+/// draws. Each variant has a light and a dark fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlassVariant {
+    /// Heavy frosted glass: content behind it is unreadable, its colours
+    /// bleed through. Panels, sidebars, cards.
+    Regular,
+    /// Light frosting: content behind it stays readable. Toolbars, tab bars.
+    Clear,
+    /// The menu surface: its own fill, a lighter blur than `Regular`, and in
+    /// the light scheme a one-pixel rim inside the edge. Menus, popovers.
+    Menu,
+}
+
+/// The fitted constants of one glass variant in one scheme, as
+/// [`Material::glass`] assembles them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlassFit {
+    blur_radius: f32,
+    vibrancy: f32,
+    brightness: f32,
+    fill: f32,
+    fill_alpha: f32,
+    effect_strength: f32,
+    /// White rim alpha for a one-logical-pixel border, or none.
+    rim_alpha: Option<f32>,
+}
+
+impl GlassFit {
+    fn of(variant: GlassVariant, scheme: ColorScheme) -> Self {
+        use ColorScheme::{Dark, Light};
+        use GlassVariant::{Clear, Menu, Regular};
+        match (variant, scheme) {
+            (Regular, Light) => Self {
+                blur_radius: 8.8,
+                vibrancy: 2.68,
+                brightness: 0.094,
+                fill: 0.928,
+                fill_alpha: 0.651,
+                effect_strength: 0.61,
+                rim_alpha: None,
+            },
+            (Regular, Dark) => Self {
+                blur_radius: 8.6,
+                vibrancy: 3.83,
+                brightness: -0.4,
+                fill: 0.37,
+                fill_alpha: 0.576,
+                effect_strength: 0.98,
+                rim_alpha: None,
+            },
+            (Clear, Light) => Self {
+                blur_radius: 18.1,
+                vibrancy: 1.99,
+                brightness: -0.072,
+                fill: 1.0,
+                fill_alpha: 0.298,
+                effect_strength: 0.66,
+                rim_alpha: None,
+            },
+            (Clear, Dark) => Self {
+                blur_radius: 17.9,
+                vibrancy: 2.92,
+                brightness: -0.38,
+                fill: 0.916,
+                fill_alpha: 0.134,
+                effect_strength: 0.55,
+                rim_alpha: None,
+            },
+            (Menu, Light) => Self {
+                blur_radius: 6.0,
+                vibrancy: 2.31,
+                brightness: 0.088,
+                fill: 1.0,
+                fill_alpha: 0.676,
+                effect_strength: 0.40,
+                rim_alpha: Some(0.55),
+            },
+            // The reference's dark rim brightens with the backdrop, which a
+            // flat border cannot express; see the plan's gap #4.
+            (Menu, Dark) => Self {
+                blur_radius: 5.7,
+                vibrancy: 2.83,
+                brightness: -0.35,
+                fill: 0.239,
+                fill_alpha: 0.613,
+                effect_strength: 0.92,
+                rim_alpha: None,
+            },
+        }
+    }
+}
+
 /// Error type for material operations.
 #[derive(Debug, thiserror::Error)]
 pub enum MaterialError {
@@ -209,7 +305,7 @@ pub enum MaterialError {
 /// Material properties shared across multiple quads.
 ///
 /// All effects are orthogonal and composable - any combination is valid.
-/// This matches Apple's CALayer architecture where effects are independent properties.
+/// Effects are independent properties, never mutually exclusive.
 ///
 /// Stored in a **storage buffer** (not uniform) at bind group 3, binding 0.
 /// Storage buffer allows dynamic material count with no 64KB limit.
@@ -262,7 +358,7 @@ pub struct QuadMaterial {
     /// Padding for GPU alignment (completes the 16-byte row).
     pub _pad1: [u32; 2],
 
-    // === Caustic Shadows (Liquid Glass backdrop-tinted shadows) ===
+    // === Caustic Shadows (backdrop-tinted shadows) ===
     /// Shadow rendering mode: 0 = solid color (default), 1 = caustic.
     ///
     /// Caustic shadows tint their color from the scene behind the glass —
@@ -412,12 +508,12 @@ pub struct QuadMaterial {
     /// Padding for GPU alignment.
     pub _pad_lighting: [f32; 2],
 
-    // === Corner Smoothing (Liquid Glass squircle) ===
+    // === Corner Smoothing (squircle) ===
     /// Corner smoothing for squircle geometry (G3 continuity).
     ///
     /// Standard rounded rectangles have abrupt curvature changes at corners.
     /// Corner smoothing blends toward a superellipse (squircle) for smoother
-    /// optical effects, especially important for Liquid Glass refraction.
+    /// optical effects, which lens refraction needs.
     ///
     /// - `0.0` = standard corners (default)
     /// - `0.6` = squircle (recommended for UI)
@@ -426,7 +522,7 @@ pub struct QuadMaterial {
     /// Padding for GPU alignment.
     pub _pad_corner: [f32; 3],
 
-    // === UV Displacement (Liquid Glass lens effect) ===
+    // === UV Displacement (lens effect) ===
     /// Displacement shape for UV refraction.
     ///
     /// 0 = None (disabled), 1 = ConvexLens (center magnifies).
@@ -451,7 +547,7 @@ pub struct QuadMaterial {
     /// `x` = e-fold width, `y` = pull at the edge; `z`, `w` unused.
     pub displacement_edge_band: [f32; 4],
 
-    // === Glass Fill & Tint (Liquid Glass presets) ===
+    // === Glass Fill & Tint (glass presets) ===
     /// Glass fill color [r, g, b, a] blended over blurred backdrop before processing.
     /// Provides the semi-opaque base for glass opacity control.
     /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
@@ -1355,7 +1451,7 @@ impl Material {
 
     /// Overrides the backdrop blur radius.
     ///
-    /// This is useful for adjusting blur intensity on a preset like `liquid_glass()`
+    /// This is useful for adjusting blur intensity on a preset like `glass(..)`
     /// without replacing the entire backdrop config.
     ///
     /// # Arguments
@@ -1580,7 +1676,8 @@ impl Material {
     ///
     /// Standard rounded rectangles have abrupt curvature changes at corners.
     /// Corner smoothing blends toward a superellipse (squircle) for smoother
-    /// optical effects, especially important for Liquid Glass refraction.
+    /// optical effects, which lens refraction needs. The measured glass
+    /// presets use `0.0`: the reference's corners are circular.
     ///
     /// # Arguments
     /// * `smoothing` - Smoothing factor:
@@ -1590,8 +1687,8 @@ impl Material {
     ///
     /// # Example
     /// ```ignore
-    /// // Squircle Liquid Glass
-    /// Material::liquid_glass()
+    /// // Squircle optical glass
+    /// Material::liquid_glass_v2()
     ///     .corner_smoothing(0.6)
     ///
     /// // Full superellipse for softer look
@@ -1626,13 +1723,13 @@ impl Material {
     /// to avoid diagonal artifacts. Standard rounded rectangles have curvature
     /// discontinuities that cause visible "pinch" patterns in the refraction.
     ///
-    /// Use `.corner_smoothing(0.6)` for iOS-style squircle corners, or use the
-    /// [`Material::liquid_glass()`] preset which includes this automatically.
+    /// Use `.corner_smoothing(0.6)` for squircle corners, or use the
+    /// [`Material::liquid_glass_v2()`] preset which includes this automatically.
     ///
     /// # Example
     /// ```ignore
-    /// // Liquid Glass with convex lens (includes corner smoothing)
-    /// Material::liquid_glass()
+    /// // Optical glass with convex lens (includes corner smoothing)
+    /// Material::liquid_glass_v2()
     ///
     /// // Manual setup: strong center magnification, subtle edge refraction
     /// Material::new()
@@ -1724,15 +1821,11 @@ impl Material {
     // Material Presets
     // =========================================================================
 
-    /// Apple-style liquid glass (light mode). Alias for [`glass_regular()`](Self::glass_regular).
-    pub fn liquid_glass() -> Self {
-        Self::glass_regular()
-    }
-
-    /// Full Liquid Glass with every optical feature enabled.
+    /// Thick optical glass with every effect enabled: an effects showcase,
+    /// not a measured material.
     ///
-    /// Where [`liquid_glass`](Self::liquid_glass) is the heavy frosted panel,
-    /// v2 is the complete "thick optical glass" treatment:
+    /// Where [`glass`](Self::glass) is the measured frosted surface, this is
+    /// the complete "thick optical glass" treatment:
     /// - G3-continuous squircle corners (smooth refraction seams)
     /// - Convex-lens refraction — center magnification, Snell edge bending
     /// - Light blur (24px) so content ghosts through instead of frosting out
@@ -1774,149 +1867,50 @@ impl Material {
             .border(1.0, Color::WHITE.with_alpha(0.1))
     }
 
-    /// Heavy frosted glass — Apple's `.regular` variant (light mode).
-    ///
-    /// White semi-opaque fill over heavily blurred backdrop. Content is
-    /// unreadable through glass but background colors bleed through subtly.
-    ///
-    /// Best for: Floating panels, sidebars, modal overlays, volume controls
-    ///
-    /// See also: [`glass_regular_dark()`](Self::glass_regular_dark) for dark mode.
-    pub fn glass_regular() -> Self {
+    /// A measured glass surface: `variant` picks which of the reference's
+    /// surfaces, `scheme` its light or dark appearance. Every constant in
+    /// the result was fitted to captures of the reference over the probe
+    /// suite (`tests/glass_fit.rs`), not set by eye: the interior colour
+    /// stage in encoded sRGB, the blur, the edge band, and for the menu
+    /// surface its rim. The corners are circular; the shapes carry no light
+    /// stack and no shadow, because the reference draws none at rest.
+    pub fn glass(variant: GlassVariant, scheme: ColorScheme) -> Self {
         use crate::compositor::BackdropConfig;
 
+        let f = GlassFit::of(variant, scheme);
         let mut backdrop = BackdropConfig::default()
-            .blur_radius(8.8)
-            .vibrancy(2.68)
-            .brightness(0.094)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.928, 0.928, 0.928).with_alpha(0.651);
-        backdrop.effect_strength = 0.61;
+            .blur_radius(f.blur_radius)
+            .vibrancy(f.vibrancy)
+            .brightness(f.brightness)
+            .filter_space(crate::backend::BlendSpace::Srgb)
+            .edge_band(51.5, 5.8);
+        backdrop.glass_fill_color = Color::srgb(f.fill, f.fill, f.fill).with_alpha(f.fill_alpha);
+        backdrop.effect_strength = f.effect_strength;
 
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
+        let material = Self::new().corner_smoothing(0.0).backdrop_blur(backdrop);
+        match f.rim_alpha {
+            Some(alpha) => material.border(1.0, Color::WHITE.with_alpha(alpha)),
+            None => material,
+        }
     }
 
-    /// Heavy frosted glass — Apple's `.regular` variant (dark mode).
+    /// Apply a tint color to glass.
     ///
-    /// Dark semi-opaque fill over heavily blurred backdrop.
-    /// The signature dark-tinted appearance for dark UI themes.
-    ///
-    /// Best for: Floating panels, sidebars, modal overlays in dark mode
-    pub fn glass_regular_dark() -> Self {
-        use crate::compositor::BackdropConfig;
-
-        let mut backdrop = BackdropConfig::default()
-            .blur_radius(8.6)
-            .vibrancy(3.83)
-            .brightness(-0.4)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.37, 0.37, 0.37).with_alpha(0.576);
-        backdrop.effect_strength = 0.98;
-
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
-    }
-
-    /// Translucent refractive glass — Apple's `.clear` variant.
-    ///
-    /// Light blur where backdrop content remains readable.
-    /// Visible lens refraction with brighter Fresnel rim.
-    ///
-    /// Best for: Toolbars, tab bars, overlays where content should show through
-    pub fn glass_clear() -> Self {
-        use crate::compositor::BackdropConfig;
-
-        let mut backdrop = BackdropConfig::default()
-            .blur_radius(18.1)
-            .vibrancy(1.99)
-            .brightness(-0.072)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.298);
-        backdrop.effect_strength = 0.66;
-
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
-    }
-
-    /// Translucent refractive glass for dark appearance: the dark
-    /// counterpart of [`glass_clear()`](Self::glass_clear). Its interior
-    /// colour is measured, not set by eye; the edge and shadow stack is
-    /// carried over from the light variant until those stages are fitted.
-    pub fn glass_clear_dark() -> Self {
-        use crate::compositor::BackdropConfig;
-
-        let mut backdrop = BackdropConfig::default()
-            .blur_radius(17.9)
-            .vibrancy(2.92)
-            .brightness(-0.38)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.916, 0.916, 0.916).with_alpha(0.134);
-        backdrop.effect_strength = 0.55;
-
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
-    }
-
-    /// The reference's menu surface, light appearance: regular glass with
-    /// the menu's own fill and a light rim just inside the edge. Measured
-    /// from the reference menu over the probe suite; it draws no outline
-    /// and no shadow, and its corners are circular at 12.75 logical px.
-    ///
-    /// Best for: Menus, popovers and other transient panels
-    pub fn glass_menu() -> Self {
-        use crate::compositor::BackdropConfig;
-
-        let mut backdrop = BackdropConfig::default()
-            .blur_radius(6.0)
-            .vibrancy(2.31)
-            .brightness(0.088)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(1.0, 1.0, 1.0).with_alpha(0.676);
-        backdrop.effect_strength = 0.40;
-
-        Self::new()
-            .corner_smoothing(0.0)
-            .backdrop_blur(backdrop)
-            .border(1.0, Color::WHITE.with_alpha(0.55))
-    }
-
-    /// The reference's menu surface, dark appearance: the dark counterpart
-    /// of [`glass_menu()`](Self::glass_menu). Its fill is measured; the
-    /// reference's dark rim brightens with the backdrop behind it, which a
-    /// flat border cannot express, so this preset carries no rim.
-    pub fn glass_menu_dark() -> Self {
-        use crate::compositor::BackdropConfig;
-
-        let mut backdrop = BackdropConfig::default()
-            .blur_radius(5.7)
-            .vibrancy(2.83)
-            .brightness(-0.35)
-            .filter_space(crate::backend::BlendSpace::Srgb);
-        backdrop = backdrop.edge_band(51.5, 5.8);
-        backdrop.glass_fill_color = Color::srgb(0.239, 0.239, 0.239).with_alpha(0.613);
-        backdrop.effect_strength = 0.92;
-
-        Self::new().corner_smoothing(0.0).backdrop_blur(backdrop)
-    }
-
-    /// Apply a tint color to glass, like Apple's `.tint(.blue)`.
-    ///
-    /// The tint is overlaid on the fully-processed glass surface.
-    /// Works with any glass preset (`glass_regular()`, `glass_clear()`).
+    /// The tint is overlaid on the fully-processed glass surface. Works with
+    /// any glass preset.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// Material::glass_regular().glass_tint(Color::linear(0.2, 0.4, 0.9, 0.3))
+    /// Material::glass(GlassVariant::Regular, ColorScheme::Light)
+    ///     .glass_tint(Color::linear(0.2, 0.4, 0.9, 0.3))
     /// ```
     pub fn glass_tint(mut self, color: Color) -> Self {
         self.inner.backdrop_tint = color.into();
         self
     }
 
-    /// Liquid Glass with stronger lens refraction effect.
+    /// Optical glass with a stronger lens refraction effect.
     ///
     /// More visible magnification/distortion than the default.
     /// Use for special effects, hero elements, or playful UI.
@@ -1945,7 +1939,7 @@ impl Material {
             .border(1.0, Color::WHITE.with_alpha(0.12))
     }
 
-    /// Subtle liquid glass for smaller UI elements.
+    /// Subtle optical glass for smaller UI elements.
     ///
     /// Even more minimal for buttons, chips, and compact controls.
     pub fn liquid_glass_subtle() -> Self {
@@ -2643,6 +2637,40 @@ mod tests {
     // Helper colors for tests
     const RED: Color = Color::linear(1.0, 0.0, 0.0, 1.0);
     const BLUE: Color = Color::linear(0.0, 0.0, 1.0, 1.0);
+
+    /// Every variant × scheme's fitted constants survive the trip through
+    /// `QuadMaterial` and back into a `BackdropConfig`.
+    #[test]
+    fn glass_fits_round_trip_through_quad_material() {
+        use crate::compositor::BackdropConfig;
+        for variant in [
+            GlassVariant::Regular,
+            GlassVariant::Clear,
+            GlassVariant::Menu,
+        ] {
+            for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+                let fit = GlassFit::of(variant, scheme);
+                let material = Material::glass(variant, scheme);
+                let quad = material.build().expect("no shadows to intern");
+                let cfg = BackdropConfig::from_material(&quad);
+                let label = format!("{variant:?}/{scheme:?}");
+                assert_eq!(cfg.blur_radius, fit.blur_radius, "{label}");
+                assert_eq!(cfg.vibrancy, fit.vibrancy, "{label}");
+                assert_eq!(cfg.brightness, fit.brightness, "{label}");
+                assert_eq!(cfg.effect_strength, fit.effect_strength, "{label}");
+                assert_eq!(cfg.glass_fill_color.a, fit.fill_alpha, "{label}");
+                assert_eq!(
+                    cfg.filter_space,
+                    crate::backend::BlendSpace::Srgb,
+                    "{label}"
+                );
+                assert_eq!(quad.corner_smoothing, 0.0, "{label}");
+                let rim = if fit.rim_alpha.is_some() { 1.0 } else { 0.0 };
+                assert_eq!(quad.border_width, rim, "{label}");
+                assert_eq!(quad.shadow_count, 0, "{label} carries no shadow");
+            }
+        }
+    }
 
     #[test]
     fn test_material_builder_border() {

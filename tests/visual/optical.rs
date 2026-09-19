@@ -10,6 +10,7 @@ use crate::common::GradientTestHarness;
 use lumina::Material;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
+use lumina::{ColorScheme, GlassVariant};
 
 // =============================================================================
 // Specular Highlight Tests
@@ -219,7 +220,7 @@ fn golden_preset_liquid_glass() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(400, 300)).expect("Failed to create harness");
 
-    let material = Material::liquid_glass();
+    let material = Material::glass(GlassVariant::Regular, ColorScheme::Light);
     let mat_id = harness.add_custom_material(material);
     harness.sync().expect("sync failed");
 
@@ -921,7 +922,8 @@ fn golden_optical_material_gallery() {
         pollster::block_on(GradientTestHarness::new(600, 400)).expect("Failed to create harness");
 
     // Create all preset materials
-    let liquid_glass_id = harness.add_custom_material(Material::liquid_glass());
+    let liquid_glass_id =
+        harness.add_custom_material(Material::glass(GlassVariant::Regular, ColorScheme::Light));
     let machined_metal_id = harness.add_custom_material(Material::machined_metal());
     let touch_surface_id = harness.add_custom_material(Material::touch_surface());
     let chrome_bar_id = harness.add_custom_material(Material::chrome_bar());

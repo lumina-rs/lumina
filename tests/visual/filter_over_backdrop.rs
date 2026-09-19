@@ -12,6 +12,7 @@ use lumina::backend::materials::Material;
 use lumina::compositor::BackdropConfig;
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 const W: u32 = 200;
 const H: u32 = 150;
@@ -56,7 +57,7 @@ fn checkerboard_sized(w: u32, h: u32) -> ClippedQuadGroup {
 /// The card as one isolation group: a glass (backdrop-blur) quad, or an
 /// opaque control with no backdrop, optionally under a filter chain.
 fn card(chain: Option<FilterChain>, glass: bool) -> ClippedQuadGroup {
-    let glass = glass.then(Material::glass_clear);
+    let glass = glass.then(|| Material::glass(GlassVariant::Clear, ColorScheme::Light));
     card_at(CARD, chain, glass)
 }
 
@@ -251,7 +252,8 @@ fn assert_frosted_and_filtered(pixels: &[u8], frost_limit: f32) {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_filtered_dark_glass_card() {
-    let (harness, pixels) = render_two_cards(&Material::glass_regular_dark());
+    let (harness, pixels) =
+        render_two_cards(&Material::glass(GlassVariant::Regular, ColorScheme::Dark));
     let result = harness
         .compare_golden("filter_over_backdrop/filtered_dark_glass_card", &pixels)
         .expect("compare golden");
@@ -431,7 +433,11 @@ fn filtered_backdrop_layer_keeps_its_place_between_text_bands() {
             .render_clipped_groups(
                 &[
                     checkerboard(),
-                    card_at(CARD, Some(blur()), Some(Material::glass_regular_dark())),
+                    card_at(
+                        CARD,
+                        Some(blur()),
+                        Some(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
+                    ),
                 ],
                 wgpu::Color::BLACK,
             )

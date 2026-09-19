@@ -377,6 +377,24 @@ colour stage rather than in the light stack: a second set of fill/brightness par
 applied inside a width, which is what the reference's outer and inner rim pixels each
 are. Decision for the project lead; the light rim does not need it.
 
+## Slice 5 results
+
+`Material::glass(GlassVariant, ColorScheme)` is the one entry point; `GlassVariant` is
+`Regular`, `Clear` or `Menu`, `ColorScheme` is the crate's existing light/dark type. The
+six named constructors and the `liquid_glass()` alias are deleted and every caller in
+lumina and lumina-ui moved. The fitted constants sit in one table (`GlassFit`) that the
+constructor assembles from, and a unit test round-trips every variant × scheme through
+`QuadMaterial` and back into a `BackdropConfig`. The rustdoc in `materials.rs` no longer
+names another vendor; `liquid_glass_v2()`, `liquid_glass_lens()` and
+`liquid_glass_subtle()` stay as the effects showcase they are. Goldens: `measured_glass`
+renders every variant × scheme over P1, P3 and P5 at a small and a large element (36
+baselines) through the probe renderer. Their baselines, and the goldens the HiDPI fix
+and the sRGB filter path move, are generated on the recorded GPU, not here.
+
+Outside this slice: vendor names remain in the rustdoc of `compositor/config.rs`'s older
+`BackdropConfig` presets, in `text_builder.rs`'s vibrancy docs, in `scroll.rs`'s physics
+constants and in several test and example comments. They are a separate sweep.
+
 ## Open questions
 
 - Budget numbers, set after slice 1–2 data exists.

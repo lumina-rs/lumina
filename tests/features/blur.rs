@@ -6,6 +6,7 @@
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BlurAlgorithm, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT,
 };
+use lumina::{ColorScheme, GlassVariant};
 
 /// Test that DEFAULT_MAX_REGIONS and MAX_REGIONS_LIMIT are sensible values
 #[test]
@@ -389,7 +390,7 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
                 .z(1.0)
                 .size(240.0, 170.0)
                 .corner_radius(16.0)
-                .with_material(Material::glass_clear())
+                .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light))
         })
         .collect();
 

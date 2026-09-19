@@ -15,6 +15,7 @@ use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::Compositor;
+use lumina::{ColorScheme, GlassVariant};
 use lumina::{Material, Quad, Style};
 
 use crate::common::save_png;
@@ -338,14 +339,20 @@ fn render_glass_test(name: &str, material: Material) {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_comparison_regular() {
-    render_glass_test("glass_regular", Material::glass_regular());
+    render_glass_test(
+        "glass_regular",
+        Material::glass(GlassVariant::Regular, ColorScheme::Light),
+    );
 }
 
 /// Glass clear over Apple-style background content with "Test123" label.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_glass_comparison_clear() {
-    render_glass_test("glass_clear", Material::glass_clear());
+    render_glass_test(
+        "glass_clear",
+        Material::glass(GlassVariant::Clear, ColorScheme::Light),
+    );
 }
 
 /// Glass regular with green tint over Apple-style background content.
@@ -354,7 +361,8 @@ fn golden_glass_comparison_clear() {
 fn golden_glass_comparison_regular_tinted() {
     render_glass_test(
         "glass_regular_tinted",
-        Material::glass_regular().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
+        Material::glass(GlassVariant::Regular, ColorScheme::Light)
+            .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
     );
 }
 
@@ -364,11 +372,12 @@ fn golden_glass_comparison_regular_tinted() {
 fn golden_glass_comparison_clear_tinted() {
     render_glass_test(
         "glass_clear_tinted",
-        Material::glass_clear().glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
+        Material::glass(GlassVariant::Clear, ColorScheme::Light)
+            .glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25)),
     );
 }
 
-/// SSIM parity: auto-path vs clipped-path for glass_regular_dark.
+/// SSIM parity: auto-path vs clipped-path for regular dark glass.
 ///
 /// Renders the same scene through both `render_with_auto_backdrop` and
 /// `render_clipped_quads`, then asserts SSIM > 0.97. This validates that the
@@ -416,7 +425,7 @@ fn glass_parity_auto_vs_clipped() {
             .queue();
     }
 
-    // Background content + glass panel with glass_regular_dark
+    // Background content + glass panel with regular dark glass
     let mut quads = background_quads();
     quads.push(
         Quad::new()
@@ -427,7 +436,7 @@ fn glass_parity_auto_vs_clipped() {
                 Style::new()
                     .background(Color::TRANSPARENT)
                     .corner_radius(60.0)
-                    .with_material(Material::glass_regular_dark()),
+                    .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
             ),
     );
 

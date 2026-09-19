@@ -15,6 +15,7 @@ use lumina::api::{Color, Quad, Shape};
 use lumina::backend::materials::Material;
 use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup};
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 /// Checkerboard background — displacement bends the grid lines unambiguously.
 fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
@@ -67,7 +68,7 @@ fn clipped_backdrop_alpha_mask_rounded() {
             .z(1.0)
             .size(280.0, 240.0)
             .corner_radius(40.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     ];
 
     let groups = vec![

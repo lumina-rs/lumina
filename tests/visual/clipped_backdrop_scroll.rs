@@ -15,6 +15,7 @@ use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
 use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 /// Checkerboard background — displacement bends the grid lines unambiguously.
 fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
@@ -67,7 +68,7 @@ fn clipped_backdrop_scroll_single_panel() {
             .z(1.0)
             .size(280.0, 240.0)
             .corner_radius(40.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     ];
 
     let scroll_key = "test_scroll".to_string();
@@ -174,7 +175,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
                     .z(1.0)
                     .size(100.0, 40.0)
                     .corner_radius(12.0)
-                    .with_material(Material::glass_clear()),
+                    .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
             ],
             scroll_container_key: Some(scroll_key.clone()),
             ..Default::default()

@@ -14,6 +14,7 @@ use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
 use lumina::layout::ClippedQuadGroup;
 use lumina::testing::CompositorTestHarness;
+use lumina::{ColorScheme, GlassVariant};
 
 /// Checkerboard background — displacement bends the grid lines unambiguously.
 fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
@@ -71,7 +72,7 @@ fn clipped_backdrop_cascade_two_groups() {
             .z(1.0)
             .size(160.0, 220.0)
             .corner_radius(24.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     ];
 
     // Group 2: right glass panel
@@ -81,7 +82,7 @@ fn clipped_backdrop_cascade_two_groups() {
             .z(1.0)
             .size(160.0, 220.0)
             .corner_radius(24.0)
-            .with_material(Material::glass_clear()),
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
     ];
 
     let groups = vec![

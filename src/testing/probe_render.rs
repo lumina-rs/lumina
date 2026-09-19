@@ -160,7 +160,12 @@ impl ProbeRenderer {
 
     /// Name of the GPU rendering the frames, for the report header.
     pub fn adapter_name(&self) -> String {
-        self.ctx.adapter_info().name.clone()
+        self.adapter_info().name.clone()
+    }
+
+    /// The GPU rendering the frames, for golden provenance.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        self.ctx.adapter_info()
     }
 
     /// Renders `probe` full-window under a glass element with `material`.

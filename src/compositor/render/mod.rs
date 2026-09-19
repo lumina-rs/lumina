@@ -1656,7 +1656,7 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // Invalidate cached plan — backdrop regions carry per-material blur config
-        // that changes when materials change (e.g., toggling glass_regular vs glass_clear).
+        // that changes when materials change (e.g., toggling the regular and clear glass presets).
         // The blur radius is baked into the plan steps, so we must rebuild each frame.
         self.state.invalidate_plan();
 

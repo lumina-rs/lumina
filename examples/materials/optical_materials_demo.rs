@@ -6,7 +6,7 @@
 //! - **Dynamic Lighting**: Cursor-relative lighting responses
 //!
 //! Material Presets Demonstrated:
-//! - `liquid_glass()`: Apple-style translucent panels
+//! - `glass(GlassVariant::Regular, ColorScheme::Light)`: the measured frosted panel
 //! - `holographic()`: Sci-fi game HUD elements
 //! - `machined_metal()`: Premium hardware controls
 //! - `touch_surface()`: Kiosk-style interactive buttons
@@ -25,7 +25,7 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{CursorPosition, Material, Quad};
+use lumina::{ColorScheme, CursorPosition, GlassVariant, Material, Quad};
 
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -48,8 +48,8 @@ struct PresetInfo {
 fn create_presets() -> Vec<PresetInfo> {
     vec![
         PresetInfo {
-            name: "Liquid Glass",
-            create: Material::liquid_glass,
+            name: "Regular Glass",
+            create: || Material::glass(GlassVariant::Regular, ColorScheme::Light),
             fill_color: Color::srgba(0.1, 0.1, 0.12, 0.7),
             material_id: 0,
         },
