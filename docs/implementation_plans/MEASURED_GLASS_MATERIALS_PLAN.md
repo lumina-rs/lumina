@@ -4,8 +4,9 @@
 > `src/testing/` (`Probe`, `ProbeRenderer`, `FitReport`) with the runner in
 > `tests/glass_fit.rs`. A core reference set exists (key window, untinted, one radius per
 > size, all probes). Slice 3: shape, colour and blur fitted (2026-09-18); the colour gap
-> was closed by running the colour stage in the filter space. Refraction, light and
-> shadow stages remain.
+> was closed by running the colour stage in the filter space. Refraction is measured and
+> stopped at the gap gate (candidate 2 confirmed, decision pending). Light and shadow
+> stages remain.
 > **Created:** 2026-09-18
 > **Repos touched:** `lumina` (presets, possible primitives, preference detection),
 > `lumina-ui` (light/dark glass theme pair)
@@ -269,6 +270,21 @@ slot texels.
 
 Suite means after shape + colour + blur (baseline in brackets): regular light 3.02
 (7.17), clear light 2.69 (4.36), regular dark 3.34 (10.55), clear dark 3.07 (8.15).
+
+**Refraction (P3): gap gate, candidate 2 confirmed.** Reading the displacement field out
+of P3 (invert the interior colour map, then each pixel reports its source column) gives
+the same profile on all four presets and on both the medium and large elements: an
+inward pull of about 95 physical px (47 logical) at the edge, decaying to nothing by
+about 40 physical px in, e-fold roughly 7 logical px, and a flat interior with no centre
+magnification. Lumina's convex lens cannot express that: its edge band is a smoothstep
+over a thickness fixed at a quarter of the element's smaller side, so the band is 60
+logical px wide on the medium element and 110 on the large, and its amplitude is a UV
+offset that scales with the element too. With the centre strength off and the edge
+strength at its smallest useful value the band is already wider than the reference on
+the medium element and twice as wide on the large one. The missing primitive is an edge
+band with its width and amplitude in logical pixels and the measured falloff, independent
+of element size; the centre lens can stay as a separate, optional term. Decision needed
+before the refraction stage can be fitted. `glass_fit_refraction` prints both profiles.
 
 ## Open questions
 
