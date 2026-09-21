@@ -353,6 +353,16 @@ impl InputProcessor {
 pub mod keys {
     /// Escape key.
     pub const KEY_ESC: u32 = 1;
+    /// Left Alt.
+    pub const KEY_LEFTALT: u32 = 56;
+    /// Right Control.
+    pub const KEY_RIGHTCTRL: u32 = 97;
+    /// Right Alt (AltGr on many layouts).
+    pub const KEY_RIGHTALT: u32 = 100;
+    /// F11; F1–F10 are contiguous from [`KEY_F1`], F11 and F12 are not.
+    pub const KEY_F11: u32 = 87;
+    /// F12.
+    pub const KEY_F12: u32 = 88;
     /// 1 key.
     pub const KEY_1: u32 = 2;
     /// 2 key.

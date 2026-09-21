@@ -56,6 +56,14 @@ impl<'a> DrmPresenter<'a> {
         })
     }
 
+    /// Make the next frame a full mode set rather than a page flip.
+    ///
+    /// Call this when the session resumes after a VT switch: the other
+    /// session changed the CRTC while it held the seat.
+    pub fn require_mode_set(&mut self) {
+        self.display.invalidate();
+    }
+
     /// Frame size in pixels: the size of the image `present_rgba` expects.
     pub fn size(&self) -> (u32, u32) {
         let mode = self.display.mode();

@@ -62,10 +62,13 @@ a connected display (mode set, page flip, flip event) has run anywhere.
 8. **VT switching and session handling.** The logind half exists behind
    `platform-logind` (`platform::session`: `LogindSession` for `TakeControl`,
    `TakeDevice` → `OwnedFd`, pause/resume signals; `SessionState` decides what
-   each signal means, tested as a table). `kiosk_demo` does not use it yet, so
-   the demo still assumes it owns the console it was started from, and no
-   session has been switched away from and back on a screen. seatd systems:
-   the `seatd-client` crate, not wired in.
+   each signal means, tested as a table), and `kiosk_demo` uses it when built
+   with that feature: devices via `TakeDevice`, pause → release input, stop
+   presenting, acknowledge; resume → fresh evdev fds and a full mode set;
+   Ctrl+Alt+F*n* → `SwitchTo`. Without the feature or without a session it
+   owns the console as before. **Unverified on hardware**: no session has been
+   switched away from and back on a screen. seatd systems: the `seatd-client`
+   crate, not wired in.
 
 ## What hardware proves what
 

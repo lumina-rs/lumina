@@ -189,6 +189,20 @@ impl<'a> DisplayConfig<'a> {
         self.mode_set
     }
 
+    /// Forget that the mode was set, so the next frame goes through
+    /// [`set_framebuffer`](Self::set_framebuffer) again.
+    ///
+    /// For a session resume: while another session held the seat it drove
+    /// this CRTC with its own mode and buffer, and a page flip against the
+    /// stale state is rejected or shows the wrong thing. Any flip still
+    /// recorded as pending is forgotten too — its event was delivered, or
+    /// never will be, while master was gone.
+    pub fn invalidate(&mut self) {
+        self.mode_set = false;
+        self.flip_pending = false;
+        self.current_fb = None;
+    }
+
     /// Find a CRTC that can drive the given connector.
     fn find_crtc(
         device: &DrmDevice,

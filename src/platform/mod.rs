@@ -126,7 +126,7 @@ pub use drm::GbmBuffer;
 #[cfg(all(target_os = "linux", feature = "platform-logind"))]
 pub use session::{
     DeviceClass, LogindSession, PauseKind, SessionAction, SessionError, SessionEvent, SessionPhase,
-    SessionState,
+    SessionState, device_numbers,
 };
 
 // Re-export desktop types for convenience

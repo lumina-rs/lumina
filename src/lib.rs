@@ -381,13 +381,13 @@ pub use platform::GbmBuffer;
 pub use platform::ColorScheme;
 
 // Desktop integration re-exports (non-WASM with desktop feature)
+#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
     FileDialog, FileDialogConfig, FileFilter, SystemPreferences, SystemTray, TrayConfig, TrayError,
     TrayMenuEntry, TrayMenuItem,
 };
-#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
-pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 
 // Developer tooling re-exports (requires devtools feature)
 #[cfg(feature = "devtools")]

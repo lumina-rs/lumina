@@ -1,7 +1,12 @@
 //! The kiosk itself: DRM/KMS output and evdev input, both Linux-only.
+//!
+//! With `platform-logind` the devices come from logind and VT switches are
+//! honoured (`session.rs`); without it, or when there is no logind session,
+//! the kiosk opens the nodes itself and owns the console it started on.
 
 use std::cell::Cell;
 use std::error::Error;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use lumina::backend::{HeadlessConfig, HeadlessContext};
@@ -9,6 +14,9 @@ use lumina::platform::input::keys::KEY_ESC;
 use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
 use lumina::{AlignItems, Color, JustifyContent, Style, StyleOverride, Transition, View, ViewTree};
 use web_time::Instant;
+
+#[cfg(feature = "platform-logind")]
+use crate::session::{Flow, Logind};
 
 const BACKGROUND: Color = Color::rgb(20, 20, 31);
 const PANEL: Color = Color::rgb(31, 31, 46);
@@ -85,9 +93,17 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let device = match std::env::var_os("LUMINA_DRM_CARD") {
-        Some(path) => DrmDevice::open(path)?,
-        None => DrmDevice::open_default()?,
+    let card = std::env::var_os("LUMINA_DRM_CARD").map(PathBuf::from);
+
+    #[cfg(feature = "platform-logind")]
+    let mut logind = Logind::connect();
+    #[cfg(not(feature = "platform-logind"))]
+    let mut logind: Option<Console> = None;
+
+    let device = match (&mut logind, &card) {
+        (Some(logind), card) => logind.open_drm(card.as_deref())?,
+        (None, Some(path)) => DrmDevice::open(path)?,
+        (None, None) => DrmDevice::open_default()?,
     };
     println!("Opened DRM device: {}", device.path());
 
@@ -115,13 +131,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     println!("Rendering on {}", gpu.adapter_info().name);
 
     // A kiosk may have no input attached yet; it still has a screen to draw.
-    let mut input = match InputProcessor::new(width, height) {
-        Ok(input) => Some(input),
-        Err(e) => {
-            eprintln!("Input unavailable: {e}");
-            None
-        }
+    let mut input = match &mut logind {
+        Some(logind) => logind.open_input(width, height),
+        None => match InputProcessor::new(width, height) {
+            Ok(input) => Some(input),
+            Err(e) => {
+                eprintln!("Input unavailable: {e}");
+                None
+            }
+        },
     };
+    if input.is_none() {
+        eprintln!("No input devices; the screen still draws.");
+    }
 
     let count = Rc::new(Cell::new(0));
     let mut shown = count.get();
@@ -130,9 +152,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut last_frame = Instant::now();
 
     'frames: loop {
+        if let Some(logind) = &mut logind {
+            let flow = logind.pump(&mut presenter, &mut input, gpu.interaction_state_mut())?;
+            if flow == Flow::Paused {
+                // Another session has the seat: no frames, no input, until
+                // logind resumes us. The clock restarts on resume so the
+                // animations do not jump by the time away.
+                logind.wait();
+                last_frame = Instant::now();
+                continue;
+            }
+        }
+
         for event in input.iter_mut().flat_map(|input| input.poll()) {
             if matches!(event, InputEvent::KeyPress { key: KEY_ESC, .. }) {
                 break 'frames;
+            }
+            if let Some(logind) = &mut logind
+                && logind.on_key(&event)?
+            {
+                continue;
             }
             tree.handle_evdev_event(gpu.interaction_state_mut(), &event);
         }
@@ -154,4 +193,43 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     println!("Kiosk demo exited cleanly.");
     Ok(())
+}
+
+/// Stand-in for the session type when `platform-logind` is off, so the run
+/// loop reads the same either way. Never constructed.
+#[cfg(not(feature = "platform-logind"))]
+enum Console {}
+
+#[cfg(not(feature = "platform-logind"))]
+impl Console {
+    fn open_drm(&mut self, _: Option<&std::path::Path>) -> Result<DrmDevice, Box<dyn Error>> {
+        match *self {}
+    }
+    fn open_input(&mut self, _: u32, _: u32) -> Option<InputProcessor> {
+        match *self {}
+    }
+    fn on_key(&mut self, _: &InputEvent) -> Result<bool, Box<dyn Error>> {
+        match *self {}
+    }
+}
+
+#[cfg(not(feature = "platform-logind"))]
+#[derive(PartialEq)]
+enum Flow {
+    Paused,
+}
+
+#[cfg(not(feature = "platform-logind"))]
+impl Console {
+    fn pump(
+        &mut self,
+        _: &mut DrmPresenter<'_>,
+        _: &mut Option<InputProcessor>,
+        _: &mut lumina::layout::InteractionContext,
+    ) -> Result<Flow, Box<dyn Error>> {
+        match *self {}
+    }
+    fn wait(&mut self) {
+        match *self {}
+    }
 }

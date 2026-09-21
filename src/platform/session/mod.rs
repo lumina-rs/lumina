@@ -18,5 +18,5 @@
 mod logind;
 mod state;
 
-pub use logind::{LogindSession, SessionError, SessionEvent};
+pub use logind::{LogindSession, SessionError, SessionEvent, device_numbers};
 pub use state::{DeviceClass, PauseKind, SessionAction, SessionPhase, SessionState};

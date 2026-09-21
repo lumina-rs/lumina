@@ -105,9 +105,11 @@ D-Bus half — `LogindSession` with our own proxies, `TakeDevice` returning an
 `OwnedFd`, signals forwarded from a thread over a channel — and the pure
 `SessionState` machine with its table of actions. `DrmDevice::from_fd` and
 `InputProcessor::empty`/`add_device` take the descriptors it hands out.
-`kiosk_demo` does not use any of it yet: it still assumes it owns the console
-it started on, with no master drop on switch-away and no input pause.
-Ctrl+Alt+Fn while it runs is undefined.
+`kiosk_demo` wires it in behind the same feature (`examples/platform/kiosk_demo/session.rs`):
+TakeDevice for the card and every evdev node, pause → `clear_pressed` +
+acknowledge + no frames, resume → `add_device` with the fresh fd and
+`DrmPresenter::require_mode_set`, Ctrl+Alt+Fn → `SwitchTo`. Not yet run on
+a TTY; until it has been, VT switching is not to be described as working.
 
 ### Why not the VT ioctls
 

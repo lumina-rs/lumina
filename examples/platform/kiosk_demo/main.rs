@@ -8,7 +8,9 @@
 //! # Requirements
 //!
 //! - Linux with DRM/KMS support, on a GPU no display server is presenting on
-//! - User must be in the `video` and `input` groups
+//! - Either a logind session (log in on a virtual console) and the
+//!   `platform-logind` feature, or membership of the `video` and `input`
+//!   groups:
 //!
 //! ```bash
 //! sudo usermod -a -G video,input $USER
@@ -20,14 +22,18 @@
 //! From a virtual console (Ctrl+Alt+F3):
 //!
 //! ```bash
-//! cargo run --release --example kiosk_demo --features embedded
+//! cargo run --release --example kiosk_demo --features embedded,platform-logind
 //! ```
 //!
 //! Set `LUMINA_DRM_CARD=/dev/dri/card0` to choose the GPU that drives the
-//! display. Tap the buttons; press ESC to exit.
+//! display. Tap the buttons; press ESC to exit. Under logind, Ctrl+Alt+F*n*
+//! switches VT: the kiosk stops presenting and reading input, acknowledges
+//! the pause, and redoes its mode set when the seat comes back.
 
 #[cfg(target_os = "linux")]
 mod kiosk;
+#[cfg(all(target_os = "linux", feature = "platform-logind"))]
+mod session;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
