@@ -6,7 +6,8 @@
 use super::decoder::{AbsoluteRole, EvdevDecoder};
 use super::touch::{GestureRecognizer, TouchGesture, TouchState};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use evdev::{Device, KeyCode, PropType};
@@ -224,8 +225,46 @@ impl InputProcessor {
         })
     }
 
+    /// A processor with no devices, for a caller that adds them itself
+    /// through [`add_device`](Self::add_device) — the logind route, where
+    /// every node comes from `TakeDevice` rather than from opening
+    /// `/dev/input`.
+    pub fn empty(width: u32, height: u32) -> Self {
+        Self {
+            devices: BTreeMap::new(),
+            pointer_pos: (0.0, 0.0),
+            screen_size: (width, height),
+            gesture_recognizer: GestureRecognizer::new(),
+        }
+    }
+
+    /// Add a device from a descriptor someone else opened, keyed by the
+    /// node's path. A device already registered under `path` is replaced,
+    /// which is what a logind `ResumeDevice` needs: the descriptor it delivers
+    /// is a fresh one and the old one is dead.
+    ///
+    /// # Errors
+    ///
+    /// The descriptor is not an evdev device, or its capabilities cannot be
+    /// read.
+    pub fn add_device(&mut self, path: impl Into<PathBuf>, fd: OwnedFd) -> std::io::Result<()> {
+        let device = Self::prepare(Device::from_fd(fd)?, self.screen_size)?;
+        self.devices.insert(path.into(), device);
+        Ok(())
+    }
+
+    /// Drop the device registered under `path`, if any. Anything it held —
+    /// keys, buttons, touches — is not released here; that is the session
+    /// state machine's cancel path.
+    pub fn remove_device(&mut self, path: &Path) -> bool {
+        self.devices.remove(path).is_some()
+    }
+
     fn open_device(path: &PathBuf, screen: (u32, u32)) -> std::io::Result<OpenDevice> {
-        let device = Device::open(path)?;
+        Self::prepare(Device::open(path)?, screen)
+    }
+
+    fn prepare(device: Device, screen: (u32, u32)) -> std::io::Result<OpenDevice> {
         // `poll` runs inside a render loop; a blocking read would stall it
         // until the next key or touch.
         device.set_nonblocking(true)?;

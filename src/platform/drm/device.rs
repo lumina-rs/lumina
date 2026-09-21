@@ -196,20 +196,28 @@ impl DrmDevice {
                 }
             })?;
 
-        let fd = OwnedFd::from(file);
+        Ok(Self::from_fd(OwnedFd::from(file), path_str))
+    }
 
+    /// Wrap a descriptor someone else opened, such as one logind handed over
+    /// from `TakeDevice`, recording `path` as the node it refers to.
+    ///
+    /// The descriptor is used as it is: a session manager has already made
+    /// it DRM master for the active session, and there is nothing to check
+    /// that could fail here.
+    pub fn from_fd(fd: OwnedFd, path: impl Into<String>) -> Self {
         // Create a temporary wrapper to check capabilities
         let temp_device = TempDrmDevice { fd: &fd };
 
         let has_dumb_buffers = temp_device.has_dumb_buffer_support();
         let has_prime = temp_device.has_prime_support();
 
-        Ok(Self {
+        Self {
             fd,
-            path: path_str,
+            path: path.into(),
             has_dumb_buffers,
             has_prime,
-        })
+        }
     }
 
     /// Find and open the first available DRM device.

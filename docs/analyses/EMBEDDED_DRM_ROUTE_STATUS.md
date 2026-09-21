@@ -59,8 +59,13 @@ a connected display (mode set, page flip, flip event) has run anywhere.
    pointer motion is libinput's job. Mice, keyboards, touchscreens and
    absolute pointers work.
 7. **Layouts other than US QWERTY.**
-8. **VT switching and session handling** (libseat/logind): the demo assumes it
-   owns the console it was started from.
+8. **VT switching and session handling.** The logind half exists behind
+   `platform-logind` (`platform::session`: `LogindSession` for `TakeControl`,
+   `TakeDevice` → `OwnedFd`, pause/resume signals; `SessionState` decides what
+   each signal means, tested as a table). `kiosk_demo` does not use it yet, so
+   the demo still assumes it owns the console it was started from, and no
+   session has been switched away from and back on a screen. seatd systems:
+   the `seatd-client` crate, not wired in.
 
 ## What hardware proves what
 

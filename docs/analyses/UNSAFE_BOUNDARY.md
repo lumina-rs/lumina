@@ -41,9 +41,10 @@ is not taken. With the kernel keyboard off, Ctrl+Alt+F*n* is ours to map to
 
 - `logind-zbus` 5.3.2 covers `TakeControl`, `SwitchTo` and the pause/resume
   signals safely, but its `TakeDevice` result exposes the fd only as `RawFd`.
-  A ~30-line `#[zbus::proxy]` of our own returning
-  `(zvariant::OwnedFd, bool)` avoids that; `zvariant::OwnedFd` converts to
-  `std::os::fd::OwnedFd` safely.
+  `platform::session` (feature `platform-logind`) declares its own
+  `#[zbus::proxy]` returning `(zvariant::OwnedFd, bool)` instead;
+  `zvariant::OwnedFd` converts to `std::os::fd::OwnedFd` safely, and the
+  `ResumeDevice` signal's fd is deserialized the same way.
 - `saddle` 0.1.2 is a safe logind client returning `OwnedFd`, tokio-only.
 - `libseat` 0.2.4 has a safe API but links C libseat. For seatd systems
   without systemd, `seatd-client` (lumina-rs/seatd-client, 2026-09-21) speaks

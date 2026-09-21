@@ -100,8 +100,14 @@ a virtual device with `evdev::uinput`; it needs write access to `/dev/uinput`.
 
 ## 3. VT switching and session handling
 
-**Today.** `kiosk_demo` assumes it owns the console it started on: no master
-drop on switch-away, no input pause. Ctrl+Alt+Fn while it runs is undefined.
+**Today.** `platform::session` (feature `platform-logind`, 2026-09-21) has the
+D-Bus half — `LogindSession` with our own proxies, `TakeDevice` returning an
+`OwnedFd`, signals forwarded from a thread over a channel — and the pure
+`SessionState` machine with its table of actions. `DrmDevice::from_fd` and
+`InputProcessor::empty`/`add_device` take the descriptors it hands out.
+`kiosk_demo` does not use any of it yet: it still assumes it owns the console
+it started on, with no master drop on switch-away and no input pause.
+Ctrl+Alt+Fn while it runs is undefined.
 
 ### Why not the VT ioctls
 
@@ -139,7 +145,8 @@ switching — and must still start. `drm::Device::acquire_master_lock` /
 `release_master_lock` exist in drm 0.15 for that path.
 
 `seatd` is the non-systemd equivalent. Its client library is C; its wire
-protocol is small. A pure-Rust client was not investigated.
+protocol is small, and `seatd-client` (lumina-rs/seatd-client, 2026-09-21)
+speaks it in Rust with no `unsafe`. Not wired in.
 
 ### Testing
 

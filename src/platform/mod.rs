@@ -24,6 +24,7 @@
 //! # Feature Flags
 //!
 //! - `platform-drm`: Enables DRM/KMS and evdev input (Linux only, no C library dependencies)
+//! - `platform-logind`: Session handling for the DRM route through logind over D-Bus
 //! - `platform-gbm`: Adds GBM buffer support for zero-copy GPU rendering (requires libgbm)
 //! - `desktop`: Enables desktop integration features (not available on WASM)
 //!
@@ -98,6 +99,10 @@ pub mod drm;
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod input;
 
+// logind session handling for the DRM route (Linux only with platform-logind)
+#[cfg(all(target_os = "linux", feature = "platform-logind"))]
+pub mod session;
+
 // Desktop integration module (non-WASM; clipboard alone also lives here)
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -118,14 +123,20 @@ pub use input::{InputError, InputEvent, InputProcessor, TouchGesture, TouchState
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use drm::GbmBuffer;
 
+#[cfg(all(target_os = "linux", feature = "platform-logind"))]
+pub use session::{
+    DeviceClass, LogindSession, PauseKind, SessionAction, SessionError, SessionEvent, SessionPhase,
+    SessionState,
+};
+
 // Re-export desktop types for convenience
+#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop::{
     FileDialog, FileDialogConfig, FileFilter, MotionPreference, SystemPreferences, SystemTray,
     TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
-#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
-pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 
 /// Whether the host follows Apple keyboard conventions: ⌘ as the primary
 /// shortcut modifier, ⌥ for word-wise movement, ⌘+arrows for line/document
