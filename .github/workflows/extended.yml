@@ -1,0 +1,177 @@
+# The expensive checks, off the per-push path.
+#
+# Every job here used to run on each push to main. The org is on GitHub's
+# free plan, whose 2,000 private-repo minutes a month ran out in September
+# 2026: a lumina push cost ~50 billed minutes, the Windows runner counting
+# double, and once the quota was gone every job on the org failed to start.
+# These jobs now run weekly and on demand (`gh workflow run extended.yml`).
+# Run them by hand before a change that touches what they guard: a
+# `#[cfg(windows)]` arm, a feature gate, the wasm layer. Per-push CI is ci.yml.
+
+name: Extended
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Repo layout: lumina reaches fontdf via `path = "../fontdf"`. Cargo loads
+# path-dependency manifests during resolution even when the dependency is
+# optional and its feature is off, so *every* job needs fontdf present —
+# and actions/checkout can't write outside the workspace, so lumina checks
+# out into a subdirectory with fontdf beside it. fontdf is private;
+# FONTDF_DEPLOY_KEY holds the private half of a read-only deploy key
+# registered on lumina-rs/fontdf.
+
+jobs:
+  # Every job in ci.yml runs on Linux, so a `#[cfg(target_os = "windows")]` arm is
+  # compiled by nothing: the native menu bar's Windows path stopped building
+  # when muda's HWND calls became `unsafe fn`, and nothing noticed until a
+  # Windows build. This job compiles and lints the Windows arms. Linux-only
+  # targets gate themselves on `target_os = "linux"` so `--all-targets` holds.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: lumina
+      - run: cargo check --all-features --all-targets
+      - run: cargo clippy --all-features --all-targets -- -D warnings
+
+  # Compile configurations the default build never sees. `text` is a default
+  # feature, so `cargo check --all-features` (and plain `cargo check`) leave all
+  # `#[cfg(not(feature = "text"))]` code UNCOMPILED — inactive cfg blocks are
+  # parsed but never type-/borrow-checked. That blind spot let the no-text build
+  # silently drift into compile errors. `--all-features` is the *worst* probe
+  # for a negative cfg; only `--no-default-features` reaches it.
+  feature-matrix:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: lumina
+      # --all-features enables `desktop`: tray-icon links gtk3 on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
+      # Prebuilt binary. `cargo install` builds it from source whenever the
+      # rust-cache misses — a lockfile or toolchain change, or an eviction —
+      # and the tool then rides along in every cache entry it hits.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      # Each feature on its own, plus --no-default-features and --all-features.
+      - run: cargo hack check --each-feature --no-dev-deps
+      # Explicit canaries for the advertised "minimal/embedded" (no-text)
+      # profiles, including the headless-testing one developers actually run.
+      # Warnings are errors here: no-text dead-code warnings are the early
+      # signal that a capability drifted behind the text gate again.
+      - run: cargo check --no-default-features --features desktop,a11y,default-fonts
+        env: { RUSTFLAGS: "-D warnings" }
+      - run: cargo check --no-default-features --features testing
+        env: { RUSTFLAGS: "-D warnings" }
+      # Every check above skips example targets: `cargo check` doesn't build
+      # them, and `cargo hack --no-dev-deps` strips them. Examples are the only
+      # no-text consumer of the public API.
+      - run: cargo check --examples --no-default-features
+        env: { RUSTFLAGS: "-D warnings" }
+      # The pass above builds only the examples that need no feature: Cargo
+      # skips an example whose `required-features` are off without a word, so
+      # every example that needs one (svg, text, hdr, devtools...) was compiled
+      # by nothing, and svg_demo sat broken on main for a week.
+      - run: cargo check --examples --all-features
+        env: { RUSTFLAGS: "-D warnings" }
+      # The no-text unit tests actually run (quad parity, fade composites,
+      # scroll detection through the ungated ViewTree pipeline). The check
+      # above only prevents compile rot; this prevents behavioral rot.
+      - run: cargo test --no-default-features --features testing --lib
+
+  # The web layer is invisible to every job above: host-target checks never
+  # compile `#[cfg(target_arch = "wasm32")]` code, and nothing runs
+  # wasm-bindgen — which validates its own invariants (impl blocks on
+  # exported types, method signatures) only when it processes a real binary.
+  # Three shipped regressions lived in exactly that blind spot: broken
+  # `#[wasm_bindgen]` enum impls, a `std::time::Instant` trait signature no
+  # wasm implementor could satisfy, and compile-time platform detection that
+  # is never macOS in a browser. This job compiles the wasm target for both
+  # GPU backends and trunk-builds the browser demo end to end, which runs
+  # wasm-bindgen over the full exported surface. It also compiles every WGSL
+  # shader with the browser's own validator, which is the only thing that
+  # enforces uniformity (naga compiles that analysis out — see the test).
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: |
+            lumina
+            lumina/examples/web_demo
+      - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
+      # The browser gate is a native test binary built with the default
+      # features, whose desktop stack links GTK.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev
+      # Google Chrome is preinstalled on the ubuntu runner images. The runners
+      # have no GPU, so the test passes --enable-unsafe-swiftshader; SwiftShader
+      # still compiles WGSL through Tint, so validation is unaffected.
+      - name: Validate every WGSL shader in a browser
+        run: cargo test --test wgsl_web_validation -- --ignored
+      # The web accessibility bridge's tests run against a real DOM. The
+      # runner is wasm-bindgen's own, at the version Cargo.lock pins for
+      # wasm-bindgen so the generated glue matches; chromedriver ships with
+      # the runner image's Chrome.
+      - name: Install wasm-bindgen-test-runner
+        run: |
+          version=$(cargo metadata --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Run the browser tests
+        run: ./scripts/test_web.sh
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz -C "$HOME/.cargo/bin" trunk
+      - name: Trunk-build the browser demo (runs wasm-bindgen)
+        run: trunk build
+        working-directory: lumina/examples/web_demo
