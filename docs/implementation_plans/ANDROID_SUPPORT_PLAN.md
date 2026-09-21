@@ -32,7 +32,7 @@
    `handle_touch`, `src/layout/view_tree_winit.rs:556`); widgets consume ordinary
    pointer events tagged `PointerType::Touch`.
 4. **`android-text-input`, not GameTextInput.** The soft-keyboard path is the
-   standalone `android-text-input` crate (`<workspace>/android-text-input`): the editor side
+   standalone `android-text-input` crate (sibling checkout `../android-text-input`): the editor side
    of Android's input-method framework, event-shaped, activity-flavor-agnostic,
    gradle-free (embedded DEX). It is built through its Phase 4 and device-verified
    (see Phase 4 below). Because it does not require GameActivity, packaging stays on
@@ -107,7 +107,7 @@ Goal: a lumina-ui example renders a static scene on a physical device.
 - New example crate `examples/widgets_demo_android/` (sibling to `widgets_demo_web`):
   `crate-type = ["cdylib"]`, `#[no_mangle] android_main`, built gradle-free with
   cargo-apk or xbuild — NativeActivity needs no AAR. The `android-text-input` harness
-  (`<workspace>/android-text-input/harness/`) is the working reference for this packaging.
+  (`../android-text-input/harness/`) is the working reference for this packaging.
 - **Link with `-Wl,-z,max-page-size=16384`** (until NDK r28+ defaults to it): devices
   with 16 KB pages reject 4 KB-aligned ELF segments. New flagships — foldables
   prominent among them — hit this first.
@@ -179,7 +179,7 @@ Goal: text_input works with the soft keyboard, including CJK composition.
 **Why not winit:** winit emits no `WindowEvent::Ime` and no reliable per-character input
 on Android (upstream #1823/#2766/#2305). Waiting on upstream is not a plan.
 
-**The path — `android-text-input`** (`<workspace>/android-text-input`, plan of record in its
+**The path — `android-text-input`** (`../android-text-input`, plan of record in its
 `docs/IMPLEMENTATION_PLAN.md`): a standalone, toolkit-agnostic crate implementing the
 editor side of Android's input-method framework — hidden focusable `View` + custom
 `InputConnection`, shipped as embedded DEX (`build.rs` `javac`+`d8` →
