@@ -16,6 +16,7 @@ use super::view_tree_events::handled;
 pub(crate) struct AccessibleTree<'a> {
     /// The overlay layer's key; `None` for the main tree. View keys are scoped
     /// to their tree, so a layer can repeat one of the main tree's.
+    #[cfg_attr(not(any(feature = "a11y", target_arch = "wasm32")), allow(dead_code))]
     pub(crate) layer: Option<&'a str>,
     /// The tree itself.
     pub(crate) tree: &'a ViewTree,

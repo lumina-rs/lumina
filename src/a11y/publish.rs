@@ -11,9 +11,13 @@
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
-use crate::a11y::node::{AccessibilityAttrs, Role, ScrollAxis};
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+use crate::a11y::node::ScrollAxis;
+use crate::a11y::node::{AccessibilityAttrs, Role};
 use crate::api::View;
-use crate::layout::{Rect, ViewTree};
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+use crate::layout::Rect;
+use crate::layout::ViewTree;
 
 /// Marks an id derived from a view's key, keeping it apart from the
 /// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
@@ -100,6 +104,7 @@ impl Advertised {
 }
 
 /// One view as assistive technology should hear it.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 pub(crate) struct PublishedNode<'a> {
     /// The node's identity, from its layer and key.
     pub id: PublishedNodeId,
@@ -133,6 +138,7 @@ pub(crate) struct PublishedNode<'a> {
 /// document's popups, it is laid out and painted above the whole window — so
 /// each tree's root is a sibling at the top, and its bounds are mapped to
 /// where the tree is placed in the window.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 pub(crate) struct PublishedTrees<'a> {
     /// The root of each reachable tree, in paint order.
     pub roots: Vec<PublishedNodeId>,
@@ -140,6 +146,7 @@ pub(crate) struct PublishedTrees<'a> {
     pub nodes: Vec<PublishedNode<'a>>,
 }
 
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 impl<'a> PublishedTrees<'a> {
     /// Walks `tree` and every overlay layer within reach.
     pub fn of(tree: &'a ViewTree) -> Self {
@@ -164,6 +171,7 @@ impl<'a> PublishedTrees<'a> {
 /// space; each node's bounds are then mapped to where the tree is placed in
 /// the window (an overlay layer's transform), matching the coordinate space of
 /// hit testing and rendering.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 fn walk<'a>(
     layer: Option<&'a str>,
     tree: &'a ViewTree,
@@ -270,6 +278,7 @@ pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
 /// content is a negative translation; a position is its negation. A key that
 /// names nothing scrolling yields nothing, and the node keeps whatever number
 /// its attributes gave it.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 fn scroll_position(tree: &ViewTree, attrs: &AccessibilityAttrs) -> Option<f64> {
     let source = attrs.scroll_position.as_ref()?;
     let id = tree.id_for_key(&source.key)?;
@@ -287,6 +296,7 @@ fn scroll_position(tree: &ViewTree, attrs: &AccessibilityAttrs) -> Option<f64> {
 /// consumer resolves every id a node is labelled by and panics on one that is
 /// not in the tree, and ARIA silently names the element nothing, so a caption
 /// that is not published has to be dropped rather than pointed at.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 #[derive(Default)]
 struct Sink<'a> {
     nodes: Vec<PublishedNode<'a>>,
@@ -294,6 +304,7 @@ struct Sink<'a> {
     labelled_by: Vec<(usize, PublishedNodeId)>,
 }
 
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 impl<'a> Sink<'a> {
     fn push(&mut self, node: PublishedNode<'a>, labelled_by: Option<PublishedNodeId>) {
         if let Some(caption) = labelled_by {
@@ -341,6 +352,7 @@ impl<'a> Sink<'a> {
 /// event — a fling, a spring, a reveal — so [`ViewTree::scroll_offsets_changed`]
 /// re-sends too; that flag is set by whoever writes the offsets and cleared by
 /// scene generation, which runs after the update.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 #[derive(Debug)]
 pub(crate) struct ResendGate {
     dirty: bool,
@@ -348,12 +360,14 @@ pub(crate) struct ResendGate {
 }
 
 /// What the last update was built from.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SentTrees {
     rebuild: u64,
     layers: usize,
 }
 
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 impl ResendGate {
     /// A gate that sends the first update it is asked about.
     pub fn new() -> Self {
@@ -386,11 +400,12 @@ impl ResendGate {
     }
 }
 
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: SentTrees) -> bool {
     dirty || scroll_moved || sent != Some(now) || now.layers > 0
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "a11y", target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::api::Style;
