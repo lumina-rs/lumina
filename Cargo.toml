@@ -203,8 +203,6 @@ rfd = { version = "0.16.0", optional = true, default-features = false, features 
 # predefined Copy/Cut/Paste items, which Lumina never creates; the library is
 # absent on a stock Linux desktop and inert under Wayland.
 tray-icon = { version = "0.21.2", optional = true, default-features = false }
-# Native application menu bar (same `libxdo` reasoning as tray-icon)
-muda = { version = "0.17.1", optional = true, default-features = false, features = ["gtk"] }
 # Cross-platform clipboard (text and images)
 arboard = { version = "3.6.1", optional = true, features = ["wayland-data-control"] }
 
@@ -296,9 +294,9 @@ platform-full = ["platform-gbm"]
 # System clipboard (text and images) on its own — an embedded/kiosk build with
 # a text field can paste without dragging in tray icons, menus, and dialogs
 clipboard = ["arboard"]
-# Desktop integration features (file dialogs, system tray, menus, clipboard)
+# Desktop integration features (file dialogs, system tray, clipboard)
 # Not available on wasm32
-desktop = ["rfd", "tray-icon", "muda", "clipboard"]
+desktop = ["rfd", "tray-icon", "clipboard"]
 
 # === Text Rendering ===
 

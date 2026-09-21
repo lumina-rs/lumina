@@ -5,7 +5,6 @@
 //!
 //! - **File Dialogs**: Native open/save file dialogs
 //! - **System Tray**: System tray icon with context menu
-//! - **Menu Bar**: Native application menu bar
 //! - **Clipboard**: Text and image clipboard support
 //!
 //! # Feature Gate
@@ -43,8 +42,6 @@ mod clipboard;
 #[cfg(feature = "desktop")]
 mod dialogs;
 #[cfg(feature = "desktop")]
-mod menu;
-#[cfg(feature = "desktop")]
 mod preferences;
 #[cfg(feature = "desktop")]
 mod tray;
@@ -53,8 +50,6 @@ mod tray;
 pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(feature = "desktop")]
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
-#[cfg(feature = "desktop")]
-pub use menu::{AppMenuBar, MenuEntry, MenuError, MenuItemDef, SubmenuDef};
 #[cfg(feature = "desktop")]
 pub use preferences::{ColorScheme, MotionPreference, SystemPreferences};
 #[cfg(feature = "desktop")]

@@ -535,7 +535,6 @@ Found a security issue? Please report it privately via GitHub Security Advisorie
 | `image` | PNG decoding |
 | `rfd` | Native file dialogs (optional, `desktop` feature) |
 | `tray-icon` | System tray (optional, `desktop` feature) |
-| `muda` | Native menus (optional, `desktop` feature) |
 | `arboard` | Clipboard (optional, `desktop` feature) |
 
 No C dependencies in the core. No cmake. No pkg-config nightmares.

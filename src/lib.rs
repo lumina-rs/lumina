@@ -384,8 +384,8 @@ pub use platform::ColorScheme;
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    AppMenuBar, FileDialog, FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef,
-    SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, SystemPreferences, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
 pub use platform::{Clipboard, ClipboardError, ClipboardImage};

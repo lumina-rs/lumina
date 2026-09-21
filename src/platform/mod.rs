@@ -121,9 +121,8 @@ pub use drm::GbmBuffer;
 // Re-export desktop types for convenience
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop::{
-    AppMenuBar, FileDialog, FileDialogConfig, FileFilter, MenuEntry, MenuError, MenuItemDef,
-    MotionPreference, SubmenuDef, SystemPreferences, SystemTray, TrayConfig, TrayError,
-    TrayMenuEntry, TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, MotionPreference, SystemPreferences, SystemTray,
+    TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
 pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
