@@ -15,7 +15,7 @@ running it on a screen.
 | `platform-drm` / `platform-gbm` compile against drm 0.15, evdev 0.13, gbm 0.18 | `src/platform/drm/`, `src/platform/input/` | CI: `--all-features` check and clippy, `cargo hack --each-feature` with no exclusions |
 | Renderer output on a DRM display | `DrmPresenter`: GPU render (`HeadlessContext`), `read_pixels`, `FrameMut::copy_from_rgba` into the off-screen `DumbBuffer`, page flip, wait for the flip event | Unit tests for byte order, stride padding, clipping. Hardware tests (`--ignored`) for buffer create/map/destroy |
 | evdev into the tree | `EvdevDecoder` (SYN_REPORT framing, protocol-B slots, axis-range scaling) → `ViewTree::handle_evdev_event` | `tests/platform/linux.rs`: raw kernel event sequences through to `on_click` and typed characters |
-| A real UI on the route | `examples/platform/kiosk_demo.rs`: Views, text, pressed transitions, tap targets | Compiles in CI; **never run on a display** |
+| A real UI on the route | `examples/platform/kiosk_demo/`: Views, text, pressed transitions, tap targets | Compiles in CI; **never run on a display** |
 
 On 2026-09-17 the `--ignored` hardware tests passed on an AMD iGPU
 (`/dev/dri/card0`, amdgpu) with nothing connected: dumb buffer create, map,

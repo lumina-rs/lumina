@@ -527,7 +527,7 @@ test = true
 # --- Platform ---
 [[example]]
 name = "kiosk_demo"
-path = "examples/platform/kiosk_demo.rs"
+path = "examples/platform/kiosk_demo/main.rs"
 required-features = ["embedded"]
 
 # --- Effects ---

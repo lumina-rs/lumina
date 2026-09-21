@@ -40,8 +40,8 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: lumina
-      # --all-features enables `desktop` (tray-icon and muda link gtk3 on
-      # Linux) and `platform-gbm` (gbm-sys links libgbm).
+      # --all-features enables `desktop` (tray-icon links gtk3 on Linux) and
+      # `platform-gbm` (gbm-sys links libgbm).
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
       - run: cargo check --all-features --all-targets
       # Clippy before the test build: a lint failure then aborts after the
@@ -50,6 +50,33 @@ jobs:
       - run: cargo test --features testing --lib
       # evdev decoding and ViewTree dispatch; needs no display or input device.
       - run: cargo test --features testing,platform-drm --test platform
+
+  # Every job above runs on Linux, so a `#[cfg(target_os = "windows")]` arm is
+  # compiled by nothing: the native menu bar's Windows path stopped building
+  # when muda's HWND calls became `unsafe fn`, and nothing noticed until a
+  # Windows build. This job compiles and lints the Windows arms. Linux-only
+  # targets gate themselves on `target_os = "linux"` so `--all-targets` holds.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: lumina
+      - run: cargo check --all-features --all-targets
+      - run: cargo clippy --all-features --all-targets -- -D warnings
 
   # Compile configurations the default build never sees. `text` is a default
   # feature, so `cargo check --all-features` (and plain `cargo check`) leave all
@@ -76,8 +103,7 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: lumina
-      # --all-features enables `desktop`: tray-icon and muda link gtk3 on
-      # Linux.
+      # --all-features enables `desktop`: tray-icon links gtk3 on Linux.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
       # Prebuilt binary. `cargo install` builds it from source whenever the
       # rust-cache misses — a lockfile or toolchain change, or an eviction —

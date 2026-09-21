@@ -2,6 +2,8 @@
 //! through to `ViewTree` dispatch. No hardware is needed; the DRM side's
 //! hardware tests live beside the code and run with `--ignored`.
 
+#![cfg(target_os = "linux")]
+
 use lumina::platform::input::{InputEvent, TouchEventType};
 
 // ============================================================================

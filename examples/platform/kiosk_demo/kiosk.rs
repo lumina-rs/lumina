@@ -1,30 +1,4 @@
-//! Embedded kiosk demo - a touch UI with no display server.
-//!
-//! The full embedded route: a `ViewTree` rendered by the GPU, read back,
-//! copied into a DRM dumb buffer and page-flipped (`DrmPresenter`), with
-//! touch, mouse and keyboard arriving from evdev
-//! (`ViewTree::handle_evdev_event`).
-//!
-//! # Requirements
-//!
-//! - Linux with DRM/KMS support, on a GPU no display server is presenting on
-//! - User must be in the `video` and `input` groups
-//!
-//! ```bash
-//! sudo usermod -a -G video,input $USER
-//! # Log out and back in for group changes to take effect
-//! ```
-//!
-//! # Running
-//!
-//! From a virtual console (Ctrl+Alt+F3):
-//!
-//! ```bash
-//! cargo run --release --example kiosk_demo --features embedded
-//! ```
-//!
-//! Set `LUMINA_DRM_CARD=/dev/dri/card0` to choose the GPU that drives the
-//! display. Tap the buttons; press ESC to exit.
+//! The kiosk itself: DRM/KMS output and evdev input, both Linux-only.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -110,7 +84,7 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
     Ok(tree)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+pub fn run() -> Result<(), Box<dyn Error>> {
     let device = match std::env::var_os("LUMINA_DRM_CARD") {
         Some(path) => DrmDevice::open(path)?,
         None => DrmDevice::open_default()?,
