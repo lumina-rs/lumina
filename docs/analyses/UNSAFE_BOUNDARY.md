@@ -16,7 +16,7 @@ Versions were checked on 2026-09-21.
 
 | Need | Covered safely by | Unsafe we would own |
 |---|---|---|
-| DRM/KMS session and VT switching | logind over D-Bus with our own `zbus` proxy | none |
+| DRM/KMS session and VT switching | logind over D-Bus with our own `zbus` proxy; seatd via `seatd-client` | none |
 | DRM dumb buffers, PRIME, page flips, master | `drm` 0.15 | none |
 | evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
@@ -45,8 +45,10 @@ is not taken. With the kernel keyboard off, Ctrl+Alt+F*n* is ours to map to
   `(zvariant::OwnedFd, bool)` avoids that; `zvariant::OwnedFd` converts to
   `std::os::fd::OwnedFd` safely.
 - `saddle` 0.1.2 is a safe logind client returning `OwnedFd`, tokio-only.
-- `libseat` 0.2.4 has a safe API and is the only ready route for seatd
-  systems without systemd, but links C libseat.
+- `libseat` 0.2.4 has a safe API but links C libseat. For seatd systems
+  without systemd, `seatd-client` (lumina-rs/seatd-client, 2026-09-21) speaks
+  seatd's protocol in Rust over `rustix`'s safe `recvmsg`, with `unsafe`
+  forbidden; it is tested against a scripted server, not yet a live seatd.
 - `rustix` 1.1 has no VT/KD ioctl wrappers; its generic `ioctl` is `unsafe`.
 
 ## Linux: zero-copy presentation
