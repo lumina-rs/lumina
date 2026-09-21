@@ -46,8 +46,10 @@ impl Frame {
             return None;
         }
         let rgb = rgba
-            .chunks_exact(4)
-            .map(|p| [decode(p[0]), decode(p[1]), decode(p[2])])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, _]| [decode(r), decode(g), decode(b)])
             .collect();
         Some(Self { width, height, rgb })
     }

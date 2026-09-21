@@ -684,8 +684,10 @@ pub fn load_reference(path: &Path) -> Result<Frame, String> {
             w,
             h,
             &img.as_raw()
-                .chunks_exact(3)
-                .flat_map(|p| [p[0], p[1], p[2], u16::MAX])
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b]| [r, g, b, u16::MAX])
                 .collect::<Vec<_>>(),
         ),
         other => Frame::from_rgba8(w, h, other.to_rgba8().as_raw()),
