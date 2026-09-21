@@ -107,8 +107,8 @@ drop on switch-away, no input pause. Ctrl+Alt+Fn while it runs is undefined.
 
 The classic route is `VT_SETMODE` / `VT_RELDISP` on the tty with
 `SIGUSR1`/`SIGUSR2`. `nix`'s ioctl macros generate `unsafe fn`, and `rustix`
-has no VT ioctls, so that route needs `unsafe`. It is not taken without the
-project lead's decision.
+has no VT ioctls, so that route needs `unsafe`, which Lumina forbids. logind
+does the same work after `TakeControl` (docs/analyses/UNSAFE_BOUNDARY.md).
 
 ### logind over D-Bus
 

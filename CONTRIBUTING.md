@@ -176,18 +176,13 @@ See `docs/PANIC_AUDIT.md` for the full inventory and current status.
 
 ### Unsafe Code
 
-`#![deny(unsafe_code)]` is enforced crate-wide. Adding new `unsafe` blocks requires:
+Lumina contains no `unsafe`. `unsafe_code = "forbid"` in `Cargo.toml` enforces it for every target, and no `#[allow]` inside the crate can lift it. When an operation seems to need `unsafe`, the answer is one of these, in order:
 
-1. **A compelling justification** — the operation genuinely cannot be expressed in safe Rust.
-2. **A `// SAFETY:` comment** documenting exactly which invariants must hold and why they do. This is not optional. Follow the format:
-   ```rust
-   // SAFETY: `libc::dup` returns a new fd that we take exclusive ownership
-   // of via `OwnedFd::from_raw_fd`. If `dup` fails (returns < 0), we
-   // return Err before reaching `from_raw_fd`.
-   let fd = unsafe { ... };
-   ```
-3. **Minimal scope** — the unsafe block should contain only the unsafe operations, not surrounding safe code.
-4. **An `#[allow(unsafe_code)]` attribute** on the enclosing function or module, so the crate-wide deny still catches accidental unsafe elsewhere.
+1. **A safe API in a dependency.** Dependencies may use `unsafe` internally; Lumina calls only their safe functions. Search before concluding none exists — `docs/analyses/UNSAFE_BOUNDARY.md` records what the ecosystem covers.
+2. **A separate crate that owns the `unsafe`** behind a safe, typed public API. Its unsafe blocks carry `// SAFETY:` comments naming the invariants they rely on, and nothing it exports is an `unsafe fn` — a caller never inherits the obligation.
+3. **Not doing it yet.** A capability whose only route is `unsafe` inside Lumina waits for one of the two above.
+
+A macro from another crate can expand to an unsafe attribute such as `#[unsafe(no_mangle)]` without tripping the lint, so it counts as that crate's `unsafe`, under rule 2.
 
 ### Dependency Hygiene
 

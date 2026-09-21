@@ -45,9 +45,10 @@ a connected display (mode set, page flip, flip event) has run anywhere.
    working until `kiosk_demo` has run from a TTY.
 2. **Cost of the copy**, measured on that device at its native mode. That
    number decides item 3.
-3. **Zero-copy presentation.** wgpu 30 offers only `SurfaceTargetUnsafe::Drm`,
-   which needs `unsafe`. The crate has none; adding it is the project lead's
-   call.
+3. **Zero-copy presentation.** No safe route exists in wgpu 30 or any crate,
+   and Lumina forbids `unsafe`, so zero-copy would be a separate crate owning
+   three Vulkan-only calls (UNSAFE_BOUNDARY.md). Item 2's number decides
+   whether that crate is worth writing.
 4. **Per-frame tree ticking in the kiosk loop.** The demo advances interaction
    animations only. Scroll momentum, overlay and presence animations need the
    same per-frame calls `AppLoop` makes; a DRM counterpart of `AppLoop` is the

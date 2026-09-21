@@ -1,0 +1,137 @@
+# Unsafe Boundary
+
+Lumina and its sibling crates (lumina-ui, fontdf, lumina-builder,
+lumina-devtools, cargo-ship) contain no `unsafe`: each sets
+`unsafe_code = "forbid"` in its `Cargo.toml` `[lints.rust]` table, which covers
+every target and cannot be lifted by an `#[allow]`. Dependencies may use
+`unsafe` internally; our code calls only their safe functions. Work that has
+no safe route goes into a separate crate that owns the `unsafe` behind a safe,
+typed API (CONTRIBUTING.md, *Unsafe Code*).
+
+This document records, for every place the question has come up, whether an
+existing crate covers it safely or what a crate of ours would have to own.
+Versions were checked on 2026-09-21.
+
+## Summary
+
+| Need | Covered safely by | Unsafe we would own |
+|---|---|---|
+| DRM/KMS session and VT switching | logind over D-Bus with our own `zbus` proxy | none |
+| DRM dumb buffers, PRIME, page flips, master | `drm` 0.15 | none |
+| evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
+| Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
+| macOS transactional present on live resize | `objc2-app-kit` / `objc2-quartz-core` 0.3 (needs a spike) | none if the spike holds |
+| Native menu bar on Windows | nothing | 1 call (below); Lumina ships none |
+| Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
+| Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
+| Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
+| Android JNI: the current Activity | nothing | 1 call, inside android-text-input |
+| Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
+| Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
+| Memory-mapped font files | reading the file instead | none |
+
+## Linux: sessions and VT switching
+
+After `TakeControl`, logind puts the VT into graphics mode, disables the
+kernel keyboard, owns VT switching, and drops and restores DRM master around
+`PauseDevice`/`ResumeDevice`. No `VT_SETMODE`, `KDSETMODE` or `KDSKBMODE`
+ioctl is needed, so the `nix` ioctl route (whose macros generate `unsafe fn`)
+is not taken. With the kernel keyboard off, Ctrl+Alt+F*n* is ours to map to
+`Seat.SwitchTo`.
+
+- `logind-zbus` 5.3.2 covers `TakeControl`, `SwitchTo` and the pause/resume
+  signals safely, but its `TakeDevice` result exposes the fd only as `RawFd`.
+  A ~30-line `#[zbus::proxy]` of our own returning
+  `(zvariant::OwnedFd, bool)` avoids that; `zvariant::OwnedFd` converts to
+  `std::os::fd::OwnedFd` safely.
+- `saddle` 0.1.2 is a safe logind client returning `OwnedFd`, tokio-only.
+- `libseat` 0.2.4 has a safe API and is the only ready route for seatd
+  systems without systemd, but links C libseat.
+- `rustix` 1.1 has no VT/KD ioctl wrappers; its generic `ioctl` is `unsafe`.
+
+## Linux: zero-copy presentation
+
+No safe route exists in wgpu 30.0.1 or any crate.
+`SurfaceTargetUnsafe::Drm` goes through `create_surface_unsafe`, drives the
+mode set itself through VK_KHR_display (bypassing our `DrmPresenter`), and is
+reported not to work on V3DV (wgpu #8427). Importing a scanout buffer as a
+texture is `unsafe` at every step, and wgpu has no memory-import API
+(wgpu #2320, open since 2021). smithay's renderers are GLES-only with `unsafe`
+constructors.
+
+A crate of ours would own three calls, Vulkan only:
+`Device::as_hal::<Vulkan>`, `vulkan::Device::texture_from_dmabuf_fd` on a
+dma-buf exported from a GBM scanout buffer, and `create_texture_from_hal`. Its
+safety contract: fd, modifier, stride and offset describe the buffer, and the
+buffer outlives the texture. The GLES backend has no dma-buf import, so a GLES
+path would need raw EGL interop — a much larger surface. The copy path stays
+until the copy's measured cost on the target device justifies this crate
+(EMBEDDED_DRM_ROUTE_STATUS.md, item 3).
+
+## macOS: transactional present
+
+`objc2-app-kit` / `objc2-quartz-core` 0.3.2 expose `NSView::layer`,
+`NSView::setLayer`, `NSView::inLiveResize`, `NSWindow::contentView`,
+`NSApplication::windows` and `CAMetalLayer::setPresentsWithTransaction` as
+safe methods. winit (0.30.13 and 0.31.0-beta.3) hands out no typed `NSView`,
+and turning the raw-window-handle pointer into one is `unsafe`, so the safe
+route finds the view by comparing pointers: walk
+`NSApplication::sharedApplication(mtm).windows()` and match
+`contentView()`'s pointer against `AppKitWindowHandle::ns_view`.
+
+wgpu adds its `CAMetalLayer` as a *sublayer* of the view's layer (reading the
+sublayers is `unsafe`), unless the view's layer is already a `CAMetalLayer`,
+in which case it renders into that one. So we install our own
+`CAMetalLayer::new()` with `setLayer` before `create_surface`, keep it, and
+set `presentsWithTransaction` on it; wgpu-hal reads that flag on every
+acquire. Unverified until spiked: whether a replaced layer on a layer-backed
+view keeps its bounds and `contentsScale` in sync, since wgpu moved to the
+sublayer approach (#6107) to fix resize glitches. If the spike fails, the
+fallback is one `unsafe` call in a crate of ours.
+
+## Native menu bar
+
+muda (0.17 through 0.20.0) attaches to Windows only through
+`unsafe fn init_for_hwnd(hwnd: isize)` and its siblings; no crate attaches a
+native bar through `HasWindowHandle`. winit's safe `with_menu(HMENU)` loses
+`WM_COMMAND`, so clicks never arrive. macOS is safe (`init_for_nsapp`); Linux
+has no winit-compatible native bar. Lumina ships no native menu bar;
+lumina-ui draws its own menus. A native bar on Windows means a crate of ours
+owning the one `init_for_hwnd` call, given an HWND from the runner's own live
+window.
+
+## Android
+
+The entry point is `#[unsafe(no_mangle)] fn android_main(app: AndroidApp)`;
+`unsafe_code` rejects the attribute, and android-activity 0.6.1 ships no
+macro for it. A `macro_rules!` exported from another crate that expands to the
+attribute passes the lint in the calling crate (checked with rustc 1.98.1), so
+the entry point belongs in a small macro crate that owns it.
+
+android-text-input (jni 0.22.4, android-activity 0.6.1, MSRV 1.85) is the split
+crate that owns the Android JNI boundary. Its public API takes `&AndroidApp`
+and exports no `unsafe fn`:
+
+- **JavaVM:** `JavaVM::singleton()`, safe; android-activity initializes it
+  before `android_main`, and both crates resolve to the same jni 0.22.
+- **Natives:** the shim classes are `bind_java_type!` bindings. Each Rust
+  implementation is type-checked against its Java signature at compile time,
+  and looking the binding up through the DEX class loader registers it; the
+  `unsafe` `register_native_methods` call is jni's, inside the macro.
+- **Activity:** android-activity exposes only
+  `activity_as_ptr() -> *mut c_void`, so one `as_cast_raw` stays in
+  `dex::activity_of`, behind a safe signature that borrows the `AndroidApp`
+  whose documented contract keeps the reference valid. It is the crate's only
+  `unsafe` (`unsafe_code = "deny"`, one local `#[allow]`).
+- **Not covered:** a custom activity outside android-activity. No crate hands
+  out a typed Activity, and taking a raw pointer would put `unsafe` back in
+  the public API.
+
+## Enforcement gaps
+
+- `unsafe_code` does not see unsafe produced by another crate's macro, so the
+  lint alone does not prove a crate is free of it; review of new macro
+  dependencies does.
+- A `#[cfg(target_os = ...)]` arm is compiled only by CI jobs on that OS. CI
+  runs Linux (check, clippy, tests, feature matrix), wasm, and Windows (check
+  and clippy); macOS arms are compiled by no job.

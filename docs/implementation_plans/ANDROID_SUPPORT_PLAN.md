@@ -201,8 +201,8 @@ State of the crate:
   compose + moving candidate window), and Korean (jamo decompose) need those keyboards
   installed; the code paths are implemented and host-tested. Then its Phase 5
   (API review, publish).
-- Works under either activity flavor: `begin_with_activity(jobject)` takes
-  `AndroidApp::activity_as_ptr()` for android-activity/winit consumers.
+- Works under either android-activity backend (NativeActivity, GameActivity):
+  `TextInputSession::begin(&AndroidApp, config, initial)`, on jni 0.22.
 
 **Lumina's work is the `AndroidIme` driver** (`src/platform/android/ime.rs`), the third
 implementation of the pattern established by winit-IME and `WebIme` — days of glue,

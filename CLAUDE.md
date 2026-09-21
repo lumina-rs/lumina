@@ -56,7 +56,7 @@ Lumina is a **compositor**, not a widget toolkit. It's the shared rendering foun
 1. **Excellence Over Expedience** - When faced with "good enough" vs "correct," choose correct
 2. **Linux First, Web First-Class** - Linux/Vulkan is primary. SteamOS/Steam Deck is a priority. Web/WebGPU is a first-class target — all code must compile and run on `wasm32-unknown-unknown`
 3. **No Panics** - Return `Result` or `Option`. Panics only in tests/examples
-4. **No Unsafe Code** - `#![deny(unsafe_code)]` crate-wide
+4. **No Unsafe Code** - `unsafe_code = "forbid"` for every target; what needs `unsafe` lives in a separate crate with a safe API (CONTRIBUTING.md, Unsafe Code)
 5. **Accessibility is Non-Negotiable** - AccessKit on desktop, ARIA on web
 6. **Ergonomics First** - Use highest-level API available. Hide complexity. If examples need boilerplate, the API is wrong
 

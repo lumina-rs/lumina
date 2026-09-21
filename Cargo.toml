@@ -313,6 +313,11 @@ embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
 full = ["desktop", "a11y", "text", "blur", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
 
+[lints.rust]
+# `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the
+# table covers every target (examples, tests, benches), not just the library.
+unsafe_code = "forbid"
+
 # Security-relevant Clippy lints — production code denies unwrap/expect via lib.rs
 [lints.clippy]
 
