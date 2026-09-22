@@ -57,6 +57,8 @@ Marcus uses **Lumina (Desktop)** as his primary framework.
 2. **Performance:** His audio engine runs on a high-priority background thread. He uses Lumina's **Spring Physics** to make the knobs and sliders feel heavy and physical.
 3. **High Refresh:** He enables the "Mailbox" presentation mode. On his 144Hz monitor, the knobs turn buttery smooth with zero latency.
 4. **Desktop Integration:** He adds keyboard shortcuts (Cmd+S to save, Cmd+Z to undo) that work correctly on both Mac and Windows. Native file dialogs for importing/exporting patches. A system tray icon for quick access when the app is minimized. Drag & drop to import audio samples directly onto the canvas.
+
+   *Scope note (2026-09-22):* menus are lumina-ui's drawn `MenuBar` on every platform. A native macOS menu bar (the screen-top bar Mac users expect) is planned but not built: lumina-ui `docs/implementation_plans/MACOS_NATIVE_MENU_BAR_PLAN.md`. On macOS Marcus gets only winit's default application menu until then.
 5. **Distribution:** He compiles a single binary. It's 15MB (compared to Electron's 150MB).
 
 **The Stack:**

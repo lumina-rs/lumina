@@ -21,7 +21,8 @@ Versions were checked on 2026-09-21.
 | evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
 | macOS transactional present on live resize | `objc2-app-kit` / `objc2-quartz-core` 0.3 (needs a spike) | none if the spike holds |
-| Native menu bar on Windows | nothing | 1 call (below); Lumina ships none |
+| Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
+| Native menu bar on Windows | nothing | 1 call (below); not built, by decision |
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
@@ -99,9 +100,17 @@ muda (0.17 through 0.20.0) attaches to Windows only through
 native bar through `HasWindowHandle`. winit's safe `with_menu(HMENU)` loses
 `WM_COMMAND`, so clicks never arrive. macOS is safe (`init_for_nsapp`); Linux
 has no winit-compatible native bar. Lumina ships no native menu bar;
-lumina-ui draws its own menus. A native bar on Windows means a crate of ours
-owning the one `init_for_hwnd` call, given an HWND from the runner's own live
-window.
+lumina-ui draws its own menus. A native bar on Windows would mean a crate of
+ours owning the one `init_for_hwnd` call, given an HWND from the runner's own
+live window.
+
+That crate is not built, by decision (2026-09-22). Only macOS needs a native
+bar: the screen-top menu bar is where Mac users look for an app's commands,
+and a menu drawn inside the window does not replace it. On Windows and Linux
+a menu bar is part of the window, and lumina-ui's drawn `MenuBar` fills that
+role. The macOS bar is planned in lumina-ui
+`docs/implementation_plans/MACOS_NATIVE_MENU_BAR_PLAN.md`, and it needs no
+`unsafe`.
 
 ## Android
 
