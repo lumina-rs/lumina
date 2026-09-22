@@ -418,8 +418,9 @@ pub struct Renderer<'window> {
     // Managed internally by Renderer - users don't need to worry about it.
     interaction_state: InteractionContext,
 
-    // Transition for interactive views that don't set their own.
-    default_transition: crate::Transition,
+    // The design tokens views resolve against; its motion profile is the
+    // transition for interactive views that don't set their own.
+    design_tokens: crate::DesignTokens,
 
     // Text measurer for ViewTree layout in builds without the `text` feature,
     // installed via `set_text_measurer`. Text builds measure with the
@@ -927,7 +928,7 @@ impl<'window> Renderer<'window> {
             scale_factor: 1.0,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
-            default_transition: crate::Transition::SMOOTH,
+            design_tokens: crate::DesignTokens::default(),
             #[cfg(not(feature = "text"))]
             text_measurer: None,
             color_scheme: crate::platform::ColorScheme::detect(),
@@ -1684,22 +1685,30 @@ impl<'window> Renderer<'window> {
         self.compositor.set_scale_factor(scale);
     }
 
-    /// Sets the transition for interactive views that don't set their own.
+    /// Sets the design tokens of the app.
     ///
-    /// This is the ambient motion of the app: a design language sets it once
-    /// and every hover, press, focus, selection and value spring follows it
-    /// unless a view calls [`View::transition`](crate::View::transition) or a
-    /// per-state variant. Applied at the next
-    /// [`layout_view_tree`](Self::layout_view_tree); views already animating
-    /// are retuned in place. Defaults to [`Transition::SMOOTH`](crate::Transition::SMOOTH).
-    pub fn set_default_transition(&mut self, transition: crate::Transition) {
-        self.default_transition = transition;
+    /// A design language sets them once and every view follows them. Their
+    /// [`motion`](crate::DesignTokens::motion) profile is the ambient motion:
+    /// every hover, press, focus, selection and value spring uses it unless a
+    /// view calls [`View::transition`](crate::View::transition) or a per-state
+    /// variant. Applied at the next [`layout_view_tree`](Self::layout_view_tree);
+    /// views already animating are retuned in place. Defaults to
+    /// [`DesignTokens::default`](crate::DesignTokens::default).
+    pub fn set_design_tokens(&mut self, tokens: crate::DesignTokens) {
+        self.design_tokens = tokens;
     }
 
-    /// The transition interactive views animate with when they don't set their own.
+    /// The design tokens views resolve against.
+    #[must_use]
+    pub fn design_tokens(&self) -> &crate::DesignTokens {
+        &self.design_tokens
+    }
+
+    /// The transition interactive views animate with when they don't set their
+    /// own: the tokens' motion profile.
     #[must_use]
     pub fn default_transition(&self) -> crate::Transition {
-        self.default_transition
+        self.design_tokens.motion.transition()
     }
 
     /// Handles common window events that affect rendering.
@@ -2653,13 +2662,14 @@ impl<'window> Renderer<'window> {
         }
 
         // Auto-initialize animation state for any new interactive views
+        let default_transition = self.default_transition();
         self.interaction_state
-            .init_animations_from_tree(tree, self.default_transition);
+            .init_animations_from_tree(tree, default_transition);
 
         // Also initialize for overlay trees (dropdowns, modals, tooltips)
         for overlay in tree.overlays() {
             self.interaction_state
-                .init_animations_from_tree(&overlay.tree, self.default_transition);
+                .init_animations_from_tree(&overlay.tree, default_transition);
         }
 
         // Apply value spring overrides to layout properties (e.g., width_percent)

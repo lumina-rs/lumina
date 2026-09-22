@@ -2784,9 +2784,10 @@ impl View {
 
     /// Sets this view's transition for every state without its own override.
     ///
-    /// Views that don't call this animate with the renderer's ambient default
-    /// ([`Renderer::set_default_transition`](crate::Renderer::set_default_transition)),
-    /// which is how a design language sets motion once for the whole app.
+    /// Views that don't call this animate with the renderer's ambient default,
+    /// the motion profile of its
+    /// [`DesignTokens`](crate::Renderer::set_design_tokens), which is how a
+    /// design language sets motion once for the whole app.
     /// Call this only where a view deliberately departs from that default.
     ///
     /// # Example

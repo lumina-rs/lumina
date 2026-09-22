@@ -1,6 +1,6 @@
 # Design Tokens in the Engine
 
-**Status:** Plan of record. Phase 0 done (2026-09-22); Phase 1 next.
+**Status:** Plan of record. Phases 0 and 1 done (2026-09-22); Phase 2 next.
 **Date:** 2026-09-15
 **Repos:** `lumina` (new `api/design` module, `Style`/`View`/`Renderer` changes, examples), `lumina-ui` (becomes a consumer of the moved types), `lumina-builder` (generated code must still compile)
 
@@ -216,6 +216,9 @@ Each phase compiles and passes on its own; each is one PR.
   profile's transition.
 - **Gate:** the spring-retune-in-place behaviour keeps its existing test;
   `spring_step_converges` unaffected.
+- Raw lumina's ambient spring moves from `Transition::SMOOTH` (stiffness
+  630) to the neutral profile, `response(0.3, 1.0)` (stiffness ≈ 439), so
+  the engine and lumina-ui's neutral themes share one default.
 
 ### Phase 2 — The type ramp
 
