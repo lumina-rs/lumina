@@ -1,0 +1,62 @@
+//! The bundle of tokens one design resolves against.
+
+use super::{
+    Density, MotionProfile, Radius, RadiusScale, Space, SpacingScale, TextMetrics, TextTier,
+    TypeScale,
+};
+
+/// One design's scales, resolved together.
+///
+/// A framework assembles this from its theme; every named step a view asks
+/// for is looked up here.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DesignTokens {
+    /// Weights and the per-tier type ramp.
+    pub type_scale: TypeScale,
+    /// The spacing scale [`Space`] steps resolve through.
+    pub spacing: SpacingScale,
+    /// The radius scale [`Radius`] steps resolve through.
+    pub radii: RadiusScale,
+    /// Spacing and text density.
+    pub density: Density,
+    /// The default spring.
+    pub motion: MotionProfile,
+}
+
+impl DesignTokens {
+    /// A spacing step in logical pixels, at this density.
+    pub fn space(&self, step: Space) -> f32 {
+        step.resolve(&self.spacing, &self.density)
+    }
+
+    /// A radius step in logical pixels.
+    pub fn radius(&self, step: Radius) -> f32 {
+        step.resolve(&self.radii)
+    }
+
+    /// A tier's metrics at this density.
+    pub fn text(&self, tier: TextTier) -> TextMetrics {
+        self.type_scale.resolve(tier, &self.density)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::design::TextDensity;
+
+    #[test]
+    fn resolves_every_axis_against_its_own_density() {
+        let tokens = DesignTokens {
+            density: Density {
+                scale: 0.5,
+                text: TextDensity::Compact,
+                ..Density::default()
+            },
+            ..DesignTokens::default()
+        };
+        assert_eq!(tokens.space(Space::Lg), 8.0);
+        assert_eq!(tokens.radius(Radius::Lg), 8.0, "radii ignore density");
+        assert_eq!(tokens.text(TextTier::Body).size, 13.0);
+    }
+}

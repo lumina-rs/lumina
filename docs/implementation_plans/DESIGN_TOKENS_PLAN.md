@@ -1,6 +1,6 @@
 # Design Tokens in the Engine
 
-**Status:** Plan of record. Not started.
+**Status:** Plan of record. Phase 0 done (2026-09-22); Phase 1 next.
 **Date:** 2026-09-15
 **Repos:** `lumina` (new `api/design` module, `Style`/`View`/`Renderer` changes, examples), `lumina-ui` (becomes a consumer of the moved types), `lumina-builder` (generated code must still compile)
 
@@ -202,6 +202,9 @@ Each phase compiles and passes on its own; each is one PR.
   `TextStyle` becomes `TextMetrics` at every use site (rename, ~40 sites).
 - `Theme::tokens()` added with a default implementation over the existing
   accessors. Nothing calls it yet.
+- `Space::resolve` takes a `SpacingScale` and a `Density` rather than a
+  theme; lumina-ui's callers go through `Theme::space(step)`, and
+  `resolve_current` is gone.
 - **Gate:** both crates' unit tests unchanged; lumina-ui goldens unchanged;
   `lumina-builder` compiles with its generated code.
 
@@ -231,9 +234,8 @@ Each phase compiles and passes on its own; each is one PR.
   numeric conversion. `gap` defaults to `Space::Md` (§4.4).
 - Resolution in the same view-tree pass as Phase 2, with `Density::scale`
   applied to named steps and never to `Px`.
-- lumina-ui passes `Space` straight through; `Space::resolve` and
-  `resolve_current` are deleted along with the `theme.spacing()` bindings
-  that fed them.
+- lumina-ui passes `Space` straight through; `Theme::space` is deleted
+  along with the `theme.spacing()` bindings that fed it.
 - **This is the phase that touches every consumer.** Convert lumina's
   examples (17 files with `font_size`, ~200 spacing/radius sites), lumina-ui
   (compiler-enumerated), and check lumina-builder's generated output.

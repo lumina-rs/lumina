@@ -235,6 +235,12 @@ pub use api::{
     srgb_u8_to_linear,
     word_boundary_at,
 };
+// Design tokens
+pub use api::{
+    Density, DesignTokens, MotionProfile, Radius, RadiusScale, Space, SpacingScale, TextDensity,
+    TextMetrics, TextTier, TextTierStyle, TextWeightRole, TypeRamp, TypeScale,
+    font_weight_from_u16,
+};
 
 // Backend re-exports - buffer types
 pub use backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};

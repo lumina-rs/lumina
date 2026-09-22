@@ -4,6 +4,7 @@
 //! - [`View`]: The fundamental building block of UI composition
 //! - [`Style`]: Declarative styling for views
 //! - [`Color`]: Color representation with HDR support
+//! - [`design`]: Design tokens — type ramp, spacing and radius scales, density, motion
 //! - [`TextureId`]: Reference to textures in the material system
 //! - [`TextContent`], [`TextAlign`], [`TextOverflow`]: Text content for views
 //! - [`Signal`], [`Effect`], [`Computed`]: Reactive state management
@@ -17,6 +18,7 @@
 mod child_animation;
 mod color;
 mod cursor;
+pub mod design;
 mod display;
 pub mod drag;
 pub mod events;
@@ -55,6 +57,11 @@ pub(crate) use child_animation::ViewPresence;
 pub use child_animation::{ChildAnimation, ExitMode};
 pub use color::{Color, srgb_u8_to_linear};
 pub use cursor::CursorStyle;
+pub use design::{
+    Density, DesignTokens, MotionProfile, Radius, RadiusScale, Space, SpacingScale, TextDensity,
+    TextMetrics, TextTier, TextTierStyle, TextWeightRole, TypeRamp, TypeScale,
+    font_weight_from_u16,
+};
 pub use display::DisplayConfig;
 pub use drag::{
     DEFAULT_DRAG_THRESHOLD, DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState,
