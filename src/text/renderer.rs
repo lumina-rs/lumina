@@ -424,6 +424,7 @@ impl TextSelection {
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
+use super::snap::snap_origin;
 use super::{GlyphAtlas, TextStyle, TextTransform};
 
 #[cfg(feature = "text-sdf")]
@@ -1443,12 +1444,13 @@ impl TextRenderer {
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
+        let origin = snap_origin(position, scale).position;
 
         for run in buffer.layout_runs() {
             let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
-                // Get physical glyph with subpixel positioning
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let spacing_offset = glyph_index as f32 * letter_spacing;
+                let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
                 let cache_key = physical_glyph.cache_key;
 
                 // Rasterize and cache glyph if needed
@@ -1495,18 +1497,8 @@ impl TextRenderer {
                     }
                 };
 
-                // Calculate glyph position in physical pixels (internal calculation)
-                // - run.line_y is in physical pixels (from scaled font metrics)
-                // - physical_glyph.x/y are subpixel offsets in physical pixels
-                // - placement.left/top are in physical pixels
-                let phys_glyph_x = physical_glyph.x as f32 + placement.left as f32;
-                let phys_glyph_y = run.line_y + physical_glyph.y as f32 - placement.top as f32;
-
-                // Convert to logical coordinates for output
-                // position is already in logical coords, glyph offsets need conversion
-                let spacing_offset = glyph_index as f32 * letter_spacing;
-                let glyph_x = position[0] + phys_glyph_x * inv_scale + spacing_offset;
-                let glyph_y = position[1] + phys_glyph_y * inv_scale;
+                let glyph_x = (physical_glyph.x + placement.left) as f32 * inv_scale;
+                let glyph_y = (physical_glyph.y - placement.top) as f32 * inv_scale;
 
                 // Glyph size also converted to logical for consistent scaling
                 let glyph_w = width as f32 * inv_scale;
@@ -1564,10 +1556,11 @@ impl TextRenderer {
         // Extract transform scale - we apply this CPU-side to both positions AND sizes
         // This ensures proper kerning when scaling text
         let (scale_x, scale_y) = transform.scale;
+        let origin = snap_origin(position, scale).position;
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let physical_glyph = place_on_grid(glyph, &run, origin, 0.0, scale);
                 let cache_key = physical_glyph.cache_key;
 
                 let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
@@ -1604,14 +1597,13 @@ impl TextRenderer {
                     }
                 };
 
-                // Calculate base offsets from text origin (in logical coords)
-                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
-                let offset_y =
-                    (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
-
-                // Apply scale to BOTH positions and sizes (CPU-side for proper kerning)
-                let glyph_x = position[0] + offset_x * scale_x;
-                let glyph_y = position[1] + offset_y * scale_y;
+                // Offsets from the snapped origin, so the scale (applied CPU-side
+                // to positions as well as sizes, which keeps kerning) grows the
+                // run from its origin rather than from the page corner.
+                let offset_x = (physical_glyph.x + placement.left) as f32 * inv_scale - origin[0];
+                let offset_y = (physical_glyph.y - placement.top) as f32 * inv_scale - origin[1];
+                let glyph_x = origin[0] + offset_x * scale_x;
+                let glyph_y = origin[1] + offset_y * scale_y;
                 let glyph_w = width as f32 * inv_scale * scale_x;
                 let glyph_h = height as f32 * inv_scale * scale_y;
 
@@ -1717,11 +1709,13 @@ impl TextRenderer {
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
         let letter_spacing = style.letter_spacing;
+        let origin = snap_origin(position, scale).position;
 
         for run in buffer.layout_runs() {
             let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
+                let spacing_offset = glyph_index as f32 * letter_spacing;
+                let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
                 let cache_key = physical_glyph.cache_key;
 
                 let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
@@ -1758,14 +1752,10 @@ impl TextRenderer {
                     }
                 };
 
-                // Calculate positions with scale and letter spacing applied
-                let offset_x = (physical_glyph.x as f32 + placement.left as f32) * inv_scale;
-                let offset_y =
-                    (run.line_y + physical_glyph.y as f32 - placement.top as f32) * inv_scale;
-                let spacing_offset = glyph_index as f32 * letter_spacing;
-
-                let glyph_x = position[0] + offset_x * scale_x + spacing_offset;
-                let glyph_y = position[1] + offset_y * scale_y;
+                let offset_x = (physical_glyph.x + placement.left) as f32 * inv_scale - origin[0];
+                let offset_y = (physical_glyph.y - placement.top) as f32 * inv_scale - origin[1];
+                let glyph_x = origin[0] + offset_x * scale_x;
+                let glyph_y = origin[1] + offset_y * scale_y;
                 let glyph_w = width as f32 * inv_scale * scale_x;
                 let glyph_h = height as f32 * inv_scale * scale_y;
 
@@ -3003,6 +2993,31 @@ impl Default for TextRenderer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Places a glyph of a shaped run on the physical pixel grid.
+///
+/// The run's origin (logical, already snapped by [`snap_origin`]), the
+/// letter-spacing advance and the run's baseline are folded into the position
+/// that cosmic-text quantises: it truncates y to a whole physical pixel and
+/// moves the fractional x into the cache key's subpixel bin, so the fraction
+/// shifts the raster instead of the quad. The result's `x`/`y` are absolute
+/// physical pixels. Passing a zero offset and adding the origin afterwards
+/// would put whole-pixel rasters on fractional quads and blur every glyph.
+fn place_on_grid(
+    glyph: &cosmic_text::LayoutGlyph,
+    run: &cosmic_text::LayoutRun<'_>,
+    origin: [f32; 2],
+    spacing_offset: f32,
+    scale: f32,
+) -> cosmic_text::PhysicalGlyph {
+    glyph.physical(
+        (
+            (origin[0] + spacing_offset) * scale,
+            origin[1] * scale + run.line_y,
+        ),
+        1.0,
+    )
 }
 
 #[cfg(test)]

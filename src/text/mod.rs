@@ -72,6 +72,7 @@ pub(crate) mod instance_cache;
 mod renderer;
 mod selection;
 mod shortcuts;
+pub(crate) mod snap;
 mod style;
 mod transform;
 mod undo;

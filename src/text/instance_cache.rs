@@ -213,10 +213,15 @@ impl TextInstanceCache {
 /// Parameters for computing a text instance content hash.
 ///
 /// Contains all fields that affect the generated `TextInstance` values.
-/// Excludes position (handled via delta), z_index and text_scale (applied post-generation),
-/// clip_bounds (used for scissor, not instance data), and vibrant config (rendering-only).
+/// Excludes z_index and text_scale (applied post-generation), clip_bounds
+/// (used for scissor, not instance data), and vibrant config (rendering-only).
+/// Position is handled via delta, except for its subpixel phase: instances
+/// prepared on a different quarter of a physical pixel are drawn from
+/// different rasters, so [`x_phase`](Self::x_phase) is part of the key.
 pub(crate) struct ContentHashParams<'a> {
     pub content: &'a str,
+    /// Quarter-pixel phase of the snapped origin (`SnappedOrigin::x_phase`).
+    pub x_phase: u8,
     pub font_size: f32,
     pub line_height: f32,
     pub max_width: Option<f32>,
@@ -235,6 +240,7 @@ pub(crate) struct ContentHashParams<'a> {
 pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     let ContentHashParams {
         content,
+        x_phase,
         font_size,
         line_height,
         max_width,
@@ -251,6 +257,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     let mut hasher = crate::hash::FastHasher::default();
 
     content.hash(&mut hasher);
+    x_phase.hash(&mut hasher);
     font_size.to_bits().hash(&mut hasher);
     line_height.to_bits().hash(&mut hasher);
     max_width.map(|w| w.to_bits()).hash(&mut hasher);
@@ -332,6 +339,7 @@ mod tests {
     fn base_params() -> ContentHashParams<'static> {
         ContentHashParams {
             content: "Hello",
+            x_phase: 0,
             font_size: 16.0,
             line_height: 24.0,
             max_width: None,
@@ -360,6 +368,19 @@ mod tests {
         let h1 = base_hash();
         let h2 = base_hash();
         assert_eq!(h1, h2, "Same inputs must produce same hash");
+    }
+
+    #[test]
+    fn content_hash_x_phase_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams {
+            x_phase: 1,
+            ..base_params()
+        });
+        assert_ne!(
+            h1, h2,
+            "A different subpixel phase is drawn from different rasters"
+        );
     }
 
     #[test]

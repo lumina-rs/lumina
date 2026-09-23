@@ -21,6 +21,7 @@ use crate::compositor::state::TextHitCache;
 use crate::compositor::state::{CompositorState, QueuedText};
 #[cfg(feature = "text")]
 use crate::text::instance_cache::{CachedInstances, ContentHashParams, compute_content_hash};
+use crate::text::snap::snap_origin;
 
 /// Accumulates text instances (plain or styled) into state buffers.
 ///
@@ -47,8 +48,10 @@ pub(crate) fn accumulate_text_instances(
     let scale_factor = text_renderer.scale_factor();
     let atlas_gen = glyph_atlas.generation();
     let font_gen = text_renderer.font_generation();
+    let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
+        x_phase: snapped.x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
         max_width: text.max_width,
@@ -66,7 +69,7 @@ pub(crate) fn accumulate_text_instances(
     let z = text.z_index;
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = text.position;
+    let origin = snapped.position;
 
     // Check cache — clone data to release borrow before extending buffers
     let cached = state
@@ -75,10 +78,9 @@ pub(crate) fn accumulate_text_instances(
         .map(|(instances, base_pos)| (instances.clone(), base_pos));
 
     if let Some((cached_instances, base_pos)) = cached {
-        let delta = [
-            text.position[0] - base_pos[0],
-            text.position[1] - base_pos[1],
-        ];
+        // Same phase, so the delta is a whole number of physical pixels and
+        // the reused quads stay on the grid.
+        let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
         let has_delta = delta[0].abs() > f32::EPSILON || delta[1].abs() > f32::EPSILON;
         let params = TextTransformParams {
             delta: if has_delta { Some(delta) } else { None },
@@ -119,13 +121,13 @@ pub(crate) fn accumulate_text_instances(
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
         let instances =
-            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, text.position, style);
+            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, origin, style);
 
         // Cache the raw instances
         state.text_instance_cache.insert(
             content_hash,
             CachedInstances::Styled(instances.clone()),
-            text.position,
+            origin,
             atlas_gen,
             font_gen,
         );
@@ -144,7 +146,7 @@ pub(crate) fn accumulate_text_instances(
             &buffer,
             glyph_atlas,
             queue,
-            text.position,
+            origin,
             text.color.into(),
             text.letter_spacing,
         );
@@ -153,7 +155,7 @@ pub(crate) fn accumulate_text_instances(
         state.text_instance_cache.insert(
             content_hash,
             CachedInstances::Plain(instances.clone()),
-            text.position,
+            origin,
             atlas_gen,
             font_gen,
         );
@@ -205,8 +207,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let scale_factor = text_renderer.scale_factor();
     let atlas_gen = glyph_atlas.generation();
     let font_gen = text_renderer.font_generation();
+    let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
+        x_phase: snapped.x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
         max_width: text.max_width,
@@ -224,7 +228,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let z = text.z_index;
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = text.position;
+    let origin = snapped.position;
 
     // Check cache
     let cached = state
@@ -233,10 +237,9 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .map(|(instances, base_pos)| (instances.clone(), base_pos));
 
     if let Some((cached_instances, base_pos)) = cached {
-        let delta = [
-            text.position[0] - base_pos[0],
-            text.position[1] - base_pos[1],
-        ];
+        // Same phase, so the delta is a whole number of physical pixels and
+        // the reused quads stay on the grid.
+        let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
         let has_delta = delta[0].abs() > f32::EPSILON || delta[1].abs() > f32::EPSILON;
 
         if let CachedInstances::Plain(instances) = cached_instances {
@@ -266,7 +269,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         &buffer,
         glyph_atlas,
         queue,
-        text.position,
+        origin,
         text.color.into(),
         text.letter_spacing,
     );
@@ -275,7 +278,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     state.text_instance_cache.insert(
         content_hash,
         CachedInstances::Plain(instances.clone()),
-        text.position,
+        origin,
         atlas_gen,
         font_gen,
     );
