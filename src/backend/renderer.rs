@@ -1691,8 +1691,9 @@ impl<'window> Renderer<'window> {
     /// [`motion`](crate::DesignTokens::motion) profile is the ambient motion:
     /// every hover, press, focus, selection and value spring uses it unless a
     /// view calls [`View::transition`](crate::View::transition) or a per-state
-    /// variant. Applied at the next [`layout_view_tree`](Self::layout_view_tree);
-    /// views already animating are retuned in place. Defaults to
+    /// variant. Applied at the next [`layout_view_tree`](Self::layout_view_tree):
+    /// text tiers re-resolve against the new ramp and density, and views
+    /// already animating are retuned in place. Defaults to
     /// [`DesignTokens::default`](crate::DesignTokens::default).
     pub fn set_design_tokens(&mut self, tokens: crate::DesignTokens) {
         self.design_tokens = tokens;
@@ -2646,6 +2647,8 @@ impl<'window> Renderer<'window> {
     ) -> Result<(), crate::layout::LayoutError> {
         // Automatically sync scale factor so users don't have to
         tree.set_scale_factor(self.scale_factor);
+        // Text tiers resolve against the app's tokens before text is measured.
+        tree.set_design_tokens(self.design_tokens);
 
         #[cfg(feature = "text")]
         {

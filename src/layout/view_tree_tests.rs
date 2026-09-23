@@ -13793,3 +13793,153 @@ fn suppressed_shadowed_view_casts_no_shadow() {
         "an invisible view's shadow leaked through a fade layer"
     );
 }
+
+// =============================================================================
+// Design Tokens: text tiers resolve against the tree's tokens
+// =============================================================================
+
+mod design_tokens {
+    use super::*;
+    use crate::api::FontWeight;
+    use crate::api::design::{DesignTokens, TextDensity, TextTier, TypeRamp};
+    use crate::layout::OverlayLayer;
+
+    fn compact() -> DesignTokens {
+        let mut tokens = DesignTokens::default();
+        tokens.density.text = TextDensity::Compact;
+        tokens
+    }
+
+    fn text_of<'a>(tree: &'a ViewTree, key: &str) -> &'a crate::api::TextContent {
+        let id = tree.find_view_by_key(key).expect("keyed view");
+        tree.view_at(id)
+            .and_then(View::text_content)
+            .expect("text content")
+    }
+
+    fn column(child: View) -> View {
+        View::new()
+            .style(
+                Style::new()
+                    .flex_direction(crate::api::FlexDirection::Column)
+                    .width(400.0)
+                    .height(300.0),
+            )
+            .child(child)
+    }
+
+    #[test]
+    fn a_tier_resolves_against_the_tree_tokens_and_sizes_the_box() {
+        let mut tokens = DesignTokens::default();
+        tokens.type_scale.ramp = TypeRamp::neutral().with_size(TextTier::Title, 30.0);
+        let root = column(
+            View::new()
+                .key("t")
+                .text("Title")
+                .text_tier(TextTier::Title),
+        );
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_design_tokens(tokens);
+        tree.compute_layout_with_text(400.0, 300.0, &mut MockMeasurer)
+            .expect("layout");
+
+        let tc = text_of(&tree, "t");
+        assert_eq!(tc.font_size, 30.0);
+        assert!((tc.line_height - 30.0 * 1.2).abs() < 1e-4);
+        let id = tree.find_view_by_key("t").expect("t");
+        let bounds = tree.get_bounds(id).expect("bounds");
+        assert!((bounds.height - tc.line_height).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_token_change_re_resolves_and_re_measures_text_already_laid_out() {
+        let root = column(View::new().key("t").text("Body"));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut MockMeasurer)
+            .expect("layout");
+        assert_eq!(text_of(&tree, "t").font_size, 14.0);
+        let id = tree.find_view_by_key("t").expect("t");
+        let before = tree.get_bounds(id).expect("bounds").height;
+
+        tree.set_design_tokens(compact());
+        tree.compute_layout_with_text(400.0, 300.0, &mut MockMeasurer)
+            .expect("layout");
+
+        assert_eq!(text_of(&tree, "t").font_size, 13.0);
+        let id = tree.find_view_by_key("t").expect("t");
+        let after = tree.get_bounds(id).expect("bounds").height;
+        // Layout snaps boxes to whole pixels: 19.6 → 20, 18.2 → 18.
+        assert_eq!(before, (14.0_f32 * 1.4).round());
+        assert_eq!(
+            after,
+            (13.0_f32 * 1.4).round(),
+            "the box follows the re-resolved leading, not the cached run"
+        );
+    }
+
+    #[test]
+    fn the_same_tokens_again_change_nothing() {
+        let mut tree = ViewTree::new(column(View::new().text("x"))).expect("tree");
+        let before = tree.rebuild_counter();
+        tree.set_design_tokens(DesignTokens::default());
+        assert_eq!(tree.rebuild_counter(), before);
+        tree.set_design_tokens(compact());
+        assert_ne!(tree.rebuild_counter(), before);
+    }
+
+    #[test]
+    fn explicit_metrics_survive_a_token_change() {
+        let root = column(
+            View::new()
+                .key("t")
+                .text("Fixed")
+                .text_tier(TextTier::Heading)
+                .font_size(20.0)
+                .line_height(30.0)
+                .text_weight(FontWeight::Black)
+                .letter_spacing(1.5),
+        );
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_design_tokens(compact());
+
+        let tc = text_of(&tree, "t");
+        assert_eq!(tc.tier, TextTier::Heading);
+        assert_eq!(tc.font_size, 20.0);
+        assert_eq!(tc.line_height, 30.0);
+        assert_eq!(tc.weight, Some(FontWeight::Black));
+        assert_eq!(tc.letter_spacing, 1.5);
+    }
+
+    #[test]
+    fn views_entering_the_tree_resolve_against_its_tokens() {
+        let mut tree = ViewTree::new(column(View::new().key("a").text("a"))).expect("tree");
+        tree.set_design_tokens(compact());
+
+        tree.set_root(column(View::new().key("b").text("b")))
+            .expect("set_root");
+        assert_eq!(text_of(&tree, "b").font_size, 13.0, "set_root");
+
+        tree.patch_subtree("b", View::new().key("b").text("patched"))
+            .expect("patch");
+        assert_eq!(text_of(&tree, "b").font_size, 13.0, "patch_subtree");
+    }
+
+    #[test]
+    fn an_overlay_resolves_against_the_tree_it_sits_over() {
+        let mut tree = ViewTree::new(column(View::new().text("base"))).expect("tree");
+        tree.set_design_tokens(compact());
+
+        let overlay = ViewTree::new(column(View::new().key("o").text("menu"))).expect("overlay");
+        tree.set_overlay(OverlayLayer::new("menu", overlay));
+        let layer = tree.overlays().next().expect("overlay");
+        assert_eq!(text_of(&layer.tree, "o").font_size, 13.0);
+
+        tree.set_design_tokens(DesignTokens::default());
+        let layer = tree.overlays().next().expect("overlay");
+        assert_eq!(
+            text_of(&layer.tree, "o").font_size,
+            14.0,
+            "a later token change reaches overlays already installed"
+        );
+    }
+}

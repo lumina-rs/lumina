@@ -160,17 +160,13 @@ pub struct TextMetrics {
 }
 
 impl TextMetrics {
-    /// Applies size, line height, weight, and letter spacing to a text view.
+    /// Applies size, line height, weight, and letter spacing to a text view,
+    /// as explicit metrics its tier does not replace.
     pub fn apply(&self, view: View) -> View {
-        let view = view
-            .font_size(self.size)
+        view.font_size(self.size)
             .line_height(self.line_height)
-            .text_weight(self.weight);
-        if self.letter_spacing != 0.0 {
-            view.letter_spacing(self.letter_spacing)
-        } else {
-            view
-        }
+            .text_weight(self.weight)
+            .letter_spacing(self.letter_spacing)
     }
 
     /// The same style at another size, leading scaled to match.

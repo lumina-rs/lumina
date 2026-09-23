@@ -17,9 +17,7 @@
 //! ```
 
 use crate::api::Color;
-
-/// Default font size in logical pixels.
-pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+use crate::api::design::{DesignTokens, TextTier};
 
 // =============================================================================
 // OpenType Font Features
@@ -827,9 +825,6 @@ impl From<RichText> for TextBody {
     }
 }
 
-/// Default line height ratio (multiplied by font size).
-pub const DEFAULT_LINE_HEIGHT_RATIO: f32 = 1.2;
-
 /// Horizontal text alignment within the View's content area.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum TextAlign {
@@ -921,9 +916,15 @@ impl TextOverflow {
 pub struct TextContent {
     /// The text string to display.
     pub text: String,
-    /// Font size in logical pixels.
+    /// The role of the text in the type ramp. Size, line height, weight and
+    /// letter spacing come from this tier, except where
+    /// [`overrides`](Self::overrides) sets them.
+    pub tier: TextTier,
+    /// The metrics set explicitly, which the tier does not replace.
+    pub overrides: TextMetricOverrides,
+    /// Font size in logical pixels, resolved from the tier and overrides.
     pub font_size: f32,
-    /// Line height in logical pixels.
+    /// Line height in logical pixels, resolved from the tier and overrides.
     pub line_height: f32,
     /// Text color. When `None`, inherits from the nearest ancestor with a
     /// `text_color` set (via [`Style::text_color`] or [`View::text_color`]),
@@ -947,14 +948,14 @@ pub struct TextContent {
     /// When `None`, the system default font is used. The font name is passed
     /// to cosmic-text's fontdb which handles fallback if the font is not found.
     pub font_family: Option<String>,
-    /// Letter spacing (tracking) in logical pixels.
+    /// Letter spacing (tracking) in logical pixels, resolved from the tier
+    /// and overrides.
     ///
     /// Positive values increase spacing between characters,
-    /// negative values tighten spacing. Default is `0.0`.
+    /// negative values tighten spacing.
     pub letter_spacing: f32,
-    /// Font weight (None = Normal/400).
+    /// Font weight, resolved from the tier and overrides (None = Normal/400).
     ///
-    /// When set, overrides the default font weight for this text content.
     /// Requires the font to have the requested weight variant available;
     /// cosmic-text falls back to the closest available weight.
     pub weight: Option<FontWeight>,
@@ -988,6 +989,20 @@ pub struct TextContent {
     /// Requires the `text-sdf` feature; without it (or when SDF resources
     /// are unavailable at runtime) the text falls back to raster rendering.
     pub scalable: bool,
+}
+
+/// Text metrics set explicitly on a [`TextContent`], which its
+/// [`tier`](TextContent::tier) does not replace when it resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextMetricOverrides {
+    /// Font size in logical pixels.
+    pub size: Option<f32>,
+    /// Line height in logical pixels.
+    pub line_height: Option<f32>,
+    /// Font weight.
+    pub weight: Option<FontWeight>,
+    /// Letter spacing in logical pixels.
+    pub letter_spacing: Option<f32>,
 }
 
 // =============================================================================
@@ -1041,10 +1056,13 @@ pub struct SelectionInfo {
 
 impl Default for TextContent {
     fn default() -> Self {
+        let body = DesignTokens::default().text(TextTier::Body);
         Self {
             text: String::new(),
-            font_size: DEFAULT_FONT_SIZE,
-            line_height: DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO,
+            tier: TextTier::Body,
+            overrides: TextMetricOverrides::default(),
+            font_size: body.size,
+            line_height: body.line_height,
             color: None,
             align: TextAlign::default(),
             valign: TextValign::default(),
@@ -1053,8 +1071,8 @@ impl Default for TextContent {
             outline: None,
             vibrant: None,
             font_family: None,
-            letter_spacing: 0.0,
-            weight: None,
+            letter_spacing: body.letter_spacing,
+            weight: Some(body.weight),
             style: None,
             font_features: None,
             edit_info: None,
@@ -1066,8 +1084,9 @@ impl Default for TextContent {
 impl TextContent {
     /// Creates new text content with the given string.
     ///
-    /// Uses default values for font size (14.0), line height (16.8),
-    /// color (black), alignment (start/center), and overflow (clip).
+    /// The text is [`TextTier::Body`], resolved against the default design
+    /// tokens (14px, 1.4 leading) until a view tree resolves it against its
+    /// own; color is inherited, alignment start/center, overflow wraps.
     ///
     /// # Example
     ///
@@ -1091,23 +1110,55 @@ impl TextContent {
         !self.text.is_empty() || self.edit_info.is_some()
     }
 
-    /// Sets the font size in logical pixels.
+    /// Sets the type-ramp tier, dropping any explicitly set metrics.
+    #[inline]
+    pub fn tier(mut self, tier: TextTier) -> Self {
+        self.tier = tier;
+        self.overrides = TextMetricOverrides::default();
+        self.resolve(&DesignTokens::default());
+        self
+    }
+
+    /// Sets the font size in logical pixels, keeping the tier.
     ///
-    /// Also updates line height proportionally using [`DEFAULT_LINE_HEIGHT_RATIO`].
+    /// Line height follows the size at the tier's leading ratio, and any
+    /// line height set before this is dropped; set one after it to keep it.
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
-        self.font_size = size;
-        self.line_height = size * DEFAULT_LINE_HEIGHT_RATIO;
+        self.overrides.size = Some(size);
+        self.overrides.line_height = None;
+        self.resolve(&DesignTokens::default());
         self
     }
 
     /// Sets the line height in logical pixels.
     ///
-    /// Use this to override the automatic line height calculation.
+    /// Use this to override the tier's leading.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
+        self.overrides.line_height = Some(height);
         self.line_height = height;
         self
+    }
+
+    /// Fills the resolved metrics from the tier against `tokens`, keeping
+    /// every metric in [`overrides`](Self::overrides).
+    ///
+    /// An overridden size keeps the tier's leading ratio, so a 12px control
+    /// label still has the control tier's rhythm.
+    pub fn resolve(&mut self, tokens: &DesignTokens) {
+        let tier = tokens.text(self.tier);
+        let metrics = match self.overrides.size {
+            Some(size) => tier.with_size(size),
+            None => tier,
+        };
+        self.font_size = metrics.size;
+        self.line_height = self.overrides.line_height.unwrap_or(metrics.line_height);
+        self.weight = Some(self.overrides.weight.unwrap_or(metrics.weight));
+        self.letter_spacing = self
+            .overrides
+            .letter_spacing
+            .unwrap_or(metrics.letter_spacing);
     }
 
     /// Sets the text color.
@@ -1273,6 +1324,7 @@ impl TextContent {
     /// Positive values spread characters apart, negative values tighten them.
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.overrides.letter_spacing = Some(spacing);
         self.letter_spacing = spacing;
         self
     }
@@ -1283,6 +1335,7 @@ impl TextContent {
     /// cosmic-text falls back to the closest available weight.
     #[inline]
     pub fn weight(mut self, weight: FontWeight) -> Self {
+        self.overrides.weight = Some(weight);
         self.weight = Some(weight);
         self
     }
@@ -1291,9 +1344,8 @@ impl TextContent {
     ///
     /// Shorthand for `.weight(FontWeight::Bold)`.
     #[inline]
-    pub fn bold(mut self) -> Self {
-        self.weight = Some(FontWeight::Bold);
-        self
+    pub fn bold(self) -> Self {
+        self.weight(FontWeight::Bold)
     }
 
     /// Sets OpenType font features.
@@ -1344,11 +1396,10 @@ mod tests {
     fn default_values() {
         let content = TextContent::default();
         assert!(content.text.is_empty());
-        assert_eq!(content.font_size, DEFAULT_FONT_SIZE);
-        assert_eq!(
-            content.line_height,
-            DEFAULT_FONT_SIZE * DEFAULT_LINE_HEIGHT_RATIO
-        );
+        assert_eq!(content.tier, TextTier::Body);
+        assert_eq!(content.font_size, 14.0);
+        assert!((content.line_height - 14.0 * 1.4).abs() < 1e-4);
+        assert_eq!(content.weight, Some(FontWeight::Normal));
         assert_eq!(content.color, None);
         assert_eq!(content.align, TextAlign::Start);
         assert_eq!(content.valign, TextValign::Center);
@@ -1359,14 +1410,19 @@ mod tests {
     fn new_with_text() {
         let content = TextContent::new("Hello");
         assert_eq!(content.text, "Hello");
-        assert_eq!(content.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(content.font_size, 14.0);
     }
 
     #[test]
-    fn font_size_updates_line_height() {
+    fn font_size_keeps_the_tier_leading_ratio() {
         let content = TextContent::new("Test").font_size(20.0);
         assert_eq!(content.font_size, 20.0);
-        assert_eq!(content.line_height, 20.0 * DEFAULT_LINE_HEIGHT_RATIO);
+        assert!((content.line_height - 20.0 * 1.4).abs() < 1e-4);
+
+        let control = TextContent::new("Test")
+            .tier(TextTier::Control)
+            .font_size(20.0);
+        assert!((control.line_height - 20.0 * 1.2).abs() < 1e-4);
     }
 
     #[test]
@@ -2077,5 +2133,98 @@ mod tests {
         assert!(html.contains("font-feature-settings:"));
         assert!(html.contains("\"smcp\" 1"));
         assert!(html.contains("\"tnum\" 1"));
+    }
+
+    use crate::api::design::{Density, TextDensity};
+
+    /// The neutral ramp as the design guide writes it, independent of the
+    /// type_ramp module: size, density step, leading ratio, weight, tracking.
+    const NEUTRAL: [(TextTier, f32, f32, f32, FontWeight, f32); 10] = [
+        (
+            TextTier::Display,
+            28.0,
+            0.0,
+            1.15,
+            FontWeight::SemiBold,
+            -0.5,
+        ),
+        (TextTier::Title, 22.0, 0.0, 1.2, FontWeight::SemiBold, -0.25),
+        (
+            TextTier::Subtitle,
+            18.0,
+            0.0,
+            1.25,
+            FontWeight::SemiBold,
+            0.0,
+        ),
+        (
+            TextTier::Heading,
+            16.0,
+            1.0,
+            1.25,
+            FontWeight::SemiBold,
+            0.0,
+        ),
+        (
+            TextTier::Subheading,
+            14.0,
+            1.0,
+            1.4,
+            FontWeight::Medium,
+            0.0,
+        ),
+        (TextTier::Body, 14.0, 1.0, 1.4, FontWeight::Normal, 0.0),
+        (TextTier::Control, 14.0, 1.0, 1.2, FontWeight::Normal, 0.0),
+        (TextTier::Callout, 13.0, 1.0, 1.3, FontWeight::Normal, 0.0),
+        (TextTier::Caption, 12.0, 1.0, 1.35, FontWeight::Normal, 0.0),
+        (TextTier::Footnote, 11.0, 0.0, 1.3, FontWeight::Medium, 0.3),
+    ];
+
+    #[test]
+    fn every_tier_resolves_at_every_text_density() {
+        for (density, step) in [
+            (TextDensity::Compact, -1.0),
+            (TextDensity::Standard, 0.0),
+            (TextDensity::Comfortable, 1.0),
+        ] {
+            let tokens = DesignTokens {
+                density: Density {
+                    text: density,
+                    ..Density::default()
+                },
+                ..DesignTokens::default()
+            };
+            for (tier, size, density_step, leading, weight, tracking) in NEUTRAL {
+                let mut tc = TextContent::new("x").tier(tier);
+                tc.resolve(&tokens);
+                let expected = size + density_step * step;
+                assert_eq!(tc.font_size, expected, "{tier:?} at {density:?}");
+                assert!(
+                    (tc.line_height - expected * leading).abs() < 1e-4,
+                    "{tier:?} at {density:?}"
+                );
+                assert_eq!(tc.weight, Some(weight), "{tier:?} at {density:?}");
+                assert_eq!(tc.letter_spacing, tracking, "{tier:?} at {density:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tier_drops_metrics_set_before_it() {
+        let tc = TextContent::new("x")
+            .font_size(30.0)
+            .weight(FontWeight::Black)
+            .tier(TextTier::Caption);
+        assert_eq!(tc.overrides, TextMetricOverrides::default());
+        assert_eq!(tc.font_size, 12.0);
+        assert_eq!(tc.weight, Some(FontWeight::Normal));
+    }
+
+    #[test]
+    fn font_size_drops_a_line_height_set_before_it() {
+        let tc = TextContent::new("x").line_height(40.0).font_size(20.0);
+        assert!((tc.line_height - 20.0 * 1.4).abs() < 1e-4);
+        let tc = TextContent::new("x").font_size(20.0).line_height(40.0);
+        assert_eq!(tc.line_height, 40.0);
     }
 }

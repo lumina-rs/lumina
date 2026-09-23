@@ -11,8 +11,8 @@ use crate::api::ime::ImeEvent;
 use crate::api::scroll_timeline::{ScrollKeyframes, ScrollTimeline};
 use crate::api::style::StyleOverride;
 use crate::api::text_content::{
-    DEFAULT_LINE_HEIGHT_RATIO, FontFeatures, FontStyle, FontWeight, TextAlign, TextContent,
-    TextOutline, TextOverflow, TextShadow, TextValign, VibrantTextConfig,
+    FontFeatures, FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow,
+    TextShadow, TextValign, VibrantTextConfig,
 };
 use crate::api::transition::{StateTransitions, Transition};
 use crate::api::{
@@ -1479,9 +1479,36 @@ impl View {
         self
     }
 
-    /// Sets the font size in logical pixels.
+    /// Sets the text's role in the type ramp.
     ///
-    /// Also updates line height proportionally (font_size × 1.2).
+    /// Size, line height, weight and letter spacing come from the tier,
+    /// resolved against the view tree's [`DesignTokens`](crate::DesignTokens)
+    /// at layout, so a theme or density change restyles the text without a
+    /// rebuild. Text without a tier is [`TextTier::Body`](crate::TextTier::Body).
+    /// Metrics set before this call are dropped; set them after it to
+    /// override the tier.
+    ///
+    /// If no text content exists, creates one with an empty string.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// View::new()
+    ///     .text("Settings")
+    ///     .text_tier(TextTier::Title)
+    /// ```
+    #[inline]
+    pub fn text_tier(mut self, tier: crate::api::design::TextTier) -> Self {
+        let tc = self.text_content.take().unwrap_or_default();
+        self.text_content = Some(tc.tier(tier));
+        self
+    }
+
+    /// Sets the font size in logical pixels, keeping the tier.
+    ///
+    /// Line height follows at the tier's leading ratio; a line height set
+    /// before this call is dropped. Prefer [`text_tier`](Self::text_tier):
+    /// a size is the override, for the value the ramp has no tier for.
     /// If no text content exists, creates one with an empty string.
     ///
     /// # Example
@@ -1493,20 +1520,19 @@ impl View {
     /// ```
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.font_size = size;
-        tc.line_height = size * DEFAULT_LINE_HEIGHT_RATIO;
+        let tc = self.text_content.take().unwrap_or_default();
+        self.text_content = Some(tc.font_size(size));
         self
     }
 
     /// Sets the line height in logical pixels.
     ///
-    /// Use this to override the automatic line height calculation.
+    /// Use this to override the tier's leading.
     /// If no text content exists, creates one with an empty string.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.line_height = height;
+        let tc = self.text_content.take().unwrap_or_default();
+        self.text_content = Some(tc.line_height(height));
         self
     }
 
@@ -1546,8 +1572,8 @@ impl View {
     /// ```
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.letter_spacing = spacing;
+        let tc = self.text_content.take().unwrap_or_default();
+        self.text_content = Some(tc.letter_spacing(spacing));
         self
     }
 
@@ -1564,8 +1590,8 @@ impl View {
     /// ```
     #[inline]
     pub fn text_weight(mut self, weight: FontWeight) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.weight = Some(weight);
+        let tc = self.text_content.take().unwrap_or_default();
+        self.text_content = Some(tc.weight(weight));
         self
     }
 
@@ -1582,10 +1608,8 @@ impl View {
     ///     .text_bold()
     /// ```
     #[inline]
-    pub fn text_bold(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
-        tc.weight = Some(FontWeight::Bold);
-        self
+    pub fn text_bold(self) -> Self {
+        self.text_weight(FontWeight::Bold)
     }
 
     /// Sets the font style for this view's text content.
@@ -3487,7 +3511,10 @@ mod tests {
         let view = View::new().text("Test").font_size(24.0);
         let tc = view.text_content().expect("should have text content");
         assert!((tc.font_size - 24.0).abs() < 0.001);
-        assert!((tc.line_height - 24.0 * DEFAULT_LINE_HEIGHT_RATIO).abs() < 0.001);
+        assert!(
+            (tc.line_height - 24.0 * 1.4).abs() < 0.001,
+            "body leading ratio"
+        );
     }
 
     #[test]

@@ -103,8 +103,6 @@ pub use api::{
     ContinuousAnimation,
     CursorStyle,
     DEFAULT_DRAG_THRESHOLD,
-    DEFAULT_FONT_SIZE,
-    DEFAULT_LINE_HEIGHT_RATIO,
     DEFAULT_PAN_EDGE_WIDTH,
     DeferredShape,
     Dimension,
@@ -208,6 +206,7 @@ pub use api::{
     TextEditInfo,
     // Text editing interaction
     TextEditInteraction,
+    TextMetricOverrides,
     TextOutline,
     TextOverflow,
     TextShadow,

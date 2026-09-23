@@ -358,6 +358,10 @@ pub struct ViewTree {
     /// where a view's layout style changes without a rebuild.
     layout_synced_at: Option<u64>,
 
+    /// The design tokens text tiers resolve against. Views are resolved as
+    /// they enter the tree, and all of them again when the tokens change.
+    design_tokens: crate::api::design::DesignTokens,
+
     // === Scene Fragment Cache ===
     /// Caches the scene output (quads + text) of keyed subtrees across frames.
     /// Clean subtrees reuse cached output, skipping full subtree traversal.
@@ -533,6 +537,7 @@ impl ViewTree {
             rebuild_counter: 0,
             reveal_request: None,
             layout_synced_at: None,
+            design_tokens: crate::api::design::DesignTokens::default(),
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
             continuous_animation_count: initial_animation_count,
@@ -750,6 +755,40 @@ impl ViewTree {
         &mut self.root
     }
 
+    /// The design tokens this tree's text tiers resolve against.
+    pub fn design_tokens(&self) -> &crate::api::design::DesignTokens {
+        &self.design_tokens
+    }
+
+    /// Sets the design tokens text tiers resolve against.
+    ///
+    /// Views entering the tree afterwards resolve as they arrive. When the
+    /// tokens differ from the current ones, every view already in the tree
+    /// and its overlays re-resolves, its cached scene fragments are marked
+    /// dirty, and text is re-measured at the next
+    /// [`compute_layout_with_text`](Self::compute_layout_with_text); the same
+    /// tokens again are free.
+    pub fn set_design_tokens(&mut self, tokens: crate::api::design::DesignTokens) {
+        if tokens == self.design_tokens {
+            return;
+        }
+        self.design_tokens = tokens;
+        resolve_text_tiers(&mut self.root, &tokens);
+        for overlay in &mut self.overlays {
+            overlay.tree.set_design_tokens(tokens);
+        }
+        // The views' structure is unchanged, so the built layout tree stands;
+        // a new rebuild generation makes the next text layout re-measure, and
+        // re-recording the visual hashes dirties every fragment whose text
+        // metrics moved.
+        self.rebuild_counter += 1;
+        self.scene_cache.begin_rebuild();
+        super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
+        self.scene_cache.propagate_rebuild_dirty();
+        let live_keys: HashSet<Cow<'static, str>> = self.key_to_id.keys().cloned().collect();
+        self.scene_cache.finish_rebuild(&live_keys);
+    }
+
     /// Updates the root view and rebuilds the layout tree.
     ///
     /// Interaction state (hover, focus, pressed, selected, disabled, animations)
@@ -804,6 +843,8 @@ impl ViewTree {
         self.node_transforms.clear();
 
         // Swap in the new root, keeping the old one alive for exit capture
+        let mut root = root;
+        resolve_text_tiers(&mut root, &self.design_tokens);
         let old_root = std::mem::replace(&mut self.root, root);
 
         // Capture exit ghosts for presence-managed children that vanish in
@@ -949,6 +990,7 @@ impl ViewTree {
         //    disappears entirely.
         let mut replacement = new_view;
         replacement.id = target_id;
+        resolve_text_tiers(&mut replacement, &self.design_tokens);
 
         // Preserve the old key on the replacement if it doesn't have one
         if replacement.key.is_none() {
@@ -3690,6 +3732,9 @@ impl ViewTree {
     /// tree.set_overlay(OverlayLayer::new("my-modal", modal_tree).as_modal(0.5));
     /// ```
     pub fn set_overlay(&mut self, mut layer: OverlayLayer) {
+        // An overlay's text resolves against the tokens of the tree it sits
+        // over; resolvers build overlay trees fresh, at the default tokens.
+        layer.tree.set_design_tokens(self.design_tokens);
         // A child cannot exist without its parent: a registration that
         // outlived the content it sat in still declares a layer, and that
         // layer must not come back on its own.
@@ -4340,6 +4385,16 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
 /// This is a free function (not a method) so it can be called while holding
 /// mutable borrows on other ViewTree fields — the same pattern that the
 /// legacy `find_in` DFS used, but in O(depth) instead of O(tree).
+/// Resolves the text tier of `view` and every descendant against `tokens`.
+fn resolve_text_tiers(view: &mut View, tokens: &crate::api::design::DesignTokens) {
+    if let Some(tc) = view.text_content.as_mut() {
+        tc.resolve(tokens);
+    }
+    for child in &mut view.children {
+        resolve_text_tiers(child, tokens);
+    }
+}
+
 pub(super) fn view_at_in<'a>(
     root: &'a View,
     view_paths: &HashMap<ViewId, Vec<usize>>,

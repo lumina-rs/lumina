@@ -105,9 +105,9 @@ pub use style::{
     TextureId, TrackBound,
 };
 pub use text_content::{
-    CaretInfo, DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT_RATIO, FontFeature, FontFeatures, FontStyle,
-    FontWeight, RichText, SelectionInfo, SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo,
-    TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, VibrantTextConfig,
+    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
+    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextMetricOverrides, TextOutline,
+    TextOverflow, TextShadow, TextSpan, TextValign, VibrantTextConfig,
 };
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
