@@ -10,6 +10,7 @@
 
 mod enums;
 mod grid;
+mod resolved;
 #[allow(clippy::module_inception)]
 mod style;
 mod style_override;

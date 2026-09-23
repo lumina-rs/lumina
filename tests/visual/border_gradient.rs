@@ -11,6 +11,7 @@
 //! `has_visible_border()` is false for such a style, so the behavioural tests
 //! here pin that the view still produces a quad and still reaches the GPU.
 
+use lumina::Radius;
 use lumina::api::{Color, Style, View};
 use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::layout::{InteractionContext, ViewTree};
@@ -240,7 +241,7 @@ fn golden_conic_rainbow_border() {
                     .width(240.0)
                     .height(140.0)
                     .margin(30.0)
-                    .corner_radius(24.0)
+                    .corner_radius(Radius::Px(24.0))
                     .background(Color::srgb(0.06, 0.06, 0.08))
                     .border_gradient(4.0, rainbow_conic()),
             ),
@@ -265,7 +266,7 @@ fn golden_linear_border() {
                     .width(240.0)
                     .height(140.0)
                     .margin(30.0)
-                    .corner_radius(16.0)
+                    .corner_radius(Radius::Px(16.0))
                     .border_gradient(6.0, gradient),
             ),
         );
@@ -285,7 +286,7 @@ fn golden_border_over_fill() {
                     .width(240.0)
                     .height(140.0)
                     .margin(30.0)
-                    .corner_radius(20.0)
+                    .corner_radius(Radius::Px(20.0))
                     .background(Color::srgb(0.85, 0.85, 0.9))
                     .border_gradient(8.0, rainbow_conic()),
             ),
@@ -310,7 +311,7 @@ fn golden_translucent_over_solid_border() {
                     .width(240.0)
                     .height(140.0)
                     .margin(30.0)
-                    .corner_radius(16.0)
+                    .corner_radius(Radius::Px(16.0))
                     .border_gradient(10.0, gradient)
                     .border(10.0, Color::srgb(0.8, 0.1, 0.3)),
             ),
@@ -331,7 +332,7 @@ fn golden_hairline_border() {
                     .width(160.0)
                     .height(80.0)
                     .margin(20.0)
-                    .corner_radius(12.0)
+                    .corner_radius(Radius::Px(12.0))
                     .border_gradient(1.0, rainbow_conic()),
             ),
         );

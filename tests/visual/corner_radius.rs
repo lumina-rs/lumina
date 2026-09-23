@@ -9,6 +9,7 @@
 //! path (sdf.wgsl) and the overflow:hidden rounded-clip path (the alpha-mask
 //! promotion through material.wgsl).
 
+use lumina::Radius;
 use lumina::api::{Color, Overflow, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
@@ -54,7 +55,12 @@ fn golden_over_half_shapes() {
             .left(24.0)
             .width(258.0)
             .height(27.7)
-            .corner_radii([96.0, 96.0, 24.0, 24.0])
+            .corner_radii([
+                Radius::Px(96.0),
+                Radius::Px(96.0),
+                Radius::Px(24.0),
+                Radius::Px(24.0),
+            ])
             .background(Color::srgb(0.95, 0.80, 0.30))
     });
 
@@ -64,7 +70,12 @@ fn golden_over_half_shapes() {
             .left(306.0)
             .width(20.0)
             .height(120.0)
-            .corner_radii([18.0, 2.0, 2.0, 18.0])
+            .corner_radii([
+                Radius::Px(18.0),
+                Radius::Px(2.0),
+                Radius::Px(2.0),
+                Radius::Px(18.0),
+            ])
             .background(Color::srgb(0.35, 0.75, 0.95))
     });
 
@@ -74,7 +85,12 @@ fn golden_over_half_shapes() {
             .left(24.0)
             .width(40.0)
             .height(30.0)
-            .corner_radii([28.0, 0.0, 28.0, 0.0])
+            .corner_radii([
+                Radius::Px(28.0),
+                Radius::Px(0.0),
+                Radius::Px(28.0),
+                Radius::Px(0.0),
+            ])
             .background(Color::srgb(0.55, 0.90, 0.45))
     });
 
@@ -84,7 +100,7 @@ fn golden_over_half_shapes() {
             .left(88.0)
             .width(120.0)
             .height(40.0)
-            .corner_radius(1000.0)
+            .corner_radius(Radius::Px(1000.0))
             .background(Color::srgb(0.90, 0.45, 0.65))
     });
 
@@ -131,7 +147,12 @@ fn golden_over_half_clip() {
                 .left(21.0)
                 .width(258.0)
                 .height(100.0)
-                .corner_radii([96.0, 96.0, 24.0, 24.0])
+                .corner_radii([
+                    Radius::Px(96.0),
+                    Radius::Px(96.0),
+                    Radius::Px(24.0),
+                    Radius::Px(24.0),
+                ])
                 .overflow(Overflow::Hidden)
         })
         .child(spill)
@@ -171,7 +192,12 @@ fn over_half_clip_renders_text() {
                 .left(160.0)
                 .width(120.0)
                 .height(100.0)
-                .corner_radii([96.0, 96.0, 24.0, 24.0])
+                .corner_radii([
+                    Radius::Px(96.0),
+                    Radius::Px(96.0),
+                    Radius::Px(24.0),
+                    Radius::Px(24.0),
+                ])
                 .overflow(Overflow::Hidden)
         })
         .child(label);

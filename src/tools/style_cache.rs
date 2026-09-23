@@ -410,7 +410,7 @@ mod tests {
         let light_card = cache.get("light", "card", &themes).unwrap();
 
         // Verify the styles have correct values from their themes
-        assert_eq!(dark_card.corner_radii, [12.0; 4]);
-        assert_eq!(light_card.corner_radii, [16.0; 4]);
+        assert_eq!(dark_card.corner_radii_px(), [12.0; 4]);
+        assert_eq!(light_card.corner_radii_px(), [16.0; 4]);
     }
 }

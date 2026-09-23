@@ -362,6 +362,10 @@ pub struct ViewTree {
     /// they enter the tree, and all of them again when the tokens change.
     design_tokens: crate::api::design::DesignTokens,
 
+    /// Set when a token change re-resolved spacing the layout tree's node
+    /// styles were built from; the next layout rebuilds them.
+    layout_styles_stale: bool,
+
     // === Scene Fragment Cache ===
     /// Caches the scene output (quads + text) of keyed subtrees across frames.
     /// Clean subtrees reuse cached output, skipping full subtree traversal.
@@ -538,6 +542,7 @@ impl ViewTree {
             reveal_request: None,
             layout_synced_at: None,
             design_tokens: crate::api::design::DesignTokens::default(),
+            layout_styles_stale: false,
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
             continuous_animation_count: initial_animation_count,
@@ -568,6 +573,7 @@ impl ViewTree {
     /// allocation churn and preserves Taffy's internal layout cache.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
         let _span = tracing::debug_span!("view_tree_diff").entered();
+        self.layout_styles_stale = false;
 
         // Phase 1: Capture ALL old NodeIds for orphan cleanup.
         let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
@@ -755,33 +761,40 @@ impl ViewTree {
         &mut self.root
     }
 
-    /// The design tokens this tree's text tiers resolve against.
+    /// The design tokens this tree's text tiers, spacing and radii resolve
+    /// against.
     pub fn design_tokens(&self) -> &crate::api::design::DesignTokens {
         &self.design_tokens
     }
 
-    /// Sets the design tokens text tiers resolve against.
+    /// Sets the design tokens text tiers, spacing and radii resolve against.
     ///
     /// Views entering the tree afterwards resolve as they arrive. When the
     /// tokens differ from the current ones, every view already in the tree
     /// and its overlays re-resolves, its cached scene fragments are marked
-    /// dirty, and text is re-measured at the next
-    /// [`compute_layout_with_text`](Self::compute_layout_with_text); the same
-    /// tokens again are free.
+    /// dirty, and the next layout picks up the new spacing and re-measures
+    /// text; the same tokens again are free.
     pub fn set_design_tokens(&mut self, tokens: crate::api::design::DesignTokens) {
         if tokens == self.design_tokens {
             return;
         }
         self.design_tokens = tokens;
-        resolve_text_tiers(&mut self.root, &tokens);
+        resolve_design_tokens(&mut self.root, &tokens);
         for overlay in &mut self.overlays {
             overlay.tree.set_design_tokens(tokens);
         }
-        // The views' structure is unchanged, so the built layout tree stands;
-        // a new rebuild generation makes the next text layout re-measure, and
-        // re-recording the visual hashes dirties every fragment whose text
-        // metrics moved.
+        // The views' structure is unchanged, but the spacing their layout
+        // nodes were built from moved: the next layout rebuilds the node
+        // styles, reusing every node, and re-records the visual hashes so
+        // every fragment whose metrics or radii moved is dirty. A new rebuild
+        // generation makes the next text layout re-measure.
+        self.layout_styles_stale = true;
         self.rebuild_counter += 1;
+    }
+
+    /// Re-records every view's visual hash against the previous frame's,
+    /// dirtying the scene fragments whose appearance changed in place.
+    fn rerecord_visual_hashes(&mut self) {
         self.scene_cache.begin_rebuild();
         super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
         self.scene_cache.propagate_rebuild_dirty();
@@ -844,7 +857,7 @@ impl ViewTree {
 
         // Swap in the new root, keeping the old one alive for exit capture
         let mut root = root;
-        resolve_text_tiers(&mut root, &self.design_tokens);
+        resolve_design_tokens(&mut root, &self.design_tokens);
         let old_root = std::mem::replace(&mut self.root, root);
 
         // Capture exit ghosts for presence-managed children that vanish in
@@ -990,7 +1003,7 @@ impl ViewTree {
         //    disappears entirely.
         let mut replacement = new_view;
         replacement.id = target_id;
-        resolve_text_tiers(&mut replacement, &self.design_tokens);
+        resolve_design_tokens(&mut replacement, &self.design_tokens);
 
         // Preserve the old key on the replacement if it doesn't have one
         if replacement.key.is_none() {
@@ -1421,6 +1434,10 @@ impl ViewTree {
         // Cached fragments have baked-in clip rects from the old viewport.
         self.scene_cache
             .invalidate_if_viewport_changed(width, height);
+        if self.layout_styles_stale {
+            self.snapshot_keyed_nodes_from_current();
+            self.build_layout_tree()?;
+        }
         if let Some(root) = self.root_node {
             self.layout.compute(
                 root,
@@ -1635,9 +1652,15 @@ impl ViewTree {
                 "layout tree unchanged; relayout only"
             );
         } else {
+            // `build_layout_tree` records visual hashes itself; the text
+            // rebuild does not, so a token change re-records them here.
+            let tokens_changed = self.layout_styles_stale;
             self.measure_text_runs(text_measurer);
             self.rebuild_layout_tree_with_text()?;
             self.layout_synced_at = Some(self.rebuild_counter);
+            if tokens_changed {
+                self.rerecord_visual_hashes();
+            }
         }
 
         // Compute layout with measure function for wrapping text
@@ -1805,6 +1828,7 @@ impl ViewTree {
     /// Uses keyed subtree reuse when user-provided keys are present.
     fn rebuild_layout_tree_with_text(&mut self) -> Result<(), LayoutError> {
         let _span = tracing::debug_span!("view_tree_diff_with_text").entered();
+        self.layout_styles_stale = false;
 
         // Phase 1: Snapshot old state for reuse + capture all old NodeIds for cleanup
         self.snapshot_keyed_nodes_from_current();
@@ -2909,7 +2933,7 @@ impl ViewTree {
 
     /// Gets the padding values for a view by its ID.
     pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style(view_id).map(|style| style.padding)
+        self.get_style(view_id).map(|style| style.padding_px())
     }
 
     /// Gets the margin values for a view by its ID.
@@ -4379,22 +4403,21 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
     }
 }
 
+/// Resolves the design-token steps of `view` and every descendant against
+/// `tokens`.
+fn resolve_design_tokens(view: &mut View, tokens: &crate::api::design::DesignTokens) {
+    view.resolve_design_tokens(tokens);
+    for child in &mut view.children {
+        resolve_design_tokens(child, tokens);
+    }
+}
+
 /// Finds a view by ViewId using the `view_paths` index without borrowing
 /// ViewTree.
 ///
 /// This is a free function (not a method) so it can be called while holding
 /// mutable borrows on other ViewTree fields — the same pattern that the
 /// legacy `find_in` DFS used, but in O(depth) instead of O(tree).
-/// Resolves the text tier of `view` and every descendant against `tokens`.
-fn resolve_text_tiers(view: &mut View, tokens: &crate::api::design::DesignTokens) {
-    if let Some(tc) = view.text_content.as_mut() {
-        tc.resolve(tokens);
-    }
-    for child in &mut view.children {
-        resolve_text_tiers(child, tokens);
-    }
-}
-
 pub(super) fn view_at_in<'a>(
     root: &'a View,
     view_paths: &HashMap<ViewId, Vec<usize>>,

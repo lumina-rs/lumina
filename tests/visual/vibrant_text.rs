@@ -508,6 +508,7 @@ fn golden_vibrant_alignment() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_view_api_text_straddles_boundary() {
+    use lumina::Space;
     use lumina::api::{Style, View};
     use lumina::layout::{InteractionContext, ViewTree};
     use lumina::testing::CompositorTestHarness;
@@ -515,7 +516,13 @@ fn golden_view_api_text_straddles_boundary() {
     const W: u32 = 240;
     const H: u32 = 80;
     let root = View::new()
-        .style(Style::new().width(W as f32).height(H as f32).row())
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .row()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().style(
                 Style::new()

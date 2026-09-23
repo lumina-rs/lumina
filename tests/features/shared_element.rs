@@ -11,12 +11,12 @@
 //! two *identical* trees must render every progress exactly like the tree it
 //! interpolates between.
 
-use lumina::Transition;
 use lumina::api::{Color, TransitionContent, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{
     NavDirection, ScreenTransition, ScreenTransitionStyle, TransitionState, ViewTree,
 };
+use lumina::{Radius, Space, Transition};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -41,7 +41,7 @@ fn card_route() -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(20.0)
+                .padding(Space::Px(20.0))
         })
         .child(
             View::new()
@@ -50,7 +50,7 @@ fn card_route() -> View {
                     s.width(120.0)
                         .height(60.0)
                         .background(red())
-                        .corner_radius(12.0)
+                        .corner_radius(Radius::Px(12.0))
                 })
                 .child(
                     View::new()
@@ -68,7 +68,7 @@ fn detail_route() -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(0.0)
+                .padding(Space::Px(0.0))
         })
         .child(View::new().with_style(|s| s.width(10.0).height(120.0)))
         .child(
@@ -369,7 +369,7 @@ fn probe_route_in(fill: Color) -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(40.0)
+                .padding(Space::Px(40.0))
         })
         .child(
             View::new()
@@ -378,9 +378,9 @@ fn probe_route_in(fill: Color) -> View {
                     s.width(240.0)
                         .height(160.0)
                         .background(fill)
-                        .corner_radius(16.0)
+                        .corner_radius(Radius::Px(16.0))
                         .column()
-                        .padding(20.0)
+                        .padding(Space::Px(20.0))
                 })
                 .child(
                     View::new()
@@ -586,7 +586,7 @@ fn para_route(hero_width: f32, content: TransitionContent) -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(20.0)
+                .padding(Space::Px(20.0))
         })
         .child(
             View::new()
@@ -595,8 +595,8 @@ fn para_route(hero_width: f32, content: TransitionContent) -> View {
                 .with_style(|s| {
                     s.width(hero_width)
                         .background(blue())
-                        .corner_radius(10.0)
-                        .padding(12.0)
+                        .corner_radius(Radius::Px(10.0))
+                        .padding(Space::Px(12.0))
                         .column()
                 })
                 .child(

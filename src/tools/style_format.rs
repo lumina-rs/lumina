@@ -24,16 +24,18 @@
 //!
 //! [styles.card]
 //! background = "$surface"
-//! corner_radius = 12.0
+//! # Spacing and radii name a step on the design's scale ("md"), or give an
+//! # exact measure in pixels (12.0).
+//! corner_radius = "xl"
 //! shadow_softness = 16.0
 //! shadow_color = "#00000040"
 //! shadow_offset = [0.0, 8.0]
-//! padding = 16.0
+//! padding = "lg"
 //!
 //! [styles.button]
 //! background = "$primary"
-//! corner_radius = 8.0
-//! padding_trbl = [12.0, 24.0, 12.0, 24.0]
+//! corner_radius = "lg"
+//! padding_trbl = ["md", "xl", "md", "xl"]
 //! # Stacked: a soft drop shadow plus an inset top highlight.
 //! box_shadow = "0 6px 8px #0000004d, inset 0 4px 8px #ffffff40"
 //!
@@ -42,7 +44,7 @@
 //! # Setting any grid container field switches the style to grid layout.
 //! grid_columns = "repeat(auto-fill, minmax(280px, 1fr))"
 //! grid_auto_rows = "120px"
-//! gap = 16.0
+//! gap = "lg"
 //!
 //! [styles.hero_card]
 //! # Placement on the child, CSS grid-line syntax.
@@ -53,6 +55,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::api::design::{Radius, Space};
 use crate::api::{
     AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
     JustifyContent, RepeatCount, Style, TextureId, TrackBound,
@@ -268,14 +271,14 @@ pub struct StyleDef {
     /// Examples: `"0px"`, `"25%"`, `"auto"`
     pub flex_basis: Option<String>,
 
-    /// Gap between children in pixels.
-    pub gap: Option<f32>,
+    /// Gap between children.
+    pub gap: Option<ScaleValue>,
 
-    /// Gap between rows in pixels, overriding `gap` on the row axis.
-    pub row_gap: Option<f32>,
+    /// Gap between rows, overriding `gap` on the row axis.
+    pub row_gap: Option<ScaleValue>,
 
-    /// Gap between columns in pixels, overriding `gap` on the column axis.
-    pub column_gap: Option<f32>,
+    /// Gap between columns, overriding `gap` on the column axis.
+    pub column_gap: Option<ScaleValue>,
 
     // === Grid Properties ===
     /// Layout algorithm: `"flex"` (default) or `"grid"`.
@@ -327,10 +330,10 @@ pub struct StyleDef {
     pub background: Option<String>,
 
     /// Uniform corner radius for all corners.
-    pub corner_radius: Option<f32>,
+    pub corner_radius: Option<ScaleValue>,
 
     /// Individual corner radii [top-left, top-right, bottom-right, bottom-left].
-    pub corner_radii: Option<[f32; 4]>,
+    pub corner_radii: Option<[ScaleValue; 4]>,
 
     /// Border width in pixels.
     pub border_width: Option<f32>,
@@ -354,10 +357,10 @@ pub struct StyleDef {
     pub shadow_offset: Option<[f32; 2]>,
 
     /// Uniform padding on all sides.
-    pub padding: Option<f32>,
+    pub padding: Option<ScaleValue>,
 
     /// Individual padding values [top, right, bottom, left].
-    pub padding_trbl: Option<[f32; 4]>,
+    pub padding_trbl: Option<[ScaleValue; 4]>,
 
     /// Enable backdrop blur effect.
     pub backdrop: Option<bool>,
@@ -451,14 +454,14 @@ impl StyleDef {
         if let Some(fb) = &self.flex_basis {
             style.flex_basis = parse_dimension(fb);
         }
-        if let Some(g) = self.gap {
-            style.gap = g;
+        if let Some(g) = self.gap.as_ref().and_then(|v| v.space("gap")) {
+            style = style.gap(g);
         }
-        if let Some(g) = self.row_gap {
-            style.row_gap = Some(g);
+        if let Some(g) = self.row_gap.as_ref().and_then(|v| v.space("row_gap")) {
+            style = style.row_gap(g);
         }
-        if let Some(g) = self.column_gap {
-            style.column_gap = Some(g);
+        if let Some(g) = self.column_gap.as_ref().and_then(|v| v.space("column_gap")) {
+            style = style.column_gap(g);
         }
         if let Some(m) = self.margin {
             style.margin = [m; 4];
@@ -504,11 +507,19 @@ impl StyleDef {
         if let Some(bg) = &self.background {
             style.background = resolve_color(bg, palette);
         }
-        if let Some(r) = self.corner_radius {
-            style.corner_radii = [r; 4];
+        if let Some(r) = self
+            .corner_radius
+            .as_ref()
+            .and_then(|v| v.radius("corner_radius"))
+        {
+            style = style.corner_radius(r);
         }
-        if let Some(r) = self.corner_radii {
-            style.corner_radii = r;
+        if let Some(r) = self
+            .corner_radii
+            .as_ref()
+            .and_then(|v| each(v, |v| v.radius("corner_radii")))
+        {
+            style = style.corner_radii(r);
         }
         if let Some(bw) = self.border_width {
             let color = self
@@ -563,11 +574,15 @@ impl StyleDef {
                 inset: false,
             }];
         }
-        if let Some(p) = self.padding {
-            style.padding = [p; 4];
+        if let Some(p) = self.padding.as_ref().and_then(|v| v.space("padding")) {
+            style = style.padding(p);
         }
-        if let Some(p) = self.padding_trbl {
-            style.padding = p;
+        if let Some([top, right, bottom, left]) = self
+            .padding_trbl
+            .as_ref()
+            .and_then(|v| each(v, |v| v.space("padding_trbl")))
+        {
+            style = style.padding_edges(top, right, bottom, left);
         }
         if let Some(b) = self.backdrop {
             style.backdrop = b;
@@ -761,6 +776,77 @@ fn parse_hex_color(hex: &str) -> Color {
         // Invalid format - return magenta as error indicator
         _ => Color::linear(1.0, 0.0, 1.0, 1.0),
     }
+}
+
+/// A spacing or radius value in a theme file: a step on the design's scale,
+/// written as its name (`"md"`), or an exact measure in pixels (`12.0`).
+///
+/// A step resolves against whatever tokens the view tree holds, so a theme
+/// written in steps follows a density or scale change; a number is fixed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScaleValue {
+    /// An exact measure in logical pixels.
+    Px(f32),
+    /// A step name: `xs`, `sm`, `md`, `lg`, `xl`, `xxl` for spacing; `none`,
+    /// `sm`, `md`, `lg`, `xl`, `full` for radii.
+    Step(String),
+}
+
+impl ScaleValue {
+    /// The spacing this value names, or `None` (with a warning naming
+    /// `field`) when the name is not a spacing step.
+    pub fn space(&self, field: &str) -> Option<Space> {
+        match self {
+            ScaleValue::Px(px) => Some(Space::Px(*px)),
+            ScaleValue::Step(name) => match name.trim().to_lowercase().as_str() {
+                "xs" => Some(Space::Xs),
+                "sm" => Some(Space::Sm),
+                "md" => Some(Space::Md),
+                "lg" => Some(Space::Lg),
+                "xl" => Some(Space::Xl),
+                "xxl" => Some(Space::Xxl),
+                _ => {
+                    tracing::warn!(
+                        field,
+                        step = name.as_str(),
+                        "not a spacing step (xs, sm, md, lg, xl, xxl); ignored"
+                    );
+                    None
+                }
+            },
+        }
+    }
+
+    /// The radius this value names, or `None` (with a warning naming
+    /// `field`) when the name is not a radius step.
+    pub fn radius(&self, field: &str) -> Option<Radius> {
+        match self {
+            ScaleValue::Px(px) => Some(Radius::Px(*px)),
+            ScaleValue::Step(name) => match name.trim().to_lowercase().as_str() {
+                "none" => Some(Radius::None),
+                "sm" => Some(Radius::Sm),
+                "md" => Some(Radius::Md),
+                "lg" => Some(Radius::Lg),
+                "xl" => Some(Radius::Xl),
+                "full" => Some(Radius::Full),
+                _ => {
+                    tracing::warn!(
+                        field,
+                        step = name.as_str(),
+                        "not a radius step (none, sm, md, lg, xl, full); ignored"
+                    );
+                    None
+                }
+            },
+        }
+    }
+}
+
+/// Converts four values with `f`, or `None` if any of them fails.
+fn each<T>(values: &[ScaleValue; 4], f: impl Fn(&ScaleValue) -> Option<T>) -> Option<[T; 4]> {
+    let [a, b, c, d] = values;
+    Some([f(a)?, f(b)?, f(c)?, f(d)?])
 }
 
 /// Parses a dimension string to a [`Dimension`].
@@ -1053,7 +1139,7 @@ mod tests {
         let theme = ThemeFile::from_toml(toml).unwrap();
         let style = theme.get_style("card");
         assert!(style.is_some());
-        assert_eq!(style.unwrap().corner_radii, [12.0; 4]);
+        assert_eq!(style.unwrap().corner_radii_px(), [12.0; 4]);
     }
 
     #[test]
@@ -1438,16 +1524,87 @@ mod tests {
     #[test]
     fn test_style_def_per_axis_gaps() {
         let def = StyleDef {
-            gap: Some(16.0),
-            row_gap: Some(24.0),
-            column_gap: Some(8.0),
+            gap: Some(ScaleValue::Px(16.0)),
+            row_gap: Some(ScaleValue::Px(24.0)),
+            column_gap: Some(ScaleValue::Px(8.0)),
             ..Default::default()
         };
         let style = def.to_style(&ColorPalette::default());
 
-        assert_eq!(style.gap, 16.0);
-        assert_eq!(style.row_gap, Some(24.0));
-        assert_eq!(style.column_gap, Some(8.0));
+        assert_eq!(style.gap_px(), 16.0);
+        assert_eq!(style.row_gap_px(), 24.0);
+        assert_eq!(style.column_gap_px(), 8.0);
+    }
+
+    #[test]
+    fn steps_are_names_and_measures_are_numbers() {
+        let toml = r##"
+            [styles.card]
+            gap = "md"
+            row_gap = "xl"
+            padding_trbl = ["sm", 12.0, "lg", "xxl"]
+            corner_radius = "full"
+
+            [styles.chip]
+            corner_radii = ["none", "sm", 3.0, "LG"]
+            padding = 6.0
+        "##;
+        let theme = ThemeFile::from_toml(toml).unwrap();
+
+        let card = theme.get_style("card").unwrap();
+        assert_eq!(card.gap_step(), Space::Md);
+        assert_eq!(card.row_gap_step(), Some(Space::Xl));
+        assert_eq!(
+            card.padding_steps(),
+            [Space::Sm, Space::Px(12.0), Space::Lg, Space::Xxl]
+        );
+        assert_eq!(card.corner_radius_steps(), [Radius::Full; 4]);
+
+        let chip = theme.get_style("chip").unwrap();
+        assert_eq!(
+            chip.corner_radius_steps(),
+            [Radius::None, Radius::Sm, Radius::Px(3.0), Radius::Lg],
+            "names are case-insensitive"
+        );
+        assert_eq!(chip.padding_steps(), [Space::Px(6.0); 4]);
+    }
+
+    #[test]
+    fn an_unknown_step_leaves_the_property_unset() {
+        let toml = r##"
+            [styles.card]
+            gap = "huge"
+            corner_radius = "xxl"
+            padding_trbl = ["md", "md", "roomy", "md"]
+        "##;
+        let theme = ThemeFile::from_toml(toml).unwrap();
+        let card = theme.get_style("card").unwrap();
+        let unset = Style::new();
+        assert_eq!(card.gap_step(), unset.gap_step());
+        assert_eq!(card.corner_radius_steps(), unset.corner_radius_steps());
+        assert_eq!(
+            card.padding_steps(),
+            unset.padding_steps(),
+            "one bad side drops the whole four-value property"
+        );
+    }
+
+    #[test]
+    fn scale_values_round_trip_through_toml() {
+        let def = StyleDef {
+            gap: Some(ScaleValue::Step("lg".into())),
+            corner_radii: Some([
+                ScaleValue::Px(2.0),
+                ScaleValue::Step("md".into()),
+                ScaleValue::Px(0.0),
+                ScaleValue::Step("full".into()),
+            ]),
+            ..Default::default()
+        };
+        let text = toml::to_string(&def).unwrap();
+        let back: StyleDef = toml::from_str(&text).unwrap();
+        assert_eq!(back.gap, def.gap);
+        assert_eq!(back.corner_radii, def.corner_radii);
     }
 
     #[test]
@@ -1502,27 +1659,32 @@ mod tests {
     #[test]
     fn test_style_def_to_style_applies_corner_radius() {
         let def = StyleDef {
-            corner_radius: Some(12.0),
+            corner_radius: Some(ScaleValue::Px(12.0)),
             ..Default::default()
         };
 
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.corner_radii, [12.0; 4]);
+        assert_eq!(style.corner_radii_px(), [12.0; 4]);
     }
 
     #[test]
     fn test_style_def_to_style_applies_corner_radii() {
         let def = StyleDef {
-            corner_radii: Some([1.0, 2.0, 3.0, 4.0]),
+            corner_radii: Some([
+                ScaleValue::Px(1.0),
+                ScaleValue::Px(2.0),
+                ScaleValue::Px(3.0),
+                ScaleValue::Px(4.0),
+            ]),
             ..Default::default()
         };
 
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.corner_radii, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(style.corner_radii_px(), [1.0, 2.0, 3.0, 4.0]);
     }
 
     #[test]
@@ -1541,27 +1703,32 @@ mod tests {
     #[test]
     fn test_style_def_to_style_applies_padding() {
         let def = StyleDef {
-            padding: Some(16.0),
+            padding: Some(ScaleValue::Px(16.0)),
             ..Default::default()
         };
 
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.padding, [16.0; 4]);
+        assert_eq!(style.padding_px(), [16.0; 4]);
     }
 
     #[test]
     fn test_style_def_to_style_applies_padding_trbl() {
         let def = StyleDef {
-            padding_trbl: Some([10.0, 20.0, 30.0, 40.0]),
+            padding_trbl: Some([
+                ScaleValue::Px(10.0),
+                ScaleValue::Px(20.0),
+                ScaleValue::Px(30.0),
+                ScaleValue::Px(40.0),
+            ]),
             ..Default::default()
         };
 
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.padding, [10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(style.padding_px(), [10.0, 20.0, 30.0, 40.0]);
     }
 
     #[test]
@@ -1786,7 +1953,7 @@ mod tests {
             flex_grow: Some(1.0),
             flex_shrink: Some(0.0),
             flex_basis: Some("25%".to_string()),
-            gap: Some(8.0),
+            gap: Some(ScaleValue::Px(8.0)),
             ..Default::default()
         };
 
@@ -1802,7 +1969,7 @@ mod tests {
             style.flex_basis,
             crate::api::Dimension::Percent(p) if (p - 25.0).abs() < 0.01
         ));
-        assert!((style.gap - 8.0).abs() < 0.01);
+        assert!((style.gap_px() - 8.0).abs() < 0.01);
     }
 
     #[test]

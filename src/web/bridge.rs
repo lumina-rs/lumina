@@ -37,6 +37,7 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+use crate::api::design::{Radius, Space};
 use crate::api::{AlignItems, Color, JustifyContent, Quad, Signal, View};
 use crate::backend::web::WebContext;
 use crate::compositor::{Compositor, RenderRequest};
@@ -1159,28 +1160,30 @@ impl WebView {
         self
     }
 
-    /// Set padding on all sides.
+    /// Set padding on all sides, in logical pixels.
     #[wasm_bindgen]
     pub fn padding(mut self, value: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.padding(value));
+        self.inner = self.inner.with_style(|s| s.padding(Space::Px(value)));
         self
     }
 
-    /// Set horizontal padding (left and right).
+    /// Set horizontal padding (left and right), in logical pixels.
     #[wasm_bindgen]
     pub fn padding_x(mut self, value: f32) -> Self {
-        self.inner = self
-            .inner
-            .with_style(|s| s.padding_left(value).padding_right(value));
+        self.inner = self.inner.with_style(|s| {
+            s.padding_left(Space::Px(value))
+                .padding_right(Space::Px(value))
+        });
         self
     }
 
-    /// Set vertical padding (top and bottom).
+    /// Set vertical padding (top and bottom), in logical pixels.
     #[wasm_bindgen]
     pub fn padding_y(mut self, value: f32) -> Self {
-        self.inner = self
-            .inner
-            .with_style(|s| s.padding_top(value).padding_bottom(value));
+        self.inner = self.inner.with_style(|s| {
+            s.padding_top(Space::Px(value))
+                .padding_bottom(Space::Px(value))
+        });
         self
     }
 
@@ -1191,10 +1194,10 @@ impl WebView {
         self
     }
 
-    /// Set the gap between flex items.
+    /// Set the gap between flex items, in logical pixels.
     #[wasm_bindgen]
     pub fn gap(mut self, value: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.gap(value));
+        self.inner = self.inner.with_style(|s| s.gap(Space::Px(value)));
         self
     }
 
@@ -1205,10 +1208,12 @@ impl WebView {
         self
     }
 
-    /// Set corner radius.
+    /// Set corner radius, in logical pixels.
     #[wasm_bindgen]
     pub fn corner_radius(mut self, value: f32) -> Self {
-        self.inner = self.inner.with_style(|s| s.corner_radius(value));
+        self.inner = self
+            .inner
+            .with_style(|s| s.corner_radius(Radius::Px(value)));
         self
     }
 

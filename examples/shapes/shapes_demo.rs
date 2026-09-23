@@ -23,7 +23,8 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::backend::gradients::GradientDefinition;
 use lumina::{
-    CalloutConfig, Edge, Gradient, JoinStyle, Quad, Shape, StrokePattern, Style, TriangleDirection,
+    CalloutConfig, Edge, Gradient, JoinStyle, Quad, Radius, Shape, StrokePattern, Style,
+    TriangleDirection,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -587,7 +588,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads.push(
         Quad::new().at(50.0, row_8_y).size(120.0, 90.0).with_style(
             Style::new()
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
                 .background(Color::srgba(0.08, 0.08, 0.12, 1.0))
                 .border_gradient(3.0, spectrum_conic(spin)),
         ),
@@ -614,7 +615,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // a translucent one tints the colour underneath instead of replacing it.
     quads.push(
         Quad::new().at(450.0, row_8_y).size(120.0, 90.0).with_style(
-            Style::new().corner_radius(12.0).border_gradient(
+            Style::new().corner_radius(Radius::Xl).border_gradient(
                 4.0,
                 Gradient::linear(45.0)
                     .stop(Color::srgba(1.0, 0.35, 0.0, 1.0), 0.0)
@@ -627,7 +628,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads.push(
         Quad::new().at(600.0, row_8_y).size(120.0, 90.0).with_style(
             Style::new()
-                .corner_radius(12.0)
+                .corner_radius(Radius::Xl)
                 .border_gradient(
                     5.0,
                     Gradient::linear(0.0)

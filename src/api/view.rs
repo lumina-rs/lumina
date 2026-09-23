@@ -74,7 +74,7 @@ pub enum TransitionContent {
 ///
 /// // Pulsing notification dot
 /// View::new()
-///     .style(Style::new().size(8.0, 8.0).corner_radius(4.0).background(Color::GREEN))
+///     .style(Style::new().size(8.0, 8.0).corner_radius(Radius::Full).background(Color::GREEN))
 ///     .animate(ContinuousAnimation::Pulse { frequency: 1.5, min: 0.3, max: 1.0 })
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -239,6 +239,23 @@ pub struct InteractiveStyles {
 }
 
 impl InteractiveStyles {
+    /// Resolves every state override's design-token steps against `tokens`.
+    fn resolve_design_tokens(&mut self, tokens: &crate::api::design::DesignTokens) {
+        for state in [
+            &mut self.hover,
+            &mut self.focused,
+            &mut self.selected,
+            &mut self.pressed,
+            &mut self.disabled,
+            &mut self.value,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            state.resolve_design_tokens(tokens);
+        }
+    }
+
     /// Resolves every spring's transition: the per-state override, else the
     /// view's own default, else `ambient`.
     #[inline]
@@ -444,7 +461,7 @@ impl std::fmt::Debug for EventHandlers {
 ///     .style(Style::new()
 ///         .background(Color::linear_rgb(0.9, 0.1, 0.1))
 ///         .skew(0.3)
-///         .corner_radius(4.0))
+///         .corner_radius(Radius::Sm))
 ///
 /// // Aged parchment panel (ornate/weathered style)
 /// View::new()
@@ -635,6 +652,25 @@ fn content_hash(data: &[u8]) -> u64 {
 }
 
 impl View {
+    /// Resolves this view's design-token steps against `tokens`: its text
+    /// tier, its style's spacing and radii, and every override that can
+    /// replace them. Descendants are the caller's walk.
+    pub(crate) fn resolve_design_tokens(&mut self, tokens: &crate::api::design::DesignTokens) {
+        if let Some(tc) = self.text_content.as_mut() {
+            tc.resolve(tokens);
+        }
+        self.style.resolve_design_tokens(tokens);
+        if let Some(interactive) = self.interactive.as_mut() {
+            interactive.resolve_design_tokens(tokens);
+        }
+        if let Some(keyframes) = self.scroll_keyframes.as_mut() {
+            keyframes.resolve_design_tokens(tokens);
+        }
+        if let Some(over) = self.drag.as_mut().and_then(|d| d.drag_over_style.as_mut()) {
+            over.resolve_design_tokens(tokens);
+        }
+    }
+
     /// Creates a new empty view.
     pub fn new() -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1154,7 +1190,7 @@ impl View {
     /// ```ignore
     /// View::new()
     ///     .flex_direction(FlexDirection::Column)
-    ///     .gap(8.0)
+    ///     .gap(Space::Md)
     ///     .for_each(&state.messages, |msg| msg.id, |msg| {
     ///         message_bubble(msg)
     ///     })

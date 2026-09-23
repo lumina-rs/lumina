@@ -11,7 +11,9 @@ use super::enums::{
     TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
+use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
 use super::style_override::{StyleOverride, lerp_array, lerp_f32};
+use crate::api::design::{DesignTokens, Radius, Space};
 use crate::api::filter::{BlurRamp, Filter, FilterChain};
 
 /// Style properties for a view.
@@ -20,12 +22,12 @@ use crate::api::filter::{BlurRamp, Filter, FilterChain};
 /// ```ignore
 /// Style::new()
 ///     .background(Color::WHITE)
-///     .corner_radius(8.0)
-///     .padding(16.0)
+///     .corner_radius(Radius::Lg)
+///     .padding(Space::Lg)
 ///     .skew(0.2)
 ///     .grunge_texture(TextureId(1), 0.3)
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Style {
     // === Layout Properties ===
     /// Width of the view.
@@ -61,16 +63,12 @@ pub struct Style {
     /// row container and height in a column container. `Auto` (default)
     /// falls back to the item's main-axis size.
     pub flex_basis: Dimension,
-    /// Gap between children in pixels.
-    pub gap: f32,
-
-    /// Row gap override in pixels. `None` (default) falls back to
-    /// [`gap`](Self::gap). Applies between flex lines and grid rows.
-    pub row_gap: Option<f32>,
-
-    /// Column gap override in pixels. `None` (default) falls back to
-    /// [`gap`](Self::gap). Applies between flex items and grid columns.
-    pub column_gap: Option<f32>,
+    /// Gap between children; [`Space::Md`] unless set.
+    gap: Resolved<Space>,
+    /// Row gap override; `None` falls back to [`gap`](Self::gap).
+    row_gap: Option<Resolved<Space>>,
+    /// Column gap override; `None` falls back to [`gap`](Self::gap).
+    column_gap: Option<Resolved<Space>>,
 
     // === Grid Properties ===
     /// Explicit column tracks for a grid container (CSS
@@ -185,8 +183,8 @@ pub struct Style {
 
     /// Background color
     pub background: Color,
-    /// Corner radii [top-left, top-right, bottom-right, bottom-left]
-    pub corner_radii: [f32; 4],
+    /// Corner radii [top-left, top-right, bottom-right, bottom-left].
+    pub(super) corner_radii: [Resolved<Radius>; 4],
     /// Per-edge border: top edge `(width, color)`.
     pub border_top: Option<(f32, Color)>,
     /// Per-edge border: right edge `(width, color)`.
@@ -225,22 +223,8 @@ pub struct Style {
     /// [`StyleOverride::opacity`]) stacks multiplicatively with this value.
     pub opacity: f32,
 
-    /// Padding inside the element.
-    ///
-    /// # Layout Behavior
-    ///
-    /// Padding creates space between the element's border and its content/children.
-    /// In flexbox, this affects where children are positioned within the element.
-    ///
-    /// # Inspector Visualization
-    ///
-    /// The visual inspector displays padding as a colored box inside the element's
-    /// border, representing the space between the border and content.
-    ///
-    /// # Format
-    ///
-    /// `[top, right, bottom, left]` in pixels.
-    pub padding: [f32; 4],
+    /// Padding inside the element, [top, right, bottom, left].
+    padding: [Resolved<Space>; 4],
 
     /// Controls how content that overflows this View's bounds is handled.
     ///
@@ -529,7 +513,7 @@ pub struct Style {
     /// Style::new()
     ///     .size(200.0, 150.0)
     ///     .clip_shape(Shape::RoundedRect)
-    ///     .corner_radius(16.0)
+    ///     .corner_radius(Radius::Xl)
     ///
     /// // Hexagonal clip
     /// Style::new()
@@ -590,6 +574,12 @@ pub struct Style {
     pub exposure: f32,
 }
 
+impl Default for Style {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Style {
     /// Creates a new empty style.
     #[inline]
@@ -609,7 +599,7 @@ impl Style {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,
-            gap: 0.0,
+            gap: Resolved::<Space>::neutral(Space::Md),
             row_gap: None,
             column_gap: None,
             grid_template_columns: Vec::new(),
@@ -631,7 +621,7 @@ impl Style {
             deferred_shape: None,
             stroke_pattern: StrokePattern::SOLID,
             background: Color::TRANSPARENT,
-            corner_radii: [0.0; 4],
+            corner_radii: neutral_radii([Radius::None; 4]),
             border_top: None,
             border_right: None,
             border_bottom: None,
@@ -640,7 +630,7 @@ impl Style {
             box_shadows: Vec::new(),
             filter: FilterChain::empty(),
             opacity: 1.0,
-            padding: [0.0; 4],
+            padding: neutral_spaces([Space::Px(0.0); 4]),
             overflow: Overflow::Visible,
             cache_scroll_content: false,
             backdrop: false,
@@ -1033,24 +1023,32 @@ impl Style {
         self
     }
 
-    /// Sets gap between children in pixels.
+    /// Sets the gap between children.
+    ///
+    /// Unset, the gap is [`Space::Md`]: siblings in a group are separated by
+    /// the scale's middle step, and children meant to touch say
+    /// `Space::Px(0.0)`.
     #[inline]
-    pub const fn gap(mut self, px: f32) -> Self {
-        self.gap = px;
+    pub const fn gap(mut self, gap: Space) -> Self {
+        self.gap = Resolved::<Space>::neutral(gap);
         self
     }
 
-    /// Sets the row gap in pixels, overriding [`gap`](Self::gap) on that axis.
+    /// Sets the row gap, overriding [`gap`](Self::gap) on that axis.
+    ///
+    /// Applies between flex lines and grid rows.
     #[inline]
-    pub const fn row_gap(mut self, px: f32) -> Self {
-        self.row_gap = Some(px);
+    pub const fn row_gap(mut self, gap: Space) -> Self {
+        self.row_gap = Some(Resolved::<Space>::neutral(gap));
         self
     }
 
-    /// Sets the column gap in pixels, overriding [`gap`](Self::gap) on that axis.
+    /// Sets the column gap, overriding [`gap`](Self::gap) on that axis.
+    ///
+    /// Applies between flex items and grid columns.
     #[inline]
-    pub const fn column_gap(mut self, px: f32) -> Self {
-        self.column_gap = Some(px);
+    pub const fn column_gap(mut self, gap: Space) -> Self {
+        self.column_gap = Some(Resolved::<Space>::neutral(gap));
         self
     }
 
@@ -1377,7 +1375,7 @@ impl Style {
     /// Style::new()
     ///     .callout(CalloutConfig::new(Edge::Bottom).corner_radius(6.0))
     ///     .background(Color::WHITE)
-    ///     .padding(12.0)
+    ///     .padding(Space::Lg)
     /// ```
     #[inline]
     pub fn callout(mut self, config: crate::api::shape::CalloutConfig) -> Self {
@@ -1422,17 +1420,18 @@ impl Style {
         self
     }
 
-    /// Sets uniform corner radius for all corners.
+    /// Sets one corner radius for all four corners.
     #[inline]
-    pub const fn corner_radius(mut self, radius: f32) -> Self {
-        self.corner_radii = [radius; 4];
+    pub const fn corner_radius(mut self, radius: Radius) -> Self {
+        self.corner_radii = neutral_radii([radius; 4]);
         self
     }
 
-    /// Sets individual corner radii.
+    /// Sets each corner's radius: [top-left, top-right, bottom-right,
+    /// bottom-left].
     #[inline]
-    pub const fn corner_radii(mut self, radii: [f32; 4]) -> Self {
-        self.corner_radii = radii;
+    pub const fn corner_radii(mut self, radii: [Radius; 4]) -> Self {
+        self.corner_radii = neutral_radii(radii);
         self
     }
 
@@ -1455,10 +1454,10 @@ impl Style {
     ///
     /// ```
     /// use lumina::api::{Color, Style};
-    /// use lumina::Gradient;
+    /// use lumina::{Gradient, Radius};
     ///
     /// Style::new()
-    ///     .corner_radius(16.0)
+    ///     .corner_radius(Radius::Xl)
     ///     .border_gradient(3.0, Gradient::conic()
     ///         .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
     ///         .stop(Color::srgb(0.0, 1.0, 0.0), 0.33)
@@ -1597,61 +1596,182 @@ impl Style {
         self
     }
 
-    /// Sets uniform padding on all sides.
+    /// Sets the same padding on all sides.
+    ///
+    /// Padding has no default: an inset compounds at every level of nesting,
+    /// so each container states its own.
     #[inline]
-    pub const fn padding(mut self, p: f32) -> Self {
-        self.padding = [p; 4];
+    pub const fn padding(mut self, p: Space) -> Self {
+        self.padding = neutral_spaces([p; 4]);
         self
     }
 
-    /// Sets individual padding values [top, right, bottom, left].
+    /// Sets each side's padding.
     #[inline]
-    pub const fn padding_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
-        self.padding = [top, right, bottom, left];
+    pub const fn padding_edges(
+        mut self,
+        top: Space,
+        right: Space,
+        bottom: Space,
+        left: Space,
+    ) -> Self {
+        self.padding = neutral_spaces([top, right, bottom, left]);
         self
     }
 
-    /// Sets padding using vertical and horizontal values.
-    ///
-    /// This is a shorthand similar to CSS's two-value padding syntax:
-    /// `padding_vh(8.0, 16.0)` is equivalent to `padding_edges(8.0, 16.0, 8.0, 16.0)`.
-    ///
-    /// # Arguments
-    ///
-    /// * `vertical` - Top and bottom padding in pixels
-    /// * `horizontal` - Left and right padding in pixels
+    /// Sets padding using vertical and horizontal values, like CSS's
+    /// two-value `padding`: `padding_vh(Space::Sm, Space::Lg)` is
+    /// `padding_edges(Space::Sm, Space::Lg, Space::Sm, Space::Lg)`.
     #[inline]
-    pub const fn padding_vh(mut self, vertical: f32, horizontal: f32) -> Self {
-        self.padding = [vertical, horizontal, vertical, horizontal];
+    pub const fn padding_vh(mut self, vertical: Space, horizontal: Space) -> Self {
+        self.padding = neutral_spaces([vertical, horizontal, vertical, horizontal]);
         self
     }
 
     /// Sets the top padding.
     #[inline]
-    pub const fn padding_top(mut self, p: f32) -> Self {
-        self.padding[0] = p;
+    pub const fn padding_top(mut self, p: Space) -> Self {
+        self.padding[0] = Resolved::<Space>::neutral(p);
         self
     }
 
     /// Sets the right padding.
     #[inline]
-    pub const fn padding_right(mut self, p: f32) -> Self {
-        self.padding[1] = p;
+    pub const fn padding_right(mut self, p: Space) -> Self {
+        self.padding[1] = Resolved::<Space>::neutral(p);
         self
     }
 
     /// Sets the bottom padding.
     #[inline]
-    pub const fn padding_bottom(mut self, p: f32) -> Self {
-        self.padding[2] = p;
+    pub const fn padding_bottom(mut self, p: Space) -> Self {
+        self.padding[2] = Resolved::<Space>::neutral(p);
         self
     }
 
     /// Sets the left padding.
     #[inline]
-    pub const fn padding_left(mut self, p: f32) -> Self {
-        self.padding[3] = p;
+    pub const fn padding_left(mut self, p: Space) -> Self {
+        self.padding[3] = Resolved::<Space>::neutral(p);
         self
+    }
+
+    // === Resolved Measures ===
+
+    /// The gap between children in logical pixels.
+    #[inline]
+    pub const fn gap_px(&self) -> f32 {
+        self.gap.px()
+    }
+
+    /// The gap between rows (flex lines, grid rows) in logical pixels.
+    #[inline]
+    pub const fn row_gap_px(&self) -> f32 {
+        match self.row_gap {
+            Some(gap) => gap.px(),
+            None => self.gap.px(),
+        }
+    }
+
+    /// The gap between columns (flex items, grid columns) in logical pixels.
+    #[inline]
+    pub const fn column_gap_px(&self) -> f32 {
+        match self.column_gap {
+            Some(gap) => gap.px(),
+            None => self.gap.px(),
+        }
+    }
+
+    /// Padding in logical pixels, [top, right, bottom, left].
+    #[inline]
+    pub const fn padding_px(&self) -> [f32; 4] {
+        px4(&self.padding)
+    }
+
+    /// Corner radii in logical pixels, [top-left, top-right, bottom-right,
+    /// bottom-left].
+    #[inline]
+    pub const fn corner_radii_px(&self) -> [f32; 4] {
+        px4(&self.corner_radii)
+    }
+
+    /// The declared gap step.
+    #[inline]
+    pub const fn gap_step(&self) -> Space {
+        self.gap.step()
+    }
+
+    /// The declared row gap step, if the row axis overrides the gap.
+    #[inline]
+    pub const fn row_gap_step(&self) -> Option<Space> {
+        match self.row_gap {
+            Some(gap) => Some(gap.step()),
+            None => None,
+        }
+    }
+
+    /// The declared column gap step, if the column axis overrides the gap.
+    #[inline]
+    pub const fn column_gap_step(&self) -> Option<Space> {
+        match self.column_gap {
+            Some(gap) => Some(gap.step()),
+            None => None,
+        }
+    }
+
+    /// The declared padding steps, [top, right, bottom, left].
+    #[inline]
+    pub const fn padding_steps(&self) -> [Space; 4] {
+        steps4(&self.padding)
+    }
+
+    /// The declared corner radius steps, [top-left, top-right, bottom-right,
+    /// bottom-left].
+    #[inline]
+    pub const fn corner_radius_steps(&self) -> [Radius; 4] {
+        steps4(&self.corner_radii)
+    }
+
+    /// Sets the corner radii to exact pixel values computed by the engine,
+    /// such as a shared-element morph frame.
+    #[inline]
+    pub(crate) const fn set_corner_radii_px(&mut self, radii: [f32; 4]) {
+        self.corner_radii = px_radii(radii);
+    }
+
+    /// Builder form of [`set_corner_radii_px`](Self::set_corner_radii_px),
+    /// for the engine's own quads, which carry measured radii.
+    #[inline]
+    pub(crate) const fn with_corner_radii_px(mut self, radii: [f32; 4]) -> Self {
+        self.set_corner_radii_px(radii);
+        self
+    }
+
+    /// Multiplies the resolved corner radii by `factor`, as a render
+    /// transform scales the box they round.
+    #[inline]
+    pub(crate) fn scale_corner_radii(&mut self, factor: f32) {
+        self.set_corner_radii_px(self.corner_radii_px().map(|r| r * factor));
+    }
+
+    /// Resolves every spacing and radius step against `tokens`.
+    ///
+    /// The view tree calls this as a view enters it and again when its
+    /// tokens change; builders resolve against the neutral tokens.
+    pub(crate) fn resolve_design_tokens(&mut self, tokens: &DesignTokens) {
+        self.gap.resolve(tokens);
+        for gap in [&mut self.row_gap, &mut self.column_gap]
+            .into_iter()
+            .flatten()
+        {
+            gap.resolve(tokens);
+        }
+        for side in &mut self.padding {
+            side.resolve(tokens);
+        }
+        for corner in &mut self.corner_radii {
+            corner.resolve(tokens);
+        }
     }
 
     /// Sets overflow handling for child content.
@@ -2078,7 +2198,7 @@ impl Style {
     /// // Glass panel with shimmer effect
     /// Style::new()
     ///     .background(Color::WHITE.with_alpha(0.2))
-    ///     .corner_radius(12.0)
+    ///     .corner_radius(Radius::Xl)
     ///     .with_material(
     ///         Material::new()
     ///             .surface_effect(SurfaceEffect::Shimmer, 0.1)
@@ -2243,7 +2363,7 @@ impl Style {
     ///
     /// Style::new()
     ///     .advanced_gradient(gradient_id)
-    ///     .corner_radius(12.0)
+    ///     .corner_radius(Radius::Xl)
     /// ```
     #[inline]
     pub const fn advanced_gradient(mut self, gradient_id: u32) -> Self {
@@ -2774,8 +2894,8 @@ impl Style {
             };
             result.inline_gradient = Some(Box::new(base.lerp(target, t)));
         }
-        if let Some(cr) = override_style.corner_radii {
-            result.corner_radii = lerp_array(result.corner_radii, cr, t);
+        if let Some(cr) = override_style.corner_radii_px() {
+            result.set_corner_radii_px(lerp_array(result.corner_radii_px(), cr, t));
         }
 
         // Transform properties
@@ -2920,7 +3040,7 @@ impl Style {
     /// for rounded elements.
     #[inline]
     pub fn max_corner_radius(&self) -> f32 {
-        self.corner_radii.iter().copied().fold(0.0_f32, f32::max)
+        self.corner_radii_px().into_iter().fold(0.0_f32, f32::max)
     }
 
     /// Computes a hash of all fields that affect scene output (quads and text).
@@ -2951,9 +3071,8 @@ impl Style {
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.flex_basis.layout_hash(&mut hasher);
-        self.gap.to_bits().hash(&mut hasher);
-        hash_opt_f32(&self.row_gap, &mut hasher);
-        hash_opt_f32(&self.column_gap, &mut hasher);
+        self.row_gap_px().to_bits().hash(&mut hasher);
+        self.column_gap_px().to_bits().hash(&mut hasher);
         discriminant(&self.display).hash(&mut hasher);
         hash_grid_tracks(&self.grid_template_columns, &mut hasher);
         hash_grid_tracks(&self.grid_template_rows, &mut hasher);
@@ -2965,7 +3084,7 @@ impl Style {
         for &m in &self.margin {
             m.to_bits().hash(&mut hasher);
         }
-        for &p in &self.padding {
+        for p in self.padding_px() {
             p.to_bits().hash(&mut hasher);
         }
         discriminant(&self.position).hash(&mut hasher);
@@ -2991,7 +3110,7 @@ impl Style {
         self.stroke_pattern.gap.to_bits().hash(&mut hasher);
         self.stroke_pattern.offset.to_bits().hash(&mut hasher);
         hash_color(&self.background, &mut hasher);
-        for &r in &self.corner_radii {
+        for r in self.corner_radii_px() {
             r.to_bits().hash(&mut hasher);
         }
         hash_opt_border(&self.border_top, &mut hasher);
@@ -3157,9 +3276,8 @@ impl Style {
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.flex_basis.layout_hash(&mut hasher);
-        self.gap.to_bits().hash(&mut hasher);
-        hash_opt_f32(&self.row_gap, &mut hasher);
-        hash_opt_f32(&self.column_gap, &mut hasher);
+        self.row_gap_px().to_bits().hash(&mut hasher);
+        self.column_gap_px().to_bits().hash(&mut hasher);
 
         // Display + grid
         discriminant(&self.display).hash(&mut hasher);
@@ -3175,7 +3293,7 @@ impl Style {
         for &m in &self.margin {
             m.to_bits().hash(&mut hasher);
         }
-        for &p in &self.padding {
+        for p in self.padding_px() {
             p.to_bits().hash(&mut hasher);
         }
 
@@ -3208,17 +3326,6 @@ impl Style {
 // =============================================================================
 // Hashing helpers for visual_hash (private, file-scoped)
 // =============================================================================
-
-fn hash_opt_f32(value: &Option<f32>, hasher: &mut impl std::hash::Hasher) {
-    use std::hash::Hash;
-    match value {
-        Some(v) => {
-            1u8.hash(hasher);
-            v.to_bits().hash(hasher);
-        }
-        None => 0u8.hash(hasher),
-    }
-}
 
 fn hash_grid_tracks(tracks: &[GridTrack], hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash;

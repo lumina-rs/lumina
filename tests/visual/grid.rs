@@ -9,6 +9,7 @@
 use lumina::api::{Color, GridPlacement, GridTrack, RepeatCount, TrackBound, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
+use lumina::{Radius, Space};
 
 fn card_color(index: usize) -> Color {
     let palette = [
@@ -30,8 +31,8 @@ fn card(label: &'static str, color_index: usize) -> View {
         .font_size(20.0)
         .with_style(move |s| {
             s.background(card_color(color_index))
-                .corner_radius(10.0)
-                .padding(10.0)
+                .corner_radius(Radius::Px(10.0))
+                .padding(Space::Px(10.0))
                 .text_color(Color::WHITE)
         })
 }
@@ -78,7 +79,7 @@ fn canvas(width: f32, height: f32, grid: View) -> View {
             s.width(width)
                 .height(height)
                 .background(Color::srgb(0.09, 0.09, 0.12))
-                .padding(16.0)
+                .padding(Space::Px(16.0))
         })
         .child(grid)
 }
@@ -95,7 +96,7 @@ fn auto_fill_card_grid() -> View {
                 )],
             )])
             .grid_auto_rows([GridTrack::Px(90.0)])
-            .gap(12.0)
+            .gap(Space::Px(12.0))
     });
     for (i, label) in ["One", "Two", "Three", "Four", "Five", "Six"]
         .into_iter()
@@ -141,8 +142,8 @@ fn golden_grid_column_span() {
         .font_size(20.0)
         .with_style(|s| {
             s.background(card_color(3))
-                .corner_radius(10.0)
-                .padding(10.0)
+                .corner_radius(Radius::Px(10.0))
+                .padding(Space::Px(10.0))
                 .text_color(Color::WHITE)
                 .grid_column_span(2)
         });
@@ -151,7 +152,7 @@ fn golden_grid_column_span() {
             s.width_percent(100.0)
                 .grid_columns([GridTrack::Fr(1.0), GridTrack::Fr(1.0), GridTrack::Fr(1.0)])
                 .grid_auto_rows([GridTrack::Px(90.0)])
-                .gap(12.0)
+                .gap(Space::Px(12.0))
         })
         .child(featured)
         .child(card("Two", 1))
@@ -167,8 +168,8 @@ fn golden_grid_column_span() {
 fn golden_grid_dashboard_template() {
     let header = View::new().text("Header").font_size(20.0).with_style(|s| {
         s.background(Color::srgb(0.20, 0.22, 0.30))
-            .corner_radius(10.0)
-            .padding(10.0)
+            .corner_radius(Radius::Px(10.0))
+            .padding(Space::Px(10.0))
             .text_color(Color::WHITE)
             .grid_column(GridPlacement::LineRange(1, -1))
     });
@@ -182,7 +183,7 @@ fn golden_grid_dashboard_template() {
                     GridTrack::minmax(TrackBound::Px(80.0), TrackBound::Px(120.0)),
                 ])
                 .grid_rows([GridTrack::Px(56.0), GridTrack::Fr(1.0)])
-                .gap(12.0)
+                .gap(Space::Px(12.0))
         })
         .child(header)
         .child(card("Nav", 2))
@@ -201,7 +202,7 @@ fn golden_grid_auto_flow_column() {
             .grid_rows([GridTrack::Fr(1.0), GridTrack::Fr(1.0)])
             .grid_auto_columns([GridTrack::Px(110.0)])
             .grid_auto_flow(lumina::GridAutoFlow::Column)
-            .gap(12.0)
+            .gap(Space::Px(12.0))
     });
     for (i, label) in ["A", "B", "C", "D", "E", "F"].into_iter().enumerate() {
         grid = grid.child(card(label, i));

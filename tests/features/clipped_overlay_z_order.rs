@@ -7,6 +7,7 @@
 use lumina::api::{AlignItems, Color, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{Backdrop, OverlayLayer, ViewTree};
+use lumina::{Radius, Space};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -26,7 +27,7 @@ fn main_tree_with_text() -> View {
                 .text(format!("Row {row} text content"))
                 .font_size(16.0)
                 .text_color(Color::WHITE)
-                .with_style(|s| s.padding(8.0)),
+                .with_style(|s| s.padding(Space::Px(8.0))),
         );
     }
     View::new()
@@ -35,7 +36,7 @@ fn main_tree_with_text() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .gap(4.0)
+                .gap(Space::Px(4.0))
                 .center()
         })
         .children(rows)
@@ -49,10 +50,10 @@ fn overlay_card() -> View {
             View::new()
                 .with_style(|s| {
                     s.background(Color::srgb(0.3, 0.3, 0.9))
-                        .corner_radius(8.0)
-                        .padding(24.0)
+                        .corner_radius(Radius::Px(8.0))
+                        .padding(Space::Px(24.0))
                         .column()
-                        .gap(8.0)
+                        .gap(Space::Px(8.0))
                         .align(AlignItems::Center)
                 })
                 .child(

@@ -16,6 +16,7 @@
 use lumina::api::{Color, Overflow, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
+use lumina::{Radius, Space};
 
 /// Build a view tree that mimics lumina-ui's default scrollable layout:
 /// a scroll viewport wrapping content with a solid background.
@@ -952,7 +953,7 @@ fn alpha_mask_content_matches_uncached_render() {
             .with_style(|s| {
                 s.width(120.0)
                     .height(60.0)
-                    .corner_radius(24.0)
+                    .corner_radius(Radius::Px(24.0))
                     .overflow(lumina::api::Overflow::Hidden)
             })
             .child(View::new().with_style(|s| {
@@ -1045,7 +1046,8 @@ fn alpha_mask_content_matches_uncached_render() {
 fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
     fn tree_with(cache: bool) -> ViewTree {
         // Vertical stripes filling the whole scrollable content.
-        let mut stripes = View::new().with_style(|s| s.width(150.0).height(160.0).row());
+        let mut stripes =
+            View::new().with_style(|s| s.width(150.0).height(160.0).row().gap(Space::Px(0.0)));
         for i in 0..10 {
             let color = if i % 2 == 0 {
                 Color::srgb(0.95, 0.85, 0.2)
@@ -1064,7 +1066,7 @@ fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
                 .left(20.0)
                 .width(80.0)
                 .height(36.0)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
                 .background(Color::srgba(1.0, 1.0, 1.0, 0.15))
                 .backdrop(6.0)
         });
@@ -1076,7 +1078,7 @@ fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
                     .left(15.0)
                     .width(120.0)
                     .height(60.0)
-                    .corner_radius(24.0)
+                    .corner_radius(Radius::Px(24.0))
                     .overflow(lumina::api::Overflow::Hidden)
             })
             .child(chip);
@@ -1312,8 +1314,10 @@ fn vibrant_text_matches_uncached_render() {
             .text("ADAPT")
             .font_size(24.0)
             .text_vibrant_auto();
+        // The two fills must meet: the premise is an opaque fill under
+        // every glyph.
         let content = View::new()
-            .with_style(|s| s.width(150.0).height(120.0).column())
+            .with_style(|s| s.width(150.0).height(120.0).column().gap(Space::Px(0.0)))
             .child(dark)
             .child(light)
             .child(label);
@@ -1443,7 +1447,7 @@ fn many_containers_rerendering_in_one_frame_dont_clobber_uniform_slots() {
                 .with_style(|s| {
                     s.width(40.0)
                         .height(20.0)
-                        .corner_radius(8.0)
+                        .corner_radius(Radius::Px(8.0))
                         .overflow(lumina::api::Overflow::Hidden)
                 })
                 .child(View::new().with_style(move |s| {

@@ -4,6 +4,7 @@
 //! `corner_radii` are clipped to the parent's rounded rectangle boundary.
 //! This matches CSS `overflow: hidden` + `border-radius` behavior.
 
+use lumina::Radius;
 use lumina::api::{Color, Overflow, Quad, Shape, View};
 use lumina::layout::{ClipRegion, ClippedQuadGroup, InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
@@ -163,7 +164,7 @@ fn golden_viewtree_overflow_rounded() {
             s.width(180.0)
                 .height(180.0)
                 .overflow(Overflow::Hidden)
-                .corner_radius(24.0)
+                .corner_radius(Radius::Px(24.0))
                 .background(Color::srgb(0.2, 0.4, 0.9))
         })
         .child(child);
@@ -286,7 +287,7 @@ fn viewtree_overflow_rounded_renders_text() {
                 .width(120.0)
                 .height(100.0)
                 .overflow(Overflow::Hidden)
-                .corner_radius(24.0)
+                .corner_radius(Radius::Px(24.0))
                 .background(Color::srgb(0.2, 0.4, 0.9))
         })
         .child(label);

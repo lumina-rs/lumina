@@ -18,6 +18,7 @@ use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::HeadlessConfig;
 use lumina::testing::CompositorTestHarness;
+use lumina::{Radius, Space};
 
 const W: u32 = 128;
 const H: u32 = 128;
@@ -185,7 +186,7 @@ fn render_blend_space_golden(
             s.width(280.0)
                 .height(88.0)
                 .background(gel_blue())
-                .corner_radius(12.0)
+                .corner_radius(Radius::Px(12.0))
         })
         .child(View::new().with_style(|s| {
             s.absolute()
@@ -194,7 +195,7 @@ fn render_blend_space_golden(
                 .width(264.0)
                 .height(34.0)
                 .background(Color::srgba(1.0, 1.0, 1.0, 0.3))
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         }))
         .text("blend space")
         .text_color(Color::BLACK)
@@ -209,7 +210,7 @@ fn render_blend_space_golden(
     let gradient_strip = View::new().with_style(|s| {
         s.width(280.0)
             .height(28.0)
-            .corner_radius(6.0)
+            .corner_radius(Radius::Px(6.0))
             .inline_gradient(
                 lumina::Gradient::linear(0.0)
                     .stop(Color::rgb(255, 0, 0), 0.0)
@@ -233,7 +234,7 @@ fn render_blend_space_golden(
                 .width(140.0)
                 .height(32.0)
                 .background(Color::WHITE)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         }));
 
     let root = View::new()
@@ -243,7 +244,7 @@ fn render_blend_space_golden(
                 .background(Color::rgb(228, 228, 234))
                 .column()
                 .center()
-                .gap(12.0)
+                .gap(Space::Px(12.0))
         })
         .child(card)
         .child(gradient_strip)

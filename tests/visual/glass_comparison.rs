@@ -15,7 +15,7 @@ use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::Compositor;
-use lumina::{ColorScheme, GlassVariant};
+use lumina::{ColorScheme, GlassVariant, Radius};
 use lumina::{Material, Quad, Style};
 
 use crate::common::save_png;
@@ -264,7 +264,7 @@ fn render_glass_test(name: &str, material: Material) {
             .with_style(
                 Style::new()
                     .background(Color::TRANSPARENT)
-                    .corner_radius(60.0)
+                    .corner_radius(Radius::Px(60.0))
                     .with_material(material),
             ),
     );
@@ -435,7 +435,7 @@ fn glass_parity_auto_vs_clipped() {
             .with_style(
                 Style::new()
                     .background(Color::TRANSPARENT)
-                    .corner_radius(60.0)
+                    .corner_radius(Radius::Px(60.0))
                     .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
             ),
     );

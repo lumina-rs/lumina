@@ -12,7 +12,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, JustifyContent, Overflow, Shape, View, ViewTree};
+use lumina::{AlignItems, Color, JustifyContent, Overflow, Radius, Shape, Space, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -61,15 +61,15 @@ fn demo_card(theme: &Theme, label: &str, description: &str, content: View) -> Vi
     View::new()
         .with_style(|s| {
             s.background(theme.card)
-                .corner_radius(16.0)
-                .padding(24.0)
+                .corner_radius(Radius::Px(16.0))
+                .padding(Space::Xl)
                 .column()
-                .gap(16.0)
+                .gap(Space::Lg)
                 .flex_grow(1.0)
         })
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0))
+                .with_style(|s| s.column().gap(Space::Sm))
                 .child(
                     View::new()
                         .text(label)
@@ -102,7 +102,7 @@ fn ellipse_clip_demo(theme: &Theme) -> View {
         // Colorful content inside the circle
         .child(
             View::new()
-                .with_style(|s| s.size(140.0, 140.0).column())
+                .with_style(|s| s.size(140.0, 140.0).column().gap(Space::Px(0.0)))
                 // Horizontal stripes
                 .child(
                     View::new().with_style(|s| s.width(140.0).height(28.0).background(theme.red)),
@@ -182,7 +182,7 @@ fn triangle_clip_demo(theme: &Theme) -> View {
         // Colorful horizontal stripes clipped to triangle
         .child(
             View::new()
-                .with_style(|s| s.size(150.0, 140.0).column())
+                .with_style(|s| s.size(150.0, 140.0).column().gap(Space::Px(0.0)))
                 .child(
                     View::new().with_style(|s| s.width(150.0).flex_grow(1.0).background(theme.red)),
                 )
@@ -224,7 +224,7 @@ fn nested_clip_demo(theme: &Theme) -> View {
         View::new()
             .with_style(|s| {
                 s.size(160.0, 120.0)
-                    .corner_radius(20.0)
+                    .corner_radius(Radius::Px(20.0))
                     .overflow(Overflow::Hidden)
                     .background(theme.card)
                     .center()
@@ -239,7 +239,7 @@ fn nested_clip_demo(theme: &Theme) -> View {
                     })
                     .child(
                         View::new()
-                            .with_style(|s| s.size(120.0, 100.0).column())
+                            .with_style(|s| s.size(120.0, 100.0).column().gap(Space::Px(0.0)))
                             .child(View::new().with_style(|s| {
                                 s.width(120.0).flex_grow(1.0).background(theme.accent)
                             }))
@@ -269,14 +269,14 @@ fn build_ui(w: f32, h: f32) -> View {
             s.width(w)
                 .height(h)
                 .column()
-                .gap(24.0)
-                .padding(32.0)
+                .gap(Space::Xl)
+                .padding(Space::Xxl)
                 .background(theme.bg)
         })
         // Title
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0))
+                .with_style(|s| s.column().gap(Space::Sm))
                 .child(
                     View::new()
                         .text("Path-Based Clipping")
@@ -295,7 +295,7 @@ fn build_ui(w: f32, h: f32) -> View {
             View::new()
                 .with_style(|s| {
                     s.row()
-                        .gap(20.0)
+                        .gap(Space::Xl)
                         .flex_grow(1.0)
                         .align(AlignItems::Stretch)
                         .justify(JustifyContent::Center)

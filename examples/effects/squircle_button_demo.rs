@@ -41,7 +41,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::BackdropConfig;
 use lumina::layout::ViewTree;
-use lumina::{Color, DisplacementShape, LightingMode, Material, Quad, View};
+use lumina::{Color, DisplacementShape, LightingMode, Material, Quad, Radius, Space, View};
 
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -53,10 +53,15 @@ const FPS_SAMPLE_COUNT: usize = 120;
 // Button dimensions
 const BUTTON_WIDTH: f32 = 320.0;
 const BUTTON_HEIGHT: f32 = 100.0;
-const CORNER_RADIUS: f32 = 32.0;
+const CORNER_RADIUS: Radius = Radius::Px(32.0);
 
-// Preview button dimensions
+// Preview button dimensions. `update_preview_bounds` rebuilds the hit areas
+// from these by hand, so the layout spells them as measures, not steps.
 const PREVIEW_SIZE: f32 = 70.0;
+const PREVIEW_GAP: f32 = 15.0;
+const PREVIEW_LABEL_GAP: f32 = 6.0;
+const PREVIEW_SECTION_GAP: f32 = 16.0;
+const PAGE_PADDING: f32 = 30.0;
 
 // ============================================================================
 // Button Settings
@@ -240,7 +245,11 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
     let material = settings.build_preview_material(shape, is_selected);
 
     View::new()
-        .with_style(|s| s.column().align(AlignItems::Center).gap(6.0))
+        .with_style(|s| {
+            s.column()
+                .align(AlignItems::Center)
+                .gap(Space::Px(PREVIEW_LABEL_GAP))
+        })
         .child(View::new().with_style(|s| {
             s.width(PREVIEW_SIZE)
                 .height(PREVIEW_SIZE)
@@ -249,7 +258,7 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
                 } else {
                     Color::srgba(0.1, 0.1, 0.15, 0.6)
                 })
-                .corner_radius(14.0)
+                .corner_radius(Radius::Px(14.0))
                 .with_material(material)
         }))
         .child(
@@ -289,12 +298,12 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
-                .padding(30.0)
+                .padding(Space::Px(PAGE_PADDING))
         })
         // Header section
         .child(
             View::new()
-                .with_style(|s| s.column().align(AlignItems::Center).gap(8.0))
+                .with_style(|s| s.column().align(AlignItems::Center).gap(Space::Md))
                 .child(
                     View::new()
                         .text("Interactive Squircle Button Demo")
@@ -319,7 +328,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                         .column()
                         .align(AlignItems::Center)
                         .justify(JustifyContent::Center)
-                        .gap(6.0)
+                        .gap(Space::Md)
                         .with_material(button_material)
                 })
                 .child(
@@ -339,10 +348,14 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
         // Preview buttons section
         .child(
             View::new()
-                .with_style(|s| s.column().align(AlignItems::Center).gap(16.0))
+                .with_style(|s| {
+                    s.column()
+                        .align(AlignItems::Center)
+                        .gap(Space::Px(PREVIEW_SECTION_GAP))
+                })
                 .child(
                     View::new()
-                        .with_style(|s| s.row().gap(15.0))
+                        .with_style(|s| s.row().gap(Space::Px(PREVIEW_GAP)))
                         .child(build_preview_button(DisplacementShape::None, "None", settings))
                         .child(build_preview_button(DisplacementShape::ConvexLens, "Convex", settings))
                         .child(build_preview_button(DisplacementShape::ConcaveLens, "Concave", settings))
@@ -567,14 +580,15 @@ impl SquircleApp {
             DisplacementShape::Swirl,
         ];
 
-        let gap = 15.0;
-        let total_width = 6.0 * PREVIEW_SIZE + 5.0 * gap;
+        let total_width = 6.0 * PREVIEW_SIZE + 5.0 * PREVIEW_GAP;
         let start_x = (w - total_width) / 2.0;
         // Position is approximate - in a real app we'd get this from the ViewTree layout
-        let y = h - 30.0 - 11.0 - 16.0 - PREVIEW_SIZE - 6.0 - 11.0; // bottom padding - settings text - gap - preview size - gap - label
+        // bottom padding - settings text - gap - preview size - gap - label
+        let y =
+            h - PAGE_PADDING - 11.0 - PREVIEW_SECTION_GAP - PREVIEW_SIZE - PREVIEW_LABEL_GAP - 11.0;
 
         for (i, shape) in shapes.iter().enumerate() {
-            let x = start_x + i as f32 * (PREVIEW_SIZE + gap);
+            let x = start_x + i as f32 * (PREVIEW_SIZE + PREVIEW_GAP);
             self.preview_bounds
                 .push((x, y, PREVIEW_SIZE, PREVIEW_SIZE, *shape));
         }

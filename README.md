@@ -98,17 +98,17 @@ This is the foundation. **[lumina-ui](https://github.com/lumina-rs/lumina-ui)** 
 ### Developer Ergonomics
 
 ```rust
-use lumina::{View, Style, Color, Shape, TriangleDirection};
+use lumina::{View, Style, Color, Radius, Shape, Space, TriangleDirection};
 
 // Declarative, type-safe, zero-magic
 let card = View::new()
     .style(
         Style::new()
             .background(Color::from_hex(0x1a1a2e).with_alpha(0.9))
-            .corner_radius(16.0)
+            .corner_radius(Radius::Xl)
             .backdrop(24.0)  // Real background blur
             .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
-            .padding(24.0),
+            .padding(Space::Xl),
     );
 
 // Shape primitives for icons, indicators, decorations
@@ -211,7 +211,7 @@ let frosted_panel = View::new()
         Style::new()
             .background(Color::WHITE.with_alpha(0.1))
             .backdrop(32.0)  // 32px blur radius
-            .corner_radius(20.0)
+            .corner_radius(Radius::Xl)
             .border(1.0, Color::WHITE.with_alpha(0.2))
             .shadow(24.0, Color::BLACK.with_alpha(0.2), [0.0, 10.0]),
     );
@@ -227,7 +227,7 @@ let menu_item = View::new()
     .with_style(|s| s
         .background(Color::from_linear_rgb(0.9, 0.1, 0.2))
         .skew(0.3)
-        .corner_radius(4.0)
+        .corner_radius(Radius::Sm)
         .shadow(8.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]));
 
 // Hand-painted edges (RPG, artistic applications)

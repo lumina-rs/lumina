@@ -9,6 +9,7 @@
 //! (byte 237 on white over black) and a 45-degree corner bled a pixel further
 //! out. Both now go through `shape_coverage`.
 
+use lumina::Radius;
 use lumina::api::{Color, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
@@ -26,7 +27,7 @@ fn white_rect(border_width: f32) -> Vec<u8> {
             .left(30.0)
             .width(140.0)
             .height(140.0)
-            .corner_radius(40.0)
+            .corner_radius(Radius::Px(40.0))
             .background(Color::WHITE);
         if border_width > 0.0 {
             s.border(border_width, Color::WHITE)

@@ -10,6 +10,7 @@ use lumina::api::{Color, FlexDirection, ImageFit, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;
 use lumina::testing::GoldenTest;
+use lumina::{Radius, Space};
 
 const W: u32 = 240;
 const H: u32 = 160;
@@ -28,13 +29,13 @@ fn raster_image_decoded_png() {
         .with_style(|s| {
             s.width(W as f32)
                 .height(H as f32)
-                .padding(16.0)
+                .padding(Space::Px(16.0))
                 .background(Color::rgb(24, 26, 32))
         })
         .child(
             View::new()
                 .raster_image(FIXTURE_PNG)
-                .with_style(|s| s.width(192.0).height(128.0).corner_radius(12.0)),
+                .with_style(|s| s.width(192.0).height(128.0).corner_radius(Radius::Px(12.0))),
         );
     let mut tree = ViewTree::new(root).expect("Failed to build ViewTree");
     tree.compute_layout(W as f32, H as f32)
@@ -72,7 +73,7 @@ fn fit_box(fit: ImageFit, w: f32, h: f32) -> View {
 
 /// A row of the four fit modes at one box size.
 fn fit_row(w: f32, h: f32) -> View {
-    let mut row = View::new().with_style(|s| s.gap(12.0));
+    let mut row = View::new().with_style(|s| s.gap(Space::Px(12.0)));
     for fit in [
         ImageFit::Cover,
         ImageFit::Contain,
@@ -102,8 +103,8 @@ fn raster_image_fit_modes() {
             s.width(FIT_W as f32)
                 .height(FIT_H as f32)
                 .flex_direction(FlexDirection::Column)
-                .padding(12.0)
-                .gap(12.0)
+                .padding(Space::Px(12.0))
+                .gap(Space::Px(12.0))
                 .background(Color::rgb(24, 26, 32))
         })
         .child(fit_row(100.0, 100.0))
@@ -164,8 +165,8 @@ fn raster_image_fades_under_every_opacity_channel() {
         .with_style(|s| {
             s.width(FADE_W as f32)
                 .height(FADE_H as f32)
-                .padding(PAD)
-                .gap(GAP)
+                .padding(Space::Px(PAD))
+                .gap(Space::Px(GAP))
                 .background(Color::rgb(0, 0, 255))
         })
         .child(image())
@@ -281,8 +282,8 @@ fn template_image_fades_under_opacity() {
         .with_style(|s| {
             s.width(ICON_W as f32)
                 .height(ICON_H as f32)
-                .padding(12.0)
-                .gap(12.0)
+                .padding(Space::Px(12.0))
+                .gap(Space::Px(12.0))
                 .background(Color::rgb(0, 0, 255))
         })
         .child(icon(1.0))

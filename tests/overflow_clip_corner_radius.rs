@@ -11,6 +11,7 @@
 //! exercised alongside the quads — quad-only fixtures let two builder
 //! regressions ship while this suite stayed green.
 
+use lumina::Radius;
 use lumina::api::{AlignItems, Color, JustifyContent, Overflow, TextAlign, TextValign, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;
@@ -45,7 +46,7 @@ fn rounded_clip_container() -> View {
             s.width(180.0)
                 .height(80.0)
                 .overflow(Overflow::Hidden)
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
         })
         .child(child)
         .child(label)
@@ -398,7 +399,7 @@ fn number_input_like() -> View {
                 .overflow(Overflow::Hidden)
                 .background(Color::srgb(0.1, 0.1, 0.15))
                 .border(1.0, Color::srgb(0.3, 0.3, 0.35))
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         })
         .children(vec![left_btn, value_area, right_btn])
 }

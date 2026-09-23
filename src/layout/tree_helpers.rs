@@ -580,8 +580,9 @@ fn apply_text_min_size(
             text_measurements.get(&view_id).map(|m| &m.intrinsic)
     {
         let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
-        let padding_h = style.padding[1] + style.padding[3] + cpr + cpl;
-        let padding_v = style.padding[0] + style.padding[2] + cpt + cpb;
+        let [pt, pr, pb, pl] = style.padding_px();
+        let padding_h = pr + pl + cpr + cpl;
+        let padding_v = pt + pb + cpt + cpb;
 
         if matches!(style.min_width, Dimension::Auto) {
             taffy_style.min_size.width =

@@ -42,7 +42,7 @@
 use lumina::api::{Color, Filter, Overflow, TextAlign, TextValign, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
-use lumina::{Gradient, Shadow};
+use lumina::{Gradient, Radius, Shadow};
 
 /// 1em in px — the reference's `font-size: 3rem`.
 const EM: f32 = 48.0;
@@ -113,7 +113,12 @@ fn gel_button(focused: bool) -> View {
             .left((BTN_W - shine_w) / 2.0)
             .width(shine_w)
             .height(shine_h)
-            .corner_radii([2.0 * EM, 2.0 * EM, 0.5 * EM, 0.5 * EM])
+            .corner_radii([
+                Radius::Px(2.0 * EM),
+                Radius::Px(2.0 * EM),
+                Radius::Px(0.5 * EM),
+                Radius::Px(0.5 * EM),
+            ])
             .inline_gradient(
                 Gradient::linear(90.0)
                     .stop(Color::rgba(255, 255, 255, 230), 0.0)
@@ -136,7 +141,7 @@ fn gel_button(focused: bool) -> View {
             .left((BTN_W - glow_w) / 2.0)
             .width(glow_w)
             .height(glow_h)
-            .corner_radius(0.75 * EM)
+            .corner_radius(Radius::Px(0.75 * EM))
             .inline_gradient(
                 Gradient::linear(90.0)
                     .stop(Color::rgba(255, 255, 255, 51), 0.0)
@@ -157,7 +162,7 @@ fn gel_button(focused: bool) -> View {
                 .height(BTN_H)
                 // border-radius: 1000px — the pill idiom, as written; the
                 // overlap rule scales it to half the button height.
-                .corner_radius(1000.0)
+                .corner_radius(Radius::Px(1000.0))
                 // overflow: hidden clips the blurred shine/glow to the pill —
                 // filter first, ancestor clip second.
                 .overflow(Overflow::Hidden)

@@ -118,5 +118,5 @@ pub use physics_recorder::{
     SpringSnapshot,
 };
 pub use style_cache::StyleCache;
-pub use style_format::{ColorPalette, StyleDef, ThemeFile};
+pub use style_format::{ColorPalette, ScaleValue, StyleDef, ThemeFile};
 pub use timeline_overlay::{TimelineConfig, TimelineHit, TimelineOverlay};

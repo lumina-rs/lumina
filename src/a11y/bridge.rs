@@ -216,6 +216,7 @@ mod tests {
     use super::*;
     use crate::a11y::node::Role;
     use crate::a11y::tree::node_id_for_key;
+    use crate::api::design::Space;
     use crate::api::{Style, View};
     use crate::layout::{OverlayLayer, RenderTransform};
 
@@ -297,7 +298,11 @@ mod tests {
             View::new()
                 .key("sheet")
                 .role(Role::Dialog)
-                .style(Style::new().padding_left(10.0).padding_top(5.0))
+                .style(
+                    Style::new()
+                        .padding_left(Space::Px(10.0))
+                        .padding_top(Space::Px(5.0)),
+                )
                 .child(save_button()),
         )
         .expect("layer tree");
@@ -635,8 +640,8 @@ mod tests {
                 Style::new()
                     .width(800.0)
                     .height(600.0)
-                    .padding_top(10.0)
-                    .padding_left(20.0),
+                    .padding_top(Space::Px(10.0))
+                    .padding_left(Space::Px(20.0)),
             )
             .child(
                 View::new()
@@ -646,8 +651,8 @@ mod tests {
                         Style::new()
                             .width(400.0)
                             .height(300.0)
-                            .padding_top(5.0)
-                            .padding_left(15.0),
+                            .padding_top(Space::Px(5.0))
+                            .padding_left(Space::Px(15.0)),
                     )
                     .child(
                         View::new()
@@ -723,8 +728,8 @@ mod tests {
                 Style::new()
                     .width(600.0)
                     .height(400.0)
-                    .padding_left(30.0)
-                    .padding_top(20.0),
+                    .padding_left(Space::Px(30.0))
+                    .padding_top(Space::Px(20.0)),
             )
             .child(
                 View::new()

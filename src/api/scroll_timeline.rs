@@ -260,6 +260,13 @@ pub struct ScrollKeyframes {
 }
 
 impl ScrollKeyframes {
+    /// Resolves every stop's design-token steps against `tokens`.
+    pub(crate) fn resolve_design_tokens(&mut self, tokens: &crate::api::design::DesignTokens) {
+        for (_, stop) in &mut self.frames {
+            stop.resolve_design_tokens(tokens);
+        }
+    }
+
     /// Sorts `frames` by stop. A `width_percent` in any stop is dropped with
     /// a warning: the timeline is evaluated after layout by design, and a
     /// layout property driven by scroll would relayout every frame.

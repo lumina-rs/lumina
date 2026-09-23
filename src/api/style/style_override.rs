@@ -2,9 +2,12 @@
 
 use crate::api::Color;
 use crate::api::Rotation3D;
+use crate::api::design::{DesignTokens, Radius};
 use crate::api::filter::FilterChain;
 use crate::backend::gradients::GradientDefinition;
 use crate::backend::materials::Shadow;
+
+use super::resolved::{Resolved, neutral_radii, px4, steps4};
 
 /// Partial style that only overrides specific properties.
 ///
@@ -62,7 +65,7 @@ pub struct StyleOverride {
     /// adjustment can express.
     pub inline_gradient: Option<Box<GradientDefinition>>,
     /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
-    pub corner_radii: Option<[f32; 4]>,
+    corner_radii: Option<[Resolved<Radius>; 4]>,
 
     // === Transform Properties ===
     /// 3D scale override [x, y, z].
@@ -235,18 +238,44 @@ impl StyleOverride {
         self
     }
 
-    /// Sets the corner radii override.
+    /// Sets the corner radii override, [top-left, top-right, bottom-right,
+    /// bottom-left].
     #[inline]
-    pub const fn corner_radii(mut self, radii: [f32; 4]) -> Self {
-        self.corner_radii = Some(radii);
+    pub const fn corner_radii(mut self, radii: [Radius; 4]) -> Self {
+        self.corner_radii = Some(neutral_radii(radii));
         self
     }
 
-    /// Sets uniform corner radius override.
+    /// Sets one corner radius override for all four corners.
     #[inline]
-    pub const fn corner_radius(mut self, radius: f32) -> Self {
-        self.corner_radii = Some([radius; 4]);
+    pub const fn corner_radius(mut self, radius: Radius) -> Self {
+        self.corner_radii = Some(neutral_radii([radius; 4]));
         self
+    }
+
+    /// The corner radii override in logical pixels.
+    #[inline]
+    pub const fn corner_radii_px(&self) -> Option<[f32; 4]> {
+        match &self.corner_radii {
+            Some(radii) => Some(px4(radii)),
+            None => None,
+        }
+    }
+
+    /// The declared corner radius steps of the override.
+    #[inline]
+    pub const fn corner_radius_steps(&self) -> Option<[Radius; 4]> {
+        match &self.corner_radii {
+            Some(radii) => Some(steps4(radii)),
+            None => None,
+        }
+    }
+
+    /// Resolves the override's radius steps against `tokens`.
+    pub(crate) fn resolve_design_tokens(&mut self, tokens: &DesignTokens) {
+        for corner in self.corner_radii.iter_mut().flatten() {
+            corner.resolve(tokens);
+        }
     }
 
     /// Sets uniform 3D scale override.
@@ -692,8 +721,13 @@ mod tests {
 
     #[test]
     fn corner_radii_non_uniform() {
-        let so = StyleOverride::new().corner_radii([1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(so.corner_radii, Some([1.0, 2.0, 3.0, 4.0]));
+        let so = StyleOverride::new().corner_radii([
+            Radius::Px(1.0),
+            Radius::Px(2.0),
+            Radius::Px(3.0),
+            Radius::Px(4.0),
+        ]);
+        assert_eq!(so.corner_radii_px(), Some([1.0, 2.0, 3.0, 4.0]));
         assert!(!so.is_empty());
     }
 
@@ -754,7 +788,11 @@ mod tests {
                 .shadow(1.0, Color::RED, [1.0, 1.0])
                 .is_empty()
         );
-        assert!(!StyleOverride::new().corner_radius(1.0).is_empty());
+        assert!(
+            !StyleOverride::new()
+                .corner_radius(Radius::Px(1.0))
+                .is_empty()
+        );
         assert!(!StyleOverride::new().scale(1.0).is_empty());
         assert!(!StyleOverride::new().rotation(1.0).is_empty());
         assert!(
@@ -784,10 +822,12 @@ mod tests {
 
     #[test]
     fn apply_override_at_t_zero_matches_base() {
-        let base = Style::new().background(Color::RED).corner_radius(8.0);
+        let base = Style::new()
+            .background(Color::RED)
+            .corner_radius(Radius::Px(8.0));
         let so = StyleOverride::new()
             .background(Color::BLUE)
-            .corner_radius(16.0)
+            .corner_radius(Radius::Px(16.0))
             .scale(0.5)
             .opacity(0.5);
         let result = base.apply_override(&so, 0.0);
@@ -798,23 +838,28 @@ mod tests {
 
     #[test]
     fn apply_override_at_t_half_is_midpoint() {
-        let base = Style::new().corner_radius(0.0);
-        let so = StyleOverride::new().corner_radius(20.0);
+        let base = Style::new().corner_radius(Radius::Px(0.0));
+        let so = StyleOverride::new().corner_radius(Radius::Px(20.0));
         let result = base.apply_override(&so, 0.5);
-        for r in result.corner_radii {
+        for r in result.corner_radii_px() {
             assert!((r - 10.0).abs() < 0.001);
         }
     }
 
     #[test]
     fn apply_override_corner_radii_non_uniform() {
-        let base = Style::new().corner_radius(0.0);
-        let so = StyleOverride::new().corner_radii([4.0, 8.0, 12.0, 16.0]);
+        let base = Style::new().corner_radius(Radius::Px(0.0));
+        let so = StyleOverride::new().corner_radii([
+            Radius::Px(4.0),
+            Radius::Px(8.0),
+            Radius::Px(12.0),
+            Radius::Px(16.0),
+        ]);
         let result = base.apply_override(&so, 1.0);
-        assert!((result.corner_radii[0] - 4.0).abs() < 0.001);
-        assert!((result.corner_radii[1] - 8.0).abs() < 0.001);
-        assert!((result.corner_radii[2] - 12.0).abs() < 0.001);
-        assert!((result.corner_radii[3] - 16.0).abs() < 0.001);
+        assert!((result.corner_radii_px()[0] - 4.0).abs() < 0.001);
+        assert!((result.corner_radii_px()[1] - 8.0).abs() < 0.001);
+        assert!((result.corner_radii_px()[2] - 12.0).abs() < 0.001);
+        assert!((result.corner_radii_px()[3] - 16.0).abs() < 0.001);
     }
 
     #[test]
@@ -965,13 +1010,15 @@ mod tests {
 
     #[test]
     fn apply_override_partial_leaves_others_unchanged() {
-        let base = Style::new().background(Color::RED).corner_radius(8.0);
-        let so = StyleOverride::new().corner_radius(16.0);
+        let base = Style::new()
+            .background(Color::RED)
+            .corner_radius(Radius::Px(8.0));
+        let so = StyleOverride::new().corner_radius(Radius::Px(16.0));
         let result = base.apply_override(&so, 1.0);
         // Background unchanged
         assert_eq!(result.background, base.background);
         // Corner radii changed
-        for r in result.corner_radii {
+        for r in result.corner_radii_px() {
             assert!((r - 16.0).abs() < 0.001);
         }
     }

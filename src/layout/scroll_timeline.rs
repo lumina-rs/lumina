@@ -231,6 +231,7 @@ fn collect_scroll_timeline_views(view: &View, out: &mut Vec<ViewId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::{FlexDirection, Style, StyleOverride, Transition, ViewRange};
 
     const VIEWPORT: f32 = 300.0;
@@ -259,7 +260,8 @@ mod tests {
                 s.flex_direction = FlexDirection::Column;
                 s.width = 400.0.into();
                 s.flex_shrink = 0.0;
-                s
+                // Progress is checked at multiples of BOX: the boxes abut.
+                s.gap(Space::Px(0.0))
             })
             .children(boxes);
         let viewport = View::new()

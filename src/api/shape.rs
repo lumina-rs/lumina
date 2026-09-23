@@ -386,7 +386,7 @@ impl CalloutConfig {
 /// Style::new()
 ///     .callout(CalloutConfig::new(Edge::Bottom).corner_radius(6.0))
 ///     .background(Color::WHITE)
-///     .padding(12.0)
+///     .padding(Space::Lg)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeferredShape {
@@ -426,7 +426,7 @@ impl DeferredShape {
 /// use lumina::{Style, Shape, TriangleDirection};
 ///
 /// // Default rounded rectangle
-/// Style::new().corner_radius(8.0);
+/// Style::new().corner_radius(Radius::Lg);
 ///
 /// // Ellipse/circle
 /// Style::new().shape(Shape::Ellipse).size(48.0, 48.0);

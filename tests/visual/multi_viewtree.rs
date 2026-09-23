@@ -7,6 +7,7 @@ use lumina::api::{Color, Quad, Style, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::layout::ViewTree;
 use lumina::testing::CompositorTestHarness;
+use lumina::{Radius, Space};
 
 /// Test with raw QuadInstance to verify rendering order works
 #[test]
@@ -231,7 +232,7 @@ fn build_main_ui(w: f32, h: f32) -> View {
                         .width(200.0)
                         .height(50.0)
                         .background(CARD)
-                        .corner_radius(8.0)
+                        .corner_radius(Radius::Px(8.0))
                         .center(),
                 )
                 .child(
@@ -250,11 +251,11 @@ fn build_modal(w: f32, h: f32) -> View {
                 .height(120.0)
                 .z_index(1000.0) // This should be inherited by children
                 .background(MODAL_BG)
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
                 .column()
                 .center()
-                .gap(16.0)
-                .padding(16.0),
+                .gap(Space::Px(16.0))
+                .padding(Space::Px(16.0)),
         )
         // Modal title area
         .child(
@@ -272,7 +273,7 @@ fn build_modal(w: f32, h: f32) -> View {
                     .width(80.0)
                     .height(32.0)
                     .background(ACCENT)
-                    .corner_radius(6.0),
+                    .corner_radius(Radius::Px(6.0)),
             ),
         );
 

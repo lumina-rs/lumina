@@ -19,7 +19,8 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, ToneMapOperator, View, ViewTree,
+    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, Radius, Space, ToneMapOperator,
+    View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -140,13 +141,17 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
         .with_style(|s| {
             s.column()
                 .background(theme.card_bg)
-                .corner_radius(10.0)
-                .padding(8.0)
-                .gap(6.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Md)
+                .gap(Space::Md)
                 .flex_grow(1.0)
         })
         // Color swatch
-        .child(View::new().with_style(|s| s.height(60.0).background(hdr_color).corner_radius(6.0)))
+        .child(View::new().with_style(|s| {
+            s.height(60.0)
+                .background(hdr_color)
+                .corner_radius(Radius::Md)
+        }))
         // Label
         .child(
             View::new()
@@ -159,7 +164,7 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
 fn build_gradient_bar(theme: &Theme, width: f32) -> View {
     // Build a row of narrow strips forming an SDR → HDR gradient
     let steps = 24;
-    let mut row = View::new().with_style(|s| s.row().corner_radius(6.0));
+    let mut row = View::new().with_style(|s| s.row().gap(Space::Px(0.0)).corner_radius(Radius::Md));
 
     for i in 0..steps {
         let t = i as f32 / (steps - 1) as f32;
@@ -176,9 +181,9 @@ fn build_gradient_bar(theme: &Theme, width: f32) -> View {
         .with_style(|s| {
             s.column()
                 .background(theme.card_bg)
-                .corner_radius(10.0)
-                .padding(12.0)
-                .gap(8.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Lg)
+                .gap(Space::Md)
         })
         .child(
             View::new()
@@ -199,9 +204,9 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
         .with_style(|s| {
             s.column()
                 .background(theme.card_bg)
-                .corner_radius(10.0)
-                .padding(16.0)
-                .gap(8.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Lg)
+                .gap(Space::Md)
                 .align(AlignItems::Center)
         })
         .child(
@@ -217,7 +222,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
                     s.width(100.0)
                         .height(100.0)
                         .background(glow_color)
-                        .corner_radius(50.0)
+                        .corner_radius(Radius::Full)
                         .align(AlignItems::Center)
                         .justify(JustifyContent::Center)
                 })
@@ -227,7 +232,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
                         s.width(60.0)
                             .height(60.0)
                             .background(Color::srgba(0.04, 0.04, 0.06, 1.0))
-                            .corner_radius(30.0)
+                            .corner_radius(Radius::Full)
                     }),
                 ),
         )
@@ -262,14 +267,14 @@ fn build_ui(
 
     // Swatch grid — 2 rows of 5
     let row1 = {
-        let mut row = View::new().with_style(|s| s.row().gap(8.0));
+        let mut row = View::new().with_style(|s| s.row().gap(Space::Md));
         for swatch in &swatches[..5] {
             row = row.child(build_swatch_card(swatch, theme));
         }
         row
     };
     let row2 = {
-        let mut row = View::new().with_style(|s| s.row().gap(8.0));
+        let mut row = View::new().with_style(|s| s.row().gap(Space::Md));
         for swatch in &swatches[5..] {
             row = row.child(build_swatch_card(swatch, theme));
         }
@@ -295,8 +300,8 @@ fn build_ui(
                 .height(height)
                 .background(theme.bg)
                 .column()
-                .padding(24.0)
-                .gap(16.0)
+                .padding(Space::Xl)
+                .gap(Space::Lg)
         })
         // Header
         .child(
@@ -304,7 +309,7 @@ fn build_ui(
                 .with_style(|s| s.row().justify(JustifyContent::SpaceBetween).align(AlignItems::Center))
                 .child(
                     View::new()
-                        .with_style(|s| s.column().gap(4.0))
+                        .with_style(|s| s.column().gap(Space::Sm))
                         .child(
                             View::new()
                                 .text("HDR Rendering")
@@ -323,11 +328,11 @@ fn build_ui(
                     View::new()
                         .with_style(move |s| {
                             s.background(status_color.with_alpha(0.12))
-                                .corner_radius(6.0)
-                                .padding_left(12.0)
-                                .padding_right(12.0)
-                                .padding_top(6.0)
-                                .padding_bottom(6.0)
+                                .corner_radius(Radius::Md)
+                                .padding_left(Space::Lg)
+                                .padding_right(Space::Lg)
+                                .padding_top(Space::Md)
+                                .padding_bottom(Space::Md)
                         })
                         .child(
                             View::new()
@@ -343,12 +348,12 @@ fn build_ui(
                 .with_style(|s| {
                     s.row()
                         .background(theme.card_bg)
-                        .corner_radius(8.0)
-                        .padding_left(16.0)
-                        .padding_right(16.0)
-                        .padding_top(10.0)
-                        .padding_bottom(10.0)
-                        .gap(24.0)
+                        .corner_radius(Radius::Lg)
+                        .padding_left(Space::Lg)
+                        .padding_right(Space::Lg)
+                        .padding_top(Space::Md)
+                        .padding_bottom(Space::Md)
+                        .gap(Space::Xl)
                         .align(AlignItems::Center)
                 })
                 .child(
@@ -382,7 +387,7 @@ fn build_ui(
         // Bottom row: gradient bar + animated ring
         .child(
             View::new()
-                .with_style(|s| s.row().gap(12.0))
+                .with_style(|s| s.row().gap(Space::Lg))
                 .child(
                     View::new()
                         .with_style(|s| s.flex_grow(1.0))

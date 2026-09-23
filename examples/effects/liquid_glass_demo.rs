@@ -24,7 +24,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, Dimension, DisplacementShape, FlexDirection, JustifyContent, Material, Quad,
-    Shape, Style, View, ViewTree,
+    Radius, Shape, Space, Style, View, ViewTree,
 };
 use lumina::{ColorScheme, GlassVariant};
 
@@ -261,10 +261,10 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
             s.flex_direction = FlexDirection::Column;
             s.justify_content = JustifyContent::Center;
             s.align_items = AlignItems::Center;
-            s.gap = 8.0;
-            s.padding = [60.0, 40.0, 50.0, 40.0]; // Top padding for header
             s.background = Color::WHITE;
-            s
+            // Top and bottom clear the 45px header and 35px footer bars
+            // drawn over the tree.
+            s.padding_edges(Space::Px(60.0), Space::Xxl, Space::Px(50.0), Space::Xxl)
         })
         .children(text_views);
 
@@ -494,7 +494,7 @@ impl App for LiquidGlassApp {
             GlassShape::Squircle => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
                 Style::new()
                     .background(Color::WHITE.with_alpha(0.1))
-                    .corner_radius(40.0)
+                    .corner_radius(Radius::Px(40.0))
                     .rotate_degrees(rot)
                     .with_material(glass_material),
             ),
@@ -503,7 +503,7 @@ impl App for LiquidGlassApp {
                 Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
                     Style::new()
                         .background(Color::WHITE.with_alpha(0.1))
-                        .corner_radius(30.0)
+                        .corner_radius(Radius::Px(30.0))
                         .rotate_degrees(rot)
                         .with_material(glass_material),
                 )
@@ -520,7 +520,7 @@ impl App for LiquidGlassApp {
             GlassShape::Capsule => Quad::new().at(gx, gy).size(gw, gh).z(1.0).with_style(
                 Style::new()
                     .background(Color::WHITE.with_alpha(0.1))
-                    .corner_radius(30.0)
+                    .corner_radius(Radius::Full)
                     .rotate_degrees(rot)
                     .with_material(glass_material),
             ),

@@ -29,7 +29,8 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::{BackdropConfig, BlurAlgorithm};
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, View, ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, Radius, Space,
+    View, ViewTree,
 };
 
 use winit::event::WindowEvent;
@@ -221,8 +222,7 @@ fn create_panel_view_tree(
                         s.background = Color::srgba(1.0, 1.0, 1.0, 0.08);
                         s.width = Dimension::Percent(100.0);
                         s.height = Dimension::Px(50.0);
-                        s.corner_radii = [12.0, 12.0, 12.0, 12.0];
-                        s
+                        s.corner_radius(Radius::Xl)
                     })
                 })
                 .collect();
@@ -236,7 +236,6 @@ fn create_panel_view_tree(
                     s.width = Dimension::Px(panel_width);
                     s.height = Dimension::Px(panel_height);
                     s.background = tint;
-                    s.corner_radii = [24.0, 24.0, 24.0, 24.0];
                     let bc = Color::srgba(1.0, 1.0, 1.0, 0.3);
                     s.border_top = Some((1.0, bc));
                     s.border_right = Some((1.0, bc));
@@ -250,12 +249,13 @@ fn create_panel_view_tree(
                         inset: false,
                     }];
                     s.flex_direction = FlexDirection::Column;
-                    s.padding = [70.0, 20.0, 20.0, 20.0]; // Extra top padding for label space
-                    s.gap = 10.0;
                     // Enable backdrop blur
                     s.backdrop = true;
                     s.backdrop_blur = blur_radius;
-                    s
+                    // Extra top padding for label space
+                    s.padding_edges(Space::Xxl, Space::Xl, Space::Xl, Space::Xl)
+                        .gap(Space::Md)
+                        .corner_radius(Radius::Px(24.0))
                 })
                 .children(inner_views)
         })
@@ -274,7 +274,6 @@ fn create_panel_view_tree(
         s.width = Dimension::Px(info_width);
         s.height = Dimension::Px(info_height);
         s.background = Color::srgba(0.1, 0.1, 0.15, 0.85);
-        s.corner_radii = [20.0, 20.0, 20.0, 20.0];
         let bc = Color::srgba(1.0, 1.0, 1.0, 0.4);
         s.border_top = Some((2.0, bc));
         s.border_right = Some((2.0, bc));
@@ -290,7 +289,7 @@ fn create_panel_view_tree(
         // Enable backdrop blur for info panel too
         s.backdrop = true;
         s.backdrop_blur = blur_radius;
-        s
+        s.corner_radius(Radius::Px(20.0))
     });
 
     // Root view

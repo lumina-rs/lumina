@@ -23,8 +23,8 @@ fn every_tier_in_the_neutral_ramp() {
             .flex_direction(FlexDirection::Column)
             .width(W as f32)
             .height(H as f32)
-            .padding(tokens.space(Space::Lg))
-            .gap(tokens.space(Space::Xs))
+            .padding(Space::Px(tokens.space(Space::Lg)))
+            .gap(Space::Px(tokens.space(Space::Xs)))
             .background(Color::srgb(0.98, 0.98, 0.97))
             .text_color(Color::srgb(0.1, 0.1, 0.12)),
     );

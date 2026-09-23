@@ -6,6 +6,7 @@
 //! premultiplied fade blend — `content·p + bg·(1−p)` in linear space, where
 //! `p` is the exit spring's progress.
 
+use lumina::Space;
 use lumina::api::{ChildAnimation, Color, Style, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{InteractionContext, ViewTree};
@@ -314,7 +315,7 @@ fn presence_two_simultaneous_text_fades_keep_their_own_content() {
                     .text(label)
                     .font_size(30.0)
                     .text_color(color)
-                    .with_style(|s| s.padding(8.0)),
+                    .with_style(|s| s.padding(Space::Px(8.0))),
             )
     };
     let root = View::new()
@@ -434,7 +435,7 @@ fn two_transformed_text_trees_composite_independently() {
                     .text(label)
                     .font_size(30.0)
                     .text_color(text_color)
-                    .with_style(|s| s.padding(8.0)),
+                    .with_style(|s| s.padding(Space::Px(8.0))),
             )
     };
 

@@ -13,6 +13,7 @@ use lumina::Rotation3D;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
+use lumina::{Radius, Space};
 
 const RED: Color = Color {
     r: 1.0,
@@ -431,7 +432,7 @@ fn golden_perspective_viewtree_fold() {
             .perspective(600.0)
             .center()
             .column()
-            .gap(8.0),
+            .gap(Space::Px(8.0)),
     );
     for (angle, color) in angles.iter().zip(colors) {
         container = container.child(
@@ -440,7 +441,7 @@ fn golden_perspective_viewtree_fold() {
                     .width(48.0)
                     .height(48.0)
                     .background(color)
-                    .corner_radius(10.0)
+                    .corner_radius(Radius::Px(10.0))
                     .rotation_3d(Rotation3D::rotate_x(*angle)),
             ),
         );

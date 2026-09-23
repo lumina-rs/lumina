@@ -21,6 +21,7 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::math::{KeyframeAnimation, RepeatMode, Spring1D, TimingFunction};
 use lumina::testing::{CompositorTestHarness, GoldenTest};
+use lumina::{Radius, Space};
 
 /// Number of frames to capture per animation test.
 /// 10 frames is enough to verify motion without bloating golden storage.
@@ -143,7 +144,7 @@ fn golden_hover_transition() {
                 .width(140.0)
                 .height(44.0)
                 .background(Color::srgb(0.2, 0.4, 0.8))
-                .corner_radius(10.0),
+                .corner_radius(Radius::Px(10.0)),
         )
         .hover_style(StyleOverride::new().background(Color::srgb(0.4, 0.6, 1.0)))
         .transition(Transition::SMOOTH);
@@ -431,7 +432,12 @@ fn golden_continuous_rotate() {
                         Style::new()
                             .size(80.0, 80.0)
                             .background(Color::srgb(0.2, 0.5, 1.0))
-                            .corner_radii([4.0, 4.0, 4.0, 30.0]),
+                            .corner_radii([
+                                Radius::Px(4.0),
+                                Radius::Px(4.0),
+                                Radius::Px(4.0),
+                                Radius::Px(30.0),
+                            ]),
                     )
                     .animate(ContinuousAnimation::Rotate(1.0)),
             );
@@ -491,7 +497,7 @@ fn golden_continuous_pulse() {
                         Style::new()
                             .size(40.0, 40.0)
                             .background(Color::srgb(0.2, 0.8, 0.3))
-                            .corner_radius(20.0),
+                            .corner_radius(Radius::Px(20.0)),
                     )
                     .animate(ContinuousAnimation::Pulse {
                         frequency: 2.0,
@@ -548,7 +554,7 @@ fn golden_value_spring_width() {
                 .width_percent(0.0)
                 .height_percent(100.0)
                 .background(Color::srgb(0.2, 0.6, 1.0))
-                .corner_radius(4.0),
+                .corner_radius(Radius::Px(4.0)),
         )
         .value_style(StyleOverride::new().width_percent(100.0))
         .value_transition(Transition::SMOOTH);
@@ -559,7 +565,7 @@ fn golden_value_spring_width() {
                 .width(260.0)
                 .height(12.0)
                 .background(Color::srgb(0.9, 0.9, 0.9))
-                .corner_radius(4.0),
+                .corner_radius(Radius::Px(4.0)),
         )
         .child(fill);
 
@@ -642,8 +648,8 @@ fn presence_stack(spec: ChildAnimation, keys: &[&str]) -> View {
             .width(PRESENCE_W as f32)
             .height(PRESENCE_H as f32)
             .column()
-            .gap(8.0)
-            .padding(16.0),
+            .gap(Space::Px(8.0))
+            .padding(Space::Px(16.0)),
     );
     for key in keys {
         stack = stack.child(
@@ -651,7 +657,7 @@ fn presence_stack(spec: ChildAnimation, keys: &[&str]) -> View {
                 Style::new()
                     .height(36.0)
                     .background(color_for(key))
-                    .corner_radius(8.0),
+                    .corner_radius(Radius::Px(8.0)),
             ),
         );
     }
@@ -828,7 +834,7 @@ fn hero_card_route() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(16.0)
+                .padding(Space::Px(16.0))
         })
         .child(
             View::new()
@@ -837,8 +843,8 @@ fn hero_card_route() -> View {
                     s.width(110.0)
                         .height(52.0)
                         .background(Color::srgb(0.85, 0.25, 0.25))
-                        .corner_radius(14.0)
-                        .padding(10.0)
+                        .corner_radius(Radius::Px(14.0))
+                        .padding(Space::Px(10.0))
                 })
                 .child(
                     View::new()
@@ -858,6 +864,7 @@ fn hero_detail_route() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
+                .gap(Space::Px(0.0))
         })
         .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
         .child(
@@ -867,7 +874,7 @@ fn hero_detail_route() -> View {
                     s.width(300.0)
                         .height(120.0)
                         .background(Color::srgb(0.20, 0.35, 0.85))
-                        .padding(14.0)
+                        .padding(Space::Px(14.0))
                 })
                 .child(
                     View::new()
@@ -961,7 +968,7 @@ fn hero_relayout_card_route() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(16.0)
+                .padding(Space::Px(16.0))
         })
         .child(
             View::new()
@@ -970,8 +977,8 @@ fn hero_relayout_card_route() -> View {
                 .with_style(|s| {
                     s.width(120.0)
                         .background(Color::srgb(0.85, 0.25, 0.25))
-                        .corner_radius(14.0)
-                        .padding(12.0)
+                        .corner_radius(Radius::Px(14.0))
+                        .padding(Space::Px(12.0))
                         .column()
                 })
                 .child(
@@ -993,6 +1000,7 @@ fn hero_relayout_detail_route() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
+                .gap(Space::Px(0.0))
         })
         .child(View::new().with_style(|s| s.width(10.0).height(90.0)))
         .child(
@@ -1002,7 +1010,7 @@ fn hero_relayout_detail_route() -> View {
                 .with_style(|s| {
                     s.width(300.0)
                         .background(Color::srgb(0.20, 0.35, 0.85))
-                        .padding(14.0)
+                        .padding(Space::Px(14.0))
                         .column()
                 })
                 .child(
@@ -1122,7 +1130,7 @@ fn hero_card_route_shadowed() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(16.0)
+                .padding(Space::Px(16.0))
         })
         .child(
             View::new()
@@ -1131,8 +1139,8 @@ fn hero_card_route_shadowed() -> View {
                     s.width(110.0)
                         .height(52.0)
                         .background(Color::srgb(0.99, 0.98, 0.97))
-                        .corner_radius(14.0)
-                        .padding(10.0)
+                        .corner_radius(Radius::Px(14.0))
+                        .padding(Space::Px(10.0))
                         .shadow(10.0, Color::srgba(0.1, 0.08, 0.06, 0.45), [0.0, 5.0])
                 })
                 .child(
@@ -1153,6 +1161,7 @@ fn hero_detail_route_shadowed() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
+                .gap(Space::Px(0.0))
         })
         .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
         .child(
@@ -1162,7 +1171,7 @@ fn hero_detail_route_shadowed() -> View {
                     s.width(300.0)
                         .height(120.0)
                         .background(Color::srgb(0.97, 0.98, 1.0))
-                        .padding(14.0)
+                        .padding(Space::Px(14.0))
                         .shadow(28.0, Color::srgba(0.05, 0.08, 0.2, 0.35), [0.0, 14.0])
                 })
                 .child(
@@ -1291,7 +1300,7 @@ fn hero_card_route_live() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(16.0)
+                .padding(Space::Px(16.0))
         })
         .child(
             View::new()
@@ -1300,10 +1309,10 @@ fn hero_card_route_live() -> View {
                     s.width(110.0)
                         .height(52.0)
                         .background(Color::srgb(0.85, 0.25, 0.25))
-                        .corner_radius(14.0)
-                        .padding(10.0)
+                        .corner_radius(Radius::Px(14.0))
+                        .padding(Space::Px(10.0))
                         .row()
-                        .gap(8.0)
+                        .gap(Space::Px(8.0))
                 })
                 .child(
                     View::new()
@@ -1311,7 +1320,7 @@ fn hero_card_route_live() -> View {
                             s.width(22.0)
                                 .height(6.0)
                                 .background(Color::WHITE)
-                                .corner_radius(3.0)
+                                .corner_radius(Radius::Px(3.0))
                         })
                         .animate(ContinuousAnimation::Rotate(0.75)),
                 )
@@ -1332,6 +1341,7 @@ fn hero_detail_route_live() -> View {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
+                .gap(Space::Px(0.0))
         })
         .child(View::new().with_style(|s| s.width(10.0).height(100.0)))
         .child(
@@ -1341,9 +1351,9 @@ fn hero_detail_route_live() -> View {
                     s.width(300.0)
                         .height(120.0)
                         .background(Color::srgb(0.20, 0.35, 0.85))
-                        .padding(14.0)
+                        .padding(Space::Px(14.0))
                         .row()
-                        .gap(12.0)
+                        .gap(Space::Px(12.0))
                 })
                 .child(
                     View::new()
@@ -1351,7 +1361,7 @@ fn hero_detail_route_live() -> View {
                             s.width(40.0)
                                 .height(10.0)
                                 .background(Color::WHITE)
-                                .corner_radius(5.0)
+                                .corner_radius(Radius::Px(5.0))
                         })
                         .animate(ContinuousAnimation::Rotate(0.75)),
                 )

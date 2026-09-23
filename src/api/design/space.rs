@@ -19,16 +19,23 @@ pub struct SpacingScale {
     pub xxl: f32,
 }
 
+impl SpacingScale {
+    /// The doubling scale of [`DesignTokens::default`](super::DesignTokens):
+    /// what a style's steps resolve to before a view tree resolves them
+    /// against its own tokens.
+    pub(crate) const NEUTRAL: Self = Self {
+        xs: 2.0,
+        sm: 4.0,
+        md: 8.0,
+        lg: 16.0,
+        xl: 24.0,
+        xxl: 32.0,
+    };
+}
+
 impl Default for SpacingScale {
     fn default() -> Self {
-        Self {
-            xs: 2.0,
-            sm: 4.0,
-            md: 8.0,
-            lg: 16.0,
-            xl: 24.0,
-            xxl: 32.0,
-        }
+        Self::NEUTRAL
     }
 }
 
@@ -69,7 +76,7 @@ impl Space {
     /// for a compact layout tightens the space between controls by the same
     /// factor it tightens the controls. [`Space::Px`] is exempt: it means
     /// exactly that many pixels, which is the whole point of the escape hatch.
-    pub fn resolve(self, scale: &SpacingScale, density: &Density) -> f32 {
+    pub const fn resolve(self, scale: &SpacingScale, density: &Density) -> f32 {
         let step = match self {
             Space::Px(px) => return px,
             Space::Xs => scale.xs,

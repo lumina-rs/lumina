@@ -409,6 +409,7 @@ fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: S
 mod tests {
     use super::*;
     use crate::api::Style;
+    use crate::api::design::Space;
     use crate::layout::{OverlayLayer, RenderTransform};
 
     fn make_view_tree(root: View, width: f32, height: f32) -> ViewTree {
@@ -585,7 +586,11 @@ mod tests {
         let mut layer_tree = ViewTree::new(
             View::new()
                 .key("sheet")
-                .style(Style::new().padding_left(10.0).padding_top(5.0))
+                .style(
+                    Style::new()
+                        .padding_left(Space::Px(10.0))
+                        .padding_top(Space::Px(5.0)),
+                )
                 .child(save()),
         )
         .expect("layer tree");

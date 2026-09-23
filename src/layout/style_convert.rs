@@ -55,8 +55,8 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         flex_shrink,
         flex_basis: convert_dimension(style.flex_basis),
         gap: Size {
-            width: LengthPercentage::length(style.column_gap.unwrap_or(style.gap)),
-            height: LengthPercentage::length(style.row_gap.unwrap_or(style.gap)),
+            width: LengthPercentage::length(style.column_gap_px()),
+            height: LengthPercentage::length(style.row_gap_px()),
         },
         grid_template_columns: convert_track_list(&style.grid_template_columns),
         grid_template_rows: convert_track_list(&style.grid_template_rows),
@@ -67,11 +67,12 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         grid_row: convert_grid_placement(style.grid_row),
         padding: {
             let (pt, pr, pb, pl) = callout_padding_offsets(style);
+            let [top, right, bottom, left] = style.padding_px();
             taffy::Rect {
-                top: LengthPercentage::length(style.padding[0] + pt),
-                right: LengthPercentage::length(style.padding[1] + pr),
-                bottom: LengthPercentage::length(style.padding[2] + pb),
-                left: LengthPercentage::length(style.padding[3] + pl),
+                top: LengthPercentage::length(top + pt),
+                right: LengthPercentage::length(right + pr),
+                bottom: LengthPercentage::length(bottom + pb),
+                left: LengthPercentage::length(left + pl),
             }
         },
         margin: taffy::Rect {
@@ -351,6 +352,7 @@ pub fn convert_overflow(overflow: Overflow) -> taffy::Overflow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
 
     #[test]
     fn convert_overflow_maps_all_variants() {
@@ -638,7 +640,11 @@ mod tests {
         let second = tree.new_leaf(second_style).unwrap();
 
         let container_style = convert_style_to_taffy(
-            &crate::api::Style::new().width(1400.0).height(800.0).row(),
+            &crate::api::Style::new()
+                .width(1400.0)
+                .height(800.0)
+                .row()
+                .gap(Space::Px(0.0)),
             Overflow::Visible,
         );
         let container = tree
@@ -668,7 +674,7 @@ mod tests {
 
         let style = crate::api::Style::new()
             .callout(CalloutConfig::new(Edge::Bottom).pointer_size(12.0, 8.0))
-            .padding(4.0);
+            .padding(Space::Px(4.0));
 
         let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
 
@@ -700,7 +706,8 @@ mod tests {
 
     #[test]
     fn default_style_still_converts_to_flex_with_uniform_gap() {
-        let taffy_style = convert_style_to_taffy(&ApiStyle::new().gap(10.0), Overflow::Visible);
+        let taffy_style =
+            convert_style_to_taffy(&ApiStyle::new().gap(Space::Px(10.0)), Overflow::Visible);
         assert_eq!(taffy_style.display, taffy::Display::Flex);
         assert_eq!(taffy_style.gap.width, LengthPercentage::length(10.0));
         assert_eq!(taffy_style.gap.height, LengthPercentage::length(10.0));
@@ -710,7 +717,9 @@ mod tests {
 
     #[test]
     fn per_axis_gaps_override_the_shorthand() {
-        let style = ApiStyle::new().gap(10.0).column_gap(4.0);
+        let style = ApiStyle::new()
+            .gap(Space::Px(10.0))
+            .column_gap(Space::Px(4.0));
         let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
         // taffy gap.width is the column gap, gap.height the row gap.
         assert_eq!(taffy_style.gap.width, LengthPercentage::length(4.0));
@@ -908,7 +917,7 @@ mod tests {
                 )],
             )])
             .grid_auto_rows([GridTrack::Px(100.0)])
-            .gap(16.0);
+            .gap(Space::Px(16.0));
         let children = (0..count).map(|_| ApiStyle::new()).collect();
         compute_grid(container, children, Overflow::Visible).0
     }
@@ -951,7 +960,7 @@ mod tests {
                         TrackBound::Fr(1.0),
                     )],
                 )])
-                .gap(16.0)
+                .gap(Space::Px(16.0))
         };
         let two_children = || vec![ApiStyle::new(), ApiStyle::new()];
 
@@ -984,7 +993,8 @@ mod tests {
                 RepeatCount::AutoFill,
                 vec![GridTrack::Fr(1.0)],
             )])
-            .grid_auto_rows([GridTrack::Px(100.0)]);
+            .grid_auto_rows([GridTrack::Px(100.0)])
+            .gap(Space::Px(0.0));
         let (rects, _) = compute_grid(
             container,
             vec![ApiStyle::new(), ApiStyle::new()],
@@ -1004,7 +1014,8 @@ mod tests {
     fn taffy_percent_track_resolves_against_content_box() {
         let container = ApiStyle::new()
             .size(1000.0, 200.0)
-            .padding(50.0)
+            .padding(Space::Px(50.0))
+            .gap(Space::Px(0.0))
             .grid_columns([GridTrack::Percent(50.0), GridTrack::Fr(1.0)]);
         let (rects, _) = compute_grid(
             container,
@@ -1039,7 +1050,7 @@ mod tests {
             .size(600.0, 200.0)
             .grid_columns([GridTrack::Px(100.0), GridTrack::Px(100.0)])
             .grid_auto_columns([GridTrack::Px(50.0)])
-            .gap(10.0);
+            .gap(Space::Px(10.0));
         let child = ApiStyle::new().grid_column_span(3);
         let (rects, _) = compute_grid(container, vec![child], Overflow::Visible);
         // 100 + 10 + 100 + 10 + 50 = two explicit tracks, one implicit, two gaps.
@@ -1085,7 +1096,8 @@ mod tests {
             .size(200.0, 100.0)
             .overflow(Overflow::Scroll)
             .grid_columns([GridTrack::Fr(1.0)])
-            .grid_auto_rows([GridTrack::Px(60.0)]);
+            .grid_auto_rows([GridTrack::Px(60.0)])
+            .gap(Space::Px(0.0));
         let children = (0..4).map(|_| ApiStyle::new()).collect();
         let (rects, container_layout) = compute_grid(container, children, Overflow::Visible);
         assert_eq!(

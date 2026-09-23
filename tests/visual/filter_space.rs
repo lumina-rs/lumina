@@ -31,7 +31,7 @@ use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
-use lumina::{BlendSpace, FilterChain};
+use lumina::{BlendSpace, FilterChain, Radius, Space};
 
 const W: u32 = 256;
 const H: u32 = 128;
@@ -221,7 +221,7 @@ fn golden_layer_blur_fringe() {
                             .width(160.0)
                             .height(60.0)
                             .background(Color::WHITE)
-                            .corner_radius(10.0)
+                            .corner_radius(Radius::Px(10.0))
                     })
                     .text(label)
                     .text_color(Color::BLACK)
@@ -237,7 +237,7 @@ fn golden_layer_blur_fringe() {
                 .background(Color::rgb(40, 40, 48))
                 .column()
                 .center()
-                .gap(16.0)
+                .gap(Space::Px(16.0))
         })
         .child(strip(BlendSpace::Linear, "linear"))
         .child(strip(BlendSpace::Srgb, "srgb"));

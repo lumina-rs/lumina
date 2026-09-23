@@ -39,8 +39,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::{
-    AlignItems, Color, JustifyContent, Quad, Renderer, Style, StyleOverride, Transition, View,
-    ViewId, ViewTree,
+    AlignItems, Color, JustifyContent, Quad, Radius, Renderer, Space, Style, StyleOverride,
+    Transition, View, ViewId, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -72,8 +72,8 @@ fn build_button(label: &str) -> View {
         .style(
             Style::new()
                 .background(CARD)
-                .padding(12.0)
-                .corner_radius(8.0)
+                .padding(Space::Lg)
+                .corner_radius(Radius::Lg)
                 .border(1.0, ACCENT.with_alpha(0.3)),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
@@ -100,7 +100,7 @@ fn build_main_ui(w: f32, h: f32) -> (View, ViewId, ViewId, ViewId) {
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(24.0),
+                .gap(Space::Xl),
         )
         // Title
         .child(
@@ -119,7 +119,7 @@ fn build_main_ui(w: f32, h: f32) -> (View, ViewId, ViewId, ViewId) {
         // Action buttons row
         .child(
             View::new()
-                .style(Style::new().row().gap(16.0))
+                .style(Style::new().row().gap(Space::Lg))
                 .children([btn1, btn2, btn_modal]),
         );
 
@@ -134,8 +134,8 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         .style(
             Style::new()
                 .background(CARD)
-                .padding_edges(12.0, 24.0, 12.0, 24.0)
-                .corner_radius(8.0)
+                .padding_vh(Space::Lg, Space::Xl)
+                .corner_radius(Radius::Lg)
                 .border(1.0, TEXT_DIM.with_alpha(0.3)),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
@@ -147,8 +147,8 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         .style(
             Style::new()
                 .background(ACCENT)
-                .padding_edges(12.0, 24.0, 12.0, 24.0)
-                .corner_radius(8.0),
+                .padding_vh(Space::Lg, Space::Xl)
+                .corner_radius(Radius::Lg),
         )
         .hover_style(StyleOverride::new().background(ACCENT_HOVER))
         .transition(Transition::SNAPPY)
@@ -170,13 +170,13 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .height(250.0)
                 .z_index(1000.0)
                 .background(MODAL_BG)
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
                 .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
                 .border(1.0, ACCENT.with_alpha(0.2))
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
-                .padding(24.0),
+                .padding(Space::Xl),
         )
         // Modal header
         .child(
@@ -195,7 +195,7 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         // Modal buttons row
         .child(
             View::new()
-                .style(Style::new().row().gap(16.0))
+                .style(Style::new().row().gap(Space::Lg))
                 .children([cancel_btn, confirm_btn]),
         );
 

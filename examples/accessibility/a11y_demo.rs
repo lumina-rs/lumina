@@ -26,7 +26,9 @@ use web_time::Instant;
 use lumina::api::Color;
 use lumina::backend::{RenderError, SurfaceFailure};
 use lumina::layout::{OverlayLayer, RenderTransform};
-use lumina::{DecideInputs, FramePacer, Pace, Renderer, Role, Style, View, ViewTree};
+use lumina::{
+    DecideInputs, FramePacer, Pace, Radius, Renderer, Role, Space, Style, View, ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -50,9 +52,10 @@ fn button(label: &'static str, key: &'static str, background: Color) -> View {
             Style::new()
                 .width(200.0)
                 .height(44.0)
-                .padding(12.0)
+                // 44 - 2 × 12 leaves exactly one 16px line of text.
+                .padding(Space::Px(12.0))
                 .background(background)
-                .corner_radius(8.0),
+                .corner_radius(Radius::Lg),
         )
 }
 
@@ -64,8 +67,8 @@ fn build_ui(dialog: &DialogOpen) -> View {
             Style::new()
                 .width_fraction(1.0)
                 .height_fraction(1.0)
-                .padding(24.0)
-                .gap(16.0)
+                .padding(Space::Xl)
+                .gap(Space::Lg)
                 .column()
                 .background(Color::srgba(0.1, 0.1, 0.15, 1.0)),
         )
@@ -80,9 +83,9 @@ fn build_ui(dialog: &DialogOpen) -> View {
                 .style(
                     Style::new()
                         .height(48.0)
-                        .padding(8.0)
+                        .padding(Space::Md)
                         .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
-                        .corner_radius(8.0),
+                        .corner_radius(Radius::Lg),
                 ),
         )
         .child(button(
@@ -117,9 +120,9 @@ fn build_ui(dialog: &DialogOpen) -> View {
                 .style(
                     Style::new()
                         .height(32.0)
-                        .padding(8.0)
+                        .padding(Space::Md)
                         .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
-                        .corner_radius(4.0),
+                        .corner_radius(Radius::Sm),
                 ),
         )
 }
@@ -136,11 +139,11 @@ fn build_dialog(dialog: &DialogOpen) -> View {
             Style::new()
                 .width_fraction(1.0)
                 .height_fraction(1.0)
-                .padding(20.0)
-                .gap(16.0)
+                .padding(Space::Xl)
+                .gap(Space::Lg)
                 .column()
                 .background(Color::srgba(0.18, 0.18, 0.24, 1.0))
-                .corner_radius(12.0),
+                .corner_radius(Radius::Xl),
         )
         .child(
             View::new()

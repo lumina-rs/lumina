@@ -17,8 +17,8 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Style, StyleOverride,
-    Transition, View, ViewTree,
+    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Radius, Space, Style,
+    StyleOverride, Transition, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -55,7 +55,7 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
                 .width(140.0)
                 .height(48.0)
                 .background(base_color)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Lg)
                 .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [0.0, 4.0])
                 .center(),
         )
@@ -103,10 +103,10 @@ fn create_hover_card(title: &str, description: &str) -> View {
                 .width(200.0)
                 .height(120.0)
                 .background(CARD_BG)
-                .corner_radius(12.0)
-                .padding(16.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Lg)
                 .column()
-                .gap(8.0)
+                .gap(Space::Md)
                 .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.2), [0.0, 2.0]),
         )
         .hover_style(
@@ -144,8 +144,8 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(32.0)
-                .padding(32.0),
+                .gap(Space::Xxl)
+                .padding(Space::Xxl),
         )
         .children([
             View::new()
@@ -160,7 +160,7 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(16.0)
+                        .gap(Space::Lg)
                         .margin_vh(24.0, 0.0),
                 )
                 .children([button1, button2, button3, button4]),
@@ -168,7 +168,7 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(16.0)
+                        .gap(Space::Lg)
                         .margin_vh(24.0, 0.0),
                 )
                 .children([

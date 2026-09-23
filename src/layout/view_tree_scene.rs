@@ -837,16 +837,14 @@ fn generate_clipped_scene_recursive(
     // Opacity + corner radii
     effective_style.opacity *= opacity_mult;
     scale_outline(&mut effective_style, combined_scale);
-    for radius in &mut effective_style.corner_radii {
-        *radius *= combined_scale;
-    }
+    effective_style.scale_corner_radii(combined_scale);
 
     // Rounded clips and alpha masks pair these radii with the scaled
     // `[x, y, width, height]` bounds below, so derive them from the scaled
     // effective radii (not raw `view.style`) and CSS-normalize against the
     // same box the quad fill is normalized against in `Quad::to_instance`.
     let clip_corner_radii =
-        crate::math::normalize_corner_radii(effective_style.corner_radii, width, height);
+        crate::math::normalize_corner_radii(effective_style.corner_radii_px(), width, height);
 
     let effective_z = parent_z + effective_style.z_index;
 

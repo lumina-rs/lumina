@@ -30,6 +30,7 @@
 //! let overlay_quads = inspector.render(&view_tree);
 //! ```
 
+use crate::api::design::{Radius, Space};
 use crate::api::{
     AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
     JustifyContent, Key, Overflow, Position, Quad, Shape, Style, View, ViewId,
@@ -261,8 +262,8 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let corner_radii = if style.corner_radii.iter().any(|&r| r > 0.0) {
-        Some(style.corner_radii)
+    let corner_radii = if style.corner_radii_px().iter().any(|&r| r > 0.0) {
+        Some(style.corner_radii_px())
     } else {
         None
     };
@@ -279,8 +280,8 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let gap = if style.gap > 0.0 {
-        Some(style.gap)
+    let gap = if style.gap_px() > 0.0 {
+        Some(style.gap_px())
     } else {
         None
     };
@@ -348,8 +349,8 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         justify_content: style.justify_content,
         align_items: style.align_items,
         gap,
-        row_gap: style.row_gap,
-        column_gap: style.column_gap,
+        row_gap: style.row_gap_step().map(|_| style.row_gap_px()),
+        column_gap: style.column_gap_step().map(|_| style.column_gap_px()),
         overflow: style.overflow,
         position: style.position,
         grid_template_columns: style.grid_template_columns.clone(),
@@ -1038,8 +1039,8 @@ impl Inspector {
         let badge = View::new()
             .with_style(|mut s| {
                 s.background = bg;
-                s.corner_radii = [4.0; 4];
-                s.padding = [4.0, 10.0, 4.0, 10.0];
+                s = s.corner_radius(Radius::Px(4.0));
+                s = s.padding_vh(Space::Px(4.0), Space::Px(10.0));
                 s.flex_direction = FlexDirection::Row;
                 s.align_items = AlignItems::Center;
                 s
@@ -1209,11 +1210,11 @@ impl Inspector {
         let panel = View::new()
             .with_style(|mut s| {
                 s.background = bg;
-                s.corner_radii = [6.0, 6.0, 6.0, 6.0];
+                s = s.corner_radius(Radius::Px(6.0));
                 s.width = Dimension::Px(panel_width);
                 s.flex_direction = FlexDirection::Column;
-                s.padding = [12.0; 4];
-                s.gap = 4.0;
+                s = s.padding(Space::Px(12.0));
+                s = s.gap(Space::Px(4.0));
                 s
             })
             .children(children);
@@ -1604,6 +1605,7 @@ fn info_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::{Color, View};
 
     /// Simple mock text measurer for unit tests.
@@ -1685,7 +1687,7 @@ mod tests {
             s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
-            s.padding = [5.0, 5.0, 5.0, 5.0];
+            s = s.padding(Space::Px(5.0));
             s.margin = [2.0, 2.0, 2.0, 2.0];
             s
         });
@@ -1695,7 +1697,7 @@ mod tests {
                 s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 200.0.into();
                 s.height = 200.0.into();
-                s.padding = [10.0, 10.0, 10.0, 10.0];
+                s = s.padding(Space::Px(10.0));
                 s
             })
             .child(child);
@@ -1974,7 +1976,7 @@ mod tests {
                         )],
                     )])
                     .grid_auto_rows([GridTrack::Px(120.0)])
-                    .row_gap(24.0)
+                    .row_gap(Space::Px(24.0))
             })
             .child(child);
 
@@ -2406,7 +2408,7 @@ mod tests {
             [0.0, 0.5, 1.0, 0.3],
             [0.0, 0.5, 1.0, 1.0],
         );
-        assert_eq!(quad.style.corner_radii, [2.0; 4]);
+        assert_eq!(quad.style.corner_radii_px(), [2.0; 4]);
     }
 
     #[test]
@@ -2441,7 +2443,7 @@ mod tests {
         );
         // Tooltip background quad should be present (small dark quad)
         assert!(
-            quads.iter().any(|q| q.style.corner_radii == [3.0; 4]),
+            quads.iter().any(|q| q.style.corner_radii_px() == [3.0; 4]),
             "Should have tooltip background quad with 3px radii"
         );
     }
@@ -2554,13 +2556,12 @@ mod tests {
 
     #[test]
     fn inspect_extracts_gap() {
-        // Child of test tree has no gap, root has no gap either (default 0)
         let inspector = Inspector::new();
         let tree = create_test_tree();
         let root_id = tree.root().id();
 
         let data = inspector.inspect(root_id, &tree).unwrap();
-        assert!(data.gap.is_none(), "Gap should be None when zero");
+        assert_eq!(data.gap, Some(8.0), "an unset gap is the Md step");
     }
 
     #[test]
@@ -2742,7 +2743,7 @@ mod tests {
         let style = tree.get_style(root_id);
         assert!(style.is_some());
         let style = style.unwrap();
-        assert_eq!(style.padding, [10.0, 10.0, 10.0, 10.0]);
+        assert_eq!(style.padding_px(), [10.0, 10.0, 10.0, 10.0]);
     }
 
     #[test]

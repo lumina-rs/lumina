@@ -20,8 +20,8 @@ use lumina::api::drag::accepts;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Style,
-    StyleOverride, Transition, View, ViewTree,
+    AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Radius,
+    Space, Style, StyleOverride, Transition, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -74,7 +74,7 @@ fn make_drag_card(card: &ColorCard) -> View {
                 .width(120.0)
                 .height(80.0)
                 .background(card.color)
-                .corner_radius(12.0)
+                .corner_radius(Radius::Xl)
                 .shadow(6.0, Color::BLACK.with_alpha(0.4), [0.0, 3.0])
                 .center()
                 .cursor(CursorStyle::Grab),
@@ -138,7 +138,7 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
                 .width(120.0)
                 .height(80.0)
                 .background(bg)
-                .corner_radius(12.0)
+                .corner_radius(Radius::Xl)
                 .border(1.0, SLOT_BORDER)
                 .center(),
         )
@@ -180,10 +180,10 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .style(
             Style::new()
                 .column()
-                .gap(12.0)
-                .padding(16.0)
+                .gap(Space::Lg)
+                .padding(Space::Lg)
                 .background(CARD_BG)
-                .corner_radius(16.0),
+                .corner_radius(Radius::Px(16.0)),
         )
         .child(
             View::new()
@@ -197,10 +197,10 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .style(
             Style::new()
                 .column()
-                .gap(12.0)
-                .padding(16.0)
+                .gap(Space::Lg)
+                .padding(Space::Lg)
                 .background(CARD_BG)
-                .corner_radius(16.0),
+                .corner_radius(Radius::Px(16.0)),
         )
         .child(
             View::new()
@@ -219,8 +219,8 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(24.0)
-                .padding(32.0),
+                .gap(Space::Xl)
+                .padding(Space::Xxl),
         )
         .children([
             // Title
@@ -237,7 +237,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(48.0)
+                        .gap(Space::Xxl)
                         .align(AlignItems::Start),
                 )
                 .children([source_column, target_column]),

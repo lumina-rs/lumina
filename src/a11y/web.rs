@@ -1117,6 +1117,7 @@ fn style_for(node: &PublishedNode<'_>, origin: (f32, f32)) -> String {
 #[cfg(target_arch = "wasm32")]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::ime::{ImeContentKind, ImeContentType};
     use crate::api::{EventResult, Style, View};
     use crate::layout::{InteractionContext, OverlayLayer, RenderTransform};
@@ -1478,7 +1479,11 @@ mod tests {
             View::new()
                 .key("sheet")
                 .role(Role::Dialog)
-                .style(Style::new().padding_left(10.0).padding_top(5.0))
+                .style(
+                    Style::new()
+                        .padding_left(Space::Px(10.0))
+                        .padding_top(Space::Px(5.0)),
+                )
                 .child(save_button()),
         )
         .expect("layer tree");
@@ -1642,8 +1647,8 @@ mod tests {
                     Style::new()
                         .width(400.0)
                         .height(300.0)
-                        .padding_left(20.0)
-                        .padding_top(10.0),
+                        .padding_left(Space::Px(20.0))
+                        .padding_top(Space::Px(10.0)),
                 )
                 .child(
                     View::new()
@@ -1652,8 +1657,8 @@ mod tests {
                             Style::new()
                                 .width(200.0)
                                 .height(100.0)
-                                .padding_left(15.0)
-                                .padding_top(5.0),
+                                .padding_left(Space::Px(15.0))
+                                .padding_top(Space::Px(5.0)),
                         )
                         .child(
                             View::new()

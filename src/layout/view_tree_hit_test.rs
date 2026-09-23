@@ -545,6 +545,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::events::EventResult;
     use crate::api::{Style, View};
 
@@ -748,7 +749,12 @@ mod tests {
         let child_id = child.id();
 
         let root = View::new()
-            .style(Style::new().width(200.0).height(200.0).padding(10.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .padding(Space::Px(10.0)),
+            )
             .child(child);
 
         let mut tree = ViewTree::new(root).expect("tree");
@@ -1686,7 +1692,13 @@ mod tests {
 
         let scroller = View::new()
             .key("scroller")
-            .style(Style::new().width(200.0).height(500.0).column())
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(500.0)
+                    .column()
+                    .gap(Space::Px(0.0)),
+            )
             .on_scroll(|_| EventResult::Consume)
             .children(children);
 
@@ -1962,7 +1974,10 @@ mod tests {
         }
         let target_id = target_id.unwrap();
 
-        let mut content_style = Style::new().width_percent(100.0).column();
+        let mut content_style = Style::new()
+            .width_percent(100.0)
+            .column()
+            .gap(Space::Px(0.0));
         content_style.min_height = crate::api::Dimension::Percent(100.0);
         content_style.flex_shrink = 0.0;
         let content = View::new()
@@ -2025,7 +2040,12 @@ mod tests {
 
         // Form controls: vstack of items with gaps (simulates the real layout)
         let form_controls = View::new()
-            .style(Style::new().column().gap(16.0).width_percent(100.0))
+            .style(
+                Style::new()
+                    .column()
+                    .gap(Space::Px(16.0))
+                    .width_percent(100.0),
+            )
             .children(items);
 
         // Content card: flex_grow=1, padding
@@ -2034,7 +2054,7 @@ mod tests {
                 Style::new()
                     .column()
                     .flex_grow(1.0)
-                    .padding(20.0)
+                    .padding(Space::Px(20.0))
                     .width_percent(100.0),
             )
             .child(form_controls);
@@ -2046,7 +2066,11 @@ mod tests {
         // Inner column (max_width 720, flex_grow)
         let inner = View::new()
             .with_style(|s| {
-                let mut s = s.column().width_percent(100.0).flex_grow(1.0).gap(16.0);
+                let mut s = s
+                    .column()
+                    .width_percent(100.0)
+                    .flex_grow(1.0)
+                    .gap(Space::Px(16.0));
                 s.max_width = crate::api::Dimension::Px(720.0);
                 s
             })
@@ -2060,7 +2084,7 @@ mod tests {
                     .align(crate::api::AlignItems::Center)
                     .width_percent(100.0)
                     .flex_grow(1.0)
-                    .padding(24.0),
+                    .padding(Space::Px(24.0)),
             )
             .child(inner);
 

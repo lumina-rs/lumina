@@ -22,7 +22,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, View, ViewTree};
+use lumina::{Color, Radius, Space, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -41,10 +41,10 @@ fn row(caption: &str, sample: View) -> View {
             s.column()
                 .flex_basis(0.0)
                 .flex_grow(1.0)
-                .padding(20.0)
-                .gap(8.0)
+                .padding(Space::Xl)
+                .gap(Space::Md)
                 .background(CARD)
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
         })
         .child(caption)
         .child(sample)
@@ -69,8 +69,8 @@ fn build_ui(width: f32, height: f32, font_size: f32) -> View {
             s.width(width)
                 .height(height)
                 .column()
-                .padding(24.0)
-                .gap(16.0)
+                .padding(Space::Xl)
+                .gap(Space::Lg)
                 .background(BG)
         })
         .child(row("RASTER — re-rasterized per size", raster))

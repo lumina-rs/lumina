@@ -8,10 +8,10 @@
 //! ([`HeadlessContext::render_view_tree_with_screen_transition`]) and the shared
 //! `collect_screen_transition_render_data` the renderer also uses.
 
-use lumina::Transition;
 use lumina::api::{Color, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle, ViewTree};
+use lumina::{Space, Transition};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -49,7 +49,7 @@ fn texty_screen(color: Color) -> ViewTree {
                 .text(format!("OUTGOING SCREEN TEXT ROW {row}"))
                 .font_size(20.0)
                 .text_color(Color::WHITE)
-                .with_style(|s| s.padding(6.0)),
+                .with_style(|s| s.padding(Space::Px(6.0))),
         );
     }
     let view = View::new()
@@ -58,7 +58,7 @@ fn texty_screen(color: Color) -> ViewTree {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .gap(4.0)
+                .gap(Space::Px(4.0))
         })
         .children(rows);
     ViewTree::new(view).expect("texty screen tree")
@@ -85,7 +85,7 @@ fn high_z_texty_screen(color: Color) -> ViewTree {
                 .text(format!("HIGH-Z TEXT ROW {row}"))
                 .font_size(20.0)
                 .text_color(Color::WHITE)
-                .with_style(|s| s.padding(6.0).z_index(300.0)),
+                .with_style(|s| s.padding(Space::Px(6.0)).z_index(300.0)),
         );
     }
     let view = View::new()
@@ -94,7 +94,7 @@ fn high_z_texty_screen(color: Color) -> ViewTree {
                 .width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .gap(4.0)
+                .gap(Space::Px(4.0))
         })
         .children(rows);
     ViewTree::new(view).expect("high-z screen tree")
@@ -501,8 +501,8 @@ fn text_only_screen(label: &str, top: f32) -> ViewTree {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding_top(top)
-                .padding_left(20.0)
+                .padding_top(Space::Px(top))
+                .padding_left(Space::Px(20.0))
         })
         .child(
             View::new()

@@ -29,13 +29,18 @@ pub struct Density {
     pub text: TextDensity,
 }
 
+impl Density {
+    /// The density of [`DesignTokens::default`](super::DesignTokens).
+    pub(crate) const STANDARD: Self = Self {
+        scale: 1.0,
+        min_target_size: 24.0,
+        text: TextDensity::Standard,
+    };
+}
+
 impl Default for Density {
     fn default() -> Self {
-        Self {
-            scale: 1.0,
-            min_target_size: 24.0,
-            text: TextDensity::Standard,
-        }
+        Self::STANDARD
     }
 }
 

@@ -992,7 +992,7 @@ impl SharedElementSnapshot {
         let style = &view.style;
         Self {
             bounds,
-            corner_radii: style.corner_radii,
+            corner_radii: style.corner_radii_px(),
             background: style.background,
             border: BorderSnapshot::from_style(style),
             box_shadows: style.box_shadows.clone(),
@@ -1521,7 +1521,7 @@ fn container_quad(frame: &MorphFrame, z: f32) -> Quad {
     let mut style = crate::api::Style::new()
         .background(frame.background)
         .opacity(frame.opacity);
-    style.corner_radii = frame.corner_radii;
+    style.set_corner_radii_px(frame.corner_radii);
     frame.border.apply_to(&mut style);
     style.box_shadows = frame.box_shadows.clone();
     Quad::new()
@@ -1789,6 +1789,7 @@ pub fn collect_shared_element_clipped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::{Radius, Space};
     use crate::api::{MotionPreference, Style};
     use crate::layout::InteractionContext;
     use std::collections::HashSet;
@@ -2130,7 +2131,7 @@ mod tests {
                 Style::new()
                     .width(size.0)
                     .height(size.1)
-                    .corner_radius(radius),
+                    .corner_radius(Radius::Px(radius)),
             )
             .background(color)
             .transition_id("hero")
@@ -2139,7 +2140,14 @@ mod tests {
     /// Column root: an optional fixed spacer, then the hero — so the hero's
     /// laid-out position and size differ deterministically between trees.
     fn tree_with_hero(spacer: f32, size: (f32, f32), radius: f32, color: Color) -> View {
-        let mut root = View::new().style(Style::new().width(400.0).height(400.0).column());
+        // The spacer alone offsets the hero, so the two abut.
+        let mut root = View::new().style(
+            Style::new()
+                .width(400.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        );
         if spacer > 0.0 {
             root = root.child(View::new().style(Style::new().width(10.0).height(spacer)));
         }
@@ -2734,7 +2742,7 @@ mod tests {
         assert_eq!(container.position[0], 12.0);
         assert_eq!(container.position[1], 90.0);
         assert_eq!(container.size, [560.0, 208.0]);
-        assert_eq!(container.style.corner_radii, [6.0; 4]);
+        assert_eq!(container.style.corner_radii_px(), [6.0; 4]);
         // Background halfway between red and blue.
         assert!((container.style.background.r - 0.5).abs() < 1e-6);
         assert!((container.style.background.b - 0.5).abs() < 1e-6);
@@ -2951,7 +2959,14 @@ mod tests {
     /// Column root whose hero rotates continuously, so its cached fragment's
     /// content is a function of [`InteractionContext::time`].
     fn tree_with_rotating_hero(spacer: f32) -> View {
-        let mut root = View::new().style(Style::new().width(400.0).height(400.0).column());
+        // The spacer alone offsets the hero, so the two abut.
+        let mut root = View::new().style(
+            Style::new()
+                .width(400.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        );
         if spacer > 0.0 {
             root = root.child(View::new().style(Style::new().width(10.0).height(spacer)));
         }

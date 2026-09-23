@@ -15,6 +15,7 @@ use lumina::api::{
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;
 use lumina::testing::GoldenTest;
+use lumina::{Radius, Space};
 
 const W: u32 = 240;
 const H: u32 = 220;
@@ -40,7 +41,7 @@ fn page(decorate: &dyn Fn(&str, View) -> View) -> ViewTree {
                     .height(BOX)
                     .flex_shrink(0.0)
                     .background(Color::srgb(0.35 + 0.5 * hue, 0.45, 0.85 - 0.5 * hue))
-                    .corner_radius(10.0),
+                    .corner_radius(Radius::Px(10.0)),
             );
             decorate(&key, view)
         })
@@ -48,8 +49,8 @@ fn page(decorate: &dyn Fn(&str, View) -> View) -> ViewTree {
     let content = View::new().key("content").style(
         Style::new()
             .column()
-            .gap(GAP)
-            .padding(16.0)
+            .gap(Space::Px(GAP))
+            .padding(Space::Px(16.0))
             .flex_shrink(0.0)
             .width(W as f32),
     );

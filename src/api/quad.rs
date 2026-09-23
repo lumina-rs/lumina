@@ -227,14 +227,14 @@ impl Quad {
     /// Sets uniform corner radius for all corners.
     #[inline]
     pub fn corner_radius(mut self, radius: f32) -> Self {
-        self.style = self.style.corner_radius(radius);
+        self.style.set_corner_radii_px([radius; 4]);
         self
     }
 
     /// Sets individual corner radii [top-left, top-right, bottom-right, bottom-left].
     #[inline]
     pub fn corner_radii(mut self, radii: [f32; 4]) -> Self {
-        self.style = self.style.corner_radii(radii);
+        self.style.set_corner_radii_px(radii);
         self
     }
 
@@ -772,7 +772,7 @@ impl Quad {
             // every Style-derived quad passes through (fill, borders, outline,
             // backdrop, composite), so all of them see the same corner shape.
             radii: crate::math::normalize_corner_radii(
-                self.style.corner_radii,
+                self.style.corner_radii_px(),
                 self.size[0],
                 self.size[1],
             ),
@@ -929,7 +929,7 @@ impl Quad {
             color: self.style.background,
             // Keep in lockstep with to_instance: CSS border-radius overlap rule.
             radii: crate::math::normalize_corner_radii(
-                self.style.corner_radii,
+                self.style.corner_radii_px(),
                 self.size[0],
                 self.size[1],
             ),
@@ -954,6 +954,7 @@ impl Quad {
 mod tests {
     use super::*;
     use crate::api::Rotation3D;
+    use crate::api::design::Radius;
     use crate::api::style::TextureId;
 
     // ==========================================================================
@@ -972,7 +973,7 @@ mod tests {
 
         assert_eq!(quad.position, [100.0, 200.0, 0.0]);
         assert_eq!(quad.size, [300.0, 150.0]);
-        assert_eq!(quad.style.corner_radii, [12.0; 4]);
+        assert_eq!(quad.style.corner_radii_px(), [12.0; 4]);
         assert!(!quad.style.box_shadows.is_empty());
         assert!(quad.style.has_visible_border());
         assert!(quad.has_effects());
@@ -992,7 +993,7 @@ mod tests {
     fn test_quad_with_style() {
         let style = Style::new()
             .background(Color::BLUE)
-            .corner_radius(8.0)
+            .corner_radius(Radius::Px(8.0))
             .shadow(20.0, Color::BLACK, [0.0, 4.0]);
 
         let quad = Quad::new()
@@ -1001,7 +1002,7 @@ mod tests {
             .with_style(style);
 
         assert_eq!(quad.style.background, Color::BLUE);
-        assert_eq!(quad.style.corner_radii, [8.0; 4]);
+        assert_eq!(quad.style.corner_radii_px(), [8.0; 4]);
         assert!(quad.has_effects());
     }
 
@@ -1460,7 +1461,7 @@ mod tests {
     #[test]
     fn test_quad_corner_radii_individual() {
         let quad = Quad::new().corner_radii([5.0, 10.0, 15.0, 20.0]);
-        assert_eq!(quad.style.corner_radii, [5.0, 10.0, 15.0, 20.0]);
+        assert_eq!(quad.style.corner_radii_px(), [5.0, 10.0, 15.0, 20.0]);
     }
 
     // ==========================================================================

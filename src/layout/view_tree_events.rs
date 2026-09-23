@@ -2607,6 +2607,7 @@ mod scroll_chaining_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::events::{
         EventResult, KeyEvent, MagnifyEvent, Modifiers, PointerEvent, PointerEventKind,
         PointerType, ScrollEvent, ScrollPhase,
@@ -4334,7 +4335,12 @@ mod tests {
             });
 
         let root = View::new()
-            .style(Style::new().width(400.0).height(300.0).padding(20.0))
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(300.0)
+                    .padding(Space::Px(20.0)),
+            )
             .child(btn);
 
         let mut tree = super::ViewTree::new(root).expect("tree");
@@ -4372,7 +4378,12 @@ mod tests {
                 EventResult::Consume
             });
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).padding(20.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .padding(Space::Px(20.0)),
+            )
             .child(btn);
 
         let mut tree = super::ViewTree::new(root).expect("tree");

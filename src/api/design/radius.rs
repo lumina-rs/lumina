@@ -17,16 +17,23 @@ pub struct RadiusScale {
     pub full: f32,
 }
 
+impl RadiusScale {
+    /// The radii of [`DesignTokens::default`](super::DesignTokens): what a
+    /// style's steps resolve to before a view tree resolves them against its
+    /// own tokens.
+    pub(crate) const NEUTRAL: Self = Self {
+        none: 0.0,
+        sm: 4.0,
+        md: 6.0,
+        lg: 8.0,
+        xl: 12.0,
+        full: 9999.0,
+    };
+}
+
 impl Default for RadiusScale {
     fn default() -> Self {
-        Self {
-            none: 0.0,
-            sm: 4.0,
-            md: 6.0,
-            lg: 8.0,
-            xl: 12.0,
-            full: 9999.0,
-        }
+        Self::NEUTRAL
     }
 }
 
@@ -58,7 +65,7 @@ impl Radius {
     ///
     /// Radii do not follow density: a compact control is smaller, but its
     /// corners keep the design's shape.
-    pub fn resolve(self, scale: &RadiusScale) -> f32 {
+    pub const fn resolve(self, scale: &RadiusScale) -> f32 {
         match self {
             Radius::None => scale.none,
             Radius::Sm => scale.sm,

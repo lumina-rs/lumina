@@ -12,7 +12,7 @@ use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
-use lumina::{ColorScheme, GlassVariant};
+use lumina::{ColorScheme, GlassVariant, Radius};
 use lumina::{Material, Quad};
 
 use lumina::testing::GoldenTest;
@@ -316,7 +316,7 @@ fn golden_text_with_backdrop() {
             .with_style(
                 lumina::Style::new()
                     .background(Color::WHITE.with_alpha(0.1))
-                    .corner_radius(24.0)
+                    .corner_radius(Radius::Px(24.0))
                     .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
             ),
     );
@@ -501,7 +501,7 @@ fn golden_text_with_explicit_backdrop() {
         .with_style(
             lumina::Style::new()
                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
-                .corner_radius(24.0),
+                .corner_radius(Radius::Px(24.0)),
         )];
 
     // Convert to instances for the render call

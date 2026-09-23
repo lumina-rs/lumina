@@ -278,8 +278,8 @@ View::vstack((
     View::text("Hello").color(Color::RED),
     View::button("Click Me").on_click(msg),
 ))
-.gap(10.0)
-.padding(20.0)
+.gap(Space::Md)
+.padding(Space::Xl)
 
 ```
 

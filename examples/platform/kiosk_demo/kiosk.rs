@@ -12,7 +12,10 @@ use std::rc::Rc;
 use lumina::backend::{HeadlessConfig, HeadlessContext};
 use lumina::platform::input::keys::KEY_ESC;
 use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
-use lumina::{AlignItems, Color, JustifyContent, Style, StyleOverride, Transition, View, ViewTree};
+use lumina::{
+    AlignItems, Color, JustifyContent, Radius, Space, Style, StyleOverride, Transition, View,
+    ViewTree,
+};
 use web_time::Instant;
 
 #[cfg(feature = "platform-logind")]
@@ -35,7 +38,7 @@ fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32)
                 .width(160.0)
                 .height(96.0)
                 .background(ACCENT)
-                .corner_radius(16.0)
+                .corner_radius(Radius::Px(16.0))
                 .center(),
         )
         .pressed_style(StyleOverride::new().background(ACCENT_PRESSED).scale(0.97))
@@ -54,7 +57,7 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(32.0),
+                .gap(Space::Xxl),
         )
         .children([
             View::new()
@@ -69,11 +72,11 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
                 .style(
                     Style::new()
                         .background(PANEL)
-                        .corner_radius(24.0)
-                        .padding(32.0)
+                        .corner_radius(Radius::Px(24.0))
+                        .padding(Space::Xxl)
                         .row()
                         .align(AlignItems::Center)
-                        .gap(32.0),
+                        .gap(Space::Xxl),
                 )
                 .children([
                     step_button("-", "decrement", count, -1),

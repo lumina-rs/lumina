@@ -4,6 +4,7 @@
 //! Other interactive states (hover, pressed, selected, disabled) just apply user-defined
 //! style overrides and don't need visual regression testing.
 
+use lumina::Radius;
 use lumina::api::{Color, Style, StyleOverride, Transition, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
@@ -17,7 +18,7 @@ fn create_test_button(key: &'static str, base_color: Color, focus_color: Color) 
                 .width(120.0)
                 .height(40.0)
                 .background(base_color)
-                .corner_radius(8.0),
+                .corner_radius(Radius::Px(8.0)),
         )
         .focused_style(StyleOverride::new().outline(3.0, focus_color))
         .transition(Transition::INSTANT) // Use instant for deterministic tests
@@ -298,7 +299,7 @@ fn golden_outline_squircle_band_follows_the_face() {
         size: [120.0, 120.0],
         style: Style::new()
             .background(FACE)
-            .corner_radius(48.0)
+            .corner_radius(Radius::Px(48.0))
             .with_material(Material::new().corner_smoothing(1.0))
             .outline(3.0, RING)
             .outline_offset(3.0),
@@ -370,7 +371,7 @@ fn golden_outline_over_glass_keeps_the_lens_border() {
         position: [50.0, 60.0, 1.0],
         size: [100.0, 80.0],
         style: Style::new()
-            .corner_radius(24.0)
+            .corner_radius(Radius::Px(24.0))
             .rotate(20.0_f32.to_radians())
             .with_material(
                 Material::new()

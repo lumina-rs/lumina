@@ -38,7 +38,9 @@ use std::collections::HashMap;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, InteractionContext, JustifyContent, View, ViewTree};
+use lumina::{
+    AlignItems, Color, InteractionContext, JustifyContent, Radius, Space, View, ViewTree,
+};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -226,9 +228,9 @@ fn build_card(config: &CardConfig, theme: &Theme, width: f32, height: f32) -> Vi
                 .height(height)
                 .column()
                 .background(config.bg)
-                .corner_radius(12.0)
-                .padding(16.0)
-                .gap(6.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Lg)
+                .gap(Space::Md)
                 .justify(JustifyContent::Center)
                 .align(AlignItems::Center)
         });
@@ -262,14 +264,15 @@ fn build_section(
     card_width: f32,
     card_height: f32,
 ) -> View {
-    let mut row = View::new().with_style(|s| s.row().gap(16.0).justify(JustifyContent::Center));
+    let mut row =
+        View::new().with_style(|s| s.row().gap(Space::Lg).justify(JustifyContent::Center));
 
     for config in cards {
         row = row.child(build_card(config, theme, card_width, card_height));
     }
 
     View::new()
-        .with_style(|s| s.column().gap(12.0).align(AlignItems::Center))
+        .with_style(|s| s.column().gap(Space::Lg).align(AlignItems::Center))
         .child(
             View::new()
                 .text(label)
@@ -316,13 +319,13 @@ fn build_ui(width: f32, height: f32) -> View {
                 .background(theme.bg)
                 .column()
                 .align(AlignItems::Center)
-                .padding(24.0)
-                .gap(24.0)
+                .padding(Space::Xl)
+                .gap(Space::Xl)
         })
         // Header
         .child(
             View::new()
-                .with_style(|s| s.column().align(AlignItems::Center).gap(6.0))
+                .with_style(|s| s.column().align(AlignItems::Center).gap(Space::Md))
                 .child(
                     View::new()
                         .text("Ripple & Reveal Effects")

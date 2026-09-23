@@ -16,7 +16,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, Overflow, Shape, View, ViewTree};
+use lumina::{AlignItems, Color, Overflow, Radius, Shape, Space, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -63,7 +63,7 @@ fn color_stripes(theme: &Theme, size: f32) -> View {
         theme.purple,
     ];
 
-    let mut container = View::new().with_style(|s| s.size(size, size).column());
+    let mut container = View::new().with_style(|s| s.size(size, size).column().gap(Space::Px(0.0)));
 
     for &color in &colors {
         container = container.child(
@@ -78,10 +78,10 @@ fn demo_card(theme: &Theme, label: &str, content: View) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.card)
-                .corner_radius(16.0)
-                .padding(16.0)
+                .corner_radius(Radius::Px(16.0))
+                .padding(Space::Lg)
                 .column()
-                .gap(12.0)
+                .gap(Space::Lg)
                 .flex_grow(1.0)
                 .align(AlignItems::Center)
         })
@@ -120,7 +120,7 @@ fn soft_rect_demo(theme: &Theme) -> View {
     let masked = View::new()
         .with_style(|s| {
             s.size(140.0, 140.0)
-                .corner_radius(20.0)
+                .corner_radius(Radius::Px(20.0))
                 .alpha_mask(Shape::RoundedRect)
                 .alpha_mask_feather(16.0)
         })
@@ -187,10 +187,10 @@ fn comparison_demo(theme: &Theme) -> View {
         .child(color_stripes(theme, 100.0));
 
     let content = View::new()
-        .with_style(|s| s.row().gap(16.0).center())
+        .with_style(|s| s.row().gap(Space::Lg).center())
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0).align(AlignItems::Center))
+                .with_style(|s| s.column().gap(Space::Sm).align(AlignItems::Center))
                 .child(hard)
                 .child(
                     View::new()
@@ -201,7 +201,7 @@ fn comparison_demo(theme: &Theme) -> View {
         )
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0).align(AlignItems::Center))
+                .with_style(|s| s.column().gap(Space::Sm).align(AlignItems::Center))
                 .child(soft)
                 .child(
                     View::new()
@@ -224,9 +224,9 @@ fn build_ui(_w: f32, _h: f32) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.bg)
-                .padding(24.0)
+                .padding(Space::Xl)
                 .column()
-                .gap(16.0)
+                .gap(Space::Lg)
                 .center()
                 .align(AlignItems::Stretch)
                 .flex_grow(1.0)
@@ -234,7 +234,7 @@ fn build_ui(_w: f32, _h: f32) -> View {
         // Row 1: Basic shape masks
         .child(
             View::new()
-                .with_style(|s| s.row().gap(16.0).flex_grow(1.0))
+                .with_style(|s| s.row().gap(Space::Lg).flex_grow(1.0))
                 .child(ellipse_mask_demo(&theme))
                 .child(soft_rect_demo(&theme))
                 .child(hexagon_mask_demo(&theme)),
@@ -242,7 +242,7 @@ fn build_ui(_w: f32, _h: f32) -> View {
         // Row 2: Advanced masks
         .child(
             View::new()
-                .with_style(|s| s.row().gap(16.0).flex_grow(1.0))
+                .with_style(|s| s.row().gap(Space::Lg).flex_grow(1.0))
                 .child(star_mask_demo(&theme))
                 .child(vignette_demo(&theme))
                 .child(comparison_demo(&theme)),

@@ -42,12 +42,17 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, JustifyContent, Material, SurfaceEffect, View, ViewTree};
+use lumina::{
+    AlignItems, Color, JustifyContent, Material, Radius, Space, SurfaceEffect, View, ViewTree,
+};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 const WINDOW_WIDTH: u32 = 900;
 const WINDOW_HEIGHT: u32 = 700;
+/// Page padding and the gap between cards: the card width is computed from
+/// it, so it is a measure rather than a step.
+const GUTTER: f32 = 24.0;
 
 // ============================================================================
 // Theme
@@ -148,15 +153,15 @@ fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
             s.width(width)
                 .column()
                 .background(theme.card_bg)
-                .corner_radius(16.0)
-                .padding(16.0)
-                .gap(12.0)
+                .corner_radius(Radius::Px(16.0))
+                .padding(Space::Lg)
+                .gap(Space::Lg)
         })
         // Effect panel with surface effect
         .child(View::new().with_style(|s| {
             s.height(140.0)
                 .background(config.color)
-                .corner_radius(12.0)
+                .corner_radius(Radius::Xl)
                 .with_material(material)
         }))
         // Title
@@ -193,16 +198,24 @@ fn build_ui(
     height: f32,
     paused: bool,
 ) -> View {
-    let card_width = (width - 72.0) / 2.0; // 24px padding + 24px gap + 24px padding
+    let card_width = (width - GUTTER * 3.0) / 2.0;
 
     // Build the 2x2 grid of cards
     let row1 = View::new()
-        .with_style(|s| s.row().gap(24.0).justify(JustifyContent::Center))
+        .with_style(|s| {
+            s.row()
+                .gap(Space::Px(GUTTER))
+                .justify(JustifyContent::Center)
+        })
         .child(build_effect_card(&effects[0], theme, card_width))
         .child(build_effect_card(&effects[1], theme, card_width));
 
     let row2 = View::new()
-        .with_style(|s| s.row().gap(24.0).justify(JustifyContent::Center))
+        .with_style(|s| {
+            s.row()
+                .gap(Space::Px(GUTTER))
+                .justify(JustifyContent::Center)
+        })
         .child(build_effect_card(&effects[2], theme, card_width))
         .child(build_effect_card(&effects[3], theme, card_width));
 
@@ -216,13 +229,13 @@ fn build_ui(
                 .background(theme.bg)
                 .column()
                 .align(AlignItems::Center)
-                .padding(24.0)
-                .gap(20.0)
+                .padding(Space::Px(GUTTER))
+                .gap(Space::Xl)
         })
         // Header
         .child(
             View::new()
-                .with_style(|s| s.column().align(AlignItems::Center).gap(8.0))
+                .with_style(|s| s.column().align(AlignItems::Center).gap(Space::Md))
                 .child(
                     View::new()
                         .text("Surface Effects")
@@ -239,7 +252,7 @@ fn build_ui(
         // Cards grid
         .child(
             View::new()
-                .with_style(|s| s.column().gap(20.0).flex_grow(1.0))
+                .with_style(|s| s.column().gap(Space::Xl).flex_grow(1.0))
                 .child(row1)
                 .child(row2),
         )

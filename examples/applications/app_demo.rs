@@ -52,8 +52,8 @@ use web_time::Instant;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{Compositor, CompositorBuilder, RenderRequest};
 use lumina::{
-    AlignItems, Color, Computed, DecideInputs, FramePacer, JustifyContent, Pace, Signal, View,
-    ViewTree,
+    AlignItems, Color, Computed, DecideInputs, FramePacer, JustifyContent, Pace, Radius, Signal,
+    Space, View, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -197,6 +197,8 @@ impl Theme {
 // Layout Constants
 // ============================================================================
 
+// Measures, not steps: the button hit areas are rebuilt from these by hand,
+// so the layout must use exactly the same numbers.
 const PADDING: f32 = 24.0;
 const HEADER_H: f32 = 60.0;
 const CARD_H: f32 = 64.0;
@@ -235,7 +237,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
                 .row()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
-                .padding_edges(0.0, PADDING, 0.0, PADDING)
+                .padding_vh(Space::Px(0.0), Space::Px(PADDING))
                 .shadow(4.0, Color::srgba(0.0, 0.0, 0.0, 0.15), [0.0, 2.0])
         })
         // Title
@@ -248,7 +250,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
         // Right side: progress + button
         .child(
             View::new()
-                .with_style(|s| s.row().align(AlignItems::Center).gap(16.0))
+                .with_style(|s| s.row().align(AlignItems::Center).gap(Space::Lg))
                 // Progress indicator
                 .child(
                     View::new()
@@ -263,7 +265,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
                             s.width(70.0)
                                 .height(30.0)
                                 .background(theme.accent)
-                                .corner_radius(6.0)
+                                .corner_radius(Radius::Md)
                                 .center()
                         })
                         .child(
@@ -281,7 +283,7 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
     let mut checkbox = View::new().with_style(|s| {
         let style = s
             .size(CHECKBOX_SIZE, CHECKBOX_SIZE)
-            .corner_radius(5.0)
+            .corner_radius(Radius::Md)
             .margin_edges(0.0, 0.0, 0.0, 16.0)
             .center();
 
@@ -297,7 +299,7 @@ fn build_checkbox(theme: &Theme, checked: bool) -> View {
         checkbox = checkbox.child(View::new().with_style(|s| {
             s.size(10.0, 10.0)
                 .background(Color::WHITE)
-                .corner_radius(2.0)
+                .corner_radius(Radius::Sm)
         }));
     }
 
@@ -332,8 +334,9 @@ fn build_task_card(theme: &Theme, w: f32, task: &Task, is_hovered: bool) -> View
                 .width(w - PADDING * 2.0)
                 .height(CARD_H)
                 .background(bg)
-                .corner_radius(10.0)
+                .corner_radius(Radius::Xl)
                 .row()
+                .gap(Space::Lg)
                 .align(AlignItems::Center)
                 .shadow(
                     shadow_size,
@@ -351,7 +354,7 @@ fn build_task_card(theme: &Theme, w: f32, task: &Task, is_hovered: bool) -> View
         // Text content (title + status in a column)
         .child(
             View::new()
-                .with_style(|s| s.column().gap(4.0).margin_edges(0.0, 0.0, 0.0, 12.0))
+                .with_style(|s| s.column().gap(Space::Sm))
                 .child(
                     View::new()
                         .text(&task.title)
@@ -373,8 +376,8 @@ fn build_content(theme: &Theme, w: f32, tasks: &[Task], hovered_id: Option<u32>)
         s.width(w)
             .flex_grow(1.0)
             .column()
-            .gap(CARD_GAP)
-            .padding_edges(PADDING, PADDING, PADDING, PADDING)
+            .gap(Space::Px(CARD_GAP))
+            .padding(Space::Px(PADDING))
     });
 
     for task in tasks {
@@ -413,7 +416,13 @@ fn build_ui(
     button_label: &str,
 ) -> View {
     View::new()
-        .with_style(|s| s.width(w).height(h).column().background(theme.bg))
+        .with_style(|s| {
+            s.width(w)
+                .height(h)
+                .column()
+                .gap(Space::Px(0.0))
+                .background(theme.bg)
+        })
         .child(build_header(theme, w, progress, button_label))
         .child(build_content(theme, w, tasks, hovered_id))
         .child(build_footer(theme, w))

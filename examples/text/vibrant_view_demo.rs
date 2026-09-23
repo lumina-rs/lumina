@@ -16,7 +16,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, VibrantTextConfig, View, ViewTree};
+use lumina::{Color, Radius, Space, VibrantTextConfig, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -31,7 +31,13 @@ fn light() -> Color {
 /// A card whose left half is dark and right half is light.
 fn split_card(width: f32, height: f32) -> View {
     View::new()
-        .with_style(move |s| s.row().width(width).height(height).corner_radius(12.0))
+        .with_style(move |s| {
+            s.row()
+                .gap(Space::Px(0.0))
+                .width(width)
+                .height(height)
+                .corner_radius(Radius::Xl)
+        })
         .child(
             View::new().with_style(move |s| s.width(width / 2.0).height(height).background(dark())),
         )
@@ -62,7 +68,8 @@ fn straddling_section(width: f32) -> View {
 fn ramp_section(width: f32) -> View {
     let height = 90.0;
     let steps = 12;
-    let mut ramp = View::new().with_style(move |s| s.row().width(width).height(height));
+    let mut ramp =
+        View::new().with_style(move |s| s.row().gap(Space::Px(0.0)).width(width).height(height));
     for i in 0..steps {
         let l = 0.02 + 0.96 * i as f32 / (steps - 1) as f32;
         ramp = ramp.child(View::new().with_style(move |s| {
@@ -94,15 +101,18 @@ fn palette_section(width: f32) -> View {
         dark(),
         light(),
     ];
-    let mut row = View::new().with_style(move |s| s.row().gap(16.0).width(width).height(height));
-    let card_w = (width - 16.0 * 3.0) / 4.0;
+    // The card width is derived from the gap, so the gap is a measure.
+    let gap = 16.0;
+    let mut row =
+        View::new().with_style(move |s| s.row().gap(Space::Px(gap)).width(width).height(height));
+    let card_w = (width - gap * 3.0) / 4.0;
     for color in cards {
         row = row.child(
             View::new()
                 .with_style(move |s| {
                     s.width(card_w)
                         .height(height)
-                        .corner_radius(12.0)
+                        .corner_radius(Radius::Xl)
                         .background(color)
                 })
                 .child(overlay_label("Tinted pair", 16.0, 36.0, 22.0).text_vibrant(tinted)),
@@ -142,8 +152,8 @@ fn build_ui(width: f32, height: f32) -> View {
     View::new()
         .with_style(move |s| {
             s.column()
-                .gap(20.0)
-                .padding(pad)
+                .gap(Space::Xl)
+                .padding(Space::Px(pad))
                 .width(width)
                 .height(height)
         })

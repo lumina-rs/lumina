@@ -19,7 +19,7 @@
 //!         vec![GridTrack::minmax(TrackBound::Px(220.0), TrackBound::Fr(1.0))],
 //!     )])
 //!     .grid_auto_rows([GridTrack::Px(120.0)])
-//!     .gap(16.0)
+//!     .gap(Space::Lg)
 //! ```
 //!
 //! Controls:
@@ -29,7 +29,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lumina::{ActivityState, Color, GridTrack, Renderer, RepeatCount, TrackBound, View, ViewTree};
+use lumina::{
+    ActivityState, Color, GridTrack, Radius, Renderer, RepeatCount, Space, TrackBound, View,
+    ViewTree,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -68,8 +71,8 @@ fn card(index: usize) -> View {
         .with_style(move |s| {
             let s = s
                 .background(card_color(index))
-                .corner_radius(12.0)
-                .padding(14.0)
+                .corner_radius(Radius::Xl)
+                .padding(Space::Lg)
                 .text_color(Color::WHITE);
             // The featured card spans two columns; auto-placement flows the
             // rest around it, exactly as in CSS.
@@ -88,7 +91,7 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
                 )],
             )])
             .grid_auto_rows([GridTrack::Px(120.0)])
-            .gap(16.0)
+            .gap(Space::Lg)
     });
     for index in 0..CARD_TITLES.len() {
         grid = grid.child(card(index));
@@ -104,8 +107,8 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
             s.width(width)
                 .height(height)
                 .column()
-                .padding(24.0)
-                .gap(16.0)
+                .padding(Space::Xl)
+                .gap(Space::Lg)
                 .background(BG)
         })
         .child(header)
@@ -138,9 +141,12 @@ impl App {
         let time = self.start_time.elapsed().as_secs_f32();
 
         // The native grid recomputes the column count from the container
-        // width at layout time; this hint just narrates it in the header.
-        let content = w - 48.0;
-        let columns = (((content + 16.0) / 236.0).floor() as usize).max(1);
+        // width at layout time; this hint just narrates it in the header,
+        // from the same tokens the page's padding and gap resolve against.
+        let tokens = renderer.design_tokens();
+        let gap = tokens.space(Space::Lg);
+        let content = w - 2.0 * tokens.space(Space::Xl);
+        let columns = (((content + gap) / (220.0 + gap)).floor() as usize).max(1);
         let hint = format!("repeat(auto-fill, minmax(220px, 1fr)) — {columns} columns at {w:.0}px");
 
         let ui = build_ui(w, h, &hint);

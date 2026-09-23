@@ -830,6 +830,7 @@ fn generate_clipped_text_recursive(
 mod tests {
     use super::*;
     use crate::api::StyleOverride;
+    use crate::api::design::Space;
     use crate::api::text_content::VibrantTextConfig;
     use crate::api::{Style, View};
     use crate::layout::TextMeasurer;
@@ -1221,7 +1222,12 @@ mod tests {
     #[test]
     fn padding_offsets_text_position() {
         let root = View::new()
-            .style(Style::new().width(200.0).height(100.0).padding(20.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .padding(Space::Px(20.0)),
+            )
             .text("Hi")
             .font_size(16.0)
             .text_valign(TextValign::Top);
@@ -1236,7 +1242,12 @@ mod tests {
     #[test]
     fn padding_reduces_content_width_for_center_alignment() {
         let root = View::new()
-            .style(Style::new().width(200.0).height(50.0).padding(20.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(50.0)
+                    .padding(Space::Px(20.0)),
+            )
             .text("Hi")
             .font_size(16.0)
             .text_align(TextAlign::Center);
@@ -1499,7 +1510,7 @@ mod tests {
                 Style::new()
                     .width(200.0)
                     .height(100.0)
-                    .padding(10.0)
+                    .padding(Space::Px(10.0))
                     .translation(25.0, 15.0),
             )
             .text("Hi")
@@ -1678,7 +1689,7 @@ mod tests {
                 Style::new()
                     .width(400.0)
                     .height(300.0)
-                    .padding(10.0)
+                    .padding(Space::Px(10.0))
                     .subtree_scale(2.0),
             )
             .child(child);

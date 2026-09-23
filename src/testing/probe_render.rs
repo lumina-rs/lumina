@@ -7,6 +7,7 @@
 //! pixel.
 
 use crate::api::TextureId;
+use crate::api::design::Radius;
 use crate::api::{Color, ImageFit};
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::materials::Material;
@@ -215,7 +216,7 @@ impl ProbeRenderer {
                 .with_style(
                     Style::new()
                         .background(Color::TRANSPARENT)
-                        .corner_radius(g.element.radius)
+                        .corner_radius(Radius::Px(g.element.radius))
                         .with_material(material.clone()),
                 ),
         ];

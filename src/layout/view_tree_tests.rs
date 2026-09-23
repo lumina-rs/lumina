@@ -561,7 +561,12 @@ fn view_tree_node_at_finds_deepest_child() {
     let inner_id = inner_child.id();
 
     let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).padding(25.0))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .padding(Space::Px(25.0)),
+        )
         .child(inner_child);
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
@@ -615,7 +620,12 @@ fn view_tree_get_bounds_for_child() {
     let child_id = child.id();
 
     let root = View::new()
-        .style(Style::new().width(200.0).height(200.0).padding(10.0))
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .padding(Space::Px(10.0)),
+        )
         .child(child);
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
@@ -633,7 +643,7 @@ fn view_tree_get_bounds_for_child() {
 
 #[test]
 fn view_tree_get_padding() {
-    let root = View::new().style(Style::new().padding(16.0));
+    let root = View::new().style(Style::new().padding(Space::Px(16.0)));
     let root_id = root.id();
     let tree = ViewTree::new(root).expect("failed to create view tree");
 
@@ -890,7 +900,12 @@ fn view_tree_get_view_path_child() {
 
 #[test]
 fn view_tree_get_computed_padding() {
-    let root = View::new().style(Style::new().width(100.0).height(100.0).padding(10.0));
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .padding(Space::Px(10.0)),
+    );
     let root_id = root.id();
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
     tree.compute_layout(800.0, 600.0).unwrap();
@@ -1072,7 +1087,7 @@ fn view_tree_outline_keeps_the_element_radii() {
             .width(100.0)
             .height(100.0)
             .background(Color::WHITE)
-            .corner_radius(8.0)
+            .corner_radius(Radius::Px(8.0))
             .outline(2.0, Color::BLUE)
             .outline_offset(4.0),
     );
@@ -1085,7 +1100,7 @@ fn view_tree_outline_keeps_the_element_radii() {
     // After sorting: main quad (z=0.0), outline quad (z=0.001)
     let outline_quad = &quads[1];
     assert!(outline_quad.style.outline_only);
-    assert_eq!(outline_quad.style.corner_radii, [8.0; 4]);
+    assert_eq!(outline_quad.style.corner_radii_px(), [8.0; 4]);
     assert_eq!(outline_quad.style.outline_offset, 4.0);
     assert_eq!(outline_quad.style.outline_width, 2.0);
 }
@@ -1179,7 +1194,12 @@ fn view_tree_text_min_size_prevents_shrinking() {
         .style(
             Style::new()
                 .height(36.0)
-                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .padding_edges(
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                )
                 .flex_shrink(0.0)
                 .background(Color::WHITE),
         )
@@ -1221,7 +1241,12 @@ fn view_tree_text_positioned_width_matches_content_area() {
         .style(
             Style::new()
                 .height(36.0)
-                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .padding_edges(
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                )
                 .background(Color::WHITE),
         )
         .text("Secondary")
@@ -1355,7 +1380,12 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
         .style(
             Style::new()
                 .height(36.0)
-                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .padding_edges(
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                )
                 .background(Color::WHITE),
         )
         .text("Secondary")
@@ -1366,7 +1396,12 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
         .style(
             Style::new()
                 .height(36.0)
-                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .padding_edges(
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                )
                 .background(Color::WHITE),
         )
         .text("Danger")
@@ -1375,7 +1410,7 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
 
     // HStack with gap
     let hstack = View::new()
-        .style(Style::new().row().gap(12.0))
+        .style(Style::new().row().gap(Space::Px(12.0)))
         .child(btn1)
         .child(btn2);
 
@@ -1384,7 +1419,7 @@ fn view_tree_multiple_buttons_in_row_respect_min_size() {
         .style(
             Style::new()
                 .column()
-                .padding(32.0)
+                .padding(Space::Px(32.0))
                 .width(800.0)
                 .height(600.0),
         )
@@ -1455,7 +1490,12 @@ fn view_tree_constrained_container_with_text_buttons() {
         .style(
             Style::new()
                 .height(36.0)
-                .padding_edges(8.0, 16.0, 8.0, 16.0)
+                .padding_edges(
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                    Space::Px(8.0),
+                    Space::Px(16.0),
+                )
                 .flex_shrink(0.0) // Explicitly prevent shrinking
                 .background(Color::WHITE),
         )
@@ -4643,7 +4683,12 @@ fn alpha_mask_preserves_corner_radii() {
             Style::new()
                 .width(200.0)
                 .height(200.0)
-                .corner_radii([10.0, 20.0, 30.0, 40.0])
+                .corner_radii([
+                    Radius::Px(10.0),
+                    Radius::Px(20.0),
+                    Radius::Px(30.0),
+                    Radius::Px(40.0),
+                ])
                 .alpha_mask(Shape::RoundedRect),
         )
         .child(
@@ -4675,7 +4720,12 @@ fn alpha_mask_normalizes_over_half_corner_radii() {
             Style::new()
                 .width(100.0)
                 .height(40.0)
-                .corner_radii([96.0, 96.0, 24.0, 24.0])
+                .corner_radii([
+                    Radius::Px(96.0),
+                    Radius::Px(96.0),
+                    Radius::Px(24.0),
+                    Radius::Px(24.0),
+                ])
                 .overflow(crate::api::Overflow::Hidden),
         )
         .child(
@@ -6104,9 +6154,12 @@ fn keyed_node_update_changed_style() {
     let node_id_a = tree.view_to_node_id(view_id_a).unwrap();
 
     // Rebuild with same key but different padding
-    let child2 = View::new()
-        .key("child-a")
-        .style(Style::new().width(100.0).height(50.0).padding(10.0));
+    let child2 = View::new().key("child-a").style(
+        Style::new()
+            .width(100.0)
+            .height(50.0)
+            .padding(Space::Px(10.0)),
+    );
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child2);
@@ -6917,6 +6970,7 @@ mod relayout_gate {
 #[cfg(not(target_arch = "wasm32"))]
 mod keyed_reuse_proptests {
     use super::*;
+    use crate::api::design::Space;
     use proptest::prelude::*;
 
     /// Builds a View tree from a list of (id, padding) items.
@@ -6925,9 +6979,12 @@ mod keyed_reuse_proptests {
         let children: Vec<View> = items
             .iter()
             .map(|&(id, padding)| {
-                View::new()
-                    .key(format!("item-{id}"))
-                    .style(Style::new().width(100.0).height(30.0).padding(padding))
+                View::new().key(format!("item-{id}")).style(
+                    Style::new()
+                        .width(100.0)
+                        .height(30.0)
+                        .padding(Space::Px(padding)),
+                )
             })
             .collect();
         View::new()
@@ -7187,6 +7244,7 @@ fn scroll_culling_with_offset_shows_middle_items() {
                 .width(200.0)
                 .height(200.0)
                 .column()
+                .gap(Space::Px(0.0))
                 .overflow(Overflow::Scroll),
         )
         .children(children);
@@ -7577,7 +7635,7 @@ fn incremental_layout_style_hash_stable_across_identical_rebuild() {
             .child(
                 View::new()
                     .key("child")
-                    .style(Style::new().width(100.0).padding(8.0)),
+                    .style(Style::new().width(100.0).padding(Space::Px(8.0))),
             )
     };
 
@@ -7597,7 +7655,7 @@ fn incremental_layout_style_hash_stable_across_identical_rebuild() {
 fn incremental_layout_style_hash_changes_on_layout_change() {
     let child1 = View::new()
         .key("child")
-        .style(Style::new().width(100.0).padding(8.0));
+        .style(Style::new().width(100.0).padding(Space::Px(8.0)));
     let root1 = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child1);
@@ -7608,7 +7666,7 @@ fn incremental_layout_style_hash_changes_on_layout_change() {
     // Change padding (layout field) → hash should change
     let child2 = View::new()
         .key("child")
-        .style(Style::new().width(100.0).padding(16.0));
+        .style(Style::new().width(100.0).padding(Space::Px(16.0)));
     let root2 = View::new()
         .style(Style::new().width(800.0).height(600.0))
         .child(child2);
@@ -8403,7 +8461,7 @@ fn scene_cache_visual_hash_stability() {
         .width(100.0)
         .height(50.0)
         .background(Color::RED)
-        .corner_radius(8.0);
+        .corner_radius(Radius::Px(8.0));
 
     let h1 = s.visual_hash();
     let h2 = s.visual_hash();
@@ -8414,7 +8472,7 @@ fn scene_cache_visual_hash_stability() {
         .width(100.0)
         .height(50.0)
         .background(Color::GREEN)
-        .corner_radius(8.0);
+        .corner_radius(Radius::Px(8.0));
     let h3 = s2.visual_hash();
     assert_ne!(h1, h3, "different background should produce different hash");
 }
@@ -8593,6 +8651,7 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
                 .width(200.0)
                 .height(200.0)
                 .column()
+                .gap(Space::Px(0.0))
                 .overflow(Overflow::Hidden),
         )
         .child(
@@ -8641,6 +8700,7 @@ fn scene_cache_delta_replay_does_not_shift_clip_rects() {
                 .width(200.0)
                 .height(200.0)
                 .column()
+                .gap(Space::Px(0.0))
                 .overflow(Overflow::Hidden),
         )
         .child(
@@ -8715,7 +8775,13 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
 
     let root = View::new()
         .key("root")
-        .style(Style::new().width(300.0).height(400.0).column())
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().key("spacer").style(
                 Style::new()
@@ -8768,7 +8834,13 @@ fn scene_cache_internal_clip_rects_update_when_keyed_view_moves() {
     // moves from y=50 to y=120 (dy=70).
     let root2 = View::new()
         .key("root")
-        .style(Style::new().width(300.0).height(400.0).column())
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().key("spacer").style(
                 Style::new()
@@ -8846,7 +8918,13 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
 
     let root = View::new()
         .key("root")
-        .style(Style::new().width(300.0).height(400.0).column())
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().key("spacer").style(
                 Style::new()
@@ -8863,7 +8941,7 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
                         .width(200.0)
                         .height(100.0)
                         .overflow(Overflow::Hidden)
-                        .corner_radius(12.0)
+                        .corner_radius(Radius::Px(12.0))
                         .background(Color::WHITE),
                 )
                 .child(
@@ -8898,7 +8976,13 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
     // Move the card: spacer 50 → 120
     let root2 = View::new()
         .key("root")
-        .style(Style::new().width(300.0).height(400.0).column())
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(400.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().key("spacer").style(
                 Style::new()
@@ -8915,7 +8999,7 @@ fn scene_cache_alpha_mask_updates_when_keyed_view_moves() {
                         .width(200.0)
                         .height(100.0)
                         .overflow(Overflow::Hidden)
-                        .corner_radius(12.0)
+                        .corner_radius(Radius::Px(12.0))
                         .background(Color::WHITE),
                 )
                 .child(
@@ -9199,6 +9283,7 @@ fn overscan_content_survives_culling_and_clip() {
                 .width(200.0)
                 .height(100.0)
                 .column()
+                .gap(Space::Px(0.0))
                 .overflow(Overflow::Scroll)
                 .cache_scroll_content(true),
         )
@@ -9526,7 +9611,13 @@ fn scene_cache_stale_clip_rect_when_flex_sibling_grows() {
     let build_root = |right_width: f32| {
         View::new()
             .key("root")
-            .style(Style::new().width(800.0).height(200.0).row())
+            .style(
+                Style::new()
+                    .width(800.0)
+                    .height(200.0)
+                    .row()
+                    .gap(Space::Px(0.0)),
+            )
             .child(
                 View::new()
                     .key("left")
@@ -10508,7 +10599,7 @@ fn build_dashboard(card_count: usize) -> View {
             .with_style(|s| {
                 s.width(200.0)
                     .height(150.0)
-                    .corner_radii([8.0; 4])
+                    .corner_radii([Radius::Px(8.0); 4])
                     .background(Color::srgb(0.1, 0.1, 0.12))
             })
             .child(title_bar)
@@ -10516,7 +10607,11 @@ fn build_dashboard(card_count: usize) -> View {
         cards.push(card);
     }
     let grid = View::new()
-        .with_style(|s| s.width_percent(100.0).height_percent(100.0).gap(16.0))
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .gap(Space::Px(16.0))
+        })
         .children(cards);
     View::new()
         .with_style(|s| s.width(1920.0).height(1080.0))
@@ -11948,6 +12043,7 @@ fn node_transform_by_key_returns_false_for_unknown_key() {
 // renderer consumes. Mirrors the overlay is_closing lifecycle tests.
 // ==========================================================================
 
+use crate::api::design::{Radius, Space};
 use crate::api::{ChildAnimation, MotionPreference};
 
 const PRESENCE_DT: f32 = 1.0 / 60.0;
@@ -11961,7 +12057,7 @@ fn presence_list_with(spec: ChildAnimation, keys: &[&str]) -> View {
     View::new()
         .key("list")
         .animate_children(spec)
-        .style(Style::new().width(600.0).height(100.0))
+        .style(Style::new().width(600.0).height(100.0).gap(Space::Px(0.0)))
         .children(keys.iter().enumerate().map(|(i, k)| {
             View::new().key(Cow::Owned((*k).to_owned())).style(
                 Style::new()
@@ -13095,6 +13191,7 @@ fn presence_entering_view_is_hit_at_rendered_position() {
 
 #[cfg(test)]
 mod wrapped_text_measurement_refresh {
+    use crate::api::design::Space;
     use crate::api::{Style, View};
     use crate::layout::{TextMeasurer, ViewTree};
 
@@ -13191,6 +13288,7 @@ mod wrapped_text_measurement_refresh {
             .style(
                 Style::new()
                     .row()
+                    .gap(Space::Px(0.0))
                     .width(300.0)
                     .align(crate::api::AlignItems::Start),
             )
@@ -13387,6 +13485,7 @@ mod scroll_ancestors {
 
 mod grid_layout {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::{GridTrack, RepeatCount, TrackBound};
 
     /// The motivating grid behavior: the auto-fill column count derives from
@@ -13407,7 +13506,7 @@ mod grid_layout {
                     )],
                 )])
                 .grid_auto_rows([GridTrack::Px(100.0)])
-                .gap(16.0),
+                .gap(Space::Px(16.0)),
         );
         let card_keys = ["c0", "c1", "c2", "c3"];
         for key in card_keys {
@@ -13455,7 +13554,8 @@ mod grid_layout {
                 .height(100.0)
                 .overflow(Overflow::Scroll)
                 .grid_columns([GridTrack::Fr(1.0)])
-                .grid_auto_rows([GridTrack::Px(60.0)]),
+                .grid_auto_rows([GridTrack::Px(60.0)])
+                .gap(Space::Px(0.0)),
         );
         for _ in 0..4 {
             grid = grid.child(View::new());
@@ -13800,8 +13900,8 @@ fn suppressed_shadowed_view_casts_no_shadow() {
 
 mod design_tokens {
     use super::*;
-    use crate::api::FontWeight;
     use crate::api::design::{DesignTokens, TextDensity, TextTier, TypeRamp};
+    use crate::api::{FontWeight, GridTrack, StyleOverride};
     use crate::layout::OverlayLayer;
 
     fn compact() -> DesignTokens {
@@ -13941,5 +14041,162 @@ mod design_tokens {
             14.0,
             "a later token change reaches overlays already installed"
         );
+    }
+    // === Spacing and radii ===
+
+    fn bounds_of(tree: &ViewTree, key: &str) -> crate::layout::Rect {
+        let id = tree.find_view_by_key(key).expect("keyed view");
+        tree.get_bounds(id).expect("bounds")
+    }
+
+    /// Two 50px boxes in a padded column, laid out.
+    fn padded_pair(container: Style) -> ViewTree {
+        let square = || Style::new().width(50.0).height(50.0);
+        let root = View::new()
+            .key("stack")
+            .style(container.column().width(400.0).height(300.0))
+            .child(View::new().key("a").style(square()))
+            .child(View::new().key("b").style(square()));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree
+    }
+
+    fn half_density() -> DesignTokens {
+        let mut tokens = DesignTokens::default();
+        tokens.density.scale = 0.5;
+        tokens
+    }
+
+    #[test]
+    fn an_unset_gap_is_the_md_step() {
+        let tree = padded_pair(Style::new());
+        assert_eq!(bounds_of(&tree, "a").y, 0.0);
+        assert_eq!(bounds_of(&tree, "b").y, 58.0, "50px box + the 8px Md gap");
+    }
+
+    #[test]
+    fn a_zero_gap_is_said_explicitly() {
+        let tree = padded_pair(Style::new().gap(Space::Px(0.0)));
+        assert_eq!(bounds_of(&tree, "b").y, 50.0);
+    }
+
+    #[test]
+    fn a_density_change_re_resolves_gap_and_padding_in_a_laid_out_tree() {
+        let mut tree = padded_pair(Style::new().padding(Space::Lg).gap(Space::Xl));
+        assert_eq!(bounds_of(&tree, "a").y, 16.0);
+        assert_eq!(bounds_of(&tree, "b").y, 16.0 + 50.0 + 24.0);
+
+        tree.set_design_tokens(half_density());
+        tree.compute_layout(400.0, 300.0).expect("layout");
+
+        assert_eq!(bounds_of(&tree, "a").y, 8.0, "Lg padding at half density");
+        assert_eq!(
+            bounds_of(&tree, "b").y,
+            8.0 + 50.0 + 12.0,
+            "Xl gap at half density"
+        );
+    }
+
+    #[test]
+    fn a_measure_ignores_density() {
+        let mut tree = padded_pair(Style::new().padding(Space::Px(10.0)).gap(Space::Px(6.0)));
+        tree.set_design_tokens(half_density());
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        assert_eq!(bounds_of(&tree, "a").y, 10.0);
+        assert_eq!(bounds_of(&tree, "b").y, 10.0 + 50.0 + 6.0);
+    }
+
+    #[test]
+    fn per_axis_gaps_resolve_through_the_tokens() {
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(300.0)
+                    .grid_columns([GridTrack::Px(50.0), GridTrack::Px(50.0)])
+                    .grid_auto_rows([GridTrack::Px(50.0)])
+                    .row_gap(Space::Lg)
+                    .column_gap(Space::Sm),
+            )
+            .children(["a", "b", "c"].map(|k| View::new().key(k).style(Style::new().height(50.0))));
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_design_tokens(half_density());
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        assert_eq!(bounds_of(&tree, "b").x, 50.0 + 2.0, "Sm column gap at half");
+        assert_eq!(bounds_of(&tree, "c").y, 50.0 + 8.0, "Lg row gap at half");
+    }
+
+    /// Lays out a tree holding one `Radius::Lg` card, generates a scene to
+    /// warm the fragment cache, swaps in tokens with a larger `lg`, and
+    /// returns the card quad's radii before and after, laying out with
+    /// `layout` each time.
+    fn card_radii_across_a_token_change(layout: impl Fn(&mut ViewTree)) -> ([f32; 4], [f32; 4]) {
+        let mut tokens = DesignTokens::default();
+        tokens.radii.lg = 20.0;
+        let root = column(
+            View::new().key("card").style(
+                Style::new()
+                    .width(100.0)
+                    .height(100.0)
+                    .background(Color::WHITE)
+                    .corner_radius(Radius::Lg),
+            ),
+        );
+        let card = |tree: &mut ViewTree| {
+            gen_scene(tree)
+                .quad_groups
+                .iter()
+                .flat_map(|g| g.quads.iter())
+                .find(|q| q.size == [100.0, 100.0])
+                .map(|q| q.style.corner_radii_px())
+                .expect("card quad")
+        };
+        let mut tree = ViewTree::new(root).expect("tree");
+        layout(&mut tree);
+        let before = card(&mut tree);
+        tree.set_design_tokens(tokens);
+        layout(&mut tree);
+        (before, card(&mut tree))
+    }
+
+    #[test]
+    fn radii_follow_the_tree_radius_scale_into_the_scene() {
+        let (before, after) = card_radii_across_a_token_change(|tree| {
+            tree.compute_layout(400.0, 300.0).expect("layout");
+        });
+        assert_eq!(before, [8.0; 4], "the neutral Lg radius");
+        assert_eq!(after, [20.0; 4], "a token change reaches cached fragments");
+    }
+
+    #[test]
+    fn radii_follow_a_token_change_through_the_text_layout_path() {
+        let (before, after) = card_radii_across_a_token_change(|tree| {
+            tree.compute_layout_with_text(400.0, 300.0, &mut MockMeasurer)
+                .expect("layout");
+        });
+        assert_eq!(before, [8.0; 4]);
+        assert_eq!(after, [20.0; 4]);
+    }
+
+    #[test]
+    fn state_overrides_resolve_against_the_tree_tokens() {
+        let mut tokens = DesignTokens::default();
+        tokens.radii.xl = 30.0;
+        let root = column(
+            View::new()
+                .key("button")
+                .hover_style(StyleOverride::new().corner_radius(Radius::Xl)),
+        );
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_design_tokens(tokens);
+
+        let id = tree.find_view_by_key("button").expect("button");
+        let hover = tree
+            .view_at(id)
+            .and_then(|v| v.interactive.as_ref())
+            .and_then(|i| i.hover.as_ref())
+            .and_then(StyleOverride::corner_radii_px);
+        assert_eq!(hover, Some([30.0; 4]));
     }
 }

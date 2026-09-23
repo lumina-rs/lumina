@@ -11,7 +11,7 @@ use std::sync::Arc;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::{
     AlignItems, Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, JustifyContent,
-    Pace, RenderRequest, View, ViewTree,
+    Pace, Radius, RenderRequest, Space, View, ViewTree,
 };
 use web_time::Instant;
 use winit::application::ApplicationHandler;
@@ -108,8 +108,8 @@ fn create_ui() -> View {
             s.width_percent(100.0)
                 .height_percent(100.0)
                 .column()
-                .padding(20.0)
-                .gap(20.0)
+                .padding(Space::Xl)
+                .gap(Space::Xl)
                 .background(Color::srgb(0.1, 0.1, 0.15))
         })
         // Header
@@ -121,34 +121,34 @@ fn create_ui() -> View {
                         .row()
                         .align(AlignItems::Center)
                         .justify(JustifyContent::SpaceBetween)
-                        .padding(16.0)
-                        .corner_radius(12.0)
+                        .padding(Space::Lg)
+                        .corner_radius(Radius::Xl)
                         .background(Color::srgba(0.2, 0.2, 0.3, 1.0))
                         .shadow(10.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [2.0, 2.0])
                 })
                 // Logo area
                 .child(View::new().with_style(|s| {
                     s.size(40.0, 40.0)
-                        .corner_radius(8.0)
+                        .corner_radius(Radius::Lg)
                         .background(Color::srgb(0.4, 0.6, 1.0))
                 }))
                 // Nav items
                 .child(
                     View::new()
-                        .with_style(|s| s.row().gap(12.0))
+                        .with_style(|s| s.row().gap(Space::Lg))
                         .child(View::new().with_style(|s| {
                             s.size(80.0, 32.0)
-                                .corner_radius(6.0)
+                                .corner_radius(Radius::Md)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         }))
                         .child(View::new().with_style(|s| {
                             s.size(80.0, 32.0)
-                                .corner_radius(6.0)
+                                .corner_radius(Radius::Md)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         }))
                         .child(View::new().with_style(|s| {
                             s.size(80.0, 32.0)
-                                .corner_radius(6.0)
+                                .corner_radius(Radius::Md)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         })),
                 ),
@@ -156,37 +156,37 @@ fn create_ui() -> View {
         // Main content area
         .child(
             View::new()
-                .with_style(|s| s.flex_grow(1.0).row().gap(20.0))
+                .with_style(|s| s.flex_grow(1.0).row().gap(Space::Xl))
                 // Sidebar
                 .child(
                     View::new()
                         .with_style(|s| {
                             s.width(200.0)
                                 .column()
-                                .padding(16.0)
-                                .gap(12.0)
-                                .corner_radius(12.0)
+                                .padding(Space::Lg)
+                                .gap(Space::Lg)
+                                .corner_radius(Radius::Xl)
                                 .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
                         })
                         // Sidebar items
                         .child(View::new().with_style(|s| {
                             s.height(40.0)
-                                .corner_radius(8.0)
+                                .corner_radius(Radius::Lg)
                                 .background(Color::srgba(0.4, 0.6, 1.0, 0.8))
                         }))
                         .child(View::new().with_style(|s| {
                             s.height(40.0)
-                                .corner_radius(8.0)
+                                .corner_radius(Radius::Lg)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         }))
                         .child(View::new().with_style(|s| {
                             s.height(40.0)
-                                .corner_radius(8.0)
+                                .corner_radius(Radius::Lg)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         }))
                         .child(View::new().with_style(|s| {
                             s.height(40.0)
-                                .corner_radius(8.0)
+                                .corner_radius(Radius::Lg)
                                 .background(Color::srgba(1.0, 1.0, 1.0, 0.1))
                         })),
                 )
@@ -196,38 +196,38 @@ fn create_ui() -> View {
                         .with_style(|s| {
                             s.flex_grow(1.0)
                                 .column()
-                                .padding(24.0)
-                                .gap(16.0)
-                                .corner_radius(12.0)
+                                .padding(Space::Xl)
+                                .gap(Space::Lg)
+                                .corner_radius(Radius::Xl)
                                 .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
                         })
                         // Content cards in a row
                         .child(
                             View::new()
-                                .with_style(|s| s.row().gap(16.0))
+                                .with_style(|s| s.row().gap(Space::Lg))
                                 .child(View::new().with_style(|s| {
                                     s.flex_grow(1.0)
                                         .height(120.0)
-                                        .corner_radius(8.0)
+                                        .corner_radius(Radius::Lg)
                                         .background(Color::srgba(0.9, 0.4, 0.4, 0.8))
                                 }))
                                 .child(View::new().with_style(|s| {
                                     s.flex_grow(1.0)
                                         .height(120.0)
-                                        .corner_radius(8.0)
+                                        .corner_radius(Radius::Lg)
                                         .background(Color::srgba(0.4, 0.9, 0.4, 0.8))
                                 }))
                                 .child(View::new().with_style(|s| {
                                     s.flex_grow(1.0)
                                         .height(120.0)
-                                        .corner_radius(8.0)
+                                        .corner_radius(Radius::Lg)
                                         .background(Color::srgba(0.4, 0.4, 0.9, 0.8))
                                 })),
                         )
                         // Main content area
                         .child(View::new().with_style(|s| {
                             s.flex_grow(1.0)
-                                .corner_radius(8.0)
+                                .corner_radius(Radius::Lg)
                                 .background(Color::srgba(0.1, 0.1, 0.15, 1.0))
                                 .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1))
                         })),
@@ -238,7 +238,7 @@ fn create_ui() -> View {
             s.height(40.0)
                 .row()
                 .center()
-                .corner_radius(8.0)
+                .corner_radius(Radius::Lg)
                 .background(Color::srgba(0.15, 0.15, 0.2, 1.0))
         }))
 }

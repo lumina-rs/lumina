@@ -27,7 +27,7 @@
 use lumina::api::{BlurRamp, Filter};
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, View, ViewTree};
+use lumina::{AlignItems, Color, Radius, Space, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -65,10 +65,11 @@ fn content(theme: &Theme) -> View {
     let mut column = View::new().with_style(|s| {
         s.size(CONTENT, CONTENT)
             .background(Color::srgba(0.16, 0.16, 0.22, 1.0))
-            .corner_radius(12.0)
+            .corner_radius(Radius::Xl)
             .column()
-            .padding(12.0)
-            .gap(8.0)
+            // The stripes below are `CONTENT - 24.0` wide: they fill this inset.
+            .padding(Space::Px(12.0))
+            .gap(Space::Md)
     });
     let lines = [
         "Two screens.",
@@ -81,7 +82,7 @@ fn content(theme: &Theme) -> View {
             .child(View::new().with_style(move |s| {
                 s.width(CONTENT - 24.0)
                     .height(10.0)
-                    .corner_radius(5.0)
+                    .corner_radius(Radius::Full)
                     .background(theme.stripes[i])
             }))
             .child(
@@ -98,10 +99,10 @@ fn card(theme: &Theme, label: &str, body: View) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.card)
-                .corner_radius(16.0)
-                .padding(16.0)
+                .corner_radius(Radius::Px(16.0))
+                .padding(Space::Lg)
                 .column()
-                .gap(12.0)
+                .gap(Space::Lg)
                 .flex_grow(1.0)
                 .align(AlignItems::Center)
         })
@@ -139,7 +140,7 @@ fn toolbar_over_content(theme: &Theme) -> View {
                         .top(0.0)
                         .left(0.0)
                         .size(CONTENT, BAR)
-                        .corner_radius(12.0)
+                        .corner_radius(Radius::Xl)
                         .backdrop(SIGMA)
                         .backdrop_ramp(BlurRamp::vertical())
                 })
@@ -164,9 +165,9 @@ fn build_ui(theme: &Theme, t: f32) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.bg)
-                .padding(24.0)
+                .padding(Space::Xl)
                 .row()
-                .gap(16.0)
+                .gap(Space::Lg)
                 .align(AlignItems::Stretch)
                 .flex_grow(1.0)
         })

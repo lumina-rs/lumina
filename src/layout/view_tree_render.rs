@@ -659,9 +659,7 @@ fn generate_quads_recursive(
         quad_style.opacity *= opacity_mult;
         scale_outline(&mut quad_style, combined_scale);
         // Scale corner radii by combined scale (render transform + subtree scale)
-        for radius in &mut quad_style.corner_radii {
-            *radius *= combined_scale;
-        }
+        quad_style.scale_corner_radii(combined_scale);
 
         // Per-edge border quads for non-uniform borders
         for quad in per_edge_border_quads(
@@ -844,9 +842,7 @@ fn generate_animated_quads_recursive(
     // Apply render transform to style
     effective_style.opacity *= opacity_mult;
     scale_outline(&mut effective_style, combined_scale);
-    for radius in &mut effective_style.corner_radii {
-        *radius *= combined_scale;
-    }
+    effective_style.scale_corner_radii(combined_scale);
 
     // Effective z is this view's z_index plus all ancestors' z_indices
     let effective_z = parent_z + effective_style.z_index;
@@ -1299,6 +1295,7 @@ pub(super) fn inject_interaction_effects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::{Radius, Space};
     use crate::api::{Color, Style, View};
     use crate::layout::InteractionContext;
 
@@ -2309,15 +2306,15 @@ mod tests {
         let mut style = Style::new()
             .callout(config)
             .background(Color::BLUE)
-            .corner_radius(8.0)
-            .padding(12.0);
+            .corner_radius(Radius::Px(8.0))
+            .padding(Space::Px(12.0));
 
         resolve_deferred_shape(&mut style, 150.0, 80.0);
 
         // Shape resolved, but other style properties are unchanged
         assert_eq!(style.background, Color::BLUE);
-        assert_eq!(style.corner_radii, [8.0, 8.0, 8.0, 8.0]);
-        assert_eq!(style.padding, [12.0, 12.0, 12.0, 12.0]);
+        assert_eq!(style.corner_radii_px(), [8.0, 8.0, 8.0, 8.0]);
+        assert_eq!(style.padding_px(), [12.0, 12.0, 12.0, 12.0]);
     }
 
     #[test]
@@ -2406,7 +2403,7 @@ mod tests {
             .with_style(|s| {
                 s.width(400.0)
                     .height(300.0)
-                    .padding(10.0)
+                    .padding(Space::Px(10.0))
                     .subtree_scale(2.0)
             })
             .child(child);
@@ -2465,7 +2462,7 @@ mod tests {
             s.width(100.0)
                 .height(100.0)
                 .background(Color::RED)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         });
         let parent = View::new()
             .with_style(|s| s.width(400.0).height(300.0).subtree_scale(3.0))
@@ -2477,7 +2474,7 @@ mod tests {
         let quads = generate_quads(&tree, false);
         assert_eq!(quads.len(), 1);
         // corner_radius(8) under scale(3.0) → 24.0
-        for r in &quads[0].style.corner_radii {
+        for r in &quads[0].style.corner_radii_px() {
             assert!((*r - 24.0).abs() < 0.01, "radius={}", r);
         }
     }
@@ -2489,7 +2486,7 @@ mod tests {
             s.width(100.0)
                 .height(50.0)
                 .background(Color::RED)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         });
         let parent_no_scale = View::new()
             .with_style(|s| s.width(400.0).height(300.0))
@@ -2504,7 +2501,7 @@ mod tests {
             s.width(100.0)
                 .height(50.0)
                 .background(Color::RED)
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
         });
         let parent_scale_one = View::new()
             .with_style(|s| s.width(400.0).height(300.0).subtree_scale(1.0))
@@ -2517,7 +2514,10 @@ mod tests {
         assert_eq!(quads1.len(), quads2.len());
         assert_eq!(quads1[0].size, quads2[0].size);
         assert_eq!(quads1[0].position, quads2[0].position);
-        assert_eq!(quads1[0].style.corner_radii, quads2[0].style.corner_radii);
+        assert_eq!(
+            quads1[0].style.corner_radii_px(),
+            quads2[0].style.corner_radii_px()
+        );
     }
 
     // ======================================================================

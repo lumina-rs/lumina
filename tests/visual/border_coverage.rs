@@ -17,6 +17,7 @@
 //! pin that: a behavioural assertion on the actual pixels (would fail on the
 //! old product formula) and a golden of the reported button scenario.
 
+use lumina::Radius;
 use lumina::api::{Color, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;
@@ -85,7 +86,7 @@ fn thin_border_corner_covers_its_true_area() {
             .left(30.0)
             .width(140.0)
             .height(140.0)
-            .corner_radius(r)
+            .corner_radius(Radius::Px(r))
             .background(Color::BLACK)
             .border(1.0, Color::WHITE)
     });
@@ -147,7 +148,7 @@ fn bordered_fill_has_no_interior_seam() {
                     .left(30.0)
                     .width(140.0)
                     .height(140.0)
-                    .corner_radius(40.0)
+                    .corner_radius(Radius::Px(40.0))
                     .background(Color::WHITE)
                     .border(bw, Color::WHITE)
             });
@@ -185,7 +186,7 @@ fn border_saturates_and_is_uniform_around_perimeter() {
             .left(20.0)
             .width(120.0)
             .height(60.0)
-            .corner_radius(8.0)
+            .corner_radius(Radius::Px(8.0))
             .background(Color::srgb(0.10, 0.12, 0.20))
             .border(2.0, Color::WHITE)
     });
@@ -241,7 +242,7 @@ fn golden_thin_border_coverage() {
             .left(20.0)
             .width(200.0)
             .height(44.0)
-            .corner_radius(8.0)
+            .corner_radius(Radius::Px(8.0))
             .background(chrome)
             .border(1.0, amber)
     });
@@ -253,7 +254,7 @@ fn golden_thin_border_coverage() {
             .left(20.0)
             .width(200.0)
             .height(44.0)
-            .corner_radius(8.0)
+            .corner_radius(Radius::Px(8.0))
             .background(chrome)
             .border(2.0, amber)
     });
@@ -267,7 +268,7 @@ fn golden_thin_border_coverage() {
                 .left(left)
                 .width(56.0)
                 .height(40.0)
-                .corner_radius(10.0)
+                .corner_radius(Radius::Px(10.0))
                 .background(Color::srgb(0.06, 0.06, 0.08))
                 .border(bw, Color::WHITE)
         })
@@ -333,7 +334,7 @@ fn settled_overlay_fractional_offset_border_saturates() {
             .top(20.0)
             .width(200.0)
             .height(60.0)
-            .corner_radius(6.0)
+            .corner_radius(Radius::Px(6.0))
             .background(fill)
             .border(1.0, border)
     });
@@ -341,7 +342,7 @@ fn settled_overlay_fractional_offset_border_saturates() {
         .with_style(|s| {
             s.width(260.0)
                 .height(180.0)
-                .corner_radius(12.0)
+                .corner_radius(Radius::Px(12.0))
                 .background(Color::WHITE)
         })
         .child(boxed);

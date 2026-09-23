@@ -61,7 +61,7 @@ pub(crate) fn flatten_quads_for_js(quads: &[Quad]) -> Vec<f32> {
         result.push(quad.style.background.g);
         result.push(quad.style.background.b);
         result.push(quad.style.background.a);
-        result.push(quad.style.corner_radii[0]);
+        result.push(quad.style.corner_radii_px()[0]);
     }
 
     result

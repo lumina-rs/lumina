@@ -12,6 +12,7 @@ use crate::common::GradientTestHarness;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::gradients::Gradient;
+use lumina::{Radius, Space};
 
 // =============================================================================
 // Linear Gradient Tests
@@ -587,7 +588,7 @@ fn golden_gradient_interpolation_spaces() {
                     .height(48.0)
                     .gradient(Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
                     .gradient_color_space(space)
-                    .corner_radius(6.0)
+                    .corner_radius(Radius::Px(6.0))
             })
             .text(label)
             .text_color(Color::WHITE)
@@ -601,7 +602,7 @@ fn golden_gradient_interpolation_spaces() {
                 .height(H as f32)
                 .column()
                 .center()
-                .gap(12.0)
+                .gap(Space::Px(12.0))
         })
         .child(strip(ColorSpace::LinearSrgb, "in srgb-linear"))
         .child(strip(ColorSpace::Srgb, "in srgb"))

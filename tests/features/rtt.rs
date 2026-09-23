@@ -8,6 +8,7 @@ use lumina::api::{Color, Quad, Style, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{Rect, RenderTransform, ViewTree};
 use lumina::testing::GoldenTest;
+use lumina::{Radius, Space};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
@@ -242,8 +243,8 @@ fn golden_rtt_scaled_button() {
                 .width(150.0)
                 .height(40.0)
                 .background(Color::srgb(0.2, 0.5, 0.8))
-                .corner_radius(8.0)
-                .padding(10.0),
+                .corner_radius(Radius::Px(8.0))
+                .padding(Space::Px(10.0)),
         )
         .text("Cancel")
         .text_color(Color::WHITE)
@@ -337,8 +338,8 @@ fn golden_rtt_z_interleaving() {
                 .width(200.0)
                 .height(120.0)
                 .background(Color::srgb(0.25, 0.25, 0.3))
-                .corner_radius(12.0)
-                .padding(16.0)
+                .corner_radius(Radius::Px(12.0))
+                .padding(Space::Px(16.0))
                 .center(),
         )
         .text("Modal Dialog")
@@ -611,7 +612,7 @@ fn golden_rtt_opacity_only() {
                 .width(200.0)
                 .height(100.0)
                 .background(Color::srgb(0.3, 0.5, 0.8))
-                .corner_radius(8.0)
+                .corner_radius(Radius::Px(8.0))
                 .center(),
         )
         .text("Fading Out")

@@ -4449,7 +4449,7 @@ impl Compositor {
                         size: [region.bounds[2], region.bounds[3]],
                         style: Style::new()
                             .background(Color::WHITE)
-                            .corner_radii(region.corner_radii)
+                            .with_corner_radii_px(region.corner_radii)
                             .shape(region.shape),
                         render_layer: Default::default(),
                         camera: None,
@@ -7018,7 +7018,7 @@ impl Compositor {
                             1.0,
                             mask_region.feather * scale,
                         ))
-                        .corner_radii([
+                        .with_corner_radii_px([
                             mask_region.corner_radii[0] * scale,
                             mask_region.corner_radii[1] * scale,
                             mask_region.corner_radii[2] * scale,
@@ -11830,7 +11830,7 @@ impl Compositor {
                             1.0,
                             mask_region.feather * scale,
                         ))
-                        .corner_radii([
+                        .with_corner_radii_px([
                             mask_region.corner_radii[0] * scale,
                             mask_region.corner_radii[1] * scale,
                             mask_region.corner_radii[2] * scale,

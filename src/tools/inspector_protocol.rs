@@ -293,6 +293,7 @@ impl ViewTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::{Color, View};
     use crate::layout::RenderTransform;
 
@@ -309,7 +310,7 @@ mod tests {
                 s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
                 s.width = 50.0.into();
                 s.height = 50.0.into();
-                s.padding = [5.0, 5.0, 5.0, 5.0];
+                s = s.padding(Space::Px(5.0));
                 s.margin = [2.0, 2.0, 2.0, 2.0];
                 s
             })
@@ -320,7 +321,7 @@ mod tests {
                 s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 200.0.into();
                 s.height = 200.0.into();
-                s.padding = [10.0, 10.0, 10.0, 10.0];
+                s = s.padding(Space::Px(10.0));
                 s
             })
             .child(child);

@@ -105,6 +105,7 @@ pub use view_tree_winit::{EventResponse, FocusedIme};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::design::{Radius, Space};
     use crate::api::{Color, Overflow, View};
 
     // ==========================================================================
@@ -225,7 +226,12 @@ mod tests {
     #[test]
     fn view_tree_get_padding_returns_values() {
         let view = View::new().with_style(|mut s| {
-            s.padding = [10.0, 20.0, 30.0, 40.0];
+            s = s.padding_edges(
+                Space::Px(10.0),
+                Space::Px(20.0),
+                Space::Px(30.0),
+                Space::Px(40.0),
+            );
             s
         });
         let view_id = view.id();
@@ -477,7 +483,7 @@ mod tests {
                 s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
                 s.width = 50.0.into();
                 s.height = 50.0.into();
-                s.corner_radii = [8.0; 4];
+                s = s.corner_radius(Radius::Px(8.0));
                 s
             })
             .children([grandchild]);
@@ -562,7 +568,7 @@ mod tests {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s.overflow = Overflow::Hidden;
-                s.corner_radii = [16.0; 4];
+                s = s.corner_radius(Radius::Px(16.0));
                 s
             })
             .children([child]);
@@ -649,7 +655,7 @@ mod tests {
                 s.width = 100.0.into();
                 s.height = 100.0.into();
                 s.overflow = Overflow::Hidden;
-                s.corner_radii = [16.0; 4];
+                s = s.corner_radius(Radius::Px(16.0));
                 s
             })
             .children([child]);

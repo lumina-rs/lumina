@@ -64,7 +64,7 @@ use lumina::text::{
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
-use lumina::{Clipboard, Color, Quad, RichText, SpanStyle, TextOverflow, TextSpan, View};
+use lumina::{Clipboard, Color, Quad, RichText, Space, SpanStyle, TextOverflow, TextSpan, View};
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -406,13 +406,13 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
             s.width(w)
                 .column()
                 .align(AlignItems::Center)
-                .padding(40.0)
-                .gap(20.0)
+                .padding(Space::Xxl)
+                .gap(Space::Xl)
         })
         // Header
         .child(
             View::new()
-                .with_style(|s| s.column().align(AlignItems::Center).gap(8.0))
+                .with_style(|s| s.column().align(AlignItems::Center).gap(Space::Md))
                 .child(
                     View::new()
                         .text("Rich Text Editor Demo")
@@ -611,10 +611,15 @@ fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Qua
 
 fn build_file_path_display(path: &str, w: f32) -> View {
     View::new()
-        .with_style(|s| s.width(w - 160.0).column().gap(20.0).padding(20.0))
+        .with_style(|s| {
+            s.width(w - 160.0)
+                .column()
+                .gap(Space::Xl)
+                .padding(Space::Xl)
+        })
         .child(
             View::new()
-                .with_style(|s| s.column().gap(8.0))
+                .with_style(|s| s.column().gap(Space::Md))
                 .child(
                     View::new()
                         .text("Original path:")
@@ -630,7 +635,7 @@ fn build_file_path_display(path: &str, w: f32) -> View {
         )
         .child(
             View::new()
-                .with_style(|s| s.column().gap(8.0))
+                .with_style(|s| s.column().gap(Space::Md))
                 .child(
                     View::new()
                         .text("Middle-truncated (fits in 400px):")
@@ -676,7 +681,7 @@ fn build_stats_view(state: &EditorState) -> View {
     );
 
     View::new()
-        .with_style(|s| s.row().gap(40.0).margin_top(20.0))
+        .with_style(|s| s.row().gap(Space::Xxl).margin_top(20.0))
         .child(
             View::new()
                 .text(&selection_info)

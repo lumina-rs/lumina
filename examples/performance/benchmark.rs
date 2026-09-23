@@ -34,7 +34,9 @@ use std::time::Instant;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{InstanceRenderRequest, RenderRequest};
-use lumina::{CLASSIC_STAR_RATIO, Compositor, Quad, QuadInstance, Shape, Style, TriangleDirection};
+use lumina::{
+    CLASSIC_STAR_RATIO, Compositor, Quad, QuadInstance, Radius, Shape, Style, TriangleDirection,
+};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -271,7 +273,7 @@ fn create_benchmark_instances(
         let style = Style::new()
             .shape(shape)
             .background(Color::srgba(r, g, b, 1.0))
-            .corner_radius(radius) // Only affects RoundedRect
+            .corner_radius(Radius::Px(radius)) // Only affects RoundedRect
             .border(border_width, Color::srgba(1.0, 1.0, 1.0, 0.5))
             .shadow(
                 shadow_softness,

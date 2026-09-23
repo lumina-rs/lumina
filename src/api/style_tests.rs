@@ -2,6 +2,7 @@
 //!
 //! Separated from style.rs to keep the main module under 1500 lines.
 
+use crate::api::design::{Radius, Space};
 use crate::api::style::{
     AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
     StyleOverride, TextureId,
@@ -208,7 +209,7 @@ fn style_new_defaults() {
     assert_eq!(style.width, Dimension::Auto);
     assert_eq!(style.height, Dimension::Auto);
     assert_eq!(style.background, Color::TRANSPARENT);
-    assert_eq!(style.corner_radii, [0.0; 4]);
+    assert_eq!(style.corner_radii_px(), [0.0; 4]);
     assert_eq!(style.flex_direction, FlexDirection::Row);
     assert_eq!(style.justify_content, JustifyContent::Start);
     assert_eq!(style.align_items, AlignItems::Stretch);
@@ -416,8 +417,8 @@ fn style_flex_shorthand_sets_grow_shrink_and_zero_basis() {
 
 #[test]
 fn style_gap() {
-    let style = Style::new().gap(8.0);
-    assert_eq!(style.gap, 8.0);
+    let style = Style::new().gap(Space::Px(8.0));
+    assert_eq!(style.gap_px(), 8.0);
 }
 
 #[test]
@@ -507,14 +508,19 @@ fn style_background() {
 
 #[test]
 fn style_corner_radius_uniform() {
-    let style = Style::new().corner_radius(8.0);
-    assert_eq!(style.corner_radii, [8.0; 4]);
+    let style = Style::new().corner_radius(Radius::Px(8.0));
+    assert_eq!(style.corner_radii_px(), [8.0; 4]);
 }
 
 #[test]
 fn style_corner_radii_individual() {
-    let style = Style::new().corner_radii([1.0, 2.0, 3.0, 4.0]);
-    assert_eq!(style.corner_radii, [1.0, 2.0, 3.0, 4.0]);
+    let style = Style::new().corner_radii([
+        Radius::Px(1.0),
+        Radius::Px(2.0),
+        Radius::Px(3.0),
+        Radius::Px(4.0),
+    ]);
+    assert_eq!(style.corner_radii_px(), [1.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]
@@ -572,20 +578,25 @@ fn style_shadow() {
 
 #[test]
 fn style_padding_uniform() {
-    let style = Style::new().padding(12.0);
-    assert_eq!(style.padding, [12.0; 4]);
+    let style = Style::new().padding(Space::Px(12.0));
+    assert_eq!(style.padding_px(), [12.0; 4]);
 }
 
 #[test]
 fn style_padding_edges() {
-    let style = Style::new().padding_edges(1.0, 2.0, 3.0, 4.0);
-    assert_eq!(style.padding, [1.0, 2.0, 3.0, 4.0]);
+    let style = Style::new().padding_edges(
+        Space::Px(1.0),
+        Space::Px(2.0),
+        Space::Px(3.0),
+        Space::Px(4.0),
+    );
+    assert_eq!(style.padding_px(), [1.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]
 fn style_padding_vh() {
-    let style = Style::new().padding_vh(8.0, 16.0);
-    assert_eq!(style.padding, [8.0, 16.0, 8.0, 16.0]);
+    let style = Style::new().padding_vh(Space::Px(8.0), Space::Px(16.0));
+    assert_eq!(style.padding_px(), [8.0, 16.0, 8.0, 16.0]);
 }
 
 #[test]
@@ -797,11 +808,11 @@ fn style_full_builder_chain() {
         .width(200.0)
         .height(100.0)
         .background(Color::WHITE)
-        .corner_radius(8.0)
-        .padding(16.0)
+        .corner_radius(Radius::Px(8.0))
+        .padding(Space::Px(16.0))
         .column()
         .center()
-        .gap(8.0)
+        .gap(Space::Px(8.0))
         .shadow(10.0, Color::BLACK, [2.0, 2.0])
         .skew(0.1)
         .backdrop(15.0);
@@ -809,12 +820,12 @@ fn style_full_builder_chain() {
     assert_eq!(style.width, Dimension::Px(200.0));
     assert_eq!(style.height, Dimension::Px(100.0));
     assert_eq!(style.background, Color::WHITE);
-    assert_eq!(style.corner_radii, [8.0; 4]);
-    assert_eq!(style.padding, [16.0; 4]);
+    assert_eq!(style.corner_radii_px(), [8.0; 4]);
+    assert_eq!(style.padding_px(), [16.0; 4]);
     assert_eq!(style.flex_direction, FlexDirection::Column);
     assert_eq!(style.justify_content, JustifyContent::Center);
     assert_eq!(style.align_items, AlignItems::Center);
-    assert_eq!(style.gap, 8.0);
+    assert_eq!(style.gap_px(), 8.0);
     assert!(style.backdrop);
 }
 
@@ -846,7 +857,7 @@ fn style_override_builder_methods() {
         .background(Color::RED)
         .border(2.0, Color::BLACK)
         .shadow(5.0, Color::BLACK, [2.0, 2.0])
-        .corner_radius(8.0)
+        .corner_radius(Radius::Px(8.0))
         .scale(0.95)
         .rotation_degrees(5.0)
         .opacity(0.8)
@@ -1087,7 +1098,7 @@ fn style_apply_override_interactive_button() {
     // Comprehensive test: typical button hover effect
     let base = Style::new()
         .background(Color::hex(0x3B82F6))
-        .corner_radius(8.0);
+        .corner_radius(Radius::Px(8.0));
 
     let hover = StyleOverride::new()
         .background(Color::hex(0x60A5FA))
@@ -1131,14 +1142,14 @@ fn reveal_highlight_builder_sets_color() {
 fn ripple_and_reveal_composable_with_other_styles() {
     let style = Style::new()
         .background(Color::BLUE)
-        .corner_radius(8.0)
+        .corner_radius(Radius::Px(8.0))
         .ripple(Color::WHITE.with_alpha(0.12))
         .reveal_highlight(Color::WHITE.with_alpha(0.08))
-        .padding(16.0);
+        .padding(Space::Px(16.0));
 
     assert!(style.ripple_color.is_some());
     assert!(style.reveal_color.is_some());
-    assert_eq!(style.corner_radii, [8.0; 4]);
+    assert_eq!(style.corner_radii_px(), [8.0; 4]);
 }
 
 #[test]
@@ -1191,7 +1202,7 @@ fn alpha_mask_composable_with_other_styles() {
         .width(200.0)
         .height(200.0)
         .background(Color::WHITE)
-        .corner_radius(16.0)
+        .corner_radius(Radius::Px(16.0))
         .alpha_mask(Shape::Ellipse)
         .alpha_mask_feather(4.0);
 
@@ -1199,7 +1210,7 @@ fn alpha_mask_composable_with_other_styles() {
     assert!((style.alpha_mask_feather - 4.0).abs() < f32::EPSILON);
     assert_eq!(style.width, Dimension::Px(200.0));
     assert_eq!(style.background, Color::WHITE);
-    assert_eq!(style.corner_radii, [16.0; 4]);
+    assert_eq!(style.corner_radii_px(), [16.0; 4]);
 }
 
 #[test]
@@ -1260,8 +1271,14 @@ fn style_hdr_content_with_exposure() {
 
 #[test]
 fn layout_hash_identical_styles_produce_same_hash() {
-    let a = Style::new().width(100.0).height(50.0).padding(8.0);
-    let b = Style::new().width(100.0).height(50.0).padding(8.0);
+    let a = Style::new()
+        .width(100.0)
+        .height(50.0)
+        .padding(Space::Px(8.0));
+    let b = Style::new()
+        .width(100.0)
+        .height(50.0)
+        .padding(Space::Px(8.0));
     assert_eq!(a.layout_hash(), b.layout_hash());
 }
 
@@ -1365,8 +1382,8 @@ fn layout_hash_flex_basis_changes_hash() {
 
 #[test]
 fn layout_hash_gap_changes_hash() {
-    let base = Style::new().gap(0.0);
-    let modified = Style::new().gap(8.0);
+    let base = Style::new().gap(Space::Px(0.0));
+    let modified = Style::new().gap(Space::Px(8.0));
     assert_ne!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1379,8 +1396,8 @@ fn layout_hash_margin_changes_hash() {
 
 #[test]
 fn layout_hash_padding_changes_hash() {
-    let base = Style::new().padding(0.0);
-    let modified = Style::new().padding(10.0);
+    let base = Style::new().padding(Space::Px(0.0));
+    let modified = Style::new().padding(Space::Px(10.0));
     assert_ne!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1462,7 +1479,7 @@ fn layout_hash_background_does_not_change_hash() {
 #[test]
 fn layout_hash_corner_radii_does_not_change_hash() {
     let base = Style::new();
-    let modified = Style::new().corner_radius(16.0);
+    let modified = Style::new().corner_radius(Radius::Px(16.0));
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1850,6 +1867,7 @@ fn default_gradient_space_follows_gamma_compositing() {
 
 mod grid {
     use super::*;
+    use crate::api::design::Space;
     use crate::api::style::{
         Display, GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound,
     };
@@ -1922,9 +1940,9 @@ mod grid {
 
     #[test]
     fn gap_builders_set_overrides() {
-        let style = Style::new().gap(16.0).row_gap(24.0);
-        assert_eq!(style.gap, 16.0);
-        assert_eq!(style.row_gap, Some(24.0));
+        let style = Style::new().gap(Space::Px(16.0)).row_gap(Space::Px(24.0));
+        assert_eq!(style.gap_px(), 16.0);
+        assert_eq!(style.row_gap_px(), 24.0);
         assert_eq!(style.column_gap, None);
     }
 
@@ -1979,10 +1997,13 @@ mod grid {
                 .grid_auto_flow(GridAutoFlow::Column)
                 .layout_hash()
         );
-        assert_ne!(base.layout_hash(), Style::new().row_gap(8.0).layout_hash());
         assert_ne!(
             base.layout_hash(),
-            Style::new().column_gap(8.0).layout_hash()
+            Style::new().row_gap(Space::Px(12.0)).layout_hash()
+        );
+        assert_ne!(
+            base.layout_hash(),
+            Style::new().column_gap(Space::Px(12.0)).layout_hash()
         );
     }
 
@@ -1998,7 +2019,7 @@ mod grid {
                     )],
                 )])
                 .grid_auto_rows([GridTrack::Px(180.0)])
-                .gap(16.0)
+                .gap(Space::Px(16.0))
         };
         assert_eq!(make().layout_hash(), make().layout_hash());
         assert_eq!(make().visual_hash(), make().visual_hash());
@@ -2015,7 +2036,10 @@ mod grid {
                 .grid_columns([GridTrack::Fr(1.0)])
                 .visual_hash()
         );
-        assert_ne!(base.visual_hash(), Style::new().row_gap(8.0).visual_hash());
+        assert_ne!(
+            base.visual_hash(),
+            Style::new().row_gap(Space::Px(12.0)).visual_hash()
+        );
         assert_ne!(
             base.visual_hash(),
             Style::new().grid_column_span(2).visual_hash()

@@ -9,6 +9,7 @@
 //! pattern: measure `Text` views with your pre-rendered metrics
 //! ([`TextMeasurer`]), render your own quads.
 
+use crate::api::design::Space;
 use crate::api::{Color, Overflow, Style, View};
 use crate::layout::{FadeLayer, InteractionContext, TextMeasurer, ViewTree};
 use crate::testing::CompositorTestHarness;
@@ -36,7 +37,13 @@ impl TextMeasurer for FixedMeasurer {
 /// auto-sized `Text` view beneath.
 fn fixture_tree() -> ViewTree {
     let content = View::new()
-        .style(Style::new().width(200.0).height(300.0).column())
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(300.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().style(
                 Style::new()
@@ -78,7 +85,13 @@ fn fixture_tree() -> ViewTree {
         .font_size(16.0);
 
     let root = View::new()
-        .style(Style::new().width(400.0).height(300.0).column())
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(viewport)
         .child(label);
 
@@ -166,7 +179,13 @@ fn text_views_lay_out_with_user_measurer() {
 #[test]
 fn scroll_containers_are_detected_without_text_feature() {
     let content = View::new()
-        .style(Style::new().width(200.0).height(300.0).column())
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(300.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(
             View::new().style(
                 Style::new()
@@ -186,7 +205,13 @@ fn scroll_containers_are_detected_without_text_feature() {
         )
         .child(content);
     let root = View::new()
-        .style(Style::new().width(400.0).height(300.0).column())
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .column()
+                .gap(Space::Px(0.0)),
+        )
         .child(viewport);
 
     let mut tree = ViewTree::new(root).expect("tree builds");
