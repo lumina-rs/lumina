@@ -16,7 +16,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, Overflow, Radius, Shape, Space, View, ViewTree};
+use lumina::{AlignItems, Color, Overflow, Radius, Shape, Space, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -88,7 +88,7 @@ fn demo_card(theme: &Theme, label: &str, content: View) -> View {
         .child(
             View::new()
                 .text(label)
-                .font_size(13.0)
+                .text_tier(TextTier::Callout)
                 .text_color(Color::srgba(0.65, 0.65, 0.72, 1.0)),
         )
         .child(
@@ -195,7 +195,7 @@ fn comparison_demo(theme: &Theme) -> View {
                 .child(
                     View::new()
                         .text("clip_shape")
-                        .font_size(11.0)
+                        .text_tier(TextTier::Footnote)
                         .text_color(Color::srgba(0.5, 0.5, 0.55, 1.0)),
                 ),
         )
@@ -206,7 +206,7 @@ fn comparison_demo(theme: &Theme) -> View {
                 .child(
                     View::new()
                         .text("alpha_mask (8px)")
-                        .font_size(11.0)
+                        .text_tier(TextTier::Footnote)
                         .text_color(Color::srgba(0.5, 0.5, 0.55, 1.0)),
                 ),
         );

@@ -27,7 +27,7 @@ use lumina::api::Color;
 use lumina::backend::{RenderError, SurfaceFailure};
 use lumina::layout::{OverlayLayer, RenderTransform};
 use lumina::{
-    DecideInputs, FramePacer, Pace, Radius, Renderer, Role, Space, Style, View, ViewTree,
+    DecideInputs, FramePacer, Pace, Radius, Renderer, Role, Space, Style, TextTier, View, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -42,7 +42,7 @@ type DialogOpen = Rc<Cell<bool>>;
 fn button(label: &'static str, key: &'static str, background: Color) -> View {
     View::new()
         .text(label)
-        .font_size(16.0)
+        .text_tier(TextTier::Control)
         .text_color(Color::WHITE)
         .label(label)
         .role(Role::Button)
@@ -75,7 +75,7 @@ fn build_ui(dialog: &DialogOpen) -> View {
         .child(
             View::new()
                 .text("Welcome to Lumina")
-                .font_size(28.0)
+                .text_tier(TextTier::Title)
                 .text_color(Color::WHITE)
                 .label("Welcome to Lumina")
                 .role(Role::Heading { level: 1 })
@@ -112,7 +112,7 @@ fn build_ui(dialog: &DialogOpen) -> View {
         .child(
             View::new()
                 .text("Status: Ready")
-                .font_size(14.0)
+                .text_tier(TextTier::Body)
                 .text_color(Color::srgba(0.7, 0.7, 0.7, 1.0))
                 .label("Status: Ready")
                 .role(Role::Label)
@@ -148,7 +148,7 @@ fn build_dialog(dialog: &DialogOpen) -> View {
         .child(
             View::new()
                 .text("Preferences")
-                .font_size(20.0)
+                .text_tier(TextTier::Heading)
                 .text_color(Color::WHITE)
                 .label("Preferences")
                 .role(Role::Heading { level: 2 })

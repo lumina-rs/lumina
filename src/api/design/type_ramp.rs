@@ -238,6 +238,21 @@ impl TypeRamp {
         self.0[tier as usize].size = size;
         self
     }
+
+    /// Returns the ramp with every size multiplied by `factor`: the same
+    /// proportions read from further away, as on a kiosk or a television.
+    /// Tracking and the density step scale with the size they are measured
+    /// against; leading is a ratio and needs nothing.
+    pub const fn scaled(mut self, factor: f32) -> Self {
+        let mut i = 0;
+        while i < self.0.len() {
+            self.0[i].size *= factor;
+            self.0[i].letter_spacing *= factor;
+            self.0[i].density_step *= factor;
+            i += 1;
+        }
+        self
+    }
 }
 
 impl Default for TypeRamp {
@@ -355,6 +370,30 @@ mod tests {
         }
         assert_eq!(ramp[TextTier::Body].size, 14.0);
         assert_eq!(ramp[TextTier::Footnote].size, 11.0);
+    }
+
+    #[test]
+    fn scaled_keeps_every_proportion() {
+        let ramp = TypeRamp::neutral();
+        let far = ramp.scaled(2.0);
+        for tier in TextTier::ALL {
+            assert_eq!(far[tier].size, ramp[tier].size * 2.0, "{tier:?} size");
+            assert_eq!(
+                far[tier].line_height, ramp[tier].line_height,
+                "{tier:?} leading"
+            );
+            assert_eq!(
+                far[tier].letter_spacing,
+                ramp[tier].letter_spacing * 2.0,
+                "{tier:?} tracking"
+            );
+            assert_eq!(
+                far[tier].density_step,
+                ramp[tier].density_step * 2.0,
+                "{tier:?} density step"
+            );
+            assert_eq!(far[tier].weight, ramp[tier].weight, "{tier:?} weight");
+        }
     }
 
     #[test]

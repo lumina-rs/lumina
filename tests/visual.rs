@@ -93,6 +93,9 @@ mod text_outline;
 #[path = "visual/type_ramp.rs"]
 mod type_ramp;
 
+#[path = "visual/starter.rs"]
+mod starter;
+
 #[path = "visual/scalable_text.rs"]
 mod scalable_text;
 

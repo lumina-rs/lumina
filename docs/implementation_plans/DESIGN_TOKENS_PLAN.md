@@ -1,6 +1,6 @@
 # Design Tokens in the Engine
 
-**Status:** Plan of record. Phases 0–2 done (2026-09-22), goldens regenerated on the RTX 5090 (2026-09-23). Phase 3 built (2026-09-23); seven lumina-ui typography baselines to regenerate on the 5090. Phase 4 next.
+**Status:** Plan of record. Phases 0–3 done, every moved baseline recorded on the RTX 5090 (2026-09-23). Phase 4 built (2026-09-23); the one new baseline, lumina's `starter/screen`, is still to be recorded on the 5090, after which this plan moves to `docs/completed/`.
 **Date:** 2026-09-15
 **Repos:** `lumina` (new `api/design` module, `Style`/`View`/`Renderer` changes, examples), `lumina-ui` (becomes a consumer of the moved types), `lumina-builder` (generated code must still compile)
 
@@ -310,6 +310,36 @@ Each phase compiles and passes on its own; each is one PR.
 - README: the "Theming, style presets → lumina-ui" row becomes two rows.
   Tokens, the type ramp, and the motion profile are lumina; themes and
   personalities are lumina-ui.
+- As built: the starter (`examples/basics/starter.rs`, golden
+  `starter/screen` in `tests/visual/starter.rs`, which includes the example
+  by path as lumina-ui's does) is tonal only. A border width or a shadow
+  is a measured value the tokens do not carry, so the card, the fields
+  and the ground are three surface tones and nothing else; the colours are
+  named in the file because the engine has no palette. Hover on its two
+  buttons runs on the ambient spring, and the app keeps `is_animating`
+  true only while that spring settles.
+- The lint is `tests/design_lint.rs` over `tests/font_size_allowlist.txt`.
+  It reads comments and doc strings too, since those are what gets copied,
+  and it fails on a stale entry as well as a missing one. Three files are
+  listed, all specimens: `scalable_text_demo` (the sample's size is what
+  animates), `vibrant_view_demo` (graded sizes over two backdrops) and
+  `liquid_glass_demo` (pangrams sized for the lens). No glyph-geometry
+  case remained once the kiosk was converted.
+- The examples' `font_size` literals, which Phase 3 listed and left in
+  place, are tiers now (17 files, 89 sites): page title `Title`, page lead
+  `Caption`, card title `Subtitle`, row title or group label `Subheading`,
+  button label `Control`, chrome label `Callout`, readout or key hint
+  `Footnote`. `hdr_demo` dropped its explicit bold, since `Title` carries
+  the heading weight.
+- The kiosk needed a ramp, not four sizes: `TypeRamp::scaled(factor)` is
+  new, and the kiosk installs `neutral().scaled(2.0)` through
+  `ViewTree::set_design_tokens` with its buttons on `Display`. Viewing
+  distance is the one axis the ramp lacked. The kiosk is Linux-only and
+  was type-checked for `aarch64-unknown-linux-musl`.
+- `docs/reference/DESIGN_GUIDE.md` holds the tier table, the two
+  meanings of a bare size, the gap and padding rules and the spring;
+  lumina-ui's guide now defers to it for those and keeps what a theme
+  adds.
 
 ## 6. Size
 

@@ -16,7 +16,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Radius, Space, VibrantTextConfig, View, ViewTree};
+use lumina::{Color, Radius, Space, TextTier, VibrantTextConfig, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -161,7 +161,7 @@ fn build_ui(width: f32, height: f32) -> View {
             View::new()
                 .with_style(|s| s.height(40.0).text_color(Color::WHITE))
                 .text("Vibrant text · View API")
-                .font_size(28.0),
+                .text_tier(TextTier::Title),
         )
         .child(straddling_section(inner))
         .child(ramp_section(inner))

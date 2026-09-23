@@ -41,7 +41,9 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::BackdropConfig;
 use lumina::layout::ViewTree;
-use lumina::{Color, DisplacementShape, LightingMode, Material, Quad, Radius, Space, View};
+use lumina::{
+    Color, DisplacementShape, LightingMode, Material, Quad, Radius, Space, TextTier, View,
+};
 
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -264,7 +266,7 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
         .child(
             View::new()
                 .text(label)
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(if is_selected {
                     Color::srgba(0.6, 0.9, 1.0, 1.0)
                 } else {
@@ -307,13 +309,13 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 .child(
                     View::new()
                         .text("Interactive Squircle Button Demo")
-                        .font_size(24.0)
+                        .text_tier(TextTier::Title)
                         .text_color(Color::WHITE),
                 )
                 .child(
                     View::new()
                         .text("Click preview buttons below or use keyboard: D=cycle, Arrows=adjust, H=help")
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(Color::srgba(1.0, 1.0, 1.0, 0.5)),
                 ),
         )
@@ -334,14 +336,14 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 .child(
                     View::new()
                         .text("Squircle Button")
-                        .font_size(22.0)
+                        .text_tier(TextTier::Subtitle)
                         .text_color(Color::WHITE)
                         .text_shadow(Color::BLACK.with_alpha(0.5), [2.0, 2.0]),
                 )
                 .child(
                     View::new()
                         .text(settings.short_displacement_name())
-                        .font_size(13.0)
+                        .text_tier(TextTier::Callout)
                         .text_color(Color::srgba(0.7, 0.9, 1.0, 0.9)),
                 ),
         )
@@ -366,7 +368,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 .child(
                     View::new()
                         .text(&settings_text)
-                        .font_size(11.0)
+                        .text_tier(TextTier::Footnote)
                         .text_color(Color::srgba(1.0, 1.0, 1.0, 0.4)),
                 ),
         )

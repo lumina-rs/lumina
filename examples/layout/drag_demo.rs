@@ -21,7 +21,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Radius,
-    Space, Style, StyleOverride, Transition, View, ViewTree,
+    Space, Style, StyleOverride, TextTier, Transition, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -90,7 +90,12 @@ fn make_drag_card(card: &ColorCard) -> View {
                 .scale(0.95),
         )
         .transition(Transition::SNAPPY)
-        .child(View::new().text(card.name).font_size(15.0).text_color(TEXT))
+        .child(
+            View::new()
+                .text(card.name)
+                .text_tier(TextTier::Subheading)
+                .text_color(TEXT),
+        )
 }
 
 fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
@@ -147,7 +152,7 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
         .child(
             View::new()
                 .text(label)
-                .font_size(13.0)
+                .text_tier(TextTier::Callout)
                 .text_color(if fill_color.is_some() { TEXT } else { TEXT_DIM }),
         )
 }
@@ -188,7 +193,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .child(
             View::new()
                 .text("Drag from here")
-                .font_size(14.0)
+                .text_tier(TextTier::Body)
                 .text_color(TEXT_DIM),
         )
         .children(cards.iter().map(make_drag_card));
@@ -205,7 +210,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .child(
             View::new()
                 .text("Drop here")
-                .font_size(14.0)
+                .text_tier(TextTier::Body)
                 .text_color(TEXT_DIM),
         )
         .children(slots.iter().enumerate().map(|(i, s)| make_drop_slot(i, s)));
@@ -226,11 +231,11 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
             // Title
             View::new()
                 .text("Drag & Drop Demo")
-                .font_size(24.0)
+                .text_tier(TextTier::Title)
                 .text_color(TEXT),
             View::new()
                 .text("Drag colored cards into the slots")
-                .font_size(14.0)
+                .text_tier(TextTier::Caption)
                 .text_color(TEXT_DIM),
             // Content row
             View::new()

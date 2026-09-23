@@ -27,7 +27,7 @@
 use lumina::api::{BlurRamp, Filter};
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, Radius, Space, View, ViewTree};
+use lumina::{AlignItems, Color, Radius, Space, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -88,7 +88,7 @@ fn content(theme: &Theme) -> View {
             .child(
                 View::new()
                     .text(*line)
-                    .font_size(15.0)
+                    .text_tier(TextTier::Body)
                     .text_color(theme.ink),
             );
     }
@@ -109,7 +109,7 @@ fn card(theme: &Theme, label: &str, body: View) -> View {
         .child(
             View::new()
                 .text(label)
-                .font_size(13.0)
+                .text_tier(TextTier::Callout)
                 .text_color(theme.label),
         )
         .child(
@@ -148,7 +148,7 @@ fn toolbar_over_content(theme: &Theme) -> View {
                     View::new()
                         .with_style(|s| s.absolute().right(12.0).top(10.0))
                         .text("Toolbar")
-                        .font_size(15.0)
+                        .text_tier(TextTier::Subheading)
                         .text_color(theme.ink),
                 ),
         )

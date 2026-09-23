@@ -382,6 +382,10 @@ path = "examples/basics/hello_lumina.rs"
 name = "render_to_png"
 path = "examples/basics/render_to_png.rs"
 
+[[example]]
+name = "starter"
+path = "examples/basics/starter.rs"
+
 # --- Shapes ---
 [[example]]
 name = "shapes_demo"

@@ -1,0 +1,13 @@
+# Example files that may call `font_size(`.
+#
+# A pixel size is the sanctioned override for the value the ramp has no tier
+# for: glyph geometry, or a specimen whose size is the subject. Everything
+# else asks for a tier. `tests/design_lint.rs` fails on a file that calls
+# `font_size(` and is missing here, and on a file listed here that no longer
+# calls it.
+#
+# path                                    why
+
+examples/text/scalable_text_demo.rs       # the sample's size is what the demo animates
+examples/text/vibrant_view_demo.rs        # specimens at graded sizes over both backdrops
+examples/effects/liquid_glass_demo.rs     # glyph specimens the lens distorts, sized so the distortion reads

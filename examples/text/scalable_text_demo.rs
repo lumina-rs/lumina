@@ -22,7 +22,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Radius, Space, View, ViewTree};
+use lumina::{Color, Radius, Space, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -33,7 +33,7 @@ const CARD: Color = Color::rgb(28, 28, 40);
 fn row(caption: &str, sample: View) -> View {
     let caption = View::new()
         .text(caption)
-        .font_size(13.0)
+        .text_tier(TextTier::Callout)
         .with_style(|s| s.height(20.0).text_color(Color::srgb(0.55, 0.57, 0.66)));
 
     View::new()

@@ -13,8 +13,8 @@ use lumina::backend::{HeadlessConfig, HeadlessContext};
 use lumina::platform::input::keys::KEY_ESC;
 use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
 use lumina::{
-    AlignItems, Color, JustifyContent, Radius, Space, Style, StyleOverride, Transition, View,
-    ViewTree,
+    AlignItems, Color, DesignTokens, JustifyContent, Radius, Space, Style, StyleOverride, TextTier,
+    Transition, TypeRamp, TypeScale, View, ViewTree,
 };
 use web_time::Instant;
 
@@ -44,7 +44,24 @@ fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32)
         .pressed_style(StyleOverride::new().background(ACCENT_PRESSED).scale(0.97))
         .transition(Transition::SNAPPY)
         .on_click(move || count.set(count.get() + step))
-        .child(View::new().text(label).font_size(40.0).text_color(TEXT))
+        .child(
+            View::new()
+                .text(label)
+                .text_tier(TextTier::Display)
+                .text_color(TEXT),
+        )
+}
+
+/// The neutral ramp read from across a counter: twice the size, the same
+/// proportions.
+fn kiosk_tokens() -> DesignTokens {
+    DesignTokens {
+        type_scale: TypeScale {
+            ramp: TypeRamp::neutral().scaled(2.0),
+            ..TypeScale::default()
+        },
+        ..DesignTokens::default()
+    }
 }
 
 fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, Box<dyn Error>> {
@@ -62,11 +79,11 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
         .children([
             View::new()
                 .text("Lumina on DRM/KMS")
-                .font_size(36.0)
+                .text_tier(TextTier::Title)
                 .text_color(TEXT),
             View::new()
                 .text("No display server. Tap a button; ESC exits.")
-                .font_size(18.0)
+                .text_tier(TextTier::Body)
                 .text_color(TEXT_MUTED),
             View::new()
                 .style(
@@ -83,7 +100,7 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
                     View::new().style(Style::new().width(160.0).center()).child(
                         View::new()
                             .text(count.get().to_string())
-                            .font_size(64.0)
+                            .text_tier(TextTier::Display)
                             .text_color(TEXT),
                     ),
                     step_button("+", "increment", count, 1),
@@ -91,6 +108,7 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
         ]);
 
     let mut tree = ViewTree::new(root)?;
+    tree.set_design_tokens(kiosk_tokens());
     tree.compute_layout(width, height)?;
     Ok(tree)
 }

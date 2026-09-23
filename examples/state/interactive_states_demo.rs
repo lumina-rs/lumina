@@ -18,7 +18,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Radius, Space, Style,
-    StyleOverride, Transition, View, ViewTree,
+    StyleOverride, TextTier, Transition, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -90,7 +90,7 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
         .child(
             View::new()
                 .text(label)
-                .font_size(16.0)
+                .text_tier(TextTier::Control)
                 .text_color(TEXT_WHITE),
         )
 }
@@ -119,11 +119,11 @@ fn create_hover_card(title: &str, description: &str) -> View {
         .children([
             View::new()
                 .text(title)
-                .font_size(18.0)
+                .text_tier(TextTier::Subtitle)
                 .text_color(TEXT_WHITE),
             View::new()
                 .text(description)
-                .font_size(14.0)
+                .text_tier(TextTier::Caption)
                 .text_color(TEXT_MUTED),
         ])
 }
@@ -150,11 +150,11 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
         .children([
             View::new()
                 .text("Interactive States Demo")
-                .font_size(28.0)
+                .text_tier(TextTier::Title)
                 .text_color(TEXT_WHITE),
             View::new()
                 .text("Hover over buttons and cards to see transitions")
-                .font_size(14.0)
+                .text_tier(TextTier::Caption)
                 .text_color(TEXT_MUTED),
             View::new()
                 .style(

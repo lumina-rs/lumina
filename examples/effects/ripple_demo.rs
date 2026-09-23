@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, InteractionContext, JustifyContent, Radius, Space, View, ViewTree,
+    AlignItems, Color, InteractionContext, JustifyContent, Radius, Space, TextTier, View, ViewTree,
 };
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -245,13 +245,13 @@ fn build_card(config: &CardConfig, theme: &Theme, width: f32, height: f32) -> Vi
     card.child(
         View::new()
             .text(config.title)
-            .font_size(16.0)
+            .text_tier(TextTier::Subheading)
             .text_color(theme.text),
     )
     .child(
         View::new()
             .text(config.subtitle)
-            .font_size(11.0)
+            .text_tier(TextTier::Caption)
             .text_color(theme.text_dim),
     )
 }
@@ -276,7 +276,7 @@ fn build_section(
         .child(
             View::new()
                 .text(label)
-                .font_size(14.0)
+                .text_tier(TextTier::Subheading)
                 .text_color(theme.accent),
         )
         .child(row)
@@ -329,13 +329,13 @@ fn build_ui(width: f32, height: f32) -> View {
                 .child(
                     View::new()
                         .text("Ripple & Reveal Effects")
-                        .font_size(28.0)
+                        .text_tier(TextTier::Title)
                         .text_color(theme.text),
                 )
                 .child(
                     View::new()
                         .text("Click cards for ripples, hover for reveal highlights")
-                        .font_size(14.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.text_dim),
                 ),
         )
@@ -347,7 +347,7 @@ fn build_ui(width: f32, height: f32) -> View {
         .child(
             View::new()
                 .text("Q: Quit")
-                .font_size(12.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
 }

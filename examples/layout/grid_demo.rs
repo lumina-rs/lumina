@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lumina::{
-    ActivityState, Color, GridTrack, Radius, Renderer, RepeatCount, Space, TrackBound, View,
-    ViewTree,
+    ActivityState, Color, GridTrack, Radius, Renderer, RepeatCount, Space, TextTier, TrackBound,
+    View, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -67,7 +67,7 @@ fn card_color(index: usize) -> Color {
 fn card(index: usize) -> View {
     View::new()
         .text(CARD_TITLES[index])
-        .font_size(20.0)
+        .text_tier(TextTier::Subtitle)
         .with_style(move |s| {
             let s = s
                 .background(card_color(index))
@@ -99,7 +99,7 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
 
     let header = View::new()
         .text(columns_hint)
-        .font_size(16.0)
+        .text_tier(TextTier::Callout)
         .with_style(|s| s.height(28.0).text_color(Color::srgb(0.62, 0.64, 0.72)));
 
     View::new()

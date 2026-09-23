@@ -12,7 +12,9 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, JustifyContent, Overflow, Radius, Shape, Space, View, ViewTree};
+use lumina::{
+    AlignItems, Color, JustifyContent, Overflow, Radius, Shape, Space, TextTier, View, ViewTree,
+};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -73,13 +75,13 @@ fn demo_card(theme: &Theme, label: &str, description: &str, content: View) -> Vi
                 .child(
                     View::new()
                         .text(label)
-                        .font_size(18.0)
+                        .text_tier(TextTier::Subtitle)
                         .text_color(theme.title),
                 )
                 .child(
                     View::new()
                         .text(description)
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.subtitle),
                 ),
         )
@@ -280,13 +282,13 @@ fn build_ui(w: f32, h: f32) -> View {
                 .child(
                     View::new()
                         .text("Path-Based Clipping")
-                        .font_size(28.0)
+                        .text_tier(TextTier::Title)
                         .text_color(theme.title),
                 )
                 .child(
                     View::new()
                         .text("clip_shape masks children to arbitrary SDF shapes via GPU stencil buffer")
-                        .font_size(13.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.subtitle),
                 ),
         )

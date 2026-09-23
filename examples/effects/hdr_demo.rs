@@ -19,8 +19,8 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, Radius, Space, ToneMapOperator,
-    View, ViewTree,
+    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, Radius, Space, TextTier,
+    ToneMapOperator, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -156,7 +156,7 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
         .child(
             View::new()
                 .text(swatch.label)
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
 }
@@ -188,7 +188,7 @@ fn build_gradient_bar(theme: &Theme, width: f32) -> View {
         .child(
             View::new()
                 .text("Brightness ramp: 0.1x → 10x (SDR → HDR)")
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
         .child(row)
@@ -212,7 +212,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
         .child(
             View::new()
                 .text("Animated HDR Glow")
-                .font_size(13.0)
+                .text_tier(TextTier::Subheading)
                 .text_color(theme.text),
         )
         .child(
@@ -239,7 +239,7 @@ fn build_animated_ring(theme: &Theme, time: f32) -> View {
         .child(
             View::new()
                 .text(format!("{:.0}x brightness", brightness))
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.accent),
         )
 }
@@ -313,14 +313,13 @@ fn build_ui(
                         .child(
                             View::new()
                                 .text("HDR Rendering")
-                                .font_size(26.0)
-                                .text_bold()
+                                .text_tier(TextTier::Title)
                                 .text_color(theme.text),
                         )
                         .child(
                             View::new()
                                 .text("Drag between monitors to see HDR vs SDR")
-                                .font_size(13.0)
+                                .text_tier(TextTier::Caption)
                                 .text_color(theme.text_dim),
                         ),
                 )
@@ -337,7 +336,7 @@ fn build_ui(
                         .child(
                             View::new()
                                 .text(hdr_status)
-                                .font_size(12.0)
+                                .text_tier(TextTier::Caption)
                                 .text_color(status_color),
                         ),
                 ),
@@ -359,25 +358,25 @@ fn build_ui(
                 .child(
                     View::new()
                         .text(format!("Operator: {} [1/2/3]", operator_name(config.operator)))
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.accent),
                 )
                 .child(
                     View::new()
                         .text(format!("Exposure: {:+.2} EV [Up/Down]", config.exposure_ev))
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.accent),
                 )
                 .child(
                     View::new()
                         .text(bloom_status(bloom))
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.accent),
                 )
                 .child(
                     View::new()
                         .text(format!("Peak: {:.0} nits", config.max_nits))
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.text_dim),
                 ),
         )
@@ -399,7 +398,7 @@ fn build_ui(
         .child(
             View::new()
                 .text("[1] ACES  [2] Reinhard  [3] Passthrough  |  [Up/Down] Exposure  [0] Reset  |  [B] Bloom  [Left/Right] Intensity  [PgUp/PgDn] Threshold  |  [Q] Quit")
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
 }

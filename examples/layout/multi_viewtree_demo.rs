@@ -40,7 +40,7 @@ use std::time::Instant;
 
 use lumina::{
     AlignItems, Color, JustifyContent, Quad, Radius, Renderer, Space, Style, StyleOverride,
-    Transition, View, ViewId, ViewTree,
+    TextTier, Transition, View, ViewId, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -78,7 +78,12 @@ fn build_button(label: &str) -> View {
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
         .transition(Transition::SNAPPY)
-        .child(View::new().text(label).font_size(14.0).text_color(TEXT))
+        .child(
+            View::new()
+                .text(label)
+                .text_tier(TextTier::Control)
+                .text_color(TEXT),
+        )
 }
 
 /// Builds the main application UI tree.
@@ -106,14 +111,14 @@ fn build_main_ui(w: f32, h: f32) -> (View, ViewId, ViewId, ViewId) {
         .child(
             View::new()
                 .text("Multiple ViewTree Demo")
-                .font_size(28.0)
+                .text_tier(TextTier::Title)
                 .text_color(TEXT),
         )
         // Description
         .child(
             View::new()
                 .text("Press M to open modal, Escape to close")
-                .font_size(16.0)
+                .text_tier(TextTier::Caption)
                 .text_color(TEXT_DIM),
         )
         // Action buttons row
@@ -140,7 +145,12 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
         .transition(Transition::SNAPPY)
-        .child(View::new().text("Cancel").font_size(14.0).text_color(TEXT));
+        .child(
+            View::new()
+                .text("Cancel")
+                .text_tier(TextTier::Control)
+                .text_color(TEXT),
+        );
 
     // Confirm button
     let confirm_btn = View::new()
@@ -155,7 +165,7 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         .child(
             View::new()
                 .text("Confirm")
-                .font_size(14.0)
+                .text_tier(TextTier::Control)
                 .text_color(Color::WHITE),
         );
 
@@ -182,14 +192,14 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
         .child(
             View::new()
                 .text("Modal Dialog")
-                .font_size(22.0)
+                .text_tier(TextTier::Subtitle)
                 .text_color(TEXT),
         )
         // Modal content
         .child(
             View::new()
                 .text("This modal is rendered using a separate ViewTree.\nPress Escape or click Cancel to dismiss.")
-                .font_size(14.0)
+                .text_tier(TextTier::Body)
                 .text_color(TEXT_DIM),
         )
         // Modal buttons row

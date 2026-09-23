@@ -251,7 +251,8 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 | GPU rendering, shaders, pipelines | Buttons, text inputs, dropdowns |
 | Text shaping & glyph atlas | Tooltips, popovers, modals |
 | Layout engine (Taffy integration) | Form validation, input masking |
-| Backdrop blur, shadows, effects | Theming, style presets |
+| Backdrop blur, shadows, effects | Widget themes: what a button, a menu, a panel looks like |
+| Design tokens: the type ramp, spacing and radius scales, motion profile | Themes and personalities (Frosted, Obsidian, Vista, …) |
 | Accessibility bridges (AccessKit/ARIA) | Widget-level a11y semantics |
 | Platform input (keyboard, mouse, touch) | Focus management, tab order |
 | File dialogs, clipboard, system tray | File pickers with preview |
@@ -472,6 +473,7 @@ UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Create/update base
 
 # Run examples
 cargo run --example hello_lumina     # Simplest getting-started example
+cargo run --example starter          # The screen to copy: tokens only, no measured value
 cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
 cargo run --example high_refresh_demo # 120fps+ physics

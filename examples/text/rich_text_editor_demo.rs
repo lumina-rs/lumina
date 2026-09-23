@@ -64,7 +64,9 @@ use lumina::text::{
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
-use lumina::{Clipboard, Color, Quad, RichText, Space, SpanStyle, TextOverflow, TextSpan, View};
+use lumina::{
+    Clipboard, Color, Quad, RichText, Space, SpanStyle, TextOverflow, TextSpan, TextTier, View,
+};
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -416,13 +418,13 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
                 .child(
                     View::new()
                         .text("Rich Text Editor Demo")
-                        .font_size(28.0)
+                        .text_tier(TextTier::Title)
                         .text_color(Color::WHITE),
                 )
                 .child(
                     View::new()
                         .text("Native-quality text editing with hit-testing, selection, and rich text")
-                        .font_size(14.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(Color::srgba(0.7, 0.7, 0.8, 1.0)),
                 ),
         )
@@ -430,14 +432,14 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
         .child(
             View::new()
                 .text(state.current_title())
-                .font_size(16.0)
+                .text_tier(TextTier::Heading)
                 .text_color(Color::srgba(0.5, 0.8, 1.0, 1.0)),
         )
         // Instructions
         .child(
             View::new()
                 .text("Press TAB to cycle samples | Click/drag to select | Double-click for word | Triple-click for line")
-                .font_size(12.0)
+                .text_tier(TextTier::Caption)
                 .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
 }
@@ -623,13 +625,13 @@ fn build_file_path_display(path: &str, w: f32) -> View {
                 .child(
                     View::new()
                         .text("Original path:")
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
                 )
                 .child(
                     View::new()
                         .text(path)
-                        .font_size(14.0)
+                        .text_tier(TextTier::Body)
                         .text_color(Color::srgba(0.8, 0.8, 0.9, 1.0)),
                 ),
         )
@@ -639,14 +641,14 @@ fn build_file_path_display(path: &str, w: f32) -> View {
                 .child(
                     View::new()
                         .text("Middle-truncated (fits in 400px):")
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
                 )
                 .child(
                     View::new()
                         .with_style(|s| s.width(400.0))
                         .text(path)
-                        .font_size(14.0)
+                        .text_tier(TextTier::Body)
                         .text_color(Color::srgba(0.6, 0.9, 0.6, 1.0))
                         .text_overflow(TextOverflow::MiddleEllipsis),
                 ),
@@ -685,19 +687,19 @@ fn build_stats_view(state: &EditorState) -> View {
         .child(
             View::new()
                 .text(&selection_info)
-                .font_size(12.0)
+                .text_tier(TextTier::Caption)
                 .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
         .child(
             View::new()
                 .text(format!("Text length: {} bytes", state.plain_text.len()))
-                .font_size(12.0)
+                .text_tier(TextTier::Caption)
                 .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
         .child(
             View::new()
                 .text(&undo_status)
-                .font_size(12.0)
+                .text_tier(TextTier::Caption)
                 .text_color(Color::srgba(0.6, 0.7, 0.9, 1.0)),
         )
 }

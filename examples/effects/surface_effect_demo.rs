@@ -43,7 +43,8 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, JustifyContent, Material, Radius, Space, SurfaceEffect, View, ViewTree,
+    AlignItems, Color, JustifyContent, Material, Radius, Space, SurfaceEffect, TextTier, View,
+    ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -168,14 +169,14 @@ fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
         .child(
             View::new()
                 .text(config.title)
-                .font_size(18.0)
+                .text_tier(TextTier::Subtitle)
                 .text_color(theme.text),
         )
         // Description
         .child(
             View::new()
                 .text(config.description)
-                .font_size(12.0)
+                .text_tier(TextTier::Caption)
                 .text_color(theme.text_dim),
         )
         // Parameters
@@ -185,7 +186,7 @@ fn build_effect_card(config: &EffectConfig, theme: &Theme, width: f32) -> View {
                     "intensity: {:.2}  chromatic: {:.2}  speed: {:.1}x",
                     config.intensity, config.chromatic, config.speed
                 ))
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.accent),
         )
 }
@@ -239,13 +240,13 @@ fn build_ui(
                 .child(
                     View::new()
                         .text("Surface Effects")
-                        .font_size(28.0)
+                        .text_tier(TextTier::Title)
                         .text_color(theme.text),
                 )
                 .child(
                     View::new()
                         .text("Animated procedural overlays for dynamic materials")
-                        .font_size(14.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.text_dim),
                 ),
         )
@@ -260,7 +261,7 @@ fn build_ui(
         .child(
             View::new()
                 .text(format!("Space: Pause/Play ({})  |  Q: Quit", status))
-                .font_size(12.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
 }

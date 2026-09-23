@@ -22,7 +22,7 @@
 //! // 1. Build declarative UI with text content
 //! let ui = View::new()
 //!     .text("Task Manager")
-//!     .font_size(24.0)
+//!     .text_tier(TextTier::Title)
 //!     .text_color(theme.text);
 //!
 //! // 2. Compute layout with text measurement
@@ -53,7 +53,7 @@ use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{Compositor, CompositorBuilder, RenderRequest};
 use lumina::{
     AlignItems, Color, Computed, DecideInputs, FramePacer, JustifyContent, Pace, Radius, Signal,
-    Space, View, ViewTree,
+    Space, TextTier, View, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -244,7 +244,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
         .child(
             View::new()
                 .text("Task Manager")
-                .font_size(24.0)
+                .text_tier(TextTier::Title)
                 .text_color(theme.text),
         )
         // Right side: progress + button
@@ -255,7 +255,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
                 .child(
                     View::new()
                         .text(progress)
-                        .font_size(14.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.text_dim),
                 )
                 // Theme button
@@ -271,7 +271,7 @@ fn build_header(theme: &Theme, w: f32, progress: &str, button_label: &str) -> Vi
                         .child(
                             View::new()
                                 .text(button_label)
-                                .font_size(12.0)
+                                .text_tier(TextTier::Control)
                                 .text_color(Color::WHITE),
                         ),
                 ),
@@ -358,13 +358,13 @@ fn build_task_card(theme: &Theme, w: f32, task: &Task, is_hovered: bool) -> View
                 .child(
                     View::new()
                         .text(&task.title)
-                        .font_size(16.0)
+                        .text_tier(TextTier::Subheading)
                         .text_color(title_color),
                 )
                 .child(
                     View::new()
                         .text(status)
-                        .font_size(12.0)
+                        .text_tier(TextTier::Caption)
                         .text_color(theme.text_dim),
                 ),
         )
@@ -400,7 +400,7 @@ fn build_footer(theme: &Theme, w: f32) -> View {
         .child(
             View::new()
                 .text("1-4: Toggle | A: Add | D: Delete | T: Theme | Q: Quit")
-                .font_size(11.0)
+                .text_tier(TextTier::Footnote)
                 .text_color(theme.text_dim),
         )
 }
@@ -735,7 +735,7 @@ impl ApplicationHandler for App {
         println!();
         println!("  View::new()");
         println!("      .text(\"Task Manager\")");
-        println!("      .font_size(24.0)");
+        println!("      .text_tier(TextTier::Title)");
         println!("      .text_color(theme.text)");
         println!();
         println!("  tree.compute_layout_with_text(w, h, text_renderer)?;");
