@@ -14,7 +14,7 @@ use lumina::platform::input::keys::KEY_ESC;
 use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
 use lumina::{
     AlignItems, Color, DesignTokens, JustifyContent, Radius, Space, Style, StyleOverride, TextTier,
-    Transition, TypeRamp, TypeScale, View, ViewTree,
+    TypeRamp, TypeScale, View, ViewTree,
 };
 use web_time::Instant;
 
@@ -42,7 +42,6 @@ fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32)
                 .center(),
         )
         .pressed_style(StyleOverride::new().background(ACCENT_PRESSED).scale(0.97))
-        .transition(Transition::SNAPPY)
         .on_click(move || count.set(count.get() + step))
         .child(
             View::new()

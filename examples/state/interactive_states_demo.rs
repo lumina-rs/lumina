@@ -7,8 +7,9 @@
 //! This is the recommended pattern for interactive UIs:
 //! 1. Define base styles with `View::style()`
 //! 2. Add state overrides with `hover_style()`, `focused_style()`, etc.
-//! 3. Configure transitions with `transition()`
-//! 4. Renderer handles all state management and animation automatically
+//! 3. The renderer handles state management and animation; every change
+//!    moves on the ambient spring from the design tokens, so no view here
+//!    names a transition
 //!
 //! Controls:
 //! - Mouse: Hover and click buttons
@@ -18,7 +19,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Radius, Space, Style,
-    StyleOverride, TextTier, Transition, View, ViewTree,
+    StyleOverride, TextTier, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -84,8 +85,6 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
         ))
         // Disabled: reduce opacity and desaturate
         .disabled_style(StyleOverride::new().opacity(0.5).saturation(0.3))
-        // Smooth transitions for all states
-        .transition(Transition::SMOOTH)
         // Add text label as child
         .child(
             View::new()
@@ -115,7 +114,6 @@ fn create_hover_card(title: &str, description: &str) -> View {
                 .shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
                 .translation(0.0, -4.0),
         )
-        .transition(Transition::SNAPPY)
         .children([
             View::new()
                 .text(title)

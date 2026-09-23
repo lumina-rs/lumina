@@ -343,7 +343,7 @@ Multi-file example is new for this repo but justified (~1500 LoC estimated). `ma
 ### Phase 1 — Capture mode
 Add `src/api/capture.rs` with `LUMINA_CAPTURE_PATH` / `LUMINA_CAPTURE_FRAME` hooks on the Renderer. Unit-test on a trivial example: run with the env vars set, assert a PNG materializes at the path and the process exits 0.
 
-**Exit criteria:** `LUMINA_CAPTURE_PATH=/tmp/x.png cargo run --release --example app_demo` writes a valid PNG and exits within a few seconds, on Linux and macOS.
+**Exit criteria:** `LUMINA_CAPTURE_PATH=/tmp/x.png cargo run --release --example starter` writes a valid PNG and exits within a few seconds, on Linux and macOS.
 
 ### Phase 2 — Gallery skeleton
 `gallery/main.rs` as a single file, hardcoded 5-entry manifest, flat list of text buttons, shell-out launch. End-to-end proof of the launching mechanism.

@@ -21,7 +21,7 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, CursorStyle, DragData, EventResult, FlexDirection, JustifyContent, Radius,
-    Space, Style, StyleOverride, TextTier, Transition, View, ViewTree,
+    Space, Style, StyleOverride, TextTier, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -89,7 +89,6 @@ fn make_drag_card(card: &ColorCard) -> View {
                 .shadow(4.0, Color::BLACK.with_alpha(0.3), [0.0, 1.0])
                 .scale(0.95),
         )
-        .transition(Transition::SNAPPY)
         .child(
             View::new()
                 .text(card.name)
@@ -148,7 +147,6 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
                 .center(),
         )
         .hover_style(StyleOverride::new().border_color(Color::hex(0x505068)))
-        .transition(Transition::SNAPPY)
         .child(
             View::new()
                 .text(label)

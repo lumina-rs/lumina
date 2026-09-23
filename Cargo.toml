@@ -459,10 +459,6 @@ path = "examples/materials/optical_materials_demo.rs"
 
 # --- Layout ---
 [[example]]
-name = "layout_demo"
-path = "examples/layout/layout_demo.rs"
-
-[[example]]
 name = "multi_viewtree_demo"
 path = "examples/layout/multi_viewtree_demo.rs"
 
@@ -532,10 +528,6 @@ name = "desktop_compositor"
 path = "examples/integration/desktop_compositor.rs"
 
 # --- Applications ---
-[[example]]
-name = "app_demo"
-path = "examples/applications/app_demo.rs"
-
 [[example]]
 name = "game_of_life"
 path = "examples/applications/game_of_life/main.rs"

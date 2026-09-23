@@ -40,7 +40,7 @@ use std::time::Instant;
 
 use lumina::{
     AlignItems, Color, JustifyContent, Quad, Radius, Renderer, Space, Style, StyleOverride,
-    TextTier, Transition, View, ViewId, ViewTree,
+    TextTier, View, ViewId, ViewTree,
 };
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -77,7 +77,6 @@ fn build_button(label: &str) -> View {
                 .border(1.0, ACCENT.with_alpha(0.3)),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
-        .transition(Transition::SNAPPY)
         .child(
             View::new()
                 .text(label)
@@ -144,7 +143,6 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .border(1.0, TEXT_DIM.with_alpha(0.3)),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
-        .transition(Transition::SNAPPY)
         .child(
             View::new()
                 .text("Cancel")
@@ -161,7 +159,6 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .corner_radius(Radius::Lg),
         )
         .hover_style(StyleOverride::new().background(ACCENT_HOVER))
-        .transition(Transition::SNAPPY)
         .child(
             View::new()
                 .text("Confirm")
