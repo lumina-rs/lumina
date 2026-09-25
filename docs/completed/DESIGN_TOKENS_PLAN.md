@@ -1,6 +1,6 @@
 # Design Tokens in the Engine
 
-**Status:** Plan of record. Phases 0–3 done, every moved baseline recorded on the RTX 5090 (2026-09-23). Phase 4 built (2026-09-23); the one new baseline, lumina's `starter/screen`, is still to be recorded on the 5090, after which this plan moves to `docs/completed/`.
+**Status:** Complete. Phases 0–4 done; every moved or new baseline recorded on the RTX 5090 (Phases 0–3 on 2026-09-23, Phase 4's `starter/screen` on 2026-09-25).
 **Date:** 2026-09-15
 **Repos:** `lumina` (new `api/design` module, `Style`/`View`/`Renderer` changes, examples), `lumina-ui` (becomes a consumer of the moved types), `lumina-builder` (generated code must still compile)
 
