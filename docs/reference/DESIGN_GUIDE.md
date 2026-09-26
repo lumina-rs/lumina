@@ -134,8 +134,48 @@ view calls `View::transition` or a per-state variant. Do that only where a
 view deliberately departs, such as a drag handle that must track the
 pointer; never to restate the ambient spring.
 
-Do not animate what the user did not cause. A value that changes on its
-own usually should not move, and gratuitous motion reads as noise.
+Animate what the user causes, and everything it causes. A value that
+changes on its own, with no action behind it, usually should not move, and
+gratuitous motion reads as noise. Causation is transitive, though: when a
+click collapses a panel, the content that widens into its room was caused
+by the same click, and moves with it.
+
+## A change moves as one thing
+
+When a change the user causes alters the layout, every region it moves
+arrives together, on one spring. A part that snaps beside a part that
+glides reads as a glitch, to a user who could not say why as surely as to
+one who could. It is the motion counterpart of one screen using one scale.
+
+**The continuity test.** Before building a state change, compare the
+screen before it with the screen after it, and list every region whose
+geometry differs: the view acted on, its neighbours, and anything
+re-fitted, re-centred or reflowed around it. Each one either travels
+continuously from where it was, or is instant by decision, with the reason
+in a comment at the swap. The list that gets written is the one for the
+view that was clicked; the neighbour that snaps belongs to nobody, which is
+why the test asks for every region and not for the subject.
+
+What carries each kind of region:
+
+| The region | Moves with |
+|---|---|
+| A view whose position, size or shape changes across a rebuild, including into a different parent: a panel becoming a pill, a tile becoming a detail pane | `View::transition_id` on both endpoints, with the rebuild armed by `ViewTree::begin_shared_transition` |
+| Keyed siblings shifting to new positions in one container | `animate_children` with `ChildAnimation::layout` (FLIP) |
+| A view entering or leaving | `transition_in` / `transition_out` |
+| A laid-out size changing: a pane opening or collapsing, and every sibling that reflows into its room | Nothing. The engine has no layout-size animation, and FLIP moves a box without resizing it |
+
+The last row is a missing primitive, and a change that needs it is blocked
+on the engine rather than approximated. The same holds for anything derived
+from a measurement taken after layout, such as a zoom-to-fit fed back from
+the bounds of the previous frame: it lags the layout it follows by a frame,
+so it cannot move with that layout however the layout moves. A value that
+must track a moving layout resolves in the same pass as the layout.
+
+Three things are instant by design and need no comment: whatever follows
+the pointer during direct manipulation (a drag, a live window resize), a
+change nobody caused, and everything under reduced motion, which every
+primitive above already honours by completing at once.
 
 ## Colour is punctuation
 
