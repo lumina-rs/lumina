@@ -63,3 +63,6 @@ mod shared_element;
 
 #[path = "features/presence.rs"]
 mod presence;
+
+#[path = "features/text_clip.rs"]
+mod text_clip;

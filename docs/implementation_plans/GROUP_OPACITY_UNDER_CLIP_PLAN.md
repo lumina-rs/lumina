@@ -1,6 +1,7 @@
 # Group Opacity Under Clipped Ancestors Plan
 
-> **Status:** PROPOSED (2026-09-26).
+> **Status:** IN PROGRESS (2026-09-26). The text clip (below) is fixed; the
+> design is next.
 >
 > **Problem:** a fading subtree flattens to a texture and fades as one surface
 > only when no ancestor clips it. Every lumina-ui app root sits inside a
@@ -12,9 +13,9 @@
 > `FadeLayer` and apply it when the flattened texture is composited, the way
 > the layer-filter arm already applies an inherited clip to its composite.
 >
-> **Order:** the text-clip check at the end ("First: a text run's own clip
-> under an ancestor clip") runs before the design is built; its outcome sets
-> whether inner clips join this plan's scope.
+> **Text keeps its own clip.** A text run's clip rides into the flattened
+> texture per glyph ("A text run's own clip", at the end), so only quads must
+> share the ancestor's clip for a subtree to flatten.
 
 ---
 
@@ -104,22 +105,23 @@ pixel 0 under the scissor and drops it in the shader. The pixel-centre rule is
 
 ### 1. Flatten when the subtree's clip is uniform
 
-A subtree can flatten when everything in it is clipped by exactly the
+A subtree can flatten when every quad in it is clipped by exactly the
 ancestor's clip and nothing else — then the clip is a property of the whole
 layer, not of its content:
 
 - every captured quad's `clip` equals `ctx.clip`, its `clip_shapes` and
   `alpha_mask` are empty, and it has no filter or scroll key;
-- every captured text run's `clip_bounds` equals `ctx.clip` and it has no
-  scroll key;
+- every captured text run has no scroll key (its `clip_bounds` is a rectangle
+  the RTT pass applies per glyph, whatever its source);
 - `ctx.clip_shapes` and `ctx.alpha_mask` are empty (rounded and stencil clips
   stay on the fallback — see Out of scope).
 
 `FadeLayer` gains `clip: Option<[f32; 4]>` (logical pixels, the same space as
-`ClippedQuadGroup::clip_rect`), set to `ctx.clip`. The layer's quads and text
-are stored unclipped: the texture holds the subtree and the clip applies
-once, at the composite. `FadeLayer::from_content` takes the clip as a
-parameter.
+`ClippedQuadGroup::clip_rect`), set to `ctx.clip`. The layer's quads are
+stored unclipped: the texture holds the subtree and the ancestor clip applies
+once, at the composite. Text keeps its `clip_bounds`, which lie within the
+ancestor clip and add only a run's own box. `FadeLayer::from_content` takes the
+clip as a parameter.
 
 The layer's `bounds` — which size the texture and position the composite —
 are the content extents intersected with the clip; a layer whose content lies
@@ -135,8 +137,8 @@ the RTT pass's viewport; the scissor (§3) still cuts the edge, because the
 region's edges round outward.
 
 Exit ghosts take the same rule over their frozen primitives: flatten when every
-frozen quad's clip and text clip agree and carry no shapes or mask; the shared
-clip becomes the layer's.
+frozen quad's clip agrees and carries no shapes or mask; the shared clip
+becomes the layer's.
 
 ### 2. Composite fade layers like filtered layers
 
@@ -170,6 +172,11 @@ content was drawn directly, filtered, or flattened for a fade.
   it moves the clip with it, as `apply_text` already does for text
   `clip_bounds`.
 - **Headless** composites through the same compositor calls, so it follows.
+- **Raster text in the RTT pass** (`render_rtt_raster_text_batch`): sets each
+  glyph instance's `clip_rect` from the run's translated `clip_bounds`, as the
+  SDF batch already does. Raster is lumina-ui's default text path, and today
+  it drops the clip, so a truncated run would draw past its box once it
+  flattens.
 
 ### 5. Documentation
 
@@ -200,10 +207,15 @@ GPU tests (`tests/features/presence.rs`, `#[ignore = "requires GPU backend"]`):
 - **Overlay with transform and clip** — an overlay fading and sliding: its
   layer's clip travels with it.
 
+- **Truncated text flattens and stays in its box** — a fading `Ellipsis` label
+  starting with `j` under a clipping root, raster and SDF: it flattens, and no
+  coverage lands outside the label's box.
+
 Unit tests (`view_tree_tests.rs`): a fading view under an `Overflow::Hidden`
-ancestor emits a `FadeLayer` with that clip, unclipped content, and bounds no
-larger than the clip; one whose subtree adds its own clip emits none; one whose
-content lies wholly outside the clip emits nothing.
+ancestor emits a `FadeLayer` with that clip, unclipped quads, and bounds no
+larger than the clip; one holding a truncated label emits one too; one whose
+subtree adds an `Overflow::Hidden` container emits none; one whose content
+lies wholly outside the clip emits nothing.
 
 lumina-ui: a scene-level test that a presence child under the app's scroll
 viewport emits a fade layer, so the runner shape stays covered.
@@ -215,10 +227,9 @@ viewport emits a fade layer, so the runner shape stays covered.
   carry shape and feather; making the blit's clip as expressive as the
   material path's is `SHADER_PRELUDE_AND_BLIT_CLIP_PARITY_PLAN.md`. Until then
   these subtrees premultiply.
-- **Clips inside the subtree** — an `Overflow::Hidden` child, a text run's own
-  truncation clip. Flattening those needs per-instance clips inside the RTT
-  pass (`render_quads_and_text_to_texture` drops them today); it is the
-  presence plan's named follow-up.
+- **Quad clips inside the subtree** — an `Overflow::Hidden` child. Quads carry
+  their clip on the group, not the instance, so the RTT pass cannot apply it;
+  per-instance quad clips are the presence plan's named follow-up.
 - **Scroll-cached content** inside a fading subtree.
 - **A fade inside a cached scroll container.** lumina-ui's `scroll_view`
   caches its content by default, so every quad under one carries a scroll key
@@ -227,39 +238,33 @@ viewport emits a fade layer, so the runner shape stays covered.
   container's content layer every frame, so composing a fade layer into a
   cached content layer is its own design, not an extension of this one.
 
-## First: a text run's own clip under an ancestor clip
+## A text run's own clip
 
-`view_tree_scene.rs:1016` gives a text run the ancestor clip whenever one
-exists and computes its own clip (`TextOverflow::Clip`, `Ellipsis`,
-`MiddleEllipsis`) only when none does — the two are never intersected, so
-`Clip` text inside any clipping container is clipped to the container, not to
-its own box. The code reads unambiguously; the pixels are unconfirmed. Ellipsis
-text truncates at shaping, which would hide the bug for it.
+A single-line run (`TextOverflow::Clip`, `Ellipsis`, `MiddleEllipsis`) is
+clipped to its own content box, intersected with any ancestor clip
+(`view_tree_scene.rs`, and `view_tree_text.rs` for
+`generate_clipped_positioned_text`). `tests/features/text_clip.rs` holds
+every mode to its box with and without a clipping ancestor. With the ancestor
+clip replacing the run's own instead:
 
-This is settled before the design above is built, because its fix decides how
-far the design reaches. An intersected clip no longer equals the ancestor's,
-and the flatten rule sends any subtree holding such a run to the premultiply
-fallback. Every `.truncate()` label is `Ellipsis`, and lumina-ui truncates its
-chrome text (toolbar titles and items, library captions), so intersecting for
-every mode would put most real fades back where they are today.
+- a `Clip` label 100 px wide under an `Overflow::Hidden` root draws about
+  2,000 glyph pixels past its box;
+- `Ellipsis` and `MiddleEllipsis` truncate at shaping and never draw past the
+  cut edge, but a leading `j` hangs its hook one pixel left of the box's start
+  edge, so a truncated run needs its own clip too.
 
-1. Write the failing test: a `Clip` label narrower than its text inside an
-   `Overflow::Hidden` parent draws past its own box.
-2. In the same test, measure whether a shaped `Ellipsis` or `MiddleEllipsis`
-   run draws any coverage outside its box (glyph overhang, the ellipsis
-   glyph's side bearing).
-3. If it does not, fix the bug by intersecting only for `TextOverflow::Clip`;
-   truncated runs take the ancestor clip alone, as they do now, and stay
-   flattenable. If it does, truncated text needs its own clip, and inner clips
-   (per-instance clips in the RTT pass) come into this plan's scope rather than
-   staying the presence plan's follow-up.
+Every truncated run therefore carries a clip smaller than the ancestor's. That
+does not keep it from flattening: `render_quads_and_text_to_texture` already
+translates each run's `clip_bounds` into the texture, and the glyph pipelines
+clip per instance (§4 closes the raster gap).
 
 ## Cost
 
-Touches `view_tree_scene.rs` (capture and ghost rules, the text clip),
+Touches `view_tree_scene.rs` (capture and ghost rules),
 `types.rs` (`FadeLayer::clip`, clipped bounds), `request.rs` (`FadeComposite`), `compositor.rs`
 (`prepare_fade_composites`, `draw_fade_composites`, filter pass 3, the scissor
-helper), `renderer.rs` and `headless.rs` (overlay clip transform). Runtime: a
+helper, the raster RTT text clip), `renderer.rs` and `headless.rs` (overlay
+clip transform). Runtime: a
 fade in an app now spends a pooled target and one composite draw, the cost the
 presence plan budgeted; fades past the pool's four concurrent targets fall back
 as they always have.

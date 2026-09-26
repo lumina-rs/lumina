@@ -650,51 +650,40 @@ fn generate_clipped_text_recursive(
             (layout_text_x + tx, layout_text_y + ty)
         };
 
-        // For clipped text, use inherited clip bounds (from Overflow::Hidden ancestors)
-        // as the primary clip. Fall back to content bounds for text overflow modes.
-        let clip_bounds = if inherited_clip.is_some() {
-            inherited_clip
-        } else {
-            // Only set local clip_bounds for text that actually needs clipping
-            let needs_clipping = matches!(
-                tc.overflow,
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-            );
-            if needs_clipping {
-                if apply_transform {
-                    if let Some(transform) = tree.render_transform() {
-                        let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                            0.0,
-                            0.0,
-                            view_width,
-                            view_height,
-                        ));
-                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                        Some([
-                            clip_x + tx,
-                            clip_y + ty,
-                            content_width * scale,
-                            content_height * scale,
-                        ])
-                    } else {
-                        Some([
-                            content_x + tx,
-                            content_y + ty,
-                            content_width,
-                            content_height,
-                        ])
-                    }
-                } else {
-                    Some([
-                        content_x + tx,
-                        content_y + ty,
-                        content_width,
-                        content_height,
-                    ])
+        // A single-line run is cut to its own content box, and an ancestor
+        // clip cuts it further.
+        let own_clip = matches!(
+            tc.overflow,
+            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+        )
+        .then(
+            || match tree.render_transform().filter(|_| apply_transform) {
+                Some(transform) => {
+                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                        0.0,
+                        0.0,
+                        view_width,
+                        view_height,
+                    ));
+                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                    [
+                        clip_x + tx,
+                        clip_y + ty,
+                        content_width * scale,
+                        content_height * scale,
+                    ]
                 }
-            } else {
-                None
-            }
+                None => [
+                    content_x + tx,
+                    content_y + ty,
+                    content_width,
+                    content_height,
+                ],
+            },
+        );
+        let clip_bounds = match own_clip {
+            Some(own) => Some(view_tree_render::intersect_clip_rects(inherited_clip, own)),
+            None => inherited_clip,
         };
 
         // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
@@ -1300,6 +1289,46 @@ mod tests {
         let clip = items[0].clip_bounds.unwrap();
         assert!((clip[2] - 200.0).abs() < 0.1); // parent width
         assert!((clip[3] - 100.0).abs() < 0.1); // parent height
+    }
+
+    /// A single-line run under a clipping parent keeps its own box: the two
+    /// clips intersect, and the one straddling the parent's edge is cut by
+    /// both.
+    #[test]
+    fn clipped_single_line_text_intersects_its_box_with_the_parent_clip() {
+        let label = |x: f32| {
+            View::new()
+                .style(
+                    Style::new()
+                        .position(crate::api::Position::Absolute)
+                        .left(x)
+                        .top(10.0)
+                        .width(100.0)
+                        .height(30.0),
+                )
+                .text("Hello")
+                .font_size(14.0)
+                .text_overflow(TextOverflow::Clip)
+        };
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .overflow(Overflow::Hidden),
+            )
+            .child(label(20.0))
+            .child(label(150.0));
+        let tree = make_tree_with_text(root, 200.0, 100.0);
+        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let clips: Vec<_> = items.iter().map(|t| t.clip_bounds).collect();
+        assert_eq!(
+            clips,
+            [
+                Some([20.0, 10.0, 100.0, 30.0]),
+                Some([150.0, 10.0, 50.0, 30.0]),
+            ]
+        );
     }
 
     /// An empty field's edit node is a zero-width box on the clip's edge;

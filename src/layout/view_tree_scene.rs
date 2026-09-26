@@ -998,49 +998,43 @@ fn generate_clipped_scene_recursive(
             (layout_text_x + tx, layout_text_y + ty)
         };
 
-        // Clip bounds from Overflow::Hidden ancestors or local text clipping
-        let clip_bounds = if current_clip.is_some() {
-            current_clip
-        } else {
-            let needs_clipping = matches!(
-                tc.overflow,
-                TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-            );
-            if needs_clipping {
-                if apply_transform {
-                    if let Some(transform) = tree.effective_render_transform() {
-                        let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                            0.0,
-                            0.0,
-                            base_width,
-                            base_height,
-                        ));
-                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                        Some([
-                            clip_x + tx,
-                            clip_y + ty,
-                            content_width * scale,
-                            content_height * scale,
-                        ])
-                    } else {
-                        Some([
-                            content_x + tx,
-                            content_y + ty,
-                            content_width,
-                            content_height,
-                        ])
-                    }
-                } else {
-                    Some([
-                        content_x + tx,
-                        content_y + ty,
-                        content_width,
-                        content_height,
-                    ])
+        // A single-line run is cut to its own content box, and an ancestor
+        // clip cuts it further.
+        let own_clip = matches!(
+            tc.overflow,
+            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+        )
+        .then(|| {
+            match tree
+                .effective_render_transform()
+                .filter(|_| apply_transform)
+            {
+                Some(transform) => {
+                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                        0.0,
+                        0.0,
+                        base_width,
+                        base_height,
+                    ));
+                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                    [
+                        clip_x + tx,
+                        clip_y + ty,
+                        content_width * scale,
+                        content_height * scale,
+                    ]
                 }
-            } else {
-                None
+                None => [
+                    content_x + tx,
+                    content_y + ty,
+                    content_width,
+                    content_height,
+                ],
             }
+        });
+        let clip_bounds = match own_clip {
+            Some(own) => Some(intersect_clip_rects(current_clip, own)),
+            None => current_clip,
         };
 
         let effective_width_base = super::view_tree_text::shaping_width(
