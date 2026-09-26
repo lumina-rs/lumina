@@ -80,13 +80,21 @@ impl Compositor {
     /// Each Quad's effects (shadow, border, gradient, skew, distortion) are converted
     /// to a material and registered with the compositor's material cache.
     pub(crate) fn convert_quads(&mut self, quads: &[Quad]) -> Vec<QuadInstance> {
-        // One shared buffer for the whole group: each quad appends its main
-        // instance (plus any per-edge borders) rather than allocating a Vec
-        // per quad and flattening. `>= quads.len()` because borderless quads
-        // contribute exactly one instance each.
+        // `>= quads.len()`: a quad with per-edge borders adds one instance
+        // per edge. Scene quads arrive with theirs already taken, so only a
+        // hand-built quad pays for the clone.
         let mut out = Vec::with_capacity(quads.len());
         for q in quads {
-            q.to_instances_into(self, &mut out);
+            if q.style.has_edge_borders() {
+                let mut q = q.clone();
+                let edges = q.take_edge_borders(1.0);
+                out.push(q.to_instance(self));
+                for edge in &edges {
+                    out.push(edge.to_instance(self));
+                }
+            } else {
+                out.push(q.to_instance(self));
+            }
         }
         out
     }
