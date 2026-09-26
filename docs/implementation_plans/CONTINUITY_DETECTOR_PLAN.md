@@ -1,6 +1,8 @@
 # Continuity Detector Plan
 
-> **Status:** PROPOSED (2026-09-26).
+> **Status:** IN PROGRESS (2026-09-26). The lumina half (walker and
+> analysis) is built and tested on branch `continuity-detector`; the
+> lumina-devtools recorder, protocol and MCP tool are next.
 >
 > **Problem:** the design guide's continuity test ("A change moves as one
 > thing") asks an author to list every region a state change moves and make
@@ -74,44 +76,59 @@ an AABB). The sampler extends that composition with what it lacks:
 
 | Painted state | Source | Why it matters |
 |---|---|---|
-| Opacity | `NodeTransform::opacity` × `Style::subtree_opacity`, cascading | Presence enters and exits fade; shared-element suppression hides live endpoints at opacity 0 |
+| Opacity | `ViewTree::render_node_transform` opacity × `Style::subtree_opacity`, cascading | Presence enters and exits fade. The render transform, not the app's slot, because a morph hides its live destination by composing opacity 0 over it (`morph_hidden`) |
 | Clip | Ancestor `Overflow::Hidden`/`Scroll` rects, intersected | A panel revealed by a clip that grows is a change of painted geometry |
 | Shared-element flights | `SharedElementTransition` morphs: `from_key`/`to_key` → `sample(progress).rect` and opacity | While a morph flies, both endpoints are painted as the morph; the suppressed destination is not "invisible" |
 | Exit ghosts | Presence `Ghost`s (`pub(crate)`), keyed, with their animated transform | A view leaving through `transition_out` is still painted after its key leaves the tree |
 | Screen transitions | Both screens' `LayerTransform`s | A pushed screen's views slide with their layer, not from their layout |
-| Overlays | `ViewTree::overlays()` roots with their entry transform | A menu or popover that pops in is a region like any other |
+| Overlays | `overlay_poses`, the pose the renderer composites each overlay with, after the overlay tree's own render transform; keys prefixed `overlay:<layer key>/` | A menu or popover that pops in is a region like any other, and each overlay is its own tree whose auto-keys repeat the main tree's |
 
 **One composition, not two.** `node_at`, `get_rendered_bounds` and the
-sampler must agree on where a view is painted, or the detector will report
-the difference between them. Today `get_rendered_bounds_recursive` mirrors
-`node_at_recursive` by hand. The sampler is built on a single walker that
-yields each view's painted transform, clip and opacity. `get_rendered_bounds`
-becomes a lookup over that walker, and the hit test reuses its per-node
-transform step. The walker is one `O(n)` pass, where the current lookup is
-`O(n)` per view.
+walker must agree on where a view is painted, or the detector reports the
+difference between them. All three place a view through one step,
+`place()` in `view_tree_hit_test.rs`: layout location, `NodeTransform`
+offset and scale, and translation for the view; `subtree_scale` and scroll
+offset for the frame its children are placed in. The walker is one `O(n)`
+pass over the tree. For the same reason the screen and overlay poses come
+from the functions the renderer composites with:
+`ScreenTransition::layer_transform` (both screen collectors read it) and
+`overlay_poses` (moved into `layout/overlay.rs` from the renderer).
+
+Each region also records its **local placement**: its box in its parent's
+content frame, the content offset and content scale it places its own
+children with, and its own opacity factor. None of these change when only
+an ancestor moves, zooms, scrolls or fades, so the analysis judges jumps on
+them. A zoom or a scroll jump belongs to the view that zooms or scrolls, not
+to each descendant it carries.
 
 ```rust
-/// Where one view is painted on this frame.
+/// One view as painted on the current frame.
 pub struct PaintedRegion {
     pub key: Cow<'static, str>,
-    /// Nearest ancestor-or-self key set with `.key()`, for a readable report.
-    pub anchor_key: Option<Cow<'static, str>>,
-    pub type_name: &'static str,
-    pub label: Option<String>,
-    /// Painted rect, before clipping.
-    pub rect: Rect,
-    /// `rect` ∩ ancestor clips; empty when clipped out.
-    pub visible: Rect,
-    pub opacity: f32,
-    /// What paints this view right now, when something other than the view
-    /// itself does it.
+    pub parent_key: Option<Cow<'static, str>>,
+    /// The region this one takes over from: a morph continues the view it
+    /// flies out of when the two keys differ.
+    pub continues: Option<Cow<'static, str>>,
+    /// Own key when set with `.key()`, else role and label (or auto-key) in
+    /// the nearest explicitly keyed ancestor.
+    pub name: String,
+    pub rect: Rect,              // window space, unclipped
+    pub visible: Option<Rect>,   // rect ∩ ancestor clips
+    pub opacity: f32,            // effective
+    pub local: Local,            // placement relative to what carries it
     pub carrier: Option<Carrier>,
 }
 
-pub enum Carrier { SharedMorph, ExitGhost, Screen, Overlay }
+pub struct Local {
+    pub rect: Rect,
+    pub content_offset: [f32; 2],
+    pub content_scale: f32,
+    pub opacity: f32,
+}
+
+pub enum Carrier { SharedMorph, ExitGhost, Screen }
 
 impl ViewTree {
-    /// Every view's painted state on the frame just rendered.
     pub fn painted_regions(&self) -> Vec<PaintedRegion>;
 }
 ```
@@ -124,26 +141,30 @@ line that matters. The analysis therefore:
 
 1. **Suppresses descendants of an appearing or disappearing region.** If a
    subtree arrives, only its root is reported.
-2. **Reports a moving view only when its move relative to its parent is also
-   discontinuous.** It compares each region's rect in its parent's painted
-   frame. A child that jumps because its parent jumped is carried; a child
-   whose position inside its parent also jumps is a separate finding.
+2. **Judges every region on its local placement.** A child that jumps
+   because its parent jumped keeps its local placement and is carried; a
+   child whose position inside its parent also jumps is a separate finding.
+   A zoom or scroll jump is reported once, on the view whose content scale
+   or offset jumped.
 
-In the glass workshop's minify this produces the lines the guideline's
-worked example names, and nothing under them:
+In the glass workshop's minify this produces the regions the guideline's
+worked example names, and nothing under them. Nothing in the minify
+animates today, so every line is instant; the numbers are illustrative:
 
 ```
-snap beside motion (3):
-  workshop-canvas            resized   [0,0 848×720] → [0,0 1200×720]   frame 1
-    └ scene wrapper (auto)   moved     x 124 → 300, scale 0.62 → 0.88   frame 2
-  inspector pane (auto)      disappeared                                frame 1
-instant (1):
-  minified pill (auto)       appeared  [1012,16 172×40]                 frame 1
+6 frames
+instant (4):
+  workshop-canvas  resized  [0,0 848×720] → [0,0 1200×720]  frame 1
+  View __0/0/1 in workshop-canvas  moved, rescaled  [124,96 900×600] → [300,96 900×600]  frame 2
+  View __0/2  disappeared  [848,0 352×720] → —  frame 1
+  View __1  appeared  — → [1012,16 172×40]  frame 1
 ```
 
-(This is the expected output before the fix. Once the panel morphs into the
-pill, the pane and pill lines go and the carrier is `SharedMorph`. Once pane
-sizes animate, the canvas lines go.)
+Once the panel morphs into the pill, the pane and pill lines go (a
+`SharedMorph` carries both), the flight is continuous motion, and the two
+canvas lines move under **snap beside motion**: the guideline's failure,
+stated by the tool. Once pane sizes animate and the fit resolves in layout,
+they go too.
 
 ## Where each part lives
 
