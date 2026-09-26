@@ -68,34 +68,72 @@ pub struct AlphaMaskRegion {
 pub struct FilterRegion {
     /// The filter chain (colour ops + spatial `blur`/`drop-shadow`).
     pub chain: FilterChain,
-    /// The filtered element's box `[x, y, width, height]` in logical pixels.
+    /// The layer's box `[x, y, width, height]` in logical pixels: the filtered
+    /// element's box, or for a [fade region](Self::fade) the extents of the
+    /// fading content.
     pub bounds: [f32; 4],
+    /// Opacity the finished layer composites with, after the chain — CSS
+    /// applies `opacity` after `filter`. `1.0` for a plain filter.
+    pub opacity: f32,
+    /// Routing identity, fixed at construction; see [`identity`](Self::identity).
+    id: u64,
 }
 
 impl FilterRegion {
-    /// A stable per-frame identity for this filter layer: the same `u64` for every
-    /// quad and every glyph of one filtered subtree, and distinct for a different
-    /// subtree.
-    ///
-    /// The compositor renders a filtered subtree's quads as one isolation group but
-    /// its text travels separately (see [`PositionedText`]); this identity is the
-    /// handle that routes a glyph back to *its* layer — the same role
-    /// [`PositionedText::scroll_container_key`] plays for scroll RTTs. It folds the
-    /// exact grouping key used for the quads (the chain's params plus the element
-    /// bounds), so text and quads of the same subtree agree by construction, and two
-    /// distinct filtered elements — which differ in `bounds` — get distinct ids.
-    ///
-    /// This is identity for routing, not a content fingerprint: the layer-filter
-    /// *cache* keys on rendered content (see `layer_filter_cache_key`), which is a
-    /// different question.
-    pub fn identity(&self) -> u64 {
+    /// A filter layer: `chain` over the element box `bounds`, composited opaque.
+    pub fn new(chain: FilterChain, bounds: [f32; 4]) -> Self {
+        Self::with_opacity(chain, bounds, 1.0)
+    }
+
+    /// A fade region: a layer with no chain, composited at `opacity`, so the
+    /// subtree fades as one surface (group opacity) rather than primitive by
+    /// primitive.
+    pub fn fade(bounds: [f32; 4], opacity: f32) -> Self {
+        Self::with_opacity(FilterChain::default(), bounds, opacity)
+    }
+
+    fn with_opacity(chain: FilterChain, bounds: [f32; 4], opacity: f32) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
-        self.chain.hash_params(&mut hasher);
-        for v in self.bounds {
+        chain.hash_params(&mut hasher);
+        for v in bounds {
             v.to_bits().hash(&mut hasher);
         }
-        hasher.finish()
+        opacity.to_bits().hash(&mut hasher);
+        Self {
+            chain,
+            bounds,
+            opacity,
+            id: hasher.finish(),
+        }
+    }
+
+    /// True for a [fade region](Self::fade): the layer only composites, so it
+    /// needs one target and no filter pass.
+    pub fn is_fade(&self) -> bool {
+        self.chain.is_empty()
+    }
+
+    /// The identity that routes a glyph to its layer: the same `u64` for every
+    /// quad and every glyph of one filtered subtree, and distinct for a
+    /// different subtree.
+    ///
+    /// The compositor renders a filtered subtree's quads as one isolation group
+    /// but its text travels separately (see [`PositionedText`]); this identity
+    /// is the handle that routes a glyph back to *its* layer — the same role
+    /// [`PositionedText::scroll_container_key`] plays for scroll RTTs. It is
+    /// derived once, at construction, from the chain's params, the bounds and
+    /// the opacity — two distinct layers differ in `bounds` or, for a ghost
+    /// fading out where a live view fades in, in `opacity` — and a
+    /// [`LayerTransform`](super::LayerTransform) that later moves the bounds
+    /// leaves it alone, because the glyphs it routes are moved without being
+    /// re-tagged.
+    ///
+    /// This is identity for routing, not a content fingerprint: the layer-filter
+    /// *cache* keys on rendered content (see `layer_filter_cache_key`), which is
+    /// a different question.
+    pub fn identity(&self) -> u64 {
+        self.id
     }
 }
 
@@ -128,90 +166,42 @@ pub struct SceneOutput {
     /// The compositor compares this against cached values to determine
     /// whether content layer caches are still valid.
     pub rebuild_counter: u64,
-    /// Fading subtrees lifted out of `quad_groups`/`text` for group-opacity
-    /// compositing (flatten to a texture, fade the blit — the CSS `opacity`
-    /// semantic). The renderer renders each layer to a pooled texture and
-    /// blits it with [`opacity`](FadeLayer::opacity), or premultiplies the
-    /// content back into the scene when no render target is available.
-    pub fade_layers: Vec<FadeLayer>,
 }
 
-/// A subtree being faded as a unit, lifted out of the main scene output.
-///
-/// Produced by scene generation when a view carries a [`NodeTransform`] with
-/// `opacity < 1` in an unclipped context and its content needs no internal
-/// clipping: the subtree's primitives are emitted here at **full alpha**
-/// (offset/scale still folded), so the compositor can flatten them to a
-/// texture once and apply the fade to the blit — two overlapping translucent
-/// children then fade as one surface instead of double-blending through each
-/// other. Content that can't be flattened (clipped, masked, scroll-cached) is
-/// premultiplied inline instead and never reaches this struct.
-#[derive(Debug, Clone)]
-pub struct FadeLayer {
-    /// Stable key of the fading view (an exit ghost uses the exited key).
-    pub key: std::borrow::Cow<'static, str>,
-    /// Group opacity to apply to the flattened content, `0.0..1.0`.
-    pub opacity: f32,
-    /// Content extents in logical pixels — the union of all primitive rects;
-    /// sizes the texture region and positions the blit.
-    pub bounds: Rect,
-    /// Compositing depth: the minimum z of the content, matching how the
-    /// whole-tree RTT path anchors its composite at the tree's base z.
-    pub z: f32,
-    /// The subtree's quads at full alpha, in final screen coordinates.
-    pub quads: Vec<Quad>,
-    /// The subtree's text at full alpha, in final screen coordinates.
-    pub text: Vec<PositionedText>,
-}
+/// Opacity at or above which a fading subtree is not worth a layer: the fade
+/// is visually complete, so it renders inline like any opaque content. The
+/// same threshold the whole-tree RTT path uses (`needs_rtt`).
+pub(crate) const FADE_OPACITY_MAX: f32 = 0.999;
 
-impl FadeLayer {
-    /// Opacity at or above which content is not worth flattening: the fade is
-    /// visually complete, so it renders inline like any opaque content. The
-    /// same threshold the whole-tree RTT path uses (`needs_rtt`).
-    pub const OPACITY_MAX: f32 = 0.999;
+/// Opacity at or below which a layer paints nothing: its content is left out
+/// of the scene, and the compositor skips a layer faded to it.
+pub(crate) const FADE_OPACITY_MIN: f32 = 0.001;
 
-    /// Builds a layer from captured content, computing the content extents
-    /// and compositing depth. Returns `None` when there is nothing to render.
-    pub fn from_content(
-        key: std::borrow::Cow<'static, str>,
-        opacity: f32,
-        quads: Vec<Quad>,
-        text: Vec<PositionedText>,
-    ) -> Option<Self> {
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        let mut z = f32::INFINITY;
-        for quad in &quads {
-            // Outer shadows paint beyond the quad; the layer texture must
-            // contain them or a fading element's shadow is cropped to its box.
-            let reach = outer_shadow_reach(&quad.style);
-            min_x = min_x.min(quad.position[0] - reach);
-            min_y = min_y.min(quad.position[1] - reach);
-            max_x = max_x.max(quad.position[0] + quad.size[0] + reach);
-            max_y = max_y.max(quad.position[1] + quad.size[1] + reach);
-            z = z.min(quad.position[2]);
-        }
-        for text_item in &text {
-            min_x = min_x.min(text_item.x);
-            min_y = min_y.min(text_item.y);
-            max_x = max_x.max(text_item.x + text_item.width);
-            max_y = max_y.max(text_item.y + text_item.height);
-            z = z.min(text_item.z_index);
-        }
-        if min_x >= max_x || min_y >= max_y {
-            return None;
-        }
-        Some(Self {
-            key,
-            opacity,
-            bounds: Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
-            z,
-            quads,
-            text,
-        })
+/// The rectangle `[x, y, width, height]` in logical pixels that `quads` and
+/// `text` paint into — each quad grown by its outer shadow's reach, so a layer
+/// covering it holds the shadow too. `None` when they paint nothing.
+pub(crate) fn content_extents<'a>(
+    quads: impl IntoIterator<Item = &'a Quad>,
+    text: impl IntoIterator<Item = &'a PositionedText>,
+) -> Option<[f32; 4]> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for quad in quads {
+        let reach = outer_shadow_reach(&quad.style);
+        min_x = min_x.min(quad.position[0] - reach);
+        min_y = min_y.min(quad.position[1] - reach);
+        max_x = max_x.max(quad.position[0] + quad.size[0] + reach);
+        max_y = max_y.max(quad.position[1] + quad.size[1] + reach);
     }
+    for item in text {
+        min_x = min_x.min(item.x);
+        min_y = min_y.min(item.y);
+        max_x = max_x.max(item.x + item.width);
+        max_y = max_y.max(item.y + item.height);
+    }
+    (min_x < max_x && min_y < max_y).then_some([min_x, min_y, max_x - min_x, max_y - min_y])
 }
 
 /// The farthest an outer shadow of this style reaches beyond its quad on any
@@ -899,7 +889,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fade_layer_bounds_include_shadow_reach() {
+    fn content_extents_include_shadow_reach() {
         use crate::api::{Color, Quad, Style};
         // reach = |offset| + 1.5·blur + spread = 4 + 15 + 0 = 19
         let quad = Quad::new().at(100.0, 100.0).size(50.0, 50.0).with_style(
@@ -907,10 +897,7 @@ mod tests {
                 .background(Color::linear(1.0, 1.0, 1.0, 1.0))
                 .shadow(10.0, Color::linear(0.0, 0.0, 0.0, 0.5), [0.0, 4.0]),
         );
-        let layer =
-            FadeLayer::from_content(std::borrow::Cow::Borrowed("k"), 0.5, vec![quad], Vec::new())
-                .expect("non-empty content");
-        assert_eq!(layer.bounds, Rect::new(81.0, 81.0, 88.0, 88.0));
+        assert_eq!(content_extents([&quad], []), Some([81.0, 81.0, 88.0, 88.0]));
     }
 
     #[test]
@@ -1389,8 +1376,8 @@ pub struct TraversalContext<'a> {
     /// [`RenderTransform`](super::types::RenderTransform) opacity.
     pub accumulated_opacity: f32,
     /// Where this node stands relative to a group-opacity capture — governs
-    /// whether a fading node lifts its opacity into a [`FadeLayer`],
-    /// premultiplies, or is the capture's own root.
+    /// whether a fading node lifts its opacity into a fade region
+    /// ([`FilterRegion::fade`]), premultiplies, or is the capture's own root.
     pub fade_capture: FadeCapture,
     /// Whether this subtree carries any animation or transform that moves its
     /// geometry off the settled layout grid — a `NodeTransform`, an active
@@ -1404,7 +1391,7 @@ pub struct TraversalContext<'a> {
     pub dynamic: bool,
 }
 
-/// Traversal state for group-opacity capture (see [`FadeLayer`]).
+/// Traversal state for group-opacity capture (see [`FilterRegion::fade`]).
 ///
 /// Exactly one subtree level flattens: the outermost fading node becomes the
 /// layer, and everything beneath it — including further fading descendants —

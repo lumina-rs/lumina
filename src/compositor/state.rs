@@ -1368,7 +1368,7 @@ pub struct CompositorState {
 
     /// True once the per-frame registries and append cursors (materials,
     /// styles, instance buffers, uniform slots) have been prepared for the
-    /// frame being built. RTT prep passes (fade flattening) record deferred
+    /// frame being built. RTT prep passes (transformed trees) record deferred
     /// render passes whose material/style slots and uniform offsets must
     /// survive until submit, so the frame must begin before the *first*
     /// registration — not at the terminal render call, whose immediate
@@ -1813,7 +1813,7 @@ impl CompositorState {
     /// writing at offset 0.
     ///
     /// For buffers that serve several deferred render passes in one frame —
-    /// the RTT loop encodes one pass per fade layer / transformed tree, and
+    /// the RTT loop encodes one pass per transformed tree, and
     /// buffer writes execute at submit time, so a later offset-0 write would
     /// clobber an earlier pass's instances before the GPU reads them.
     ///

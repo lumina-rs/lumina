@@ -66,3 +66,6 @@ mod presence;
 
 #[path = "features/text_clip.rs"]
 mod text_clip;
+
+#[path = "features/fade_layers.rs"]
+mod fade_layers;

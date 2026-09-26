@@ -11,7 +11,7 @@
 
 use crate::api::design::Space;
 use crate::api::{Color, Overflow, Style, View};
-use crate::layout::{FadeLayer, InteractionContext, TextMeasurer, ViewTree};
+use crate::layout::{ClippedQuadGroup, FilterRegion, InteractionContext, TextMeasurer, ViewTree};
 use crate::testing::CompositorTestHarness;
 
 /// Deterministic stand-in for pre-rendered text metrics: half an em per
@@ -261,13 +261,13 @@ fn overlay_scene_generates_without_text_feature() {
 }
 
 /// End-to-end through the GPU: the fixture's clipped groups render with
-/// scissor clipping, and a fade layer flattens to a pooled texture and blits
-/// back at its group opacity — in both feature configurations. In the text
+/// scissor clipping, and a fade region renders into a layer and composites at
+/// its opacity — in both feature configurations. In the text
 /// configuration the scene's text is queued too, so this fixture also
 /// carries text through the render path (quad-only fixtures have shipped
 /// regressions before).
 #[test]
-fn clipped_scene_renders_with_fade_composites() {
+fn clipped_scene_renders_with_a_fade_region() {
     #[cfg(feature = "text")]
     let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 300))
         .expect("headless GPU harness");
@@ -292,23 +292,18 @@ fn clipped_scene_renders_with_fade_composites() {
         .at(300.0, 200.0)
         .size(50.0, 50.0)
         .background(Color::WHITE);
-    let layer = FadeLayer::from_content("toast".into(), 0.5, vec![fade_quad], Vec::new())
-        .expect("fade layer has content");
+    groups.push(ClippedQuadGroup {
+        filter: Some(FilterRegion::fade([300.0, 200.0, 50.0, 50.0], 0.5)),
+        quads: vec![fade_quad],
+        ..Default::default()
+    });
+    harness.compositor_mut().fit_fade_regions(&mut groups);
 
     let device = harness.context().device_arc();
     let queue = harness.context().queue_arc();
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("no-text parity fixture"),
     });
-    let composites = harness.compositor_mut().prepare_fade_composites(
-        &device,
-        &queue,
-        &mut encoder,
-        vec![(layer, None)],
-        &mut groups,
-        None,
-    );
-    assert_eq!(composites.len(), 1, "fade layer got a pooled target");
 
     let target_view = {
         // Borrow the render target view for the pass; the harness owns it.
@@ -325,7 +320,6 @@ fn clipped_scene_renders_with_fade_composites() {
             None,
             0,
             &[],
-            &composites,
             &[],
             false,
         )
@@ -355,12 +349,12 @@ fn clipped_scene_renders_with_fade_composites() {
         (r, g, b)
     );
 
-    // Center of the fade layer: white at 50% opacity over black. Linear 0.5
+    // Center of the fade region: white at 50% opacity over black. Linear 0.5
     // encodes to sRGB ≈ 188; allow slack for blend-space details.
     let (r, g, b) = px(325, 225);
     assert!(
         (150..=220).contains(&r) && (150..=220).contains(&g) && (150..=220).contains(&b),
-        "fade blit missing or at wrong opacity: {:?}",
+        "fade composite missing or at wrong opacity: {:?}",
         (r, g, b)
     );
 }

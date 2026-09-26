@@ -1277,7 +1277,6 @@ impl HeadlessContext {
             None,
             0,
             &[],
-            &[],
             &[],   // this entry point takes raw groups, never a screen transition
             false, // headless: no content-layer caching, nothing may validate
         ) {
@@ -1341,8 +1340,6 @@ impl HeadlessContext {
         crate::layout::strip_all_scroll_keys(&mut scene);
         let mut groups = scene.quad_groups;
         self.compositor.queue_positioned_text(scene.text);
-        let mut fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)> =
-            scene.fade_layers.into_iter().map(|l| (l, None)).collect();
 
         // 3. Handle overlay layers with clipped scene generation
         //    (same approach as render_overlay_groups in renderer.rs)
@@ -1442,10 +1439,7 @@ impl HeadlessContext {
 
             // 3c. Push each clipped group with overlay transforms applied
             for mut group in content_groups {
-                for quad in &mut group.quads {
-                    xform.apply_quad(quad);
-                }
-                xform.apply_clip(&mut group);
+                xform.apply_group(&mut group);
                 group.overlay_index = Some(i);
                 groups.push(group);
             }
@@ -1459,45 +1453,11 @@ impl HeadlessContext {
                 })
                 .collect();
             self.compositor.queue_positioned_text(offset_text);
-
-            // 3e. Fade layers from the overlay's scene: the overlay transform
-            // applies to the flattened content, except its opacity, which
-            // multiplies into the layer's group fade (mirrors the renderer).
-            for layer in scene.fade_layers {
-                let content_xform = LayerTransform {
-                    opacity: 1.0,
-                    ..xform
-                };
-                let mut layer_quads = layer.quads;
-                for quad in &mut layer_quads {
-                    content_xform.apply_quad(quad);
-                }
-                let mut layer_text = layer.text;
-                for text in &mut layer_text {
-                    content_xform.apply_text(text);
-                }
-                if let Some(layer) = crate::layout::FadeLayer::from_content(
-                    layer.key,
-                    layer.opacity * opacity,
-                    layer_quads,
-                    layer_text,
-                ) {
-                    fade_layers.push((layer, Some(i)));
-                }
-            }
         }
 
-        // 4. Flatten fading subtrees to pooled textures (blitted with group
-        // opacity inside render_clipped_quads; overflow falls back into
-        // `groups` premultiplied), then render all clipped groups.
-        let fade_composites = self.compositor.prepare_fade_composites(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            fade_layers,
-            &mut groups,
-            Some(&self.textures),
-        );
+        // 4. Fit the fade regions into the layer pool (surplus premultiplies),
+        // then render all clipped groups.
+        self.compositor.fit_fade_regions(&mut groups);
         self.compositor.render_clipped_quads(
             &mut encoder,
             &self.render_target.view,
@@ -1507,7 +1467,6 @@ impl HeadlessContext {
             Some(&self.textures),
             0,   // headless: no caching (rebuild_counter always 0 = always miss)
             &[], // headless: no scroll container caching
-            &fade_composites,
             &screen_composites,
             false, // headless: no content-layer caching, nothing may validate
         )?;

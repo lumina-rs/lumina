@@ -865,6 +865,12 @@ translucent-children case that distinguishes it from per-quad premultiply.
      fragments under a fading key now store full-alpha content, a view removed
      mid-fade seeds its ghost from the opacity captured at removal
      (`Ghost::captured_opacity`).
+     **Superseded by `docs/implementation_plans/FADES_AS_FILTER_LAYERS_PLAN.md`:**
+     every app root sits in a clipping viewport, so under the rule above no
+     app fade ever flattened. A fade is now a layer-filter region with an
+     opacity, composited in paint order: rectangle and rounded ancestor clips
+     ride the composite; stencil clips, clips inside the subtree and filtered
+     ancestors premultiply. `FadeLayer` is gone.
    - **As-built deviations:** (1) ghosts re-render their frozen content into a
      pooled target each frame instead of render-once-blit-many — correct and
      pool-bounded; the cross-frame ghost texture cache is a deferred cost

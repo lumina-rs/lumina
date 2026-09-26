@@ -41,7 +41,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::request::{FadeComposite, RttComposite, ScreenComposite};
+use crate::compositor::request::{RttComposite, ScreenComposite};
 use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
@@ -54,6 +54,42 @@ use crate::layout::PositionedText;
 use crate::text::{GlyphAtlas, TextRenderer};
 #[cfg(feature = "text-sdf")]
 use crate::text::{SdfAtlas, SdfGenerator};
+
+/// Opens a pass that applies `load_op` to `target` and closes it: the clear a
+/// clipped-path pass owes its surface before an arm that draws with
+/// `LoadOp::Load` or blends over it. With `LoadOp::Load` it leaves the surface
+/// as it is.
+fn apply_load_op(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    load_op: wgpu::LoadOp<wgpu::Color>,
+) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Lumina Surface Clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: load_op,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+/// Targets the layer-filter pool holds a frame. A filter layer takes
+/// [`TARGETS_PER_FILTER`]; a fade region, which only composites, takes one —
+/// so four filters, or twelve fades, fit a frame.
+const LAYER_POOL_TARGETS: usize = 12;
+
+/// Targets a filter layer takes: its subtree RTT and two ping-pongs for the
+/// chain.
+const TARGETS_PER_FILTER: usize = 3;
 
 /// The compositor orchestrates rendering passes.
 ///
@@ -486,7 +522,7 @@ impl Compositor {
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                // Dedicated buffer for fade-layer RTT passes (append cursor
+                // Dedicated buffer for transformed-tree RTT passes (append cursor
                 // discipline — see the field docs on CompositorResources).
                 let rtt_sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Lumina RTT SDF Text Instance Buffer"),
@@ -4198,7 +4234,6 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
-        fade_composites: &[FadeComposite],
         screen_composites: &[ScreenComposite],
         quiescent: bool,
     ) -> Result<(), CompositorError> {
@@ -4248,7 +4283,7 @@ impl Compositor {
         self.frame_number += 1;
 
         // Begin the frame's registry/cursor lifecycle if no RTT prep pass
-        // (fade flattening) already did, then mark the frame consumed so the
+        // (a transformed tree) already did, then mark the frame consumed so the
         // next one prepares afresh. The two statements stay adjacent: the
         // flag must reset even if rendering below errors out.
         self.prepare_frame_resources();
@@ -5718,21 +5753,6 @@ impl Compositor {
             );
         }
 
-        // Main-tree fade layers: flattened fading subtrees blit here, after
-        // the main content and text (a fading toast covers what's beneath it,
-        // text included) and before screen transitions and overlays (which
-        // still draw on top).
-        self.draw_fade_composites(
-            &device,
-            encoder,
-            &scene_view,
-            fade_composites,
-            None,
-            scale,
-            width,
-            height,
-        )?;
-
         // Screen-transition phases: each screen renders into a target of its
         // own — quads and text interleaved per z-band exactly like the main
         // phase — and that target composites into the scene, back to front.
@@ -6039,19 +6059,6 @@ impl Compositor {
                     height,
                 )?;
             }
-
-            // This overlay's fade layers blit above its content and text but
-            // beneath any later (higher) overlay.
-            self.draw_fade_composites(
-                &device,
-                encoder,
-                &scene_view,
-                fade_composites,
-                Some(overlay_idx),
-                scale,
-                width,
-                height,
-            )?;
         }
 
         // =========================================================================
@@ -6500,28 +6507,38 @@ impl Compositor {
                 else {
                     continue;
                 };
-                // Padded RTT origin in LOGICAL px (the element box minus the chain's
-                // left/top halo). Shifting glyph positions by -origin lands them in
-                // RTT-local space; accumulation then scales by `scale` to physical,
-                // matching the viewport the arm renders the RTT at.
+                // The layer's origin in LOGICAL px — the arm's, so glyphs land
+                // where its quads do. Shifting glyph positions by -origin lands
+                // them in RTT-local space; accumulation then scales by `scale` to
+                // physical, matching the viewport the arm renders the RTT at.
                 // Only filtered groups reach this arm; a missing filter is
                 // a grouping bug upstream — skip rather than panic.
                 let Some(f) = group_ranges[gi].filter.as_ref() else {
                     continue;
                 };
                 let (origin_x, origin_y) = {
-                    let [pad_l, pad_t, _, _] = f.chain.spatial_padding();
-                    (f.bounds[0] - pad_l, f.bounds[1] - pad_t)
+                    let (x, y) =
+                        crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(
+                            f, scale,
+                        )
+                        .origin;
+                    (x / scale, y / scale)
                 };
+                let ancestor_clip = group_ranges[gi].clip_rect;
                 let shifted: Vec<_> = items
                     .into_iter()
                     .map(|mut t| {
                         t.position[0] -= origin_x;
                         t.position[1] -= origin_y;
-                        // Full-bleed: the subtree renders unclipped into the RTT and
-                        // the ancestor clip applies at the composite (filter first,
-                        // ancestor clip second) — exactly as the layer's quads do.
-                        t.clip_bounds = None;
+                        // The ancestor clip applies at the composite (filter first,
+                        // ancestor clip second), exactly as it does for the layer's
+                        // quads, so a run clipped by it alone renders full-bleed. A
+                        // run with a clip of its own — a truncated label's box —
+                        // keeps it inside the layer.
+                        t.clip_bounds = t
+                            .clip_bounds
+                            .filter(|&clip| Some(clip) != ancestor_clip)
+                            .map(|[x, y, w, h]| [x - origin_x, y - origin_y, w, h]);
                         t
                     })
                     .collect();
@@ -7482,8 +7499,12 @@ impl Compositor {
                                     "layer filter composite not initialized".into(),
                                 )
                             })?;
-                        let first_draw = !surface_cleared;
-                        surface_cleared = true;
+                        // The composite blends over what the pass has drawn,
+                        // so the surface takes the pass's load op first.
+                        if !surface_cleared {
+                            apply_load_op(encoder, target, load_op);
+                            surface_cleared = true;
+                        }
                         composite.encode(
                             encoder,
                             &device,
@@ -7502,7 +7523,7 @@ impl Compositor {
                                     sw.ceil() as u32,
                                     sh.ceil() as u32,
                                 ]),
-                                clear: first_draw,
+                                clear: false,
                             },
                         );
                     }
@@ -7526,14 +7547,18 @@ impl Compositor {
                 // boundary: a single stratum — a filter over a backdrop region (§5.5)
                 // is deferred and logged.
 
-                // Every filtered group takes three exact-size targets (the subtree
-                // RTT plus two ping-pongs), and the pool counts targets, so this many
-                // filtered groups fit in a frame. Beyond it the group is skipped with
-                // a warning rather than rendered wrong.
-                const MAX_FILTERED_GROUPS: usize = 4;
-                const TARGETS_PER_GROUP: usize = 3;
-                const POOL_CAPACITY: usize = MAX_FILTERED_GROUPS * TARGETS_PER_GROUP;
+                // A layer composited at zero opacity paints nothing: a fade
+                // at its start or end, or a view suppressed for a shared
+                // element. Skip it rather than render a target for it.
+                if filter_region.opacity <= crate::layout::FADE_OPACITY_MIN {
+                    gi += 1;
+                    continue;
+                }
 
+                // The pool counts targets (see `LAYER_POOL_TARGETS`). A filtered
+                // group past it is skipped with a warning rather than rendered
+                // wrong; a fade region never gets here without a target, because
+                // `fit_fade_regions` premultiplied the ones that would not fit.
                 let device = self
                     .state
                     .stored_device
@@ -7573,7 +7598,7 @@ impl Compositor {
                         resources.layer_filter_pool = Some(
                             crate::compositor::resources::ViewTreeTargetPool::with_capacity(
                                 render_format,
-                                POOL_CAPACITY,
+                                LAYER_POOL_TARGETS,
                             ),
                         );
                     }
@@ -7635,10 +7660,17 @@ impl Compositor {
                 {
                     cached.view.clone()
                 } else {
-                    // Acquire the three exact-size targets (subtree RTT + two ping-pongs).
-                    // Exact sizing means the RTT viewport matches its texture, so the
-                    // composite samples the whole texture (source_rect = full).
-                    let acquired = {
+                    // Acquire exact-size targets: the subtree RTT, plus two ping-pongs
+                    // when there is a chain to run. A fade region only composites, so
+                    // its RTT is its result. Exact sizing means the RTT viewport matches
+                    // its texture, so the composite samples the whole texture
+                    // (source_rect = full).
+                    let target_count = if segments.is_empty() {
+                        1
+                    } else {
+                        TARGETS_PER_FILTER
+                    };
+                    let acquired: Option<Vec<usize>> = {
                         let resources = self
                             .resources
                             .as_mut()
@@ -7648,15 +7680,14 @@ impl Compositor {
                                 "layer filter pool not initialized".into(),
                             )
                         })?;
-                        let rtt = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
-                        let ping = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
-                        let pong = pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels);
-                        rtt.zip(ping).zip(pong).map(|((a, b), c)| (a, b, c))
+                        (0..target_count)
+                            .map(|_| pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels))
+                            .collect()
                     };
-                    let Some((rtt_idx, ping_idx, pong_idx)) = acquired else {
+                    let Some(target_indices) = acquired else {
                         tracing::warn!(
                             rtt_size = ?(rtt_w, rtt_h),
-                            max_filtered_groups = MAX_FILTERED_GROUPS,
+                            pool_targets = LAYER_POOL_TARGETS,
                             "layer filter pool exhausted; skipping filtered group"
                         );
                         gi += 1;
@@ -7664,7 +7695,7 @@ impl Compositor {
                     };
 
                     // Clone the views so the resources borrow drops before the passes.
-                    let bufs: [ScratchLayer; 3] = {
+                    let bufs: Vec<ScratchLayer> = {
                         let resources = self
                             .resources
                             .as_ref()
@@ -7672,11 +7703,10 @@ impl Compositor {
                         let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
                             CompositorError::RenderFailed("layer filter pool not available".into())
                         })?;
-                        [
-                            ScratchLayer::of(pool.get(rtt_idx)),
-                            ScratchLayer::of(pool.get(ping_idx)),
-                            ScratchLayer::of(pool.get(pong_idx)),
-                        ]
+                        target_indices
+                            .iter()
+                            .map(|&i| ScratchLayer::of(pool.get(i)))
+                            .collect()
                     };
                     let rtt_view = bufs[0].base.clone();
 
@@ -8126,16 +8156,15 @@ impl Compositor {
                         ),
                         None => ([0.0; 4], [0.0; 4]),
                     };
-                    let scissor_rect = gr.clip_rect.map(|[x, y, w, h]| {
-                        [
-                            (x * scale).max(0.0) as u32,
-                            (y * scale).max(0.0) as u32,
-                            (w * scale).ceil() as u32,
-                            (h * scale).ceil() as u32,
-                        ]
-                    });
-                    let first_draw = !surface_cleared;
-                    surface_cleared = true;
+                    let scissor_rect = gr
+                        .clip_rect
+                        .map(|clip| crate::compositor::pixel_centre_scissor(clip, scale));
+                    // The composite blends over what the pass has drawn, so
+                    // the surface takes the pass's load op first.
+                    if !surface_cleared {
+                        apply_load_op(encoder, target, load_op);
+                        surface_cleared = true;
+                    }
                     composite.encode(
                         encoder,
                         &device,
@@ -8145,11 +8174,11 @@ impl Compositor {
                             source_rect: [0.0, 0.0, 1.0, 1.0],
                             dest_rect: [origin_x, origin_y, rtt_w as f32, rtt_h as f32],
                             viewport_size: [width as f32, height as f32],
-                            opacity: 1.0,
+                            opacity: filter_region.opacity,
                             clip_rect,
                             clip_corner_radii,
                             scissor_rect,
-                            clear: first_draw,
+                            clear: false,
                         },
                     );
                 }
@@ -8159,22 +8188,7 @@ impl Compositor {
                 // --- Stencil-clipped group ---
                 // Ensure surface is cleared before stencil passes (they use LoadOp::Load on color)
                 if !surface_cleared {
-                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Surface Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: load_op,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
+                    apply_load_op(encoder, target, load_op);
                     surface_cleared = true;
                 }
 
@@ -9198,22 +9212,7 @@ impl Compositor {
 
         // If the surface was never touched and load_op was Clear, emit a clear pass
         if !surface_cleared {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Surface Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            apply_load_op(encoder, target, load_op);
         }
 
         Ok(())
@@ -10410,12 +10409,12 @@ impl Compositor {
     /// exactly once per frame.
     ///
     /// Buffer writes are immediate while render passes are deferred, so an
-    /// RTT prep pass (fade flattening) that records draws referencing
-    /// material/style slots and uniform offsets must not have those slots
-    /// re-assigned by the terminal render call's own registration. The first
-    /// registering call of the frame — `prepare_fade_composites` or
-    /// `render_clipped_quads` itself — performs the reset; the terminal call
-    /// then closes the frame by clearing the flag.
+    /// RTT prep pass (a transformed tree's `render_quads_and_text_to_texture`)
+    /// that records draws referencing material/style slots and uniform
+    /// offsets must not have those slots re-assigned by the terminal render
+    /// call's own registration. The first registering call of the frame
+    /// performs the reset; the terminal call then closes the frame by
+    /// clearing the flag.
     ///
     /// Clearing styles each frame also keeps the dedup map from growing
     /// unbounded: without it, each new `InstanceStyle` (e.g. when material
@@ -10464,156 +10463,57 @@ impl Compositor {
         }
     }
 
-    /// Renders each [`FadeLayer`](crate::layout::FadeLayer) to a pooled
-    /// texture, returning the composites for `render_clipped_quads` to blit
-    /// with group opacity.
+    /// Fits this frame's fade regions into the layer pool, premultiplying the
+    /// ones that don't fit.
     ///
-    /// When the target pool is exhausted (past `max_active`), a layer falls
-    /// back to per-quad premultiply: its content is folded back into `groups`
-    /// and the queued text — the same output the opacity cascade would have
-    /// produced — so mass simultaneous fades degrade to the cheap
-    /// approximation instead of dropping frames.
-    pub fn prepare_fade_composites(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
-        groups: &mut Vec<crate::layout::ClippedQuadGroup>,
-        textures: Option<&crate::backend::textures::TextureManager>,
-    ) -> Vec<FadeComposite> {
-        // First registering call of the frame: the RTT passes recorded below
-        // reference style/material slots and uniform offsets that must
-        // survive the terminal render call.
-        self.prepare_frame_resources();
-        let mut composites = Vec::new();
-        for (layer, overlay_index) in layers {
-            if layer.opacity <= 0.001 {
-                continue; // invisible this frame; nothing to draw
+    /// Filters are counted first, at [`TARGETS_PER_FILTER`] each: past the
+    /// pool a filtered group is skipped, where a fade has a fallback. Each fade
+    /// region then takes one target in paint order, and a region past the pool
+    /// is untagged — its quads and queued text premultiplied, the
+    /// per-primitive fade — so mass simultaneous fades degrade to the cheap
+    /// approximation instead of dropping content. The count is conservative: a
+    /// filter whose cached layer hits takes no target, but is counted.
+    ///
+    /// Call after queueing the frame's text and before
+    /// [`render_clipped_quads`](Self::render_clipped_quads).
+    pub fn fit_fade_regions(&mut self, groups: &mut [crate::layout::ClippedQuadGroup]) {
+        let mut seen = std::collections::HashSet::new();
+        let regions: Vec<&crate::layout::FilterRegion> = groups
+            .iter()
+            .filter_map(|g| g.filter.as_ref())
+            .filter(|f| seen.insert(f.identity()))
+            .collect();
+        let filters = regions.iter().filter(|f| !f.is_fade()).count();
+        let mut free = LAYER_POOL_TARGETS.saturating_sub(filters * TARGETS_PER_FILTER);
+        let mut surplus = std::collections::HashMap::new();
+        for fade in regions.iter().filter(|f| f.is_fade()) {
+            if free > 0 {
+                free -= 1;
+            } else {
+                surplus.insert(fade.identity(), fade.opacity);
             }
-            match self.render_quads_and_text_to_texture(
-                device,
-                queue,
-                encoder,
-                &layer.quads,
-                &layer.text,
-                layer.bounds,
-                textures,
-            ) {
-                Ok(target_index) => composites.push(FadeComposite {
-                    target_index,
-                    dest_rect: [
-                        layer.bounds.x,
-                        layer.bounds.y,
-                        layer.bounds.width,
-                        layer.bounds.height,
-                    ],
-                    opacity: layer.opacity,
-                    content_size: [layer.bounds.width, layer.bounds.height],
-                    z: layer.z,
-                    overlay_index,
-                }),
-                Err(_) => {
-                    // No target available: premultiply the content back into
-                    // the scene (acquire already logged the pool exhaustion).
-                    let premultiply = crate::layout::LayerTransform {
-                        scale: [1.0, 1.0],
-                        anchor: [0.0, 0.0],
-                        offset: [0.0, 0.0],
-                        opacity: layer.opacity,
-                        z_offset: 0.0,
-                    };
-                    let mut quads = layer.quads;
-                    for quad in &mut quads {
-                        premultiply.apply_quad(quad);
-                    }
-                    groups.push(crate::layout::ClippedQuadGroup {
-                        clip_rect: None,
-                        clip_shapes: Vec::new(),
-                        alpha_mask: None,
-                        // Fade-layer fallback content never carries a filter tag:
-                        // capture_fade_subtree refuses to flatten filtered quads,
-                        // so they stay inline with their own filtered group.
-                        filter: None,
-                        quads,
-                        overlay_index,
-                        screen_layer: None,
-                        shared_element: false,
-                        isolated_layer: None,
-                        scroll_container_key: None,
-                    });
-                    #[cfg(feature = "text")]
-                    {
-                        let mut text = layer.text;
-                        for item in &mut text {
-                            premultiply.apply_text(item);
-                        }
-                        self.queue_positioned_text(text);
-                    }
-                    #[cfg(not(feature = "text"))]
-                    crate::compositor::note_dropped_text(layer.text.len());
+        }
+        if surplus.is_empty() {
+            return;
+        }
+        tracing::debug!(
+            surplus = surplus.len(),
+            pool_targets = LAYER_POOL_TARGETS,
+            "layer pool full; surplus fade regions premultiply"
+        );
+        crate::layout::premultiply_fade_groups(groups, &surplus);
+        #[cfg(feature = "text")]
+        for text in &mut self.state.queued_text {
+            if let Some(&opacity) = text.filter_layer.and_then(|id| surplus.get(&id)) {
+                text.filter_layer = None;
+                text.color.a *= opacity;
+                if let Some(style) = &mut text.style {
+                    style.fill[3] *= opacity;
+                    style.outline_color[3] *= opacity;
+                    style.shadow_color[3] *= opacity;
                 }
             }
         }
-        composites
-    }
-
-    /// Blits the fade composites belonging to `slot` into the scene, ordered
-    /// by their content z so overlapping fading siblings stack correctly.
-    fn draw_fade_composites(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        composites: &[FadeComposite],
-        slot: Option<usize>,
-        scale: f32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), CompositorError> {
-        let mut slot_composites: Vec<&FadeComposite> = composites
-            .iter()
-            .filter(|c| c.overlay_index == slot)
-            .collect();
-        if slot_composites.is_empty() {
-            return Ok(());
-        }
-        slot_composites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        for composite in slot_composites {
-            let rtt = resources.view_tree_targets.get(composite.target_index);
-            let source_rect = [
-                0.0,
-                0.0,
-                composite.content_size[0] / rtt.width as f32,
-                composite.content_size[1] / rtt.height as f32,
-            ];
-            resources.blit_pipeline.encode_positioned(
-                encoder,
-                device,
-                &crate::backend::pipelines::BlitPositionedParams {
-                    // RTT over a transparent clear holds premultiplied alpha.
-                    source_premultiplied: true,
-                    source: &rtt.view,
-                    target,
-                    source_rect,
-                    dest_rect: [
-                        composite.dest_rect[0] * scale,
-                        composite.dest_rect[1] * scale,
-                        composite.dest_rect[2] * scale,
-                        composite.dest_rect[3] * scale,
-                    ],
-                    viewport_size: [width as f32, height as f32],
-                    opacity: composite.opacity,
-                    corner_radii: [0.0; 4],
-                    clear: false,
-                },
-            );
-        }
-        Ok(())
     }
 
     /// Renders quads and text directly to an offscreen texture.
@@ -10773,7 +10673,7 @@ impl Compositor {
         // into the CompactInstance format the SDF pipeline's vertex layout
         // expects, populates the shared style buffer, and z-normalizes to
         // [0,1] to avoid GPU clipping. It appends at the buffer's per-frame
-        // cursor — this function runs once per fade layer / transformed tree,
+        // cursor — this function runs once per transformed tree,
         // and its render passes execute at submit time, so a second call
         // writing at offset 0 would clobber the first pass's instances. Then
         // sync the material/gradient/polygon/style caches (the quads
@@ -11071,7 +10971,7 @@ impl Compositor {
             .ok_or(CompositorError::TextNotEnabled)?;
 
         // Append text instances after any earlier RTT text pass this frame
-        // (one pass per fade layer / transformed tree — an offset-0 write here
+        // (one pass per transformed tree — an offset-0 write here
         // would clobber the earlier pass's glyphs before the GPU reads them),
         // truncating to what fits and scheduling growth for next frame.
         let rtt_base = resources.rtt_text_append_cursor;
@@ -11105,8 +11005,8 @@ impl Compositor {
             bytemuck::cast_slice(&text_instances[..rtt_count]),
         );
 
-        // Viewport uniforms are per-pass (each fade layer renders at its own
-        // content size) and render passes execute at submit time — this pass
+        // Viewport uniforms are per-pass (each transformed tree renders at its
+        // own content size) and render passes execute at submit time — this pass
         // writes its own dynamic-offset slot.
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
@@ -11182,7 +11082,7 @@ impl Compositor {
     ///
     /// Mirrors the raster lane: instances append at the dedicated RTT SDF
     /// buffer's per-frame cursor (an offset-0 write here would clobber an
-    /// earlier fade layer's glyphs before the GPU reads them, and the shared
+    /// earlier transformed tree's glyphs before the GPU reads them, and the shared
     /// SDF buffer belongs to the clipped path's single per-frame upload).
     #[cfg(feature = "text-sdf")]
     #[allow(clippy::too_many_arguments)]
@@ -11292,7 +11192,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        // Append after any earlier fade layer's SDF pass this frame,
+        // Append after any earlier transformed tree's SDF pass this frame,
         // truncating to what fits and scheduling growth for next frame.
         let rtt_base = resources.rtt_sdf_text_append_cursor;
         let rtt_cap = self.state.text_buffer_capacity;
@@ -11325,7 +11225,7 @@ impl Compositor {
             bytemuck::cast_slice(&sdf_instances[..rtt_count]),
         );
 
-        // Per-pass uniform slot (each fade layer renders at its own size).
+        // Per-pass uniform slot (each transformed tree renders at its own size).
         let sdf_uniforms = SdfTextUniforms::new(
             [width as f32, height as f32],
             [sdf_atlas.size() as f32, sdf_atlas.size() as f32],

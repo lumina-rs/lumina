@@ -1337,8 +1337,8 @@ pub struct CompositorResources {
     /// Per-frame append cursor (in instances) into
     /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
     ///
-    /// Several RTT text passes can run in one frame (one per fade layer /
-    /// transformed tree), and their buffer writes execute at submit time —
+    /// Several RTT text passes can run in one frame (one per transformed
+    /// tree), and their buffer writes execute at submit time —
     /// each pass appends after the previous pass's instances instead of
     /// clobbering them at offset 0. Reset by
     /// [`begin_frame`](Self::begin_frame), like the [`InstanceBuffer`]
@@ -1367,7 +1367,7 @@ pub struct CompositorResources {
     #[cfg(feature = "text-sdf")]
     pub sdf_text_instance_buffer: Option<wgpu::Buffer>,
 
-    /// Instance buffer for SDF text rendered into fade-layer RTTs, appended
+    /// Instance buffer for SDF text rendered into transformed-tree RTTs, appended
     /// at [`rtt_sdf_text_append_cursor`](Self::rtt_sdf_text_append_cursor) —
     /// the SDF twin of [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
     /// The shared [`sdf_text_instance_buffer`](Self::sdf_text_instance_buffer)
@@ -1532,8 +1532,8 @@ impl CompositorResources {
     ///
     /// RTT passes write `rtt_buffer` *before* the terminal render call that
     /// invokes this; that ordering is deliberate. Multiple RTT passes in one
-    /// frame append at the cursor (one range per pass — several fade layers
-    /// can flatten in a single frame), so an overlap trips the wire only if a
+    /// frame append at the cursor (one range per pass — several transformed
+    /// trees can render in a single frame), so an overlap trips the wire only if a
     /// writer bypasses the append discipline.
     pub fn begin_frame(&mut self) {
         self.background_buffer.begin_frame();

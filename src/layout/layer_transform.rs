@@ -50,6 +50,18 @@ pub struct LayerTransform {
 }
 
 impl LayerTransform {
+    /// Multiplies opacity and moves nothing: the per-primitive premultiply a
+    /// fade takes when its subtree can't composite as one layer.
+    pub fn fade(opacity: f32) -> Self {
+        Self {
+            scale: [1.0, 1.0],
+            anchor: [0.0, 0.0],
+            offset: [0.0, 0.0],
+            opacity,
+            z_offset: 0.0,
+        }
+    }
+
     /// A uniform scale, for the layers (overlays, screens, ghosts) that scale
     /// both axes together.
     #[inline]
@@ -177,7 +189,11 @@ impl LayerTransform {
         text.x += self.offset[0];
         text.y += self.offset[1];
 
-        text.color[3] *= self.opacity;
+        // Text routed into a layer fades with the layer's composite (see
+        // `apply_group`); premultiplying it too would fade it twice.
+        if text.filter_layer.is_none() {
+            text.color[3] *= self.opacity;
+        }
         text.z_index += self.z_offset;
 
         if let Some(ref mut cb) = text.clip_bounds {
@@ -187,6 +203,30 @@ impl LayerTransform {
             cb[0] += self.offset[0];
             cb[1] += self.offset[1];
         }
+    }
+
+    /// Applies the transform to a whole group: its quads and its clip.
+    ///
+    /// A group that renders as a layer — a filter or fade region — takes the
+    /// transform's opacity on the layer's composite instead of on each quad,
+    /// so its content still fades as one surface. The region's identity is
+    /// unchanged, so the layer's text (whose opacity [`apply_text`](Self::apply_text)
+    /// leaves to the layer) still finds it.
+    pub fn apply_group(&self, group: &mut ClippedQuadGroup) {
+        let quad_transform = match group.filter.as_mut() {
+            Some(region) => {
+                region.opacity *= self.opacity;
+                Self {
+                    opacity: 1.0,
+                    ..*self
+                }
+            }
+            None => *self,
+        };
+        for quad in &mut group.quads {
+            quad_transform.apply_quad(quad);
+        }
+        self.apply_clip(group);
     }
 
     /// Where an `[x, y, w, h]` rect lands under this transform.
@@ -422,16 +462,9 @@ mod tests {
         assert_eq!(q.style.border_top.unwrap().1.a, 1.0);
     }
 
-    #[test]
-    fn text_clip_bounds_follow_offset_and_scale() {
-        let t = LayerTransform {
-            scale: [2.0, 2.0],
-            anchor: [0.0, 0.0],
-            offset: [10.0, 5.0],
-            opacity: 0.5,
-            z_offset: 1000.0,
-        };
-        let mut text = PositionedText {
+    /// "hi" at (4, 6), 50×20, opaque white, clipped to its own box.
+    fn sample_text() -> PositionedText {
+        PositionedText {
             view_id: crate::api::ViewId(1),
             text: "hi".into(),
             x: 4.0,
@@ -461,7 +494,19 @@ mod tests {
             view_key: None,
             edit_info: None,
             scalable: false,
+        }
+    }
+
+    #[test]
+    fn text_clip_bounds_follow_offset_and_scale() {
+        let t = LayerTransform {
+            scale: [2.0, 2.0],
+            anchor: [0.0, 0.0],
+            offset: [10.0, 5.0],
+            opacity: 0.5,
+            z_offset: 1000.0,
         };
+        let mut text = sample_text();
         t.apply_text(&mut text);
         // pos: (4*2)+10 = 18, (6*2)+5 = 17
         assert_eq!(text.x, 18.0);
@@ -509,6 +554,48 @@ mod tests {
         assert_eq!(group.clip_rect.unwrap(), [30.0, 40.0, 100.0, 100.0]);
         assert_eq!(group.clip_shapes[0].bounds, [30.0, 40.0, 50.0, 50.0]);
         assert_eq!(group.alpha_mask.unwrap().bounds, [40.0, 50.0, 20.0, 20.0]);
+    }
+
+    /// A layer fades once, on its composite: its quads and its text keep full
+    /// alpha, the region takes the opacity, and the region keeps the identity
+    /// its text was tagged with while its bounds move.
+    #[test]
+    fn a_layer_group_takes_opacity_on_its_composite() {
+        let t = LayerTransform {
+            scale: [1.0, 1.0],
+            anchor: [0.0, 0.0],
+            offset: [30.0, 40.0],
+            opacity: 0.5,
+            z_offset: 0.0,
+        };
+        let region = crate::layout::FilterRegion::fade([0.0, 0.0, 50.0, 50.0], 0.8);
+        let identity = region.identity();
+        let mut group = ClippedQuadGroup {
+            filter: Some(region),
+            quads: vec![Quad::new().at(0.0, 0.0).size(50.0, 50.0)],
+            ..Default::default()
+        };
+        t.apply_group(&mut group);
+        let region = group.filter.as_ref().expect("region kept");
+        assert_eq!(region.opacity, 0.4);
+        assert_eq!(region.bounds, [30.0, 40.0, 50.0, 50.0]);
+        assert_eq!(region.identity(), identity);
+        assert_eq!(group.quads[0].style.opacity, 1.0);
+        assert_eq!(group.quads[0].position[0], 30.0);
+
+        let mut layer_text = PositionedText {
+            filter_layer: Some(identity),
+            ..sample_text()
+        };
+        t.apply_text(&mut layer_text);
+        assert_eq!(layer_text.color[3], 1.0);
+
+        let mut plain = ClippedQuadGroup {
+            quads: vec![Quad::new().at(0.0, 0.0).size(50.0, 50.0)],
+            ..Default::default()
+        };
+        t.apply_group(&mut plain);
+        assert_eq!(plain.quads[0].style.opacity, 0.5);
     }
 
     #[test]

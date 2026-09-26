@@ -497,7 +497,7 @@ fn filter_region_identity_is_stable_and_distinguishing() {
     use crate::api::{Filter, FilterChain};
     use crate::layout::FilterRegion;
 
-    let region = |chain, bounds| FilterRegion { chain, bounds };
+    let region = |chain, bounds| FilterRegion::new(chain, bounds);
     let a = region(
         FilterChain::new(Filter::Blur(3.0)),
         [10.0, 20.0, 30.0, 40.0],
@@ -11581,6 +11581,36 @@ fn nt_quad(
         .expect("no quad matched the predicate")
 }
 
+/// The quad matching `pred` and the fade region it renders in; `None` when no
+/// quad matches or the matching quad renders inline.
+fn faded_quad(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> Option<(crate::layout::FilterRegion, crate::api::Quad)> {
+    scene.quad_groups.iter().find_map(|g| {
+        let region = g.filter.as_ref().filter(|f| f.is_fade())?;
+        g.quads
+            .iter()
+            .find(|q| pred(q))
+            .map(|q| (region.clone(), q.clone()))
+    })
+}
+
+/// The alpha `text` composites at: its own, times the opacity of the layer it
+/// renders into, if any.
+fn composited_text_alpha(
+    scene: &crate::layout::SceneOutput,
+    text: &crate::layout::PositionedText,
+) -> f32 {
+    let layer_opacity = scene
+        .quad_groups
+        .iter()
+        .filter_map(|g| g.filter.as_ref())
+        .find(|f| Some(f.identity()) == text.filter_layer)
+        .map_or(1.0, |f| f.opacity);
+    text.color[3] * layer_opacity
+}
+
 fn is_red(q: &crate::api::Quad) -> bool {
     q.style.background.r > 0.5 && q.style.background.g < 0.3 && q.style.background.b < 0.3
 }
@@ -11645,11 +11675,11 @@ fn node_transform_scale_scales_rendered_quad() {
 }
 
 #[test]
-fn node_transform_opacity_lifts_subtree_into_fade_layer() {
-    // In an unclipped context a fading node flattens for group opacity: its
-    // content leaves the main scene at full alpha and the fade rides the
-    // layer. (The premultiply semantic survives in clipped contexts — see
-    // presence_fade_in_clipped_context_premultiplies_inline.)
+fn node_transform_opacity_renders_subtree_in_a_fade_region() {
+    // A fading node renders its subtree into a fade region for group
+    // opacity: the content keeps full alpha and the fade rides the layer's
+    // composite. (The premultiply fallback survives for subtrees that can't
+    // be one layer — see node_transform_opacity_cascades_to_keyed_child.)
     let root = View::new().key("box").style(
         Style::new()
             .width(100.0)
@@ -11671,32 +11701,26 @@ fn node_transform_opacity_lifts_subtree_into_fade_layer() {
     ));
 
     let scene = gen_scene(&mut tree);
-    assert!(
-        !scene.quad_groups.iter().any(|g| g.quads.iter().any(is_red)),
-        "fading content leaves the main scene"
-    );
-    let layer = scene.fade_layers.first().expect("fade layer");
-    assert!((layer.opacity - 0.5).abs() < 1e-6);
-    let quad = layer.quads.iter().find(|q| is_red(q)).expect("box quad");
+    let (region, quad) = faded_quad(&scene, is_red).expect("the box renders in a fade region");
+    assert!((region.opacity - 0.5).abs() < 1e-6);
     assert_eq!(
         quad.style.background.a, base_a,
-        "flattened content keeps full alpha"
+        "the layer's content keeps full alpha"
     );
 }
 
 #[test]
 fn node_transform_opacity_cascades_to_keyed_child() {
     // A faded ancestor dims its whole subtree, INCLUDING separately-keyed
-    // children (which otherwise replay their own scene-cache fragment). Run
-    // in a clipped context so the premultiply fallback applies — in unclipped
-    // contexts the subtree lifts into a FadeLayer instead (asserted by
-    // node_transform_opacity_lifts_subtree_into_fade_layer); the fallback
-    // must produce exactly what the fold cascade always did.
+    // children (which otherwise replay their own scene-cache fragment). The
+    // card clips its children, so its subtree carries two clips and can't be
+    // one layer: the premultiply fallback applies, and must produce exactly
+    // what the fold cascade always did. (A subtree that can be one layer
+    // renders into a fade region — node_transform_opacity_renders_subtree_in_a_fade_region.)
     let root = View::new()
         .with_style(|mut s| {
             s.width = 400.0.into();
             s.height = 300.0.into();
-            s.overflow = Overflow::Hidden;
             s
         })
         .child(
@@ -11706,7 +11730,8 @@ fn node_transform_opacity_cascades_to_keyed_child() {
                     Style::new()
                         .width(200.0)
                         .height(100.0)
-                        .background(Color::RED),
+                        .background(Color::RED)
+                        .overflow(Overflow::Hidden),
                 )
                 .child(
                     View::new().key("label").style(
@@ -11748,9 +11773,9 @@ fn node_transform_opacity_cascades_to_keyed_child() {
 
 #[test]
 fn node_transform_opacity_multiplies_through_nesting() {
-    // Nested fades: the outermost lifts into the FadeLayer (its 0.5 becomes
-    // the layer opacity), the inner premultiplies within the flattened
-    // content — the effective product is still 0.25.
+    // Nested fades: the outermost becomes the fade region (its 0.5 is the
+    // layer's opacity), the inner premultiplies within the layer's content —
+    // the effective product is still 0.25.
     let root = View::new()
         .key("card")
         .style(
@@ -11788,15 +11813,10 @@ fn node_transform_opacity_multiplies_through_nesting() {
     ));
 
     let scene = gen_scene(&mut tree);
-    let layer = scene.fade_layers.first().expect("outer fade layer");
+    let (layer, label) =
+        faded_quad(&scene, is_blue).expect("the label renders in the outer region");
     assert!((layer.opacity - 0.5).abs() < 1e-6);
-    let label_a1 = layer
-        .quads
-        .iter()
-        .find(|q| is_blue(q))
-        .expect("label quad")
-        .style
-        .opacity;
+    let label_a1 = label.style.opacity;
     assert!(
         (label_a1 - label_a0 * 0.5).abs() < 1e-4,
         "inner fade lands on the quad opacity within the layer: {label_a0} -> {label_a1}"
@@ -11827,17 +11847,8 @@ fn node_transform_opacity_cascades_to_child_text() {
     let mut tree = ViewTree::new(root).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    /// The alpha a text item composites at: inline, or inside the fade
-    /// layer that flattened its subtree, times that layer's opacity.
     fn effective_text_alpha(scene: &crate::layout::SceneOutput) -> f32 {
-        if let Some(t) = scene.text.first() {
-            return t.color[3];
-        }
-        scene
-            .fade_layers
-            .iter()
-            .find_map(|l| l.text.first().map(|t| t.color[3] * l.opacity))
-            .expect("expected one text item")
+        composited_text_alpha(scene, scene.text.first().expect("expected one text item"))
     }
     let text_a0 = effective_text_alpha(&gen_scene(&mut tree));
 
@@ -12435,24 +12446,16 @@ fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
     }
     let progress = tree.presence_ghost_progress("b").unwrap();
     assert!(progress < 1.0);
-    // Mid-exit the fading ghost is lifted into a FadeLayer: its content stays
-    // at full alpha and the fade rides the layer's group opacity.
+    // Mid-exit the fading ghost renders into a fade region: its content stays
+    // at full alpha and the fade rides the layer's opacity.
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    assert!(
-        find_quad(&scene, is_blue).is_none(),
-        "fading ghost content is lifted out of the main scene"
-    );
-    let layer = scene
-        .fade_layers
-        .iter()
-        .find(|l| l.key == "b")
-        .expect("mid-exit ghost becomes a fade layer");
+    let (layer, ghost) =
+        faded_quad(&scene, is_blue).expect("mid-exit ghost renders in a fade region");
     assert!(
         (layer.opacity - progress).abs() < 1e-4,
         "layer opacity {} should track exit progress {progress}",
         layer.opacity
     );
-    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
     assert_eq!(ghost.position[0], live_b.position[0]);
     assert_eq!(
         ghost.style.background.a, live_b.style.background.a,
@@ -12463,7 +12466,7 @@ fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
     while tree.update_presence_ghosts(PRESENCE_DT) {}
     let scene = tree.generate_clipped_scene(&state, 0.0);
     assert!(find_quad(&scene, is_blue).is_none());
-    assert!(scene.fade_layers.is_empty());
+    assert!(scene.quad_groups.iter().all(|g| g.filter.is_none()));
 }
 
 #[test]
@@ -12486,14 +12489,10 @@ fn presence_ghost_slides_toward_the_away_state() {
 
     // slide(Right, 40) away-state offsets +40 px at progress 0; mid-exit the
     // ghost sits at frozen_x + 40·(1 − progress). The slide is baked into the
-    // flattened content; the fade rides the layer.
+    // layer's content; the fade rides the layer.
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let layer = scene
-        .fade_layers
-        .iter()
-        .find(|l| l.key == "b")
-        .expect("sliding+fading ghost becomes a fade layer");
-    let ghost = layer.quads.iter().find(|q| is_blue(q)).expect("ghost quad");
+    let (layer, ghost) =
+        faded_quad(&scene, is_blue).expect("sliding+fading ghost renders in a fade region");
     let expected_x = frozen_x + 40.0 * (1.0 - progress);
     assert!(
         (ghost.position[0] - expected_x).abs() < 1e-3,
@@ -12501,7 +12500,7 @@ fn presence_ghost_slides_toward_the_away_state() {
         ghost.position[0]
     );
     assert!(
-        (layer.bounds.x - expected_x).abs() < 1e-3,
+        (layer.bounds[0] - expected_x).abs() < 1e-3,
         "layer bounds follow the slid content"
     );
 }
@@ -12654,22 +12653,14 @@ fn presence_ghost_text_fades_and_sheds_identity() {
     let progress = tree.presence_ghost_progress("b").unwrap();
 
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    // The ghost's text rides its fade layer at full alpha; the layer's
-    // opacity is the fade.
-    let (ghost_text, ghost_alpha) = scene
+    // The ghost's text renders into its fade region at full alpha; the
+    // region's opacity is the fade.
+    let ghost_text = scene
         .text
         .iter()
         .find(|t| t.text == "b")
-        .map(|t| (t, t.color[3]))
-        .or_else(|| {
-            scene.fade_layers.iter().find_map(|l| {
-                l.text
-                    .iter()
-                    .find(|t| t.text == "b")
-                    .map(|t| (t, t.color[3] * l.opacity))
-            })
-        })
         .expect("ghost text renders after removal");
+    let ghost_alpha = composited_text_alpha(&scene, ghost_text);
     assert!(
         (ghost_alpha - progress).abs() < 1e-4,
         "ghost text alpha {ghost_alpha} should track exit progress {progress}"
@@ -12682,35 +12673,26 @@ fn presence_ghost_text_fades_and_sheds_identity() {
 #[test]
 fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
     // An in-place fade never changes position or size — the classic stale
-    // scene-fragment case. The fade is lifted into a FadeLayer whose opacity
-    // comes fresh from the springs each frame, so consecutive cached
-    // generations must show the fade actually advancing while the flattened
-    // content stays at full alpha.
+    // scene-fragment case. The fade rides a fade region whose opacity comes
+    // fresh from the springs each frame, so consecutive cached generations
+    // must show the fade actually advancing while the layer's content stays
+    // at full alpha.
     let mut tree = ViewTree::new(presence_list(&["a"])).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
     let mut state = InteractionContext::new();
     state.reconcile_presence(&tree, MotionPreference::NoPreference);
 
     let layer_opacity = |scene: &crate::layout::SceneOutput| {
-        let layer = scene
-            .fade_layers
-            .iter()
-            .find(|l| l.key == "a")
-            .expect("entering a becomes a fade layer");
-        let quad = layer.quads.iter().find(|q| is_red(q)).expect("a's quad");
+        let (layer, quad) = faded_quad(scene, is_red).expect("entering a renders in a fade region");
         assert_eq!(
             quad.style.background.a, 1.0,
-            "flattened content keeps full alpha"
+            "the layer's content keeps full alpha"
         );
         layer.opacity
     };
 
     state.update_presence(&mut tree, PRESENCE_DT);
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    assert!(
-        find_quad(&scene, is_red).is_none(),
-        "fading content is lifted out of the main scene"
-    );
     let o1 = layer_opacity(&scene);
 
     state.update_presence(&mut tree, PRESENCE_DT);
@@ -12723,19 +12705,19 @@ fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
         "cached path replayed a stale fade frame: {o1} → {o2}"
     );
 
-    // Settled: the layer collapses back into the main scene at full alpha.
+    // Settled: the region is gone and a renders inline at full alpha.
     settle_presence(&mut state, &mut tree);
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    assert!(scene.fade_layers.is_empty());
+    assert!(faded_quad(&scene, is_red).is_none());
     let quad = find_quad(&scene, is_red).expect("settled a renders inline");
     assert_eq!(quad.style.background.a, 1.0);
 }
 
 #[test]
-fn presence_fade_in_clipped_context_premultiplies_inline() {
-    // A clip is screen-space state that can't ride a blit: a fade inside an
-    // Overflow::Hidden container falls back to per-quad premultiply, exactly
-    // what the opacity fold would have produced.
+fn presence_fade_under_a_clipping_ancestor_renders_in_a_fade_region() {
+    // Every app sits in a clipping viewport. The clip is the layer's: the
+    // content renders unclipped into the layer, and the group keeps the clip
+    // for the layer's composite.
     let clipped = |keys: &[&str]| {
         let mut v = presence_list(keys);
         v.style.overflow = Overflow::Hidden;
@@ -12752,19 +12734,29 @@ fn presence_fade_in_clipped_context_premultiplies_inline() {
     assert!(opacity < 1.0);
 
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    assert!(scene.fade_layers.is_empty(), "clipped fades never flatten");
-    let quad = find_quad(&scene, is_red).expect("fading a renders inline");
-    assert!(
-        (quad.style.opacity - opacity).abs() < 1e-6,
-        "inline fallback carries the fade as quad opacity: {} vs {opacity}",
-        quad.style.opacity
+    let (region, quad) = faded_quad(&scene, is_red).expect("fading a renders in a fade region");
+    assert!((region.opacity - opacity).abs() < 1e-6);
+    assert_eq!(
+        quad.style.opacity, 1.0,
+        "the layer's content keeps full alpha"
+    );
+    let group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(is_red))
+        .expect("a's group");
+    let list = tree.view_by_key("list").expect("the clipping list").1;
+    assert_eq!(
+        group.clip_rect,
+        Some([list.x, list.y, list.width, list.height]),
+        "the group keeps the ancestor clip for the composite"
     );
 }
 
 #[test]
 fn presence_nested_fade_premultiplies_inside_the_outer_layer() {
-    // One level of flattening: the outermost fading node becomes the layer;
-    // a fading descendant premultiplies within the flattened content.
+    // One level of layers: the outermost fading node becomes the fade region;
+    // a fading descendant premultiplies within the layer's content.
     let child = View::new().key("inner").style(
         Style::new()
             .width(50.0)
@@ -12799,20 +12791,14 @@ fn presence_nested_fade_premultiplies_inside_the_outer_layer() {
 
     let state = InteractionContext::new();
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    assert_eq!(
-        scene.fade_layers.len(),
-        1,
-        "only the outermost fade flattens"
-    );
-    let layer = &scene.fade_layers[0];
-    assert_eq!(layer.key, "outer");
-    assert!((layer.opacity - 0.5).abs() < 1e-6);
-    let outer_quad = layer.quads.iter().find(|q| is_red(q)).expect("outer quad");
+    let (outer, outer_quad) = faded_quad(&scene, is_red).expect("outer renders in a region");
+    let (inner, inner_quad) = faded_quad(&scene, is_blue).expect("inner renders in a region");
+    assert_eq!(outer, inner, "only the outermost fade becomes a region");
+    assert!((outer.opacity - 0.5).abs() < 1e-6);
     assert_eq!(outer_quad.style.opacity, 1.0, "outer opacity is lifted");
-    let inner_quad = layer.quads.iter().find(|q| is_blue(q)).expect("inner quad");
     assert!(
         (inner_quad.style.opacity - 0.5).abs() < 1e-6,
-        "nested fade lands on the quad opacity inside the flattened content"
+        "nested fade lands on the quad opacity inside the layer's content"
     );
 }
 
@@ -12839,19 +12825,170 @@ fn presence_ghost_captured_mid_fade_starts_from_captured_opacity() {
     tree.set_root(presence_list(&["a"])).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    // Freshly captured (exit progress 1.0): the ghost's fade layer starts at
-    // the captured opacity, seamlessly continuing from the live frame.
+    // Freshly captured (exit progress 1.0): the ghost's fade region starts
+    // at the captured opacity, seamlessly continuing from the live frame.
     let scene = tree.generate_clipped_scene(&state, 0.0);
-    let layer = scene
-        .fade_layers
-        .iter()
-        .find(|l| l.key == "b")
-        .expect("mid-fade removal still ghosts");
+    let (layer, _) = faded_quad(&scene, is_blue).expect("mid-fade removal still ghosts");
     assert!(
         (layer.opacity - removed_at).abs() < 1e-4,
         "ghost starts at captured opacity {removed_at}, got {}",
         layer.opacity
     );
+}
+
+/// A clipping root the size of a small window.
+fn fade_clip_root() -> View {
+    View::new().style(
+        Style::new()
+            .width(200.0)
+            .height(100.0)
+            .overflow(Overflow::Hidden),
+    )
+}
+
+/// A red card keyed "card" at (`left`, 20), 100×40.
+fn fade_card(left: f32) -> View {
+    View::new().key("card").style(
+        Style::new()
+            .position(crate::api::Position::Absolute)
+            .left(left)
+            .top(20.0)
+            .width(100.0)
+            .height(40.0)
+            .background(Color::RED),
+    )
+}
+
+fn fade_card_to(tree: &mut ViewTree, offset: (f32, f32), opacity: f32) {
+    assert!(tree.set_node_transform_by_key(
+        "card",
+        NodeTransform {
+            offset,
+            opacity,
+            ..Default::default()
+        },
+    ));
+}
+
+/// A card crossing its clipping root's edge: the region covers the content
+/// within the clip, and the group keeps the clip for the layer's composite.
+#[test]
+fn a_fade_region_covers_its_content_within_the_clip() {
+    let mut tree = ViewTree::new(fade_clip_root().child(fade_card(150.0))).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    fade_card_to(&mut tree, (0.0, 0.0), 0.5);
+
+    let scene = gen_scene(&mut tree);
+    let (region, _) = faded_quad(&scene, is_red).expect("the card renders in a fade region");
+    assert_eq!(region.bounds, [150.0, 20.0, 50.0, 40.0]);
+    let group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.filter.is_some())
+        .expect("the region's group");
+    assert_eq!(group.clip_rect, Some([0.0, 0.0, 200.0, 100.0]));
+}
+
+/// A card moved wholly outside its clip by its transform draws nothing when
+/// it fades — opaque, it would reach the shader and be clipped there.
+#[test]
+fn a_fade_wholly_outside_its_clip_emits_nothing() {
+    let mut tree = ViewTree::new(fade_clip_root().child(fade_card(20.0))).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    fade_card_to(&mut tree, (300.0, 0.0), 1.0);
+    assert!(
+        find_quad(&gen_scene(&mut tree), is_red).is_some(),
+        "the moved card is not culled before it fades"
+    );
+    fade_card_to(&mut tree, (300.0, 0.0), 0.5);
+    assert!(find_quad(&gen_scene(&mut tree), is_red).is_none());
+}
+
+/// A truncated label keeps its own box as its clip inside the region, and
+/// routes to the region's layer.
+#[test]
+fn a_truncated_label_keeps_its_clip_inside_a_fade_region() {
+    let label = View::new()
+        .text("a label much wider than its box")
+        .font_size(10.0)
+        .truncate()
+        .style(Style::new().width(50.0).height(20.0).min_width(0.0));
+    let card = fade_card(20.0).child(label);
+    let mut tree = ViewTree::new(fade_clip_root().child(card)).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut MockMeasurer)
+        .unwrap();
+    fade_card_to(&mut tree, (0.0, 0.0), 0.5);
+
+    let scene = gen_scene(&mut tree);
+    let (region, _) = faded_quad(&scene, is_red).expect("the card renders in a fade region");
+    let text = scene.text.first().expect("the label");
+    assert_eq!(text.filter_layer, Some(region.identity()));
+    assert_eq!(text.clip_bounds, Some([20.0, 20.0, 50.0, 20.0]));
+}
+
+/// Under a stencil clip or inside a filtered ancestor a fade can't be a layer
+/// of its own: it premultiplies into its quads.
+#[test]
+fn a_fade_under_a_stencil_clip_or_a_filter_premultiplies() {
+    let ancestors = [
+        View::new().style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .clip_shape(crate::api::Shape::Ellipse),
+        ),
+        View::new().style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .filter(crate::api::Filter::Blur(2.0)),
+        ),
+    ];
+    for ancestor in ancestors {
+        let mut tree = ViewTree::new(ancestor.child(fade_card(20.0))).unwrap();
+        tree.compute_layout(800.0, 600.0).unwrap();
+        fade_card_to(&mut tree, (0.0, 0.0), 0.5);
+
+        let scene = gen_scene(&mut tree);
+        assert!(faded_quad(&scene, is_red).is_none(), "no fade region");
+        let quad = nt_quad(&scene, is_red);
+        assert!((quad.style.opacity - 0.5).abs() < 1e-6);
+    }
+}
+
+/// A child raised by `z_index` sorts after a later sibling, splitting the
+/// fading card's content around it: the region would be two layers, so the
+/// fade premultiplies instead.
+#[test]
+fn a_fade_region_split_by_the_z_sort_premultiplies() {
+    let raised = View::new().style(
+        Style::new()
+            .width(20.0)
+            .height(20.0)
+            .z_index(2.0)
+            .background(Color::BLUE),
+    );
+    let sibling = View::new().style(
+        Style::new()
+            .position(crate::api::Position::Absolute)
+            .width(20.0)
+            .height(20.0)
+            .z_index(1.0)
+            .background(Color::WHITE),
+    );
+    let root = fade_clip_root()
+        .child(fade_card(20.0).child(raised))
+        .child(sibling);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    fade_card_to(&mut tree, (0.0, 0.0), 0.5);
+
+    let scene = gen_scene(&mut tree);
+    assert!(scene.quad_groups.iter().all(|g| g.filter.is_none()));
+    for quad in [nt_quad(&scene, is_red), nt_quad(&scene, is_blue)] {
+        assert!((quad.style.opacity - 0.5).abs() < 1e-6);
+    }
 }
 
 // ==========================================================================
@@ -13860,8 +13997,8 @@ fn suppressed_shadowed_view_casts_no_shadow() {
     // fades) must not leak its box shadow: the shadow rides the quad's
     // style/material, not its background alpha, so a fade route that only
     // dims fills leaves a full-strength shadow behind an invisible box.
-    // Both fade-capture outcomes must hide it: a flattened layer carries the
-    // fade in `opacity`; premultiplied quads must carry zero-alpha shadows.
+    // Both fade-capture outcomes must hide it: a fade region carries the fade
+    // in its opacity; premultiplied quads must carry zero-alpha shadows.
     use crate::api::Quad;
 
     let shadowed = |key: &'static str| {
@@ -13873,17 +14010,12 @@ fn suppressed_shadowed_view_casts_no_shadow() {
                 .shadow(20.0, Color::BLACK.with_alpha(0.5), [0.0, 10.0]),
         )
     };
-    // Unclipped: fade-capture flattens into a layer. Clipped: a clip cannot
-    // ride a blit, so the capture falls back to per-quad premultiply — the
-    // route where a fill-only fade leaves the shadow behind.
-    let clipped = View::new()
-        .style(
-            Style::new()
-                .width(160.0)
-                .height(100.0)
-                .overflow(Overflow::Hidden),
-        )
-        .child(shadowed("clipped-hero"));
+    // "hero" renders into a fade region. "clipped-hero" clips its own child,
+    // so its subtree can't be one layer and falls back to per-quad
+    // premultiply — the route where a fill-only fade leaves the shadow behind.
+    let clipped = shadowed("clipped-hero")
+        .with_style(|s| s.overflow(Overflow::Hidden))
+        .child(View::new().style(Style::new().width(20.0).height(20.0)));
     let root = View::new()
         .style(Style::new().width(300.0).height(200.0).column())
         .child(shadowed("hero"))
@@ -13918,16 +14050,18 @@ fn suppressed_shadowed_view_casts_no_shadow() {
         scene
             .quad_groups
             .iter()
+            .filter(|group| group.filter.is_none())
             .flat_map(|group| &group.quads)
             .all(|quad| !casts_shadow(quad)),
         "an invisible view's shadow leaked into the direct quad output"
     );
     assert!(
         scene
-            .fade_layers
+            .quad_groups
             .iter()
-            .all(|layer| layer.opacity == 0.0 || layer.quads.iter().all(|q| !casts_shadow(q))),
-        "an invisible view's shadow leaked through a fade layer"
+            .filter_map(|group| group.filter.as_ref().map(|f| (f, &group.quads)))
+            .all(|(region, quads)| region.opacity == 0.0 || quads.iter().all(|q| !casts_shadow(q))),
+        "an invisible view's shadow leaked through a fade region"
     );
 }
 

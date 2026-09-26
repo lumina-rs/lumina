@@ -15,14 +15,15 @@ use crate::api::Overflow;
 
 use super::layer_transform::LayerTransform;
 use super::types::{
-    AlphaMaskRegion, ClipRegion, FadeCapture, FadeLayer, FilterRegion, PositionedText, Rect,
-    SceneOutput, ScrollContainerInfo, TraversalContext, TraversalPosition,
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FADE_OPACITY_MAX, FADE_OPACITY_MIN, FadeCapture,
+    FilterRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo, TraversalContext,
+    TraversalPosition, content_extents,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
-    add_quad_to_group_with_scroll_key, apply_continuous_animation, inject_interaction_effects,
-    intersect_clip_rects, is_child_outside_clip, merge_clip_groups, resolve_deferred_shape,
-    scale_outline,
+    add_quad_to_group_with_scroll_key, alpha_masks_match, apply_continuous_animation,
+    inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
+    resolve_deferred_shape, scale_outline,
 };
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -57,7 +58,6 @@ pub fn generate_clipped_scene(
     )> = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
-    let mut fade_layers = Vec::new();
 
     let apply_transform = tree.effective_render_transform().is_some();
     // A whole-tree render transform only moves content off the settled grid
@@ -99,7 +99,6 @@ pub fn generate_clipped_scene(
         &mut text_items,
         &mut scroll_containers,
         scene_cache,
-        &mut fade_layers,
         None,
     );
 
@@ -112,53 +111,37 @@ pub fn generate_clipped_scene(
     // frame, so baking them into a scroll container's cached content layer
     // would replay stale frames.
     //
-    // A fading, unclipped ghost is lifted into a FadeLayer for group-opacity
-    // compositing: the frozen content (full alpha, offset/scale applied) is
-    // flattened to a texture and the fade rides the blit — matching the live
-    // side, so a toast fades identically in and out. Clipped ghosts and
-    // opaque (pure-slide) ghosts stay inline: a clip can't follow a blit, and
-    // an opaque ghost has nothing for a texture pass to do.
+    // A fading ghost takes the live side's fork (`capture_fade_subtree`): its
+    // frozen content, at full alpha, is tagged with a fade region when every
+    // frozen quad shares one clip, so a toast fades identically in and out.
+    // Otherwise, and for an opaque (pure-slide) ghost, the fade premultiplies.
     for ghost in &tree.presence_ghosts {
         let xform = ghost.layer_transform();
-        let flattenable = xform.opacity < FadeLayer::OPACITY_MAX
+        let shared_clip = ghost.quads.first().map(|f| (f.clip, f.alpha_mask.clone()));
+        let flattenable = xform.opacity < FADE_OPACITY_MAX
+            && !ghost.quads.is_empty()
             && ghost.quads.iter().all(|f| {
-                f.clip.is_none()
-                    && f.clip_shapes.is_empty()
-                    && f.alpha_mask.is_none()
+                f.clip_shapes.is_empty()
                     && f.filter.is_none()
-                    && f.scroll_key.is_none()
+                    && shared_clip.as_ref().is_some_and(|(clip, mask)| {
+                        f.clip == *clip && alpha_masks_match(&f.alpha_mask, mask)
+                    })
             })
-            && ghost.text.iter().all(|t| t.clip_bounds.is_none());
-        if flattenable {
-            let content_xform = LayerTransform {
+            && ghost.text.iter().all(|t| t.filter_layer.is_none());
+        let content_xform = if flattenable {
+            LayerTransform {
                 opacity: 1.0,
                 ..xform
-            };
-            let mut layer_quads = Vec::with_capacity(ghost.quads.len());
-            for frozen in &ghost.quads {
-                let mut quad = frozen.quad.clone();
-                content_xform.apply_quad(&mut quad);
-                layer_quads.push(quad);
             }
-            let mut layer_text = Vec::with_capacity(ghost.text.len());
-            for frozen in &ghost.text {
-                let mut text = frozen.clone();
-                content_xform.apply_text(&mut text);
-                text.scroll_container_key = None;
-                text.view_key = None;
-                layer_text.push(text);
-            }
-            if let Some(layer) =
-                FadeLayer::from_content(ghost.key.clone(), xform.opacity, layer_quads, layer_text)
-            {
-                fade_layers.push(layer);
-            }
-            continue;
-        }
+        } else {
+            xform
+        };
+
+        let mut ghost_quads = Vec::with_capacity(ghost.quads.len());
         for frozen in &ghost.quads {
             let mut quad = frozen.quad.clone();
-            xform.apply_quad(&mut quad);
-            raw_quads.push((
+            content_xform.apply_quad(&mut quad);
+            ghost_quads.push((
                 quad.position[2],
                 frozen.clip,
                 frozen.clip_shapes.clone(),
@@ -168,10 +151,11 @@ pub fn generate_clipped_scene(
                 None,
             ));
         }
+        let mut ghost_text = Vec::with_capacity(ghost.text.len());
         for frozen in &ghost.text {
             let mut text = frozen.clone();
             let clip_bounds = text.clip_bounds;
-            xform.apply_text(&mut text);
+            content_xform.apply_text(&mut text);
             // apply_text drags clip_bounds along with the layer (right for
             // overlays, whose containers move too); ghost clips come from live
             // ancestors that aren't moving, so they stay frozen like the quad
@@ -182,8 +166,24 @@ pub fn generate_clipped_scene(
             // hit-test cache (a ghost is render-only, never hit).
             text.scroll_container_key = None;
             text.view_key = None;
-            text_items.push(text);
+            ghost_text.push(text);
         }
+
+        if flattenable {
+            let (clip, mask) = shared_clip.unwrap_or((None, None));
+            let Some(region) = fade_region(
+                &ghost_quads,
+                &ghost_text,
+                clip,
+                mask.as_ref(),
+                xform.opacity,
+            ) else {
+                continue;
+            };
+            tag_fade_region(&region, &mut ghost_quads, &mut ghost_text);
+        }
+        raw_quads.extend(ghost_quads);
+        text_items.extend(ghost_text);
     }
 
     // Sort by z-index and group into ClippedQuadGroups (same as quad-only path)
@@ -202,12 +202,80 @@ pub fn generate_clipped_scene(
         );
     }
 
+    let quad_groups = premultiply_split_fades(merge_clip_groups(groups), &mut text_items);
+
     SceneOutput {
-        quad_groups: merge_clip_groups(groups),
+        quad_groups,
         text: text_items,
         scroll_containers,
         rebuild_counter: tree.rebuild_counter(),
-        fade_layers,
+    }
+}
+
+/// Premultiplies every fade region the z-sort split into several groups.
+///
+/// A fade region is one layer only while its quads stay one group. Content
+/// from outside it that sorts between two of its quads — a descendant raised
+/// by `z_index` above a sibling of the fading view — splits it, and each part
+/// would composite as a layer of its own, overlapping parts blending twice. A
+/// split region's quads and text take the per-primitive fade instead.
+fn premultiply_split_fades(
+    mut groups: Vec<ClippedQuadGroup>,
+    text: &mut [PositionedText],
+) -> Vec<ClippedQuadGroup> {
+    let mut group_counts: std::collections::HashMap<u64, (usize, f32)> =
+        std::collections::HashMap::new();
+    for filter in groups.iter().filter_map(|g| g.filter.as_ref()) {
+        if filter.is_fade() {
+            group_counts
+                .entry(filter.identity())
+                .or_insert((0, filter.opacity))
+                .0 += 1;
+        }
+    }
+    group_counts.retain(|_, (count, _)| *count > 1);
+    if group_counts.is_empty() {
+        return groups;
+    }
+    tracing::debug!(
+        regions = group_counts.len(),
+        "fade regions split by the z-sort premultiply instead of flattening"
+    );
+    let opacities = group_counts
+        .into_iter()
+        .map(|(id, (_, opacity))| (id, opacity))
+        .collect();
+    premultiply_fade_groups(&mut groups, &opacities);
+    for item in text {
+        if let Some(&opacity) = item.filter_layer.and_then(|id| opacities.get(&id)) {
+            item.filter_layer = None;
+            LayerTransform::fade(opacity).apply_text(item);
+        }
+    }
+    merge_clip_groups(groups)
+}
+
+/// Turns the fade regions in `opacities` (identity → opacity) back into plain
+/// groups with the fade premultiplied into each quad — the per-primitive fade
+/// for a region that can't be a layer. The regions' text is the caller's to
+/// untag and premultiply the same way.
+pub(crate) fn premultiply_fade_groups(
+    groups: &mut [ClippedQuadGroup],
+    opacities: &std::collections::HashMap<u64, f32>,
+) {
+    for group in groups {
+        let Some(&opacity) = group
+            .filter
+            .as_ref()
+            .and_then(|f| opacities.get(&f.identity()))
+        else {
+            continue;
+        };
+        let premultiply = LayerTransform::fade(opacity);
+        for quad in &mut group.quads {
+            premultiply.apply_quad(quad);
+        }
+        group.filter = None;
     }
 }
 
@@ -281,7 +349,6 @@ pub(super) fn generate_scoped_fragment(
     let mut raw_quads = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
-    let mut fade_layers = Vec::new();
 
     let apply_transform = tree.effective_render_transform().is_some();
     let transform_animating = tree
@@ -317,7 +384,6 @@ pub(super) fn generate_scoped_fragment(
         &mut text_items,
         &mut scroll_containers,
         scene_cache,
-        &mut fade_layers,
         Some(scope),
     );
 }
@@ -356,23 +422,25 @@ pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
     }
 }
 
-/// Captures a fading subtree's output for group-opacity compositing.
+/// Captures a fading subtree so it composites as one surface.
 ///
-/// Re-enters the walk for `view` with `lift_node_opacity` set and its output
-/// redirected into fresh buffers, so the subtree is produced at full alpha
-/// with offset/scale folded as usual. The captured content is then either:
+/// Re-enters the walk for `view` with [`FadeCapture::LiftRoot`] and its output
+/// redirected into fresh buffers, so the subtree is produced at full alpha with
+/// offset/scale folded as usual. The captured content is then either:
 ///
-/// * **Flattened** into a [`FadeLayer`] — when the incoming context is
-///   unclipped and the content carries no clip, mask, or scroll-cache routing
-///   of its own. The compositor renders it to a texture and fades the blit,
+/// * **Tagged with a fade region** ([`FilterRegion::fade`]) — when every quad
+///   in it is clipped exactly as the incoming context clips it. The
+///   compositor's layer arm renders the region into a layer at its place in
+///   paint order and composites it at the fade's opacity through that clip,
 ///   so overlapping translucent children fade as one surface (CSS `opacity`).
-/// * **Premultiplied inline** — otherwise. A clip is screen-space state that
-///   can't ride a blit, so the content falls back to per-quad alpha, exactly
-///   what the opacity fold would have produced.
+/// * **Premultiplied inline** — under a stencil clip or a filtered ancestor,
+///   or when a clip, mask, filter or scroll-cache routing changes inside the
+///   subtree: the layer arm renders one group per layer, and any of those
+///   would split the subtree into several.
 ///
 /// One level deep: a nested fading descendant premultiplies inside the
-/// captured content (its capture re-entry sees an already-lifted ancestor via
-/// the redirected buffers, and correctness degrades gracefully to per-quad).
+/// captured content (its capture re-entry sees
+/// [`FadeCapture::Inside`](FadeCapture::Inside)).
 fn capture_fade_subtree(
     tree: &ViewTree,
     state: &InteractionContext,
@@ -391,7 +459,6 @@ fn capture_fade_subtree(
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     scene_cache: &mut super::scene_cache::SceneCache,
-    fade_layers: &mut Vec<FadeLayer>,
     opacity: f32,
     scope: Option<&ScopedTarget>,
 ) {
@@ -410,50 +477,44 @@ fn capture_fade_subtree(
         &mut captured_text,
         scroll_containers,
         scene_cache,
-        fade_layers,
         scope,
     );
 
-    let flattenable = ctx.clip.is_none()
+    let incoming_mask = ctx.alpha_mask.cloned();
+    // A layer is a quad group; text alone has no group to render into.
+    let flattenable = !captured_quads.is_empty()
         && ctx.clip_shapes.is_empty()
-        && ctx.alpha_mask.is_none()
+        && ctx.filter.is_none()
         && captured_quads
             .iter()
             .all(|(_, clip, shapes, mask, filter, _, scroll_key)| {
-                clip.is_none()
+                *clip == ctx.clip
                     && shapes.is_empty()
-                    && mask.is_none()
+                    && alpha_masks_match(mask, &incoming_mask)
                     && filter.is_none()
                     && scroll_key.is_none()
             })
         && captured_text
             .iter()
-            .all(|t| t.clip_bounds.is_none() && t.scroll_container_key.is_none());
+            .all(|t| t.filter_layer.is_none() && t.scroll_container_key.is_none());
 
-    if flattenable && let Some(key) = view.get_key() {
-        let layer_quads: Vec<Quad> = captured_quads
-            .into_iter()
-            .map(|(_, _, _, _, _, q, _)| q)
-            .collect();
-        if let Some(layer) = FadeLayer::from_content(
-            std::borrow::Cow::Owned(key.to_owned()),
+    if flattenable {
+        // No region means nothing would show: nothing to emit.
+        if let Some(region) = fade_region(
+            &captured_quads,
+            &captured_text,
+            ctx.clip,
+            ctx.alpha_mask,
             opacity,
-            layer_quads,
-            captured_text,
         ) {
-            fade_layers.push(layer);
+            tag_fade_region(&region, &mut captured_quads, &mut captured_text);
+            quads.extend(captured_quads);
+            text_items.extend(captured_text);
         }
         return;
     }
 
-    // Fallback: per-quad premultiply, byte-identical to the opacity fold.
-    let premultiply = LayerTransform {
-        scale: [1.0, 1.0],
-        anchor: [0.0, 0.0],
-        offset: [0.0, 0.0],
-        opacity,
-        z_offset: 0.0,
-    };
+    let premultiply = LayerTransform::fade(opacity);
     for (z, clip, shapes, mask, filter, mut quad, scroll_key) in captured_quads {
         premultiply.apply_quad(&mut quad);
         quads.push((z, clip, shapes, mask, filter, quad, scroll_key));
@@ -461,6 +522,61 @@ fn capture_fade_subtree(
     for mut text in captured_text {
         premultiply.apply_text(&mut text);
         text_items.push(text);
+    }
+}
+
+/// The fade region for content clipped by `clip` and `mask`: a layer over the
+/// content's extents within them, composited at `opacity`. `None` when
+/// nothing would show — nothing paints inside the clip, or the fade is at
+/// [`FADE_OPACITY_MIN`].
+///
+/// The extents, not the fading view's box: a subtree's ink leaves its box
+/// (shadows, overflowing children), and the layer is the whole target. Cut to
+/// the clip, a layer is never larger than what can show — a page taller than
+/// the window fading in asks for a window-sized target, not one past the
+/// device's texture limit.
+fn fade_region(
+    quads: &[(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Option<FilterRegion>,
+        Quad,
+        Option<String>,
+    )],
+    text: &[PositionedText],
+    clip: Option<[f32; 4]>,
+    mask: Option<&AlphaMaskRegion>,
+    opacity: f32,
+) -> Option<FilterRegion> {
+    let mut bounds = content_extents(quads.iter().map(|q| &q.5), text)?;
+    for cut in clip.into_iter().chain(mask.map(|m| m.bounds)) {
+        bounds = intersect_clip_rects(Some(cut), bounds);
+    }
+    (bounds[2] > 0.0 && bounds[3] > 0.0 && opacity > FADE_OPACITY_MIN)
+        .then(|| FilterRegion::fade(bounds, opacity))
+}
+
+/// Tags every quad and text run with `region`, making them one layer.
+fn tag_fade_region(
+    region: &FilterRegion,
+    quads: &mut [(
+        f32,
+        Option<[f32; 4]>,
+        Vec<ClipRegion>,
+        Option<AlphaMaskRegion>,
+        Option<FilterRegion>,
+        Quad,
+        Option<String>,
+    )],
+    text: &mut [PositionedText],
+) {
+    for quad in quads {
+        quad.4 = Some(region.clone());
+    }
+    for item in text {
+        item.filter_layer = Some(region.identity());
     }
 }
 
@@ -487,7 +603,6 @@ fn generate_clipped_scene_recursive(
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     scene_cache: &mut super::scene_cache::SceneCache,
-    fade_layers: &mut Vec<FadeLayer>,
     mut scope: Option<&ScopedTarget>,
 ) {
     // Scoped generation (see [`generate_scoped_fragment`]): at the target the
@@ -546,7 +661,7 @@ fn generate_clipped_scene_recursive(
     // byte-identical to what the fold below would have produced.
     if fade_capture == FadeCapture::None
         && let Some(nt) = tree.render_node_transform(view)
-        && nt.opacity < FadeLayer::OPACITY_MAX
+        && nt.opacity < FADE_OPACITY_MAX
     {
         capture_fade_subtree(
             tree,
@@ -558,7 +673,6 @@ fn generate_clipped_scene_recursive(
             text_items,
             scroll_containers,
             scene_cache,
-            fade_layers,
             nt.opacity,
             scope,
         );
@@ -857,11 +971,8 @@ fn generate_clipped_scene_recursive(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
-    let effective_filter_owned: Option<FilterRegion> =
-        (!effective_style.filter.is_empty()).then(|| FilterRegion {
-            chain: effective_style.filter.clone(),
-            bounds: [x, y, width, height],
-        });
+    let effective_filter_owned: Option<FilterRegion> = (!effective_style.filter.is_empty())
+        .then(|| FilterRegion::new(effective_style.filter.clone(), [x, y, width, height]));
     if effective_filter_owned.is_some() && current_filter.is_some() {
         // An element's own filter replaces the inherited tag, so this subtree
         // becomes its own isolation layer beside the ancestor's — the ancestor's
@@ -1323,7 +1434,6 @@ fn generate_clipped_scene_recursive(
             text_items,
             scroll_containers,
             scene_cache,
-            fade_layers,
             scope,
         );
     }

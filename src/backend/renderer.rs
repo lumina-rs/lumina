@@ -2518,7 +2518,6 @@ impl<'window> Renderer<'window> {
             screen_composites: Vec::new(),
             rebuild_counter: 0,
             content_quiescent: false,
-            fade_layers: Vec::new(),
             platform_cursor: None,
             platform_ime: None,
             filtered_quads: None,
@@ -2938,9 +2937,6 @@ pub struct Frame<'r, 'window> {
     /// defaults to `false` so paths that never compute it can't validate
     /// in-motion snapshots.
     content_quiescent: bool,
-    /// Fading subtrees lifted out of the clipped scene for group-opacity
-    /// compositing, with the overlay phase (`None` = main tree) each belongs to.
-    fade_layers: Vec<(crate::layout::FadeLayer, Option<usize>)>,
     /// Cursor from the last ViewTree processed (for PlatformOutput).
     platform_cursor: Option<crate::api::CursorStyle>,
     /// Text-input state of the focused view (for PlatformOutput);
@@ -3409,8 +3405,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.clipped_groups = Some(scene.quad_groups);
         self.scroll_containers = scene.scroll_containers;
         self.rebuild_counter = rebuild;
-        self.fade_layers
-            .extend(scene.fade_layers.into_iter().map(|l| (l, None)));
 
         // Render overlays as separate per-overlay clipped groups.
         // Each overlay gets its own group with overlay_index set, so that
@@ -3556,7 +3550,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         viewport_h: f32,
     ) {
         use crate::api::Style;
-        use crate::layout::LayerTransform;
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
@@ -3668,10 +3661,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             // 3. Push each clipped group with overlay transforms applied
             if let Some(ref mut groups) = self.clipped_groups {
                 for mut group in content_groups {
-                    for quad in &mut group.quads {
-                        xform.apply_quad(quad);
-                    }
-                    xform.apply_clip(&mut group);
+                    xform.apply_group(&mut group);
                     group.overlay_index = Some(i);
                     groups.push(group);
                 }
@@ -3686,33 +3676,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 })
                 .collect();
             self.queue_scene_text(offset_text);
-
-            // 5. Fade layers from the overlay's scene (a toast host's fading
-            // children live here). The overlay's own transform applies to the
-            // flattened content — except its opacity, which multiplies into
-            // the layer's group fade so the blit carries the combined value.
-            for layer in scene.fade_layers {
-                let content_xform = LayerTransform {
-                    opacity: 1.0,
-                    ..xform
-                };
-                let mut layer_quads = layer.quads;
-                for quad in &mut layer_quads {
-                    content_xform.apply_quad(quad);
-                }
-                let mut layer_text = layer.text;
-                for text in &mut layer_text {
-                    content_xform.apply_text(text);
-                }
-                if let Some(layer) = crate::layout::FadeLayer::from_content(
-                    layer.key,
-                    layer.opacity * opacity,
-                    layer_quads,
-                    layer_text,
-                ) {
-                    self.fade_layers.push((layer, Some(i)));
-                }
-            }
 
             // Capture cursor
             let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
@@ -4089,17 +4052,7 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // Check if we're using clipped rendering (for Overflow::Hidden support)
         if let Some(ref mut groups) = self.clipped_groups {
-            // Flatten fading subtrees to pooled textures first (their blits
-            // are drawn inside render_clipped_quads); layers that don't get a
-            // target fall back into `groups` premultiplied.
-            let fade_composites = self.renderer.compositor.prepare_fade_composites(
-                &self.renderer.device,
-                &self.renderer.queue,
-                &mut encoder,
-                std::mem::take(&mut self.fade_layers),
-                groups,
-                Some(&self.renderer.textures),
-            );
+            self.renderer.compositor.fit_fade_regions(groups);
 
             // Use scissor-based clipped rendering
             let clear = crate::api::Color {
@@ -4117,7 +4070,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(&self.renderer.textures),
                 self.rebuild_counter,
                 &self.scroll_containers,
-                &fade_composites,
                 &self.screen_composites,
                 self.content_quiescent,
             )?;

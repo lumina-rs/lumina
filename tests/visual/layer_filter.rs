@@ -81,7 +81,7 @@ fn square_group(filter: Option<FilterChain>) -> ClippedQuadGroup {
     let [x, y, w, h] = SQ;
     let quad = Quad::new().at(x, y).size(w, h).color(Color::WHITE);
     let mut group = plain(vec![quad]);
-    group.filter = filter.map(|chain| FilterRegion { chain, bounds: SQ });
+    group.filter = filter.map(|chain| FilterRegion::new(chain, SQ));
     group
 }
 
@@ -225,10 +225,10 @@ fn golden_gel_gloss_blur() {
         .gradient_angle_degrees(90.0);
 
     let mut gloss_group = plain(vec![gloss]);
-    gloss_group.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::Blur(3.0)),
-        bounds: gloss_bounds,
-    });
+    gloss_group.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::Blur(3.0)),
+        gloss_bounds,
+    ));
 
     let result = harness
         .render_clipped_groups_and_compare(
@@ -250,10 +250,10 @@ fn filtered_square(origin: [f32; 2], color: Color) -> ClippedQuadGroup {
     let [x, y] = origin;
     let bounds = [x, y, 32.0, 32.0];
     let mut group = plain(vec![Quad::new().at(x, y).size(32.0, 32.0).color(color)]);
-    group.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::Blur(SIGMA)),
+    group.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::Blur(SIGMA)),
         bounds,
-    });
+    ));
     group
 }
 
@@ -385,7 +385,7 @@ fn saturated() -> Color {
 fn colour_square(color: Color, chain: Option<FilterChain>) -> ClippedQuadGroup {
     let [x, y, w, h] = SQ;
     let mut group = plain(vec![Quad::new().at(x, y).size(w, h).color(color)]);
-    group.filter = chain.map(|chain| FilterRegion { chain, bounds: SQ });
+    group.filter = chain.map(|chain| FilterRegion::new(chain, SQ));
     group
 }
 
@@ -650,10 +650,10 @@ fn golden_grayscale_layer() {
         .gradient_angle_degrees(90.0);
 
     let mut lozenge_group = plain(vec![lozenge]);
-    lozenge_group.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::Grayscale(1.0)),
+    lozenge_group.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::Grayscale(1.0)),
         bounds,
-    });
+    ));
 
     let result = harness
         .render_clipped_groups_and_compare(
@@ -934,14 +934,14 @@ fn golden_drop_shadow_layer() {
         .color(Color::srgb(0.94, 0.42, 0.36));
 
     let mut card = plain(vec![lozenge]);
-    card.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::DropShadow {
+    card.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::DropShadow {
             offset: [4.0, 6.0],
             blur: 8.0,
             color: Color::srgba(0.0, 0.0, 0.0, 0.55),
         }),
         bounds,
-    });
+    ));
 
     let result = harness
         .render_clipped_groups_and_compare(
@@ -1018,7 +1018,7 @@ fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> Positione
 #[cfg(feature = "text")]
 fn filtered_text_layer(bounds: [f32; 4], chain: FilterChain) -> ClippedQuadGroup {
     let mut group = plain(vec![]);
-    group.filter = Some(FilterRegion { chain, bounds });
+    group.filter = Some(FilterRegion::new(chain, bounds));
     group
 }
 
@@ -1062,10 +1062,7 @@ fn filter_blur_softens_text() {
 
     let bounds = [12.0, 12.0, 116.0, 48.0];
     let chain = FilterChain::new(Filter::Blur(3.0));
-    let region = FilterRegion {
-        chain: chain.clone(),
-        bounds,
-    };
+    let region = FilterRegion::new(chain.clone(), bounds);
 
     // Filtered: the label tagged into the layer, drawn through the filter arm.
     harness
@@ -1124,10 +1121,7 @@ fn filter_text_change_invalidates_cache() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
     let bounds = [12.0, 12.0, 116.0, 48.0];
-    let region = FilterRegion {
-        chain: FilterChain::new(Filter::Blur(3.0)),
-        bounds,
-    };
+    let region = FilterRegion::new(FilterChain::new(Filter::Blur(3.0)), bounds);
 
     let frame = |h: &mut CompositorTestHarness, text: &str| {
         h.compositor_mut()
@@ -1181,10 +1175,7 @@ fn golden_filter_blur_text() {
         .with_blur_criterion();
     let bounds = [12.0, 12.0, 116.0, 48.0];
     let chain = FilterChain::new(Filter::Blur(2.0));
-    let region = FilterRegion {
-        chain: chain.clone(),
-        bounds,
-    };
+    let region = FilterRegion::new(chain.clone(), bounds);
 
     harness
         .compositor_mut()
@@ -1217,10 +1208,7 @@ fn filter_blur_softens_styled_text() {
         pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
     let bounds = [12.0, 12.0, 116.0, 48.0];
     let chain = FilterChain::new(Filter::Blur(3.0));
-    let region = FilterRegion {
-        chain: chain.clone(),
-        bounds,
-    };
+    let region = FilterRegion::new(chain.clone(), bounds);
 
     // A label carrying an outline → routed through the styled pipeline.
     let styled = |filter: Option<&FilterRegion>| PositionedText {
@@ -1304,10 +1292,7 @@ fn multiple_filtered_text_layers_each_blur_independently() {
     // Distinct sizes → distinct RTT viewports → exercises uniform isolation.
     let bounds_a = [12.0, 8.0, 100.0, 40.0];
     let bounds_b = [12.0, 72.0, 136.0, 44.0];
-    let region = |b: [f32; 4]| FilterRegion {
-        chain: FilterChain::new(Filter::Blur(3.0)),
-        bounds: b,
-    };
+    let region = |b: [f32; 4]| FilterRegion::new(FilterChain::new(Filter::Blur(3.0)), b);
     let surface = || {
         plain(vec![
             Quad::new()
@@ -1467,10 +1452,10 @@ fn golden_progressive_blur_vertical() {
         .gradient(Color::srgb(1.0, 0.85, 0.3), Color::srgb(0.2, 0.5, 1.0))
         .gradient_angle_degrees(90.0);
     let mut group = plain(vec![square]);
-    group.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::progressive_blur(SIGMA, BlurRamp::vertical())),
-        bounds: SQ,
-    });
+    group.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::progressive_blur(SIGMA, BlurRamp::vertical())),
+        SQ,
+    ));
     let result = harness
         .render_clipped_groups_and_compare(
             "layer_filter/progressive_blur_vertical",
@@ -1504,13 +1489,13 @@ fn golden_progressive_blur_radial() {
         }
     }
     let mut group = plain(quads);
-    group.filter = Some(FilterRegion {
-        chain: FilterChain::new(Filter::progressive_blur(
+    group.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::progressive_blur(
             SIGMA,
             BlurRamp::radial([0.5, 0.5], 0.15, 0.6),
         )),
-        bounds: SQ,
-    });
+        SQ,
+    ));
     let result = harness
         .render_clipped_groups_and_compare(
             "layer_filter/progressive_blur_radial",

@@ -1,10 +1,10 @@
-//! Pixel-level tests for presence exit-ghost rendering.
+//! Pixel-level tests for fades: fading subtrees and presence exit ghosts.
 //!
 //! The unit tests in `layout/presence.rs` and `view_tree_tests.rs` assert the
-//! scene data (quads, alpha, clips); these assert the ghost actually reaches
-//! pixels through the clipped-scene compositor path with the correct
-//! premultiplied fade blend — `content·p + bg·(1−p)` in linear space, where
-//! `p` is the exit spring's progress.
+//! scene data (quads, alpha, clips, fade regions); these assert the fade
+//! actually reaches pixels through the clipped-scene compositor path — as one
+//! layer, `content·p + bg·(1−p)` in linear space where `p` is the fade, or
+//! premultiplied per primitive where the subtree can't be a layer.
 
 use lumina::Space;
 use lumina::api::{ChildAnimation, Color, Style, View};
@@ -14,17 +14,23 @@ use lumina::layout::{InteractionContext, ViewTree};
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
 
-/// A full-viewport `animate_children` container, optionally holding one keyed,
-/// solid, centered box — no text, no corner radius, so the box interior is a
-/// clean pixel to sample.
-fn container(with_box: bool) -> View {
+/// A full-viewport `animate_children` container, optionally clipping and
+/// optionally holding one keyed, solid, centered box — no text, no corner
+/// radius, so the box interior is a clean pixel to sample.
+fn container(with_box: bool, clips: bool) -> View {
+    let overflow = if clips {
+        lumina::Overflow::Hidden
+    } else {
+        lumina::Overflow::Visible
+    };
     let mut container = View::new()
         .animate_children(ChildAnimation::new()) // fade enter/exit
         .style(
             Style::new()
                 .width(TEST_WIDTH as f32)
                 .height(TEST_HEIGHT as f32)
-                .center(),
+                .center()
+                .overflow(overflow),
         );
     if with_box {
         container = container.child(
@@ -39,8 +45,8 @@ fn container(with_box: bool) -> View {
     container
 }
 
-fn scene(with_box: bool) -> ViewTree {
-    let mut tree = ViewTree::new(container(with_box)).expect("Failed to create tree");
+fn scene(with_box: bool, clips: bool) -> ViewTree {
+    let mut tree = ViewTree::new(container(with_box, clips)).expect("Failed to create tree");
     tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .expect("Layout failed");
     tree
@@ -62,10 +68,17 @@ fn sample_center(pixels: &[u8]) -> [u8; 3] {
 
 /// An exiting child's ghost must render its last live frame exactly at
 /// capture, blend `content·p + bg·(1−p)` (the same `p` on every channel)
-/// mid-exit, and leave nothing behind once expired.
+/// mid-exit as one layer — under a clipping container too — and leave
+/// nothing behind once expired.
 #[test]
 #[ignore = "requires GPU backend"]
 fn presence_exit_ghost_fades_with_exact_linear_blend() {
+    for clips in [false, true] {
+        exit_ghost_fades_with_exact_linear_blend(clips);
+    }
+}
+
+fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
     // Saturated, non-gray clear so a wrong/ignored channel is unmistakable.
     let bg = wgpu::Color {
         r: 0.15,
@@ -79,17 +92,21 @@ fn presence_exit_ghost_fades_with_exact_linear_blend() {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     // References: full content (live box, no animation running) and bare bg.
-    let mut tree = scene(true);
+    let mut tree = scene(true, clips);
     let state = InteractionContext::new();
     // Warm the scene-fragment cache — exit capture freezes from it.
     let _ = tree.generate_clipped_scene(&state, 0.0);
     let content_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
-    let bg_px = sample_center(&ctx.render_clipped_view_tree(&scene(false), bg).unwrap());
+    let bg_px = sample_center(
+        &ctx.render_clipped_view_tree(&scene(false, clips), bg)
+            .unwrap(),
+    );
     assert_ne!(content_px, bg_px, "sample point must land inside the box");
 
     // Remove the box: the freshly captured ghost (progress 1.0) must replay
     // the last live frame pixel-for-pixel.
-    tree.set_root(container(false)).expect("set_root failed");
+    tree.set_root(container(false, clips))
+        .expect("set_root failed");
     tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .expect("Layout failed");
     let captured_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
@@ -109,6 +126,13 @@ fn presence_exit_ghost_fades_with_exact_linear_blend() {
         "mid-exit ghost must have started fading"
     );
     assert_ne!(faded_px, bg_px, "mid-exit ghost must still be visible");
+    assert!(
+        tree.generate_clipped_scene(&state, 0.0)
+            .quad_groups
+            .iter()
+            .any(|g| g.filter.as_ref().is_some_and(|f| f.is_fade())),
+        "clips={clips}: the mid-exit ghost renders as one layer"
+    );
 
     let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
     let p = (lin(faded_px, 0) - lin(bg_px, 0)) / (lin(content_px, 0) - lin(bg_px, 0));
@@ -121,7 +145,8 @@ fn presence_exit_ghost_fades_with_exact_linear_blend() {
         let actual = lin(faded_px, ch);
         assert!(
             (actual - expected).abs() < 0.01,
-            "channel {ch}: expected linear {expected} for blend factor {p}, got {actual}"
+            "clips={clips}, channel {ch}: expected linear {expected} for blend factor {p}, \
+             got {actual}"
         );
     }
 
@@ -134,14 +159,64 @@ fn presence_exit_ghost_fades_with_exact_linear_blend() {
     );
 }
 
+/// Fading views the layer pool holds a frame for (lumina's
+/// `LAYER_POOL_TARGETS`): a fade painted after this many takes the
+/// per-primitive fallback.
+const LAYER_POOL_FADES: usize = 12;
+
+/// [`LAYER_POOL_FADES`] small views keyed `filler-N`, positioned out of the
+/// sampled areas. Paint them before a view under test and fade them with
+/// [`fade_pool_fillers`] to fill the layer pool.
+fn pool_fillers() -> impl Iterator<Item = View> {
+    (0..LAYER_POOL_FADES).map(|i| {
+        View::new().key(format!("filler-{i}")).style(
+            Style::new()
+                .position(lumina::api::Position::Absolute)
+                .left(i as f32 * 8.0)
+                .top(TEST_HEIGHT as f32 - 6.0)
+                .width(4.0)
+                .height(4.0)
+                .background(Color::WHITE),
+        )
+    })
+}
+
+fn fade_pool_fillers(tree: &mut ViewTree) {
+    for i in 0..LAYER_POOL_FADES {
+        assert!(tree.set_node_transform_by_key(
+            &format!("filler-{i}"),
+            lumina::layout::NodeTransform {
+                opacity: 0.5,
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 /// A card with two overlapping translucent children — the case where group
 /// opacity (flatten, then fade) and per-quad premultiply provably differ.
 fn overlap_scene(with_card: bool) -> ViewTree {
+    overlap_tree(overlap_root(with_card, false))
+}
+
+fn overlap_tree(root: View) -> ViewTree {
+    let mut tree = ViewTree::new(root).expect("Failed to create tree");
+    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .expect("Layout failed");
+    tree
+}
+
+/// The overlap scene's root, optionally with [`pool_fillers`] painted
+/// before the card.
+fn overlap_root(with_card: bool, with_fillers: bool) -> View {
     let mut root = View::new().style(
         Style::new()
             .width(TEST_WIDTH as f32)
             .height(TEST_HEIGHT as f32),
     );
+    if with_fillers {
+        root = root.children(pool_fillers());
+    }
     if with_card {
         let child = |dx: f32| {
             View::new().with_style(move |mut s| {
@@ -161,10 +236,7 @@ fn overlap_scene(with_card: bool) -> ViewTree {
                 .children([child(0.0), child(-80.0)]),
         );
     }
-    let mut tree = ViewTree::new(root).expect("Failed to create tree");
-    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
-        .expect("Layout failed");
-    tree
+    root
 }
 
 /// Sample inside the overlap region (x 80..160, y 0..120).
@@ -254,11 +326,12 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
         &ctx.render_clipped_view_tree(&overlap_scene(false), bg)
             .unwrap(),
     );
-    let mut tree = overlap_scene(true);
+    let mut tree = overlap_tree(overlap_root(true, true));
     let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
 
-    // Exhaust the pool: every fade layer must fall back to premultiply.
-    ctx.compositor_mut().set_max_view_tree_targets(0);
+    // Fill the pool: the card, painted after the fillers, must fall back to
+    // premultiply.
+    fade_pool_fillers(&mut tree);
     tree.set_node_transform_by_key(
         "card",
         lumina::layout::NodeTransform {
@@ -280,17 +353,20 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
 }
 
 /// A card whose only border is its left edge — the edges disagree, so it is
-/// drawn as a rectangle of its own rather than the SDF annulus.
-fn edge_border_scene(clip_root: bool) -> ViewTree {
-    let root_style = Style::new()
-        .width(TEST_WIDTH as f32)
-        .height(TEST_HEIGHT as f32)
-        .overflow(if clip_root {
-            lumina::Overflow::Hidden
-        } else {
-            lumina::Overflow::Visible
-        });
-    let root = View::new().style(root_style).child(
+/// drawn as a rectangle of its own rather than the SDF annulus — inside a
+/// clipping root, the shape every app has. With `pool_full`, the layer pool's
+/// worth of fading views paints before it.
+fn edge_border_scene(pool_full: bool) -> ViewTree {
+    let mut root = View::new().style(
+        Style::new()
+            .width(TEST_WIDTH as f32)
+            .height(TEST_HEIGHT as f32)
+            .overflow(lumina::Overflow::Hidden),
+    );
+    if pool_full {
+        root = root.children(pool_fillers());
+    }
+    let root = root.child(
         View::new().key("card").style(
             Style::new()
                 .width(160.0)
@@ -302,19 +378,22 @@ fn edge_border_scene(clip_root: bool) -> ViewTree {
     let mut tree = ViewTree::new(root).expect("Failed to create tree");
     tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .expect("Layout failed");
+    if pool_full {
+        fade_pool_fillers(&mut tree);
+    }
     tree
 }
 
-/// A fading box's per-edge border fades with it on both inline routes: under
-/// a clipping ancestor (every app root clips to its window, so this is the
-/// route a real app's fades take) and past the fade-layer pool cap.
+/// A fading box's per-edge border fades with it on both routes: as one layer,
+/// and premultiplied past the layer pool.
 ///
-/// The border pixel is the border premultiplied over the premultiplied fill:
-/// `F·border + (1−F)·(F·fill + (1−F)·bg)`. An edge drawn at full opacity
-/// over its faded copy reads as the border colour itself.
+/// In the layer, border and fill are one opaque surface, so the border pixel
+/// is `F·border + (1−F)·bg`. Premultiplied, the border draws over the faded
+/// fill: `F·border + (1−F)·(F·fill + (1−F)·bg)`. An edge drawn at full
+/// opacity over its faded copy reads as the border colour itself.
 #[test]
 #[ignore = "requires GPU backend"]
-fn presence_fade_dims_a_per_edge_border_inline() {
+fn presence_fade_dims_a_per_edge_border_on_both_routes() {
     use lumina::layout::NodeTransform;
 
     const FADE: f32 = 0.25;
@@ -331,15 +410,12 @@ fn presence_fade_dims_a_per_edge_border_inline() {
     const BORDER_X: u32 = 8;
     const FILL_X: u32 = 80;
 
-    for clip_root in [true, false] {
+    for pool_full in [false, true] {
         let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
         let mut ctx = pollster::block_on(HeadlessContext::new(config))
             .expect("Failed to create HeadlessContext");
-        if !clip_root {
-            ctx.compositor_mut().set_max_view_tree_targets(0);
-        }
 
-        let mut tree = edge_border_scene(clip_root);
+        let mut tree = edge_border_scene(pool_full);
         let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
         let border_px = sample(&opaque, BORDER_X);
         let fill_px = sample(&opaque, FILL_X);
@@ -360,12 +436,17 @@ fn presence_fade_dims_a_per_edge_border_inline() {
 
         let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
         for ch in 0..3 {
-            let fill = FADE * srgb_to_linear(fill_px[ch]) + (1.0 - FADE) * bg_lin[ch];
-            let expected = FADE * srgb_to_linear(border_px[ch]) + (1.0 - FADE) * fill;
+            let border = srgb_to_linear(border_px[ch]);
+            let beneath = if pool_full {
+                FADE * srgb_to_linear(fill_px[ch]) + (1.0 - FADE) * bg_lin[ch]
+            } else {
+                bg_lin[ch]
+            };
+            let expected = FADE * border + (1.0 - FADE) * beneath;
             let actual = srgb_to_linear(faded_px[ch]);
             assert!(
                 (actual - expected).abs() < 0.015,
-                "clip_root={clip_root}, channel {ch}: expected {expected}, got {actual}"
+                "pool_full={pool_full}, channel {ch}: expected {expected}, got {actual}"
             );
         }
     }
@@ -373,11 +454,11 @@ fn presence_fade_dims_a_per_edge_border_inline() {
 
 /// Two toasts with differently-colored text, both mid-fade in one frame.
 ///
-/// Text carries its local overflow clip, and clip-carrying content
-/// premultiplies inline instead of flattening (a clip can't ride a blit) —
-/// so this locks the premultiply side: each toast must keep its own glyphs
-/// at its own position with the fade folded into the text alpha, with no
-/// cross-contamination between the two simultaneously fading subtrees.
+/// Neither toast paints a surface, and text alone has no quad group to be a
+/// layer, so both premultiply — this locks that side: each toast must keep
+/// its own glyphs at its own position with the fade folded into the text
+/// alpha, with no cross-contamination between the two simultaneously fading
+/// subtrees.
 #[test]
 #[ignore = "requires GPU backend"]
 fn presence_two_simultaneous_text_fades_keep_their_own_content() {
@@ -433,7 +514,7 @@ fn presence_two_simultaneous_text_fades_keep_their_own_content() {
             .expect("layout");
     }
 
-    // Put both toasts mid-fade directly: each lifts into its own fade layer.
+    // Put both toasts mid-fade directly.
     assert!(tree.set_node_transform_by_key(
         "red",
         NodeTransform {
@@ -591,4 +672,91 @@ fn two_transformed_text_trees_composite_independently() {
         blue_in_red_band, 0,
         "the red tree's texture must not contain the blue tree's content"
     );
+}
+
+/// A layer at a fractional position composites exactly where its content
+/// would draw inline: every pixel across the box's edges is the fade's linear
+/// blend of the opaque render and the background — no shift, no resampling.
+/// A `NodeTransform` offset puts it there, as a view sliding in is; geometry
+/// at rest sits on whole pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_fade_layer_at_a_fractional_position_matches_its_inline_render() {
+    use lumina::layout::NodeTransform;
+
+    const FADE: f32 = 0.5;
+    let bg = wgpu::Color {
+        r: 0.15,
+        g: 0.30,
+        b: 0.05,
+        a: 1.0,
+    };
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(TEST_WIDTH as f32)
+                .height(TEST_HEIGHT as f32)
+                .overflow(lumina::Overflow::Hidden),
+        )
+        .child(
+            View::new().key("card").style(
+                Style::new()
+                    .position(lumina::api::Position::Absolute)
+                    .left(20.0)
+                    .top(40.0)
+                    .width(100.0)
+                    .height(60.0)
+                    .corner_radius(lumina::Radius::Px(12.0))
+                    .background(Color::srgb(0.85, 0.10, 0.10)),
+            ),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .expect("layout");
+    let row = |pixels: &[u8], y: u32| -> Vec<[u8; 3]> {
+        (0..TEST_WIDTH)
+            .map(|x| {
+                let i = ((y * TEST_WIDTH + x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2]]
+            })
+            .collect()
+    };
+
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+    for dx in [0.3, 0.5, 0.7] {
+        let offset = (dx, 0.4);
+        tree.set_node_transform_by_key(
+            "card",
+            NodeTransform {
+                offset,
+                ..Default::default()
+            },
+        );
+        let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        tree.set_node_transform_by_key(
+            "card",
+            NodeTransform {
+                offset,
+                opacity: FADE,
+                ..Default::default()
+            },
+        );
+        let faded = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
+        // One row through the straight sides, one through the corners.
+        for y in [70, 42] {
+            for (col, (o, f)) in row(&opaque, y).iter().zip(row(&faded, y)).enumerate() {
+                for ch in 0..3 {
+                    let expected = FADE * srgb_to_linear(o[ch]) + (1.0 - FADE) * bg_lin[ch];
+                    let actual = srgb_to_linear(f[ch]);
+                    assert!(
+                        (actual - expected).abs() < 0.015,
+                        "dx={dx}, row {y}, column {col}, channel {ch}: expected {expected}, got {actual}"
+                    );
+                }
+            }
+        }
+    }
 }

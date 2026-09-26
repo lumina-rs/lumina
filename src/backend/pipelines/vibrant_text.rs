@@ -386,7 +386,7 @@ impl VibrantTextPipeline {
     /// `CompositorResources::begin_frame`.
     ///
     /// Deliberately does NOT reset the slot cursor — passes recorded before
-    /// the terminal render call (RTT trees, fade layers) share the
+    /// the terminal render call (transformed trees' RTT passes) share the
     /// submission with passes recorded after it, so the cursor must keep
     /// wrapping continuously to keep in-flight writes on distinct slots.
     #[cfg(feature = "text")]

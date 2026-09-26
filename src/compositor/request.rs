@@ -28,37 +28,10 @@ pub struct RttComposite {
     pub content_size: [f32; 2],
 }
 
-/// A flattened fading subtree rendered to a pooled texture, blitted into the
-/// clipped frame with its group opacity.
-///
-/// Produced from a [`FadeLayer`](crate::layout::FadeLayer) by
-/// [`Compositor::prepare_fade_composites`](crate::compositor::Compositor::prepare_fade_composites)
-/// and consumed by `render_clipped_quads`, which blits main-tree layers after
-/// the main text phase and each overlay's layers after that overlay's phase —
-/// so a fading toast covers the content (and text) beneath it, and later
-/// overlays still draw on top.
-#[derive(Debug, Clone, Copy)]
-pub struct FadeComposite {
-    /// Index into the ViewTreeTargetPool's active targets.
-    pub target_index: usize,
-    /// Destination rectangle [x, y, width, height] in logical pixels.
-    pub dest_rect: [f32; 4],
-    /// Group opacity applied by the blit (0.0 to 1.0).
-    pub opacity: f32,
-    /// Content size [width, height] in logical pixels (the texture may be
-    /// power-of-2 larger; this sizes the source UV rect).
-    pub content_size: [f32; 2],
-    /// Compositing depth from the [`FadeLayer`](crate::layout::FadeLayer),
-    /// ordering overlapping fading siblings within their phase slot.
-    pub z: f32,
-    /// Which overlay's phase this layer composites after (`None` = main tree).
-    pub overlay_index: Option<usize>,
-}
-
 /// One screen of an in-flight transition, to be rendered into a target of its
 /// own and composited from it.
 ///
-/// Unlike [`FadeComposite`] this carries no `target_index`: the caller has the
+/// This carries no `target_index`: the caller has the
 /// screen's clipped groups but not the machinery to render them at full
 /// fidelity (backdrop strata, stencil clips, alpha masks, text bands), so the
 /// compositor acquires the target and renders into it. This describes only

@@ -1,7 +1,8 @@
 # Fades as Filter Layers Plan
 
-> **Status:** IN PROGRESS (2026-09-26). The text clip is fixed (`5636d43b`);
-> the design below is next.
+> **Status:** IMPLEMENTED on branch `fade-under-clip` (2026-09-26). Open: the
+> lumina-ui scene-level test (it builds against this branch's lumina), and the
+> golden regeneration on the RTX 5090 (see "Goldens").
 >
 > **Problem:** a fading subtree flattens and fades as one surface only when no
 > ancestor clips it. Every lumina-ui app root sits inside a window-sized scroll
@@ -33,9 +34,9 @@ layer-filter arm has done so since `7494760d` (2026-06-05), a month before
 `render_quads_and_text_to_texture`, the whole-tree render-transform path, and
 inherited its limits.
 
-## Current state
+## Before this plan
 
-### Why every app fade premultiplies
+### Why every app fade premultiplied
 
 - lumina-ui's `AppBuilder` defaults to `scrollable: true`, and
   `wrap_in_scroll_container` (`lumina-ui/src/app.rs`) puts the app root inside
@@ -102,163 +103,203 @@ clip edge the two differ by a pixel: a clip at x = 0.7 keeps pixel 0 under the
 scissor and drops it in the shader. The pixel-centre rule is
 `first = ceil(edge − 0.5)`, `end = ceil(edge + extent − 0.5)` per axis.
 
-## Design
+## Design (as built)
 
 ### 1. `FilterRegion` carries a composite opacity
 
-`FilterRegion` gains `opacity: f32`: the scalar pass 3 multiplies into the
-premultiplied composite (`PremultCompositeParams::opacity`, today a literal
-`1.0`). A CSS filter leaves it at `1.0`. Opacity applies after the chain, as
-CSS applies `opacity` after `filter` — so a filtered element that also fades
-is one region, one layer.
+`FilterRegion` (`src/layout/types.rs`) has `opacity: f32`, the scalar pass 3
+multiplies into the premultiplied composite. A CSS filter composites at `1.0`
+(`FilterRegion::new`); a **fade region** (`FilterRegion::fade`) has an empty
+chain and the fade's opacity. Opacity applies after the chain, as CSS applies
+`opacity` after `filter`.
 
-- `identity()` folds the opacity, so a ghost and a re-entered live view at the
-  same bounds route their text to their own layers.
-- `layer_filter_cache_key` does not: the cached layer is the content before
-  the composite, so a fade whose content is still reuses its layer every frame
-  and pays one composite draw.
-- A region with an empty chain is a **fade region**. Pass 2 is a no-op for it,
-  so it acquires one target, not the three a chain needs.
+- **Identity is fixed at construction.** `identity()` routes a glyph to its
+  layer. It hashes the chain, bounds and opacity once, when the region is
+  built, and a `LayerTransform` that later moves the bounds (an overlay
+  sliding, a screen transition) leaves it alone: the glyphs it routes are
+  moved without being re-tagged. Deriving it from the current bounds dropped
+  every filtered glyph in a moved overlay.
+- **The cache key leaves opacity out.** `layer_filter_cache_key` fingerprints
+  the content before the composite, so a fade whose content is still reuses
+  its layer every frame and pays one composite draw.
+- **A fade region takes one target.** Pass 2 is a no-op without a chain; the
+  arm acquires only the subtree RTT.
+- **A layer at `FADE_OPACITY_MIN` (0.001) or below is skipped** — the scene
+  emits nothing for such a fade, and the arm skips a region an overlay faded
+  there.
 
-### 2. The walk tags a fading subtree with a fade region
+### 2. The walk tags a fading subtree
 
-`capture_fade_subtree` keeps its shape — re-enter the walk for the fading view
-with `FadeCapture::LiftRoot`, capture into fresh buffers — but its output is
-content tagged with a region instead of a `FadeLayer`:
+`capture_fade_subtree` (`src/layout/view_tree_scene.rs`) re-enters the walk for
+the fading view with `FadeCapture::LiftRoot` and captures its content at full
+alpha, untagged. It then either tags every captured quad and text run with a
+fade region, or premultiplies the fade into them (the per-primitive fallback).
 
-- The re-entry runs with `ctx.filter` set to the view's own filter region if
-  it has one, else a fade region. Its opacity is the view's `NodeTransform`
-  opacity.
-- A fade region's `bounds` are the captured content's extents — every quad
-  grown by its outer shadow reach, every text run — intersected with
-  `ctx.clip`. (The extent code moves from `FadeLayer::from_content`.) The
-  element box is not enough: a subtree's ink leaves its box, and the layer is
-  the whole target. Intersected with the clip, a layer is never larger than
-  the window, so a page taller than the window fading in cannot request a
-  target past `max_texture_dimension_2d`. Content that lies entirely outside
-  the clip emits nothing.
-- The extents are only known after the walk, so the capture rewrites the
-  provisional region's `bounds` on every captured quad and re-derives the
-  `filter_layer` identity on every captured text run.
+The region's `bounds` are the content's extents — every quad grown by its
+outer shadow's reach, every text run (`content_extents`) — cut to `ctx.clip`
+and the incoming alpha mask's bounds. The element box would not do: a
+subtree's ink leaves its box. Cut to the clip, a layer is never larger than
+what can show, so a page taller than the window fading in asks for a
+window-sized target, never one past `max_texture_dimension_2d`. Content
+wholly outside the clip, or a fade at `FADE_OPACITY_MIN`, emits nothing.
 
-The subtree takes the fallback (per-quad premultiply, as today) when:
+The subtree takes the fallback when it can't be one layer:
 
+- it has no quads — a layer is a quad group, and text alone has none to
+  render into;
 - `ctx.clip_shapes` is non-empty — stencil clips have no composite form;
-- an ancestor is filtered (`ctx.filter` is set) — a region inside a region
-  renders as an independent sibling layer and would escape the ancestor's
-  chain (see "Nested regions");
+- an ancestor is filtered — a region inside a region renders as a sibling
+  layer and would escape the ancestor's chain;
 - a captured quad carries a clip other than `ctx.clip`, a mask other than
-  `ctx.alpha_mask`, or a scroll key — a clip that changes inside the subtree
-  splits it into several groups, and each would become its own layer.
+  `ctx.alpha_mask`, a filter, or a scroll key — any of these splits the
+  subtree into several groups, and the arm renders one group per layer.
 
-Rounded ancestor clips (`ctx.alpha_mask`) flatten: pass 3 already applies them
-as its SDF clip.
+Rounded ancestor clips (`ctx.alpha_mask`) flatten: pass 3 applies them as its
+SDF clip. Text runs keep their own `clip_bounds` (see "A text run's own
+clip").
 
-Text runs keep their own `clip_bounds` (`5636d43b`): a run's clip lies within
-the ancestor's and adds only its own box, which the layer's text pass applies
-per glyph (§4).
+**A region split by the z-sort premultiplies.** Content from outside a region
+that sorts between two of its quads — a descendant raised by `z_index` above a
+sibling of the fading view — splits it into two groups, and each would
+composite as a layer of its own. `premultiply_split_fades` runs after grouping
+and sends any region with more than one group to the fallback.
+
+**Paint order is the group's.** The arm runs inside
+`render_clipped_quad_groups` at its group's position, so a fading view stays
+beneath whatever paints after it in the tree — the order its primitives would
+have had.
 
 ### 3. Nested regions
 
-A filtered descendant inside a fading view keeps its own region and renders as
-a sibling layer, as filters nest today. The capture multiplies the fade into
-that region's opacity, so the child fades with its parent — per layer rather
-than as one group, the same approximation premultiply makes, confined to the
-nested case. A fading descendant inside a fade region premultiplies inside it
-(`FadeCapture::Inside`, unchanged).
+A fading view with a filtered descendant takes the fallback: the descendant's
+own layer gets the fade premultiplied into its quads, which is exact for that
+one layer. A fading descendant inside a fade region premultiplies inside it
+(`FadeCapture::Inside`).
 
-### 4. The layer's text honours its clip
+### 4. A layer's text keeps its own clip
 
-Pass 1.5 draws a layer's carved text full-bleed: `filter_text_*` records a
-`clip_bounds` per run and the layer path ignores it
-(`clip_planning.rs`, "unused by the layer path"). It sets each glyph
-instance's `clip_rect` from the run's clip, shifted into the layer's physical
-space. This is what keeps a truncated label inside its box once it fades, and
-it corrects filtered labels today.
+The filtered-text phase shifts each carved run into the layer's space. A run
+whose clip equals its group's clip is clipped by the ancestor alone and
+renders full-bleed — the ancestor clip applies at the composite. A run with a
+smaller clip, a truncated label's box, keeps it, shifted with the run, and the
+glyph instances carry it. `hash_filtered_text` folds the clip into the cache
+key.
 
 ### 5. Exit ghosts
 
-The ghost pass tags a fading ghost's frozen primitives with a fade region over
-their extents, under the same refusal rules as §2 applied to the frozen clips.
-A frozen primitive that already carries a region has the ghost's fade
-multiplied into it.
+The ghost pass applies the same rule to a fading ghost's frozen primitives:
+when every frozen quad shares one clip and mask and none carries a filter, the
+ghost's content, transformed at full alpha, is tagged with a fade region at the
+ghost's opacity.
 
 ### 6. Budget and fallback
 
-The filter pool holds twelve targets. A fade region needs one; a chain needs
-three. Planning (`render_clipped_quads`, where groups become ranges) walks
-regions in paint order and counts targets, skipping regions whose cache key
-will hit. A fade region that does not fit is untagged and premultiplied
-inline — its quads' opacity and its text's colour scaled, its text returned to
-the normal phases. A filter region that does not fit is skipped with a warning,
-as today.
+The layer-filter pool holds `LAYER_POOL_TARGETS` (12) targets a frame; a
+filter takes `TARGETS_PER_FILTER` (3), a fade region one.
+`Compositor::fit_fade_regions` runs before `render_clipped_quads`: it counts
+the frame's filters first — past the pool a filtered group is skipped, where a
+fade has a fallback — then gives each fade region a target in paint order and
+premultiplies the surplus (quads' opacity, queued text's colour, fill,
+outline and shadow alpha). The count is conservative: a filter whose cached
+layer hits takes no target but is counted.
 
-### 7. Composite clip rounding
+### 7. A layer's texels sit on the screen's pixels
 
-A helper beside `clamp_scissor_rect` converts a logical clip rect to a
-physical scissor with the pixel-centre rule. Pass 3 uses it, so a clip cuts
-the same pixels whether its content was drawn directly or through a layer.
+`RttCoordinateTransform::filter_layer` puts the layer's origin at the whole
+physical pixel at or before its padded box and extends its size to the whole
+pixel at or after the far edge. The composite then copies texels 1:1. With a
+fractional origin — a view sliding in — every screen pixel fell between four
+texels and each edge was resampled. `layer_filter_cache_key` hashes quad positions relative to that
+snapped origin, so a whole-pixel move reuses the layer and a sub-pixel move,
+which shifts content within the texels, does not.
 
-### 8. Overlays
+### 8. A layer composites over what the pass drew
 
-An overlay's `LayerTransform` already moves filter bounds with its clip
-(`LayerTransform::apply_clip`). Its opacity folds into a tagged group's region
-opacity instead of into that group's quads, so a fading toast inside a fading
-overlay composites once with the product.
+Pass 3 and the isolation arm composited with `clear: first_draw`, which
+cleared the target to transparent when the layer was the pass's first draw:
+the frame's clear colour was lost, and in a later z-band everything drawn
+before. Both now apply the pass's load op first (`apply_load_op`, which the
+stencil arm and the pass's closing clear use too) and composite with
+`clear: false`. Fades made this common: a fading view is often a frame's first
+group.
 
-### 9. Removed
+### 9. Composite clip rounding
+
+`compositor::pixel_centre_scissor` converts a logical clip rect to the
+physical scissor that keeps exactly the pixels whose centres lie inside it —
+the quad shader's rule. Pass 3 uses it, so a clip cuts the same pixels
+whether its content is drawn directly or through a layer.
+
+### 10. Overlays and screen transitions
+
+`LayerTransform::apply_group` moves a group's quads and clip. For a group
+that renders as a layer it folds the transform's opacity into the region's
+instead of each quad's, and `apply_text` leaves the opacity of layer-routed
+text to the layer. Overlays (`Renderer`, `HeadlessContext`) and the baked
+screen-transition path use it, so a fading toast inside a fading overlay
+composites once at the product.
+
+### 11. Removed
 
 `FadeLayer`, `SceneOutput::fade_layers`, `FadeComposite`,
-`Compositor::prepare_fade_composites` and `draw_fade_composites`, and the
-fade-layer plumbing in `Renderer` and `HeadlessContext`.
-`render_quads_and_text_to_texture` stays: the whole-tree render-transform path
-uses it.
-
-### 10. Documentation
-
-The presence plan's as-built note in `docs/completed/` states the rule:
-rectangle and rounded ancestor clips ride the composite; stencil clips, clips
-inside the subtree and filtered ancestors premultiply. The layer-filter notes
-gain the opacity field and the fade region.
+`Compositor::prepare_fade_composites` and `draw_fade_composites`, and the fade
+plumbing in `Renderer` and `HeadlessContext`. `render_quads_and_text_to_texture`
+stays: the whole-tree render-transform path uses it.
 
 ## Tests
 
-GPU tests (`tests/features/presence.rs`, `#[ignore = "requires GPU backend"]`):
+GPU (`#[ignore = "requires GPU backend"]`):
 
-- **Group semantics under a clipping root** — `overlap_scene` inside an
-  `Overflow::Hidden` root: the overlap pixel matches the group blend, not the
-  premultiply prediction. Fails today.
-- **Paint order** — a fading card under a clipping root, overlapped by a later
-  opaque sibling at the same z: the sibling stays on top. Fails if the fade
-  composites after its tree.
-- **Fading glass keeps its frost** — a backdrop card fading over a striped
-  background: mid-fade, the card region still shows the blurred stripes
-  weighted by the fade.
-- **A layer crossing its clip** — a fading card partly outside the clip:
-  pixels outside are exactly the background; inside match the group blend.
-- **Fractional clip edge** — a clip edge at x.3 and x.7 physical pixels: the
-  layer composite keeps exactly the columns the quad shader keeps for the same
-  clip on unflattened content.
-- **Exit under a clip** — a ghost under a clipping root flattens and fades with
-  the group blend.
-- **A layer taller than the device limit** — content taller than
-  `max_texture_dimension_2d` under a window-sized clip flattens into a
-  window-sized layer.
-- **Truncated text stays in its box** — a fading `Ellipsis` label starting with
-  `j` under a clipping root, raster and SDF: no coverage outside its box.
-- **Fallback past the budget** — more fading regions than the pool holds: the
-  surplus premultiplies, nothing disappears.
-- **Nested filter** — a blurred child of a fading card fades with it.
+- `tests/features/fade_layers.rs` — each scene asserts the faded frame is the
+  group blend `p·with + (1−p)·without` of the frame with the view opaque and
+  the frame with it removed, at every pixel, and which route the fade took:
+  overlapping translucency under a clip; paint order under a later sibling;
+  fading glass keeping its frost; a layer crossing its clip; a fractional clip
+  edge; a layer taller than any texture; a truncated label (`Clip` and
+  `Ellipsis`); a filtered child (fallback route); a toast in a sliding, fading
+  overlay. Forcing every fade onto the fallback fails all of the layer scenes;
+  reverting the scissor rounding fails the fractional clip; deriving the
+  identity from current bounds, or premultiplying the overlay's opacity into
+  the quads, fails the overlay scene.
+- `tests/features/presence.rs` — the exit ghost's exact blend with and without
+  a clipping container; a fade layer at a fractional position matching its
+  inline render (fails without the origin snap and without the cache-key
+  change); the overlap scene's group blend; the fallback past the pool,
+  driven by the real budget (twelve fading views painted first); a per-edge
+  border on both routes.
+- `tests/features/text_clip.rs` — every single-line mode stays in its box.
 
-Unit tests (`view_tree_tests.rs`): a fading view under an `Overflow::Hidden`
-ancestor tags its quads and text with a fade region whose bounds are the
-content extents within the clip; a truncated label inside it keeps the region;
-an `Overflow::Hidden` container inside it, a stencil ancestor, or a filtered
-ancestor sends it to the fallback; content wholly outside the clip emits
-nothing; a fade region's cache key is stable across opacity changes.
+Unit: fade regions in `view_tree_tests.rs` (bounds cut to the clip, nothing
+wholly outside it, a truncated label's clip inside a region, stencil and
+filtered ancestors fall back, a z-sort split falls back, and the ported
+presence and node-transform tests); `layer_cache_key_tracks_the_texels`
+(`clip_planning.rs`); `filter_layer_origin_snaps_to_whole_pixels`;
+`pixel_centre_scissor_keeps_pixels_whose_centres_are_inside`;
+`a_layer_group_takes_opacity_on_its_composite` (`layer_transform.rs`).
 
-lumina-ui: a scene-level test that a presence child under the app's scroll
-viewport emits a fade region, so the runner shape stays covered.
+lumina-ui (open): a scene-level test that a presence child under the app's
+scroll viewport emits a fade region, so the runner shape stays covered.
+
+## Goldens
+
+Every baseline was rendered on the RTX 5090, so this Mac compares nothing.
+Rendered here before and after, the only changes are the `animations/`
+presence frames: `presence_toast_enter_00`–`02` and
+`presence_middle_dismiss_flip_00`–`03` differ at anti-aliased edges (up to 27
+levels), where the old path's resampled edges become the exact ones.
+Regenerate on the 5090 and inspect those, nothing else.
+
+## Found along the way, not fixed here
+
+- **The premultiply fallback does not fade glass.** A backdrop quad at quad
+  opacity 0 still paints its full frost: the backdrop composite ignores the
+  quad's opacity. Every fade that takes the fallback — past the pool, under a
+  stencil clip, with a clip inside it — leaves its glass standing.
+- **An explicit width loses to a single-line run's text.**
+  `apply_text_min_size` (`tree_helpers.rs`) sets a non-wrapping text view's
+  `min_width` to its text's width, so `.width(100)` on a truncating label still
+  lays out at its natural width unless the caller also sets `.min_width(0.0)`.
+  CSS resolves a specified width first.
 
 ## Out of scope
 
@@ -288,10 +329,6 @@ clip replacing the run's own instead:
 
 ## Cost
 
-Touches `types.rs` (`FilterRegion::opacity`, `FadeLayer` removed),
-`view_tree_scene.rs` (capture and ghost tagging), `clip_planning.rs` and
-`compositor.rs` (budget and fallback, one-target fade regions, pass 1.5 text
-clips, pass 3 opacity and scissor, fade composites removed),
-`layer_transform.rs`, `renderer.rs` and `headless.rs` (overlay opacity, fade
-plumbing removed). Runtime: a fade in an app spends one pooled target while
-its content changes and a single composite draw while only its opacity does.
+A fade in an app spends one pooled target while its content changes and a
+single composite draw while only its opacity does — cheaper than the path it
+replaces, which re-rendered its subtree every frame.

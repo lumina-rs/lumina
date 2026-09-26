@@ -685,14 +685,8 @@ mod tests {
     fn context_hash_tracks_inherited_filter() {
         use crate::api::Filter;
 
-        let region_a = FilterRegion {
-            chain: Filter::Blur(2.0).into(),
-            bounds: [0.0, 0.0, 10.0, 10.0],
-        };
-        let region_b = FilterRegion {
-            chain: Filter::Blur(4.0).into(),
-            bounds: [0.0, 0.0, 10.0, 10.0],
-        };
+        let region_a = FilterRegion::new(Filter::Blur(2.0).into(), [0.0, 0.0, 10.0, 10.0]);
+        let region_b = FilterRegion::new(Filter::Blur(4.0).into(), [0.0, 0.0, 10.0, 10.0]);
 
         let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None);
         let with_a = hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None);

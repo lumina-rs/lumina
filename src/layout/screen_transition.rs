@@ -742,11 +742,10 @@ impl ScreenLayerRenderData {
         let z_ceiling =
             self.transform.z_offset + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
         for group in &mut self.groups {
+            self.transform.apply_group(group);
             for quad in &mut group.quads {
-                self.transform.apply_quad(quad);
                 quad.position[2] = quad.position[2].min(z_ceiling);
             }
-            self.transform.apply_clip(group);
         }
         for t in &mut self.text {
             self.transform.apply_text(t);

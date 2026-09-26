@@ -1264,7 +1264,6 @@ fn vibrant_text_renders_inside_cached_container() {
             1,
             &infos,
             &[],
-            &[],
             true,
         )
         .expect("render");
@@ -1628,7 +1627,6 @@ fn text_renders_inside_cached_container() {
                 None,
                 1,
                 &infos,
-                &[],
                 &[],
                 true,
             )

@@ -97,13 +97,15 @@ pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
+pub(crate) use types::FADE_OPACITY_MIN;
 pub use types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FadeLayer, FilterRegion, FocusDirection,
-    IsolatedLayer, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform, SceneOutput,
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, FocusDirection, IsolatedLayer,
+    LayoutError, NodeTransform, PositionedText, Rect, RenderTransform, SceneOutput,
     ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::{ForeignViewport, RasterImageRequest, SvgImageRequest};
+pub(crate) use view_tree_scene::premultiply_fade_groups;
 #[cfg(feature = "text")]
 pub(crate) use view_tree_scene::strip_all_scroll_keys;
 pub use view_tree_winit::{EventResponse, FocusedIme};

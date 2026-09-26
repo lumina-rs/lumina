@@ -1038,7 +1038,7 @@ fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
 }
 
 /// Returns true if two alpha mask configurations are equivalent.
-fn alpha_masks_match(a: &Option<AlphaMaskRegion>, b: &Option<AlphaMaskRegion>) -> bool {
+pub(crate) fn alpha_masks_match(a: &Option<AlphaMaskRegion>, b: &Option<AlphaMaskRegion>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(ma), Some(mb)) => {

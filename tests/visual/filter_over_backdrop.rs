@@ -73,7 +73,7 @@ fn card_at(
         None => quad.color(Color::srgb(0.85, 0.88, 0.95)),
     };
     ClippedQuadGroup {
-        filter: chain.map(|chain| FilterRegion { chain, bounds }),
+        filter: chain.map(|chain| FilterRegion::new(chain, bounds)),
         quads: vec![quad],
         ..Default::default()
     }
@@ -330,10 +330,10 @@ fn golden_filtered_layer_strata_interleave() {
     let blue = Color::srgb(0.05, 0.2, 1.0);
     let [cx, cy, cw, ch] = CARD;
     let layer = ClippedQuadGroup {
-        filter: Some(FilterRegion {
-            chain: FilterChain::new(Filter::Blur(3.0)),
-            bounds: LAYER,
-        }),
+        filter: Some(FilterRegion::new(
+            FilterChain::new(Filter::Blur(3.0)),
+            LAYER,
+        )),
         quads: vec![
             Quad::new()
                 .at(25.0, 60.0)

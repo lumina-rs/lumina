@@ -126,15 +126,26 @@ impl RttCoordinateTransform {
     /// spatial padding, at 1:1 with the screen. The filter arm renders the
     /// subtree with this origin as its `viewport_offset`, so a backdrop
     /// composited through this transform lands under the layer's own quads.
+    ///
+    /// The origin is the whole physical pixel at or before the padded box's
+    /// corner, and the extent reaches the whole pixel at or after its far
+    /// edge: the target's texels then sit on the screen's pixels, and the
+    /// composite copies them 1:1. A fractional origin — a layer sliding in —
+    /// would put every screen pixel between four texels and soften each edge
+    /// by resampling.
     pub fn filter_layer(filter: &FilterRegion, scale: f32) -> Self {
         let [bx, by, bw, bh] = filter.bounds;
         let [pad_l, pad_t, pad_r, pad_b] = filter.chain.spatial_padding();
+        let left = ((bx - pad_l) * scale).floor();
+        let top = ((by - pad_t) * scale).floor();
+        let right = ((bx + bw + pad_r) * scale).ceil();
+        let bottom = ((by + bh + pad_b) * scale).ceil();
         Self {
-            origin: ((bx - pad_l) * scale, (by - pad_t) * scale),
+            origin: (left, top),
             pool_scale: (1.0, 1.0),
             target_dims: (
-                (((bw + pad_l + pad_r) * scale).ceil() as u32).max(1),
-                (((bh + pad_t + pad_b) * scale).ceil() as u32).max(1),
+                ((right - left) as u32).max(1),
+                ((bottom - top) as u32).max(1),
             ),
         }
     }
@@ -1104,10 +1115,10 @@ mod tests {
     /// origin the filter arm shifts its subtree by.
     #[test]
     fn filter_layer_transform_is_the_padded_box() {
-        let filter = FilterRegion {
-            chain: FilterChain::new(Filter::Blur(4.0)),
-            bounds: [24.0, 24.0, 32.0, 32.0],
-        };
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(4.0)),
+            [24.0, 24.0, 32.0, 32.0],
+        );
         let xform = RttCoordinateTransform::filter_layer(&filter, 2.0);
         assert_eq!(xform.pool_scale, (1.0, 1.0));
         assert_eq!(
@@ -1117,6 +1128,17 @@ mod tests {
         );
         assert_eq!(xform.target_dims, (112, 112));
         assert_eq!(xform.radius_scale(), 1.0);
+    }
+
+    /// A layer at a fractional position gets a whole-pixel origin, grown so
+    /// the target still covers the box: texels land on screen pixels.
+    #[test]
+    fn filter_layer_origin_snaps_to_whole_pixels() {
+        let fade = FilterRegion::fade([10.3, 20.7, 30.0, 40.0], 0.5);
+        let xform = RttCoordinateTransform::filter_layer(&fade, 2.0);
+        // Box at 2×: x 20.6..80.6, y 41.4..121.4.
+        assert_eq!(xform.origin, (20.0, 41.0));
+        assert_eq!(xform.target_dims, (61, 81));
     }
 
     /// Pixel rects truncate their origin and round their extent up, so a

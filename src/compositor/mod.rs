@@ -95,8 +95,8 @@ pub use region_blur_pool::{
     DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool, clamp_max_regions,
 };
 pub use request::{
-    AutoBackdropRequest, BackdropRequest, FadeComposite, InstanceBackdropRequest,
-    InstanceRenderRequest, RenderRequest, RttComposite, ScreenComposite,
+    AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
+    RenderRequest, RttComposite, ScreenComposite,
 };
 pub use state::DeltaUploadStats;
 #[cfg(feature = "text")]
@@ -140,6 +140,27 @@ pub fn clamp_scissor_rect(
     Some((x, y, clamped_w, clamped_h))
 }
 
+/// The physical scissor `[x, y, w, h]` for a logical clip rect: exactly the
+/// pixels whose centres lie inside `clip × scale`.
+///
+/// This is the rule the quad shader's clip test applies (a fragment at pixel
+/// centre `c` survives when `edge ≤ c < edge + extent`), so a clip cuts the
+/// same pixels whether its content is drawn directly or composited from a
+/// layer. Per axis the first kept pixel is `ceil(edge − 0.5)` and the end is
+/// `ceil(edge + extent − 0.5)`; both floor at zero, so a clip reaching past
+/// the target's top-left keeps the pixels that exist. Clamp the result to the
+/// viewport with [`clamp_scissor_rect`].
+pub fn pixel_centre_scissor(clip: [f32; 4], scale: f32) -> [u32; 4] {
+    let span = |edge: f32, extent: f32| {
+        let first = (edge * scale - 0.5).ceil().max(0.0);
+        let end = ((edge + extent) * scale - 0.5).ceil().max(first);
+        (first as u32, (end - first) as u32)
+    };
+    let (x, w) = span(clip[0], clip[2]);
+    let (y, h) = span(clip[1], clip[3]);
+    [x, y, w, h]
+}
+
 /// Records text reaching the rasterization boundary in a build without the
 /// `text` feature.
 ///
@@ -165,7 +186,52 @@ pub(crate) fn note_dropped_text(count: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_scissor_rect;
+    use super::{clamp_scissor_rect, pixel_centre_scissor};
+
+    #[test]
+    fn pixel_centre_scissor_keeps_pixels_whose_centres_are_inside() {
+        // Integral edges keep exactly the covered pixels.
+        assert_eq!(
+            pixel_centre_scissor([10.0, 20.0, 30.0, 40.0], 1.0),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(
+            pixel_centre_scissor([10.0, 20.0, 30.0, 40.0], 2.0),
+            [20, 40, 60, 80]
+        );
+        // x = 0.3 covers pixel 0's centre (0.5); x = 0.7 does not.
+        assert_eq!(
+            pixel_centre_scissor([0.3, 0.0, 10.0, 1.0], 1.0),
+            [0, 0, 10, 1]
+        );
+        assert_eq!(
+            pixel_centre_scissor([0.7, 0.0, 10.0, 1.0], 1.0),
+            [1, 0, 10, 1]
+        );
+        // End at 10.3 excludes pixel 10 (centre 10.5); at 10.7 includes it.
+        assert_eq!(
+            pixel_centre_scissor([0.0, 0.0, 10.3, 1.0], 1.0),
+            [0, 0, 10, 1]
+        );
+        assert_eq!(
+            pixel_centre_scissor([0.0, 0.0, 10.7, 1.0], 1.0),
+            [0, 0, 11, 1]
+        );
+        // A clip starting left of the target keeps the pixels that exist; an
+        // empty or inverted one keeps none.
+        assert_eq!(
+            pixel_centre_scissor([-5.0, 0.0, 10.0, 1.0], 1.0),
+            [0, 0, 5, 1]
+        );
+        assert_eq!(
+            pixel_centre_scissor([4.0, 0.0, 0.0, 1.0], 1.0),
+            [4, 0, 0, 1]
+        );
+        assert_eq!(
+            pixel_centre_scissor([-20.0, 0.0, 10.0, 1.0], 1.0),
+            [0, 0, 0, 1]
+        );
+    }
 
     // Viewport: 1600x1200 for all tests (matches bug report)
     const VP_W: u32 = 1600;

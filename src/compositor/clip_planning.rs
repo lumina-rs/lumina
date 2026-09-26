@@ -291,9 +291,11 @@ pub(super) fn alpha_masks_match(
 /// complete fingerprint of the blurred result: it folds in the filter chain's
 /// parameters, the layer's logical size and the render scale (which set the physical
 /// raster and the blur kernel), and each quad's appearance ([`Style::visual_hash`])
-/// and size. Quad positions are hashed **relative to the element origin**, so a pure
-/// translation of a static layer keeps the same key — the blur is unchanged, only the
-/// composite position moves. The key changes exactly when the blurred layer would.
+/// and size. Quad positions are hashed **relative to the layer's origin** — the whole
+/// physical pixel its target starts at — so a static layer moved by whole pixels keeps
+/// the same key: the texels are unchanged, only the composite position moves. A
+/// sub-pixel move changes where the content falls within those texels, and so the
+/// key. The key changes exactly when the finished layer would.
 pub(super) fn layer_filter_cache_key(
     group: &crate::layout::ClippedQuadGroup,
     scale: f32,
@@ -303,7 +305,7 @@ pub(super) fn layer_filter_cache_key(
     let filter = group.filter.as_ref()?;
     let mut hasher = crate::hash::FastHasher::default();
 
-    let [ox, oy, ow, oh] = filter.bounds;
+    let [_, _, ow, oh] = filter.bounds;
     // Size + scale set the physical raster and the σ×scale blur kernel.
     ow.to_bits().hash(&mut hasher);
     oh.to_bits().hash(&mut hasher);
@@ -311,7 +313,13 @@ pub(super) fn layer_filter_cache_key(
     filter.chain.hash_params(&mut hasher);
 
     // Subtree content: appearance + size of every quad, position relative to the
-    // element origin so translation does not invalidate.
+    // layer's origin so a whole-pixel translation does not invalidate.
+    let (ox, oy) = {
+        let (x, y) =
+            super::render::backdrop_subpass::RttCoordinateTransform::filter_layer(filter, scale)
+                .origin;
+        (x / scale, y / scale)
+    };
     group.quads.len().hash(&mut hasher);
     for q in &group.quads {
         (q.position[0] - ox).to_bits().hash(&mut hasher);
@@ -613,7 +621,8 @@ pub(super) fn compute_phase_cuts(
 /// key translation-invariant, exactly as the quad fingerprint above does, so a
 /// pure move of a static filtered layer still reuses its cached blur. Covers
 /// everything that changes the rasterized, blurred text — the string, position,
-/// metrics, colour, font selection, overflow, and the shadow/outline style.
+/// metrics, colour, font selection, overflow and clip, and the shadow/outline
+/// style.
 #[cfg(feature = "text")]
 pub(super) fn hash_filtered_text(
     t: &crate::compositor::state::QueuedText,
@@ -633,6 +642,7 @@ pub(super) fn hash_filtered_text(
     t.font_style.hash(hasher);
     t.font_features.hash(hasher);
     t.overflow.hash(hasher);
+    t.clip_bounds.map(|c| c.map(f32::to_bits)).hash(hasher);
     t.max_width.map(f32::to_bits).hash(hasher);
     t.letter_spacing.to_bits().hash(hasher);
     t.text_scale.to_bits().hash(hasher);
@@ -975,5 +985,24 @@ mod tests {
                 region.rotation
             );
         }
+    }
+
+    /// The cached layer is reused exactly when its texels would be unchanged:
+    /// a whole-pixel move and a change of composite opacity keep the key; a
+    /// sub-pixel move shifts the content within the texels and changes it.
+    #[test]
+    fn layer_cache_key_tracks_the_texels() {
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        let group = |x: f32, opacity: f32| ClippedQuadGroup {
+            filter: Some(FilterRegion::fade([x, 10.0, 40.0, 20.0], opacity)),
+            quads: vec![crate::api::Quad::new().at(x, 10.0).size(40.0, 20.0)],
+            ..Default::default()
+        };
+        let key = |x: f32, opacity: f32| super::layer_filter_cache_key(&group(x, opacity), 2.0);
+        assert_eq!(key(10.25, 0.5), key(11.25, 0.5), "a two-pixel move at 2×");
+        assert_eq!(key(10.25, 0.5), key(10.75, 0.5), "a one-pixel move at 2×");
+        assert_ne!(key(10.25, 0.5), key(10.5, 0.5), "a half-pixel move at 2×");
+        assert_eq!(key(10.25, 0.5), key(10.25, 0.9), "composite opacity");
     }
 }
