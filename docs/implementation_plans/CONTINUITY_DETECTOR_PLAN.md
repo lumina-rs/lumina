@@ -1,8 +1,8 @@
 # Continuity Detector Plan
 
-> **Status:** IN PROGRESS (2026-09-26). The lumina half (walker and
-> analysis) is built and tested on branch `continuity-detector`; the
-> lumina-devtools recorder, protocol and MCP tool are next.
+> **Status:** BUILT (2026-09-26), in lumina and lumina-devtools, and checked
+> end to end against the glass workshop and the image viewer (below). The
+> `check_continuity` MCP tool is live once `lumina-mcp` is rebuilt.
 >
 > **Problem:** the design guide's continuity test ("A change moves as one
 > thing") asks an author to list every region a state change moves and make
@@ -133,11 +133,31 @@ impl ViewTree {
 }
 ```
 
+## Identity
+
+A region is followed from frame to frame by its **identity**, not its
+engine key. An auto-key is a path from the root, so removing one wrapper
+(the workshop's split view) renames every view under it, and the old paths
+go on to name different views: a first live run reported 327 lines, most of
+them checkerboard cells "resizing" from lenses. The identity of a view with
+a `.key()` is that key, which the author declared and which holds under any
+parent. Any other view's identity is its child-index path from the nearest
+declared key (`workshop-canvas/0/1`), which survives every change outside
+that key's subtree.
+
+A path identity names a view only under its parent, so it continues its
+track only while its parent's track continues, and only while its role is
+the same (a container re-wrapped in place, same box, different role, is
+still the same region on screen). Carriers name the view they carry by
+engine key, and a morph by the key it flew out of; the analysis joins both
+to that view's track through the engine key. The same run after these rules
+reported seven lines, each a real region.
+
 ## Reporting the outermost change
 
-A structural swap renames every automatic key under it, and a panel that
-moves carries its descendants. Reporting each of them would bury the one
-line that matters. The analysis therefore:
+A panel that moves carries its descendants, and a subtree that arrives
+arrives whole. Reporting each descendant would bury the one line that
+matters. The analysis therefore:
 
 1. **Suppresses descendants of an appearing or disappearing region.** If a
    subtree arrives, only its root is reported.
@@ -147,24 +167,30 @@ line that matters. The analysis therefore:
    A zoom or scroll jump is reported once, on the view whose content scale
    or offset jumped.
 
-In the glass workshop's minify this produces the regions the guideline's
-worked example names, and nothing under them. Nothing in the minify
-animates today, so every line is instant; the numbers are illustrative:
+The glass workshop's minify, recorded live:
 
 ```
-6 frames
-instant (4):
-  workshop-canvas  resized  [0,0 848×720] → [0,0 1200×720]  frame 1
-  View __0/0/1 in workshop-canvas  moved, rescaled  [124,96 900×600] → [300,96 900×600]  frame 2
-  View __0/2  disappeared  [848,0 352×720] → —  frame 1
-  View __1  appeared  — → [1012,16 172×40]  frame 1
+24 frames
+instant (7):
+  Slider "Split view divider" (__split_divider_SignalId(144))  disappeared  [636,0 4×720] → —  frame 2
+  View __0  disappeared  [0,0 636×720] → —  frame 2
+  View __1  appeared  — → [981,8 111×30]  frame 2
+  View __2  disappeared  [640,0 460×720] → —  frame 2
+  tooltip-2  moved  [1062,16 22×22] → [1066,12 22×22]  frame 2
+  workshop-canvas  resized  [0,0 636×720] → [0,0 1100×720]  frame 2
+  View workshop-canvas/0  moved, rescaled  [24,112 400×300] → [139,24 400×300]  frame 3
 ```
 
-Once the panel morphs into the pill, the pane and pill lines go (a
-`SharedMorph` carries both), the flight is continuous motion, and the two
-canvas lines move under **snap beside motion**: the guideline's failure,
-stated by the tool. Once pane sizes animate and the fit resolves in layout,
-they go too.
+Nothing in the minify animates, so every line is instant. The canvas
+resizes on frame 2 and the glass inside it re-fits on frame 3: the fit is
+fed back from `after_layout`, a frame late, measured rather than inferred.
+`tooltip-2` is two buttons, the inspector's minify and the pill's expand,
+that share a generated key; the tool reports them as one view jumping 4 px.
+
+Once the panel morphs into the pill, the pane and pill lines go, the flight
+is continuous motion, and the canvas lines move under **snap beside
+motion**. Once pane sizes animate and the fit resolves in layout, they go
+too.
 
 ## Where each part lives
 
@@ -229,12 +255,17 @@ they go too.
 - `painted_regions` and `get_rendered_bounds` agree for every view of a tree
   with scale, scroll, translation, rotation and a `NodeTransform`.
 
-**End to end (MCP, against lumina-ui examples):**
-- **Known good:** the image viewer's library → detail hero reports nothing
-  beside motion. If it does, the detector is wrong, not the viewer.
-- **Known bad:** the glass workshop's minify reports the canvas and the pane,
-  as above. `split_view`'s double-click collapse reports the second pane
-  resizing.
+**End to end (lumina-devtools `tests/live_app.rs` with
+`LUMINA_LIVE_CONTINUITY`, against running lumina-ui examples):**
+- **The glass workshop's minify** reports the regions above.
+- **The image viewer's library → detail open** was expected to report
+  nothing, on the assumption that the hero flight was the whole change. It
+  reports four snaps beside the flight, and they are real: the library and
+  the detail pane share one key in the row (`viewer-pane`), so the swap
+  between them is instant, and the grid vanishes on the frame the flight
+  starts while the photograph is still at its tile. The toolbar's per-state
+  bars swap on the same frame. The tool read the code's decision correctly;
+  whether the decision stands is a design question it now makes visible.
 
 ## Scope
 

@@ -28,7 +28,6 @@
 //! parent is not reported. A region that appears or disappears together with
 //! its parent is not reported either: the parent's line covers it.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -238,44 +237,89 @@ impl fmt::Display for Discontinuity {
 /// A region's samples across the recording, one slot per frame.
 struct Track<'a> {
     samples: Vec<Option<&'a PaintedRegion>>,
+    /// Its latest sample painted by its live view, not a carrier.
+    live: Option<&'a PaintedRegion>,
+    /// The track of that sample's parent.
+    parent: Option<usize>,
+}
+
+impl Track<'_> {
+    /// Whether `region`, found under this track's identity with its parent on
+    /// `parent`, is still the view this track follows.
+    ///
+    /// A declared key is the view wherever it moves. A path identity names
+    /// a view only under its parent, so under a different parent it is a
+    /// different view; so is a different role, unless the box is unchanged:
+    /// a container re-wrapped in place is the same region on screen.
+    fn continues_as(&self, region: &PaintedRegion, parent: Option<usize>) -> bool {
+        let Some(live) = self.live else {
+            return true;
+        };
+        region.declared
+            || (self.parent == parent && (live.role == region.role || live.rect == region.rect))
+    }
 }
 
 fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
     let n = frames.len();
-    let mut ids: HashMap<Cow<'static, str>, usize> = HashMap::new();
     let mut tracks: Vec<Track<'_>> = Vec::new();
-    // Per frame: key → track, for resolving parents on that frame.
+    // The track each identity, and each engine key, last belonged to.
+    let mut by_identity: HashMap<&str, usize> = HashMap::new();
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    // Per frame: identity → track, for resolving parents on that frame.
     let mut frame_ids: Vec<HashMap<&str, usize>> = Vec::with_capacity(n);
 
     for (i, frame) in frames.iter().enumerate() {
         let mut this_frame = HashMap::with_capacity(frame.regions.len());
         for region in &frame.regions {
-            let id = match ids.get(&region.key) {
-                Some(&id) => id,
-                None => {
-                    let continued = region
-                        .continues
-                        .as_ref()
-                        .and_then(|from| ids.get(from).copied());
-                    let id = continued.unwrap_or_else(|| {
-                        tracks.push(Track {
-                            samples: vec![None; n],
-                        });
-                        tracks.len() - 1
-                    });
-                    ids.insert(region.key.clone(), id);
-                    id
-                }
-            };
+            // Parents precede their children in a frame, so the parent's
+            // track for this frame is already known.
+            let parent = region
+                .parent
+                .as_deref()
+                .and_then(|p| this_frame.get(p).copied());
+            // A carrier names the view it carries by engine key, and a morph
+            // continues the view it flew out of; both join that view's track.
+            let joined = if region.carrier.is_some() {
+                by_identity
+                    .get(region.identity.as_ref())
+                    .or_else(|| by_key.get(region.key.as_ref()))
+                    .copied()
+            } else {
+                by_identity
+                    .get(region.identity.as_ref())
+                    .copied()
+                    .filter(|&id| tracks[id].continues_as(region, parent))
+            }
+            .or_else(|| {
+                region
+                    .continues
+                    .as_deref()
+                    .and_then(|from| by_key.get(from).copied())
+            });
+            let id = joined.unwrap_or_else(|| {
+                tracks.push(Track {
+                    samples: vec![None; n],
+                    live: None,
+                    parent: None,
+                });
+                tracks.len() - 1
+            });
+            if region.carrier.is_none() {
+                tracks[id].live = Some(region);
+                tracks[id].parent = parent;
+            }
             tracks[id].samples[i] = Some(region);
-            this_frame.insert(region.key.as_ref(), id);
+            by_identity.insert(region.identity.as_ref(), id);
+            by_key.insert(region.key.as_ref(), id);
+            this_frame.insert(region.identity.as_ref(), id);
         }
         frame_ids.push(this_frame);
     }
 
     let dt = |i: usize| frames[i].dt.clamp(f32::EPSILON, MAX_STEP);
     let parent_at = |region: &PaintedRegion, i: usize| -> Option<&PaintedRegion> {
-        let parent = region.parent_key.as_deref()?;
+        let parent = region.parent.as_deref()?;
         let id = *frame_ids[i].get(parent)?;
         tracks[id].samples[i]
     };
@@ -414,7 +458,7 @@ fn parent_at_prev<'a>(
     parent: &PaintedRegion,
     i: usize,
 ) -> Option<&'a PaintedRegion> {
-    let id = *frame_ids[i].get(parent.key.as_ref())?;
+    let id = *frame_ids[i].get(parent.identity.as_ref())?;
     tracks[id].samples[i - 1]
 }
 
@@ -425,7 +469,7 @@ fn parent_now<'a>(
     parent: &PaintedRegion,
     i: usize,
 ) -> Option<&'a PaintedRegion> {
-    let id = *frame_ids[i - 1].get(parent.key.as_ref())?;
+    let id = *frame_ids[i - 1].get(parent.identity.as_ref())?;
     tracks[id].samples[i]
 }
 
@@ -513,7 +557,7 @@ fn discontinuity(
     };
     Discontinuity {
         name: region.name.clone(),
-        key: region.key.to_string(),
+        key: region.identity.to_string(),
         frame,
         changes,
         before: rect(before),
@@ -523,6 +567,8 @@ fn discontinuity(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
     use crate::layout::Carrier;
 
@@ -531,8 +577,11 @@ mod tests {
     fn region(key: &str, parent: Option<&str>, rect: Rect) -> PaintedRegion {
         PaintedRegion {
             key: Cow::Owned(key.to_owned()),
-            parent_key: parent.map(|p| Cow::Owned(p.to_owned())),
+            identity: Cow::Owned(key.to_owned()),
+            declared: !key.starts_with("__"),
+            parent: parent.map(|p| Cow::Owned(p.to_owned())),
             continues: None,
+            role: "View",
             name: key.to_owned(),
             rect,
             visible: Some(rect),
@@ -763,6 +812,113 @@ mod tests {
         };
         let ys: Vec<f32> = spring(-60.0, 0.3).iter().map(|dy| 310.0 + dy).collect();
         let report = record(ys.into_iter().map(frame).collect());
+        assert!(report.is_continuous(), "{report}");
+    }
+
+    #[test]
+    fn a_different_role_under_the_same_identity_is_a_different_view() {
+        let divider = || {
+            let mut r = region("__1", None, Rect::new(636.0, 0.0, 4.0, 720.0));
+            r.role = "Slider";
+            r
+        };
+        let pill = || region("__1", None, Rect::new(981.0, 8.0, 111.0, 30.0));
+        let report = record(vec![vec![divider()], vec![pill()], vec![pill()]]);
+        let changes: Vec<&[Change]> = report
+            .instant
+            .iter()
+            .map(|d| d.changes.as_slice())
+            .collect();
+        assert_eq!(
+            changes,
+            [&[Change::Disappeared][..], &[Change::Appeared][..]],
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_container_re_wrapped_in_place_is_the_same_region() {
+        let root = |role: &'static str| {
+            let mut r = region("__", None, Rect::new(0.0, 0.0, 1100.0, 720.0));
+            r.role = role;
+            r
+        };
+        let report = record(vec![
+            vec![root("Group")],
+            vec![root("View")],
+            vec![root("View")],
+        ]);
+        assert!(report.is_continuous(), "{report}");
+    }
+
+    #[test]
+    fn a_child_under_a_different_parent_is_a_different_view() {
+        let frame = |parent_role: &'static str, parent_rect: Rect, child_rect: Rect| {
+            let mut parent = region("__1", None, parent_rect);
+            parent.role = parent_role;
+            let child = region("__1/0", Some("__1"), child_rect);
+            vec![parent, child]
+        };
+        let divider = || {
+            frame(
+                "Slider",
+                Rect::new(636.0, 0.0, 4.0, 720.0),
+                Rect::new(637.0, 348.0, 2.0, 24.0),
+            )
+        };
+        let pill = || {
+            frame(
+                "View",
+                Rect::new(981.0, 8.0, 111.0, 30.0),
+                Rect::new(985.0, 15.0, 77.0, 16.0),
+            )
+        };
+        let report = record(vec![divider(), pill(), pill()]);
+        let mut lines: Vec<(&str, &[Change])> = report
+            .instant
+            .iter()
+            .map(|d| (d.name.as_str(), d.changes.as_slice()))
+            .collect();
+        lines.sort_unstable_by_key(|(name, changes)| (*name, format!("{changes:?}")));
+        assert_eq!(
+            lines,
+            [
+                ("__1", &[Change::Appeared][..]),
+                ("__1", &[Change::Disappeared][..]),
+            ],
+            "the grip is not the label it shares a path with: {report}"
+        );
+    }
+
+    #[test]
+    fn a_declared_key_is_the_same_view_under_a_new_parent() {
+        let frame = |parent: &str, width: f32| {
+            vec![
+                region(parent, None, Rect::new(0.0, 0.0, 1100.0, 720.0)),
+                region("canvas", Some(parent), Rect::new(0.0, 0.0, width, 720.0)),
+            ]
+        };
+        let report = record(vec![
+            frame("__0", 636.0),
+            frame("__", 1100.0),
+            frame("__", 1100.0),
+        ]);
+        let canvas: Vec<&[Change]> = report
+            .instant
+            .iter()
+            .filter(|d| d.name == "canvas")
+            .map(|d| d.changes.as_slice())
+            .collect();
+        assert_eq!(canvas, [&[Change::Resized][..]], "{report}");
+    }
+
+    #[test]
+    fn an_exit_ghost_joins_its_view_by_engine_key() {
+        let mut live = at_x("__0/0/1", 0.0);
+        live.identity = Cow::Borrowed("list/1");
+        let mut ghost = at_x("__0/0/1", 0.0);
+        ghost.carrier = Some(Carrier::ExitGhost);
+        let report = record(vec![vec![live], vec![ghost], vec![]]);
         assert!(report.is_continuous(), "{report}");
     }
 

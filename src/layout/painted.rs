@@ -29,20 +29,36 @@ const INVISIBLE: f32 = 0.001;
 /// One view as painted on the current frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaintedRegion {
-    /// The view's key: its own `.key()`, or the path auto-key every keyed
-    /// tree assigns. Overlay views are prefixed with `overlay:<layer key>/`,
-    /// because each overlay is its own tree and auto-keys repeat across trees.
+    /// The view's engine key: its own `.key()`, or the path auto-key every
+    /// tree assigns. Carriers ([`Carrier`]) refer to views by it. Overlay
+    /// views are prefixed with `overlay:<layer key>/`, because each overlay is
+    /// its own tree and auto-keys repeat across trees.
     pub key: Cow<'static, str>,
-    /// The key of the view this one is painted inside, `None` for a root or a
-    /// region painted outside any tree (a morph, a ghost).
-    pub parent_key: Option<Cow<'static, str>>,
-    /// The key of a region this one takes over from: a shared morph continues
-    /// the view it flies out of when that view's key differs from its
-    /// destination's.
+    /// What makes this the same region from frame to frame: the view's own
+    /// `.key()` when it has one, else its child-index path from the nearest
+    /// view that has one (`workshop-canvas/0/1`).
+    ///
+    /// An auto-key is a path from the root, so a wrapper added or removed
+    /// anywhere above a view renames it, and the old path goes on to name a
+    /// different view. A path from the nearest declared key survives every
+    /// change outside that key's subtree.
+    pub identity: Cow<'static, str>,
+    /// Whether `identity` is a key the view's author set, which holds under
+    /// any parent, rather than a path, which names a view only under its
+    /// parent.
+    pub declared: bool,
+    /// The identity of the view this one is painted inside, `None` for a root
+    /// or a region painted outside any tree (a morph, a ghost).
+    pub parent: Option<Cow<'static, str>>,
+    /// The engine key of a region this one takes over from: a shared morph
+    /// continues the view it flies out of when that view's key differs from
+    /// its destination's.
     pub continues: Option<Cow<'static, str>>,
+    /// The view's accessibility role name (`"View"` for a plain container).
+    /// A different role under the same identity is a different view.
+    pub role: &'static str,
     /// A name a person can read: the view's own key when one was set, else its
-    /// role and accessible label, placed in its nearest explicitly keyed
-    /// ancestor.
+    /// role, accessible label and identity.
     pub name: String,
     /// The painted box in window space, unclipped. A rotated view reports the
     /// axis-aligned box around its rotated quad.
@@ -155,11 +171,21 @@ impl ViewTree {
             for morph in &transition.morphs {
                 let frame = morph.sample(transition.progress);
                 let rect = main.to_window(self, frame.rect);
+                // The flight stands in for its hidden destination, whose
+                // identity the walk above already resolved.
+                let (identity, role) = regions
+                    .by_key(&morph.to_key)
+                    .map_or((morph.to_key.clone(), "View"), |live| {
+                        (live.identity.clone(), live.role)
+                    });
                 regions.insert(PaintedRegion {
                     key: morph.to_key.clone(),
-                    parent_key: None,
+                    name: identity.to_string(),
+                    identity,
+                    declared: true,
+                    parent: None,
                     continues: (morph.from_key != morph.to_key).then(|| morph.from_key.clone()),
-                    name: morph.to_key.to_string(),
+                    role,
                     rect,
                     visible: Some(rect),
                     opacity: main.opacity() * frame.opacity,
@@ -172,10 +198,15 @@ impl ViewTree {
         for ghost in &self.presence_ghosts {
             let pose = ghost.layer_transform();
             let rect = main.to_window(self, apply_layer(&pose, ghost.anchor_bounds));
+            // The ghost's view has left the tree, so its identity cannot be
+            // resolved here; a consumer joins it to its track by `key`.
             regions.insert(PaintedRegion {
                 key: ghost.key.clone(),
-                parent_key: None,
+                identity: ghost.key.clone(),
+                declared: false,
+                parent: None,
                 continues: None,
+                role: "View",
                 name: ghost.key.to_string(),
                 rect,
                 visible: Some(rect),
@@ -250,13 +281,15 @@ impl<'a> TreeSpace<'a> {
 
 /// What a view inherits from the views it is painted inside.
 #[derive(Clone)]
-struct Inherited<'k> {
+struct Inherited {
     frame: PaintFrame,
     clip: Clip,
     opacity: f32,
-    parent_key: Option<Cow<'static, str>>,
-    /// Nearest ancestor key set with `.key()`, for readable names.
-    anchor: Option<&'k str>,
+    parent: Option<Cow<'static, str>>,
+    /// Identity of the nearest ancestor with a key set by `.key()`.
+    anchor: Option<Cow<'static, str>>,
+    /// Child-index path from `anchor` (from the root when there is none).
+    path: String,
     carrier: Option<Carrier>,
 }
 
@@ -265,18 +298,19 @@ fn walk_tree(tree: &ViewTree, space: &TreeSpace<'_>, out: &mut Regions) {
         frame: PaintFrame::ROOT,
         clip: Clip::Unclipped,
         opacity: space.opacity(),
-        parent_key: None,
+        parent: None,
         anchor: None,
+        path: String::new(),
         carrier: space.carrier,
     };
     walk(tree, tree.root(), space, root, true, out);
 }
 
-fn walk<'k>(
+fn walk(
     tree: &ViewTree,
-    view: &'k View,
+    view: &View,
     space: &TreeSpace<'_>,
-    inherited: Inherited<'k>,
+    inherited: Inherited,
     is_root: bool,
     out: &mut Regions,
 ) {
@@ -287,6 +321,11 @@ fn walk<'k>(
         return;
     };
     let explicit = !own_key.starts_with("__");
+    let identity = match (&inherited.anchor, explicit) {
+        (Some(anchor), false) => Cow::Owned(format!("{anchor}/{}", inherited.path)),
+        _ => key.clone(),
+    };
+    let role = view.a11y.role.name().unwrap_or("View");
 
     // The render transform, not the app's slot: a morph hides its live
     // destination by composing opacity 0 over whatever the app set.
@@ -312,10 +351,13 @@ fn walk<'k>(
         local.opacity = opacity;
     }
     out.insert(PaintedRegion {
-        key: key.clone(),
-        parent_key: inherited.parent_key.clone(),
+        name: readable_name(view, role, &identity, explicit),
+        key,
+        identity: identity.clone(),
+        declared: explicit,
+        parent: inherited.parent.clone(),
         continues: None,
-        name: readable_name(view, own_key, explicit, inherited.anchor),
+        role,
         rect,
         visible: visible.map(|v| space.to_window(tree, v)),
         opacity,
@@ -330,20 +372,27 @@ fn walk<'k>(
         inherited.clip
     };
 
-    let for_children = Inherited {
-        frame: children,
-        clip,
-        opacity,
-        parent_key: Some(key),
-        anchor: if explicit {
-            Some(own_key)
-        } else {
-            inherited.anchor
-        },
-        carrier,
+    let (anchor, path) = if explicit {
+        (Some(identity.clone()), String::new())
+    } else {
+        (inherited.anchor, inherited.path)
     };
-    for child in &view.children {
-        walk(tree, child, space, for_children.clone(), false, out);
+    for (i, child) in view.children.iter().enumerate() {
+        let path = if path.is_empty() {
+            i.to_string()
+        } else {
+            format!("{path}/{i}")
+        };
+        let for_child = Inherited {
+            frame: children,
+            clip,
+            opacity,
+            parent: Some(identity.clone()),
+            anchor: anchor.clone(),
+            path,
+            carrier,
+        };
+        walk(tree, child, space, for_child, false, out);
     }
 }
 
@@ -402,20 +451,13 @@ fn local_placement(
     }
 }
 
-fn readable_name(view: &View, key: &str, explicit: bool, anchor: Option<&str>) -> String {
+fn readable_name(view: &View, role: &str, identity: &str, explicit: bool) -> String {
     if explicit {
-        return key.to_owned();
+        return identity.to_owned();
     }
-    let role = view.a11y.role.name().unwrap_or("View");
-    // Without a label, the auto-key path is the only thing telling two
-    // unlabelled views of the same role apart.
-    let own = match &view.a11y.label {
-        Some(label) => format!("{role} \"{label}\""),
-        None => format!("{role} {key}"),
-    };
-    match anchor {
-        Some(anchor) => format!("{own} in {anchor}"),
-        None => own,
+    match &view.a11y.label {
+        Some(label) => format!("{role} \"{label}\" ({identity})"),
+        None => format!("{role} {identity}"),
     }
 }
 
@@ -424,23 +466,31 @@ fn apply_layer(layer: &LayerTransform, rect: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// Regions in insertion order, where a later region with a key already
-/// present replaces the earlier one in place.
+/// Regions in insertion order, where a later region with an identity
+/// already present replaces the earlier one in place.
 #[derive(Default)]
 struct Regions {
     list: Vec<PaintedRegion>,
-    index: HashMap<Cow<'static, str>, usize>,
+    by_identity: HashMap<Cow<'static, str>, usize>,
+    by_key: HashMap<Cow<'static, str>, usize>,
 }
 
 impl Regions {
     fn insert(&mut self, region: PaintedRegion) {
-        match self.index.get(&region.key) {
-            Some(&i) => self.list[i] = region,
+        let i = match self.by_identity.get(&region.identity) {
+            Some(&i) => i,
             None => {
-                self.index.insert(region.key.clone(), self.list.len());
-                self.list.push(region);
+                self.list.push(region.clone());
+                self.list.len() - 1
             }
-        }
+        };
+        self.by_identity.insert(region.identity.clone(), i);
+        self.by_key.insert(region.key.clone(), i);
+        self.list[i] = region;
+    }
+
+    fn by_key(&self, key: &str) -> Option<&PaintedRegion> {
+        self.by_key.get(key).map(|&i| &self.list[i])
     }
 
     fn into_vec(self) -> Vec<PaintedRegion> {
@@ -685,6 +735,33 @@ mod tests {
             Some(Carrier::SharedMorph),
             "the destination's content rides with it"
         );
+    }
+
+    /// The glass workshop's minify: the split view around the canvas goes
+    /// away, and every auto-key under it shifts. The canvas's own key does
+    /// not, so everything identified from it keeps its identity.
+    #[test]
+    fn identity_survives_a_wrapper_above_the_nearest_key() {
+        let canvas = || {
+            View::new()
+                .key("canvas")
+                .style(Style::new().width(200.0).height(100.0))
+                .child(View::new().child(View::new().style(Style::new().width(10.0).height(10.0))))
+        };
+        let identities = |root: View| {
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(800.0, 600.0).expect("layout");
+            let regions = tree.painted_regions();
+            let deepest = regions.last().expect("regions").clone();
+            (deepest.key.to_string(), deepest.identity.to_string())
+        };
+
+        let (wrapped_key, wrapped) =
+            identities(View::new().child(View::new().child(View::new().child(canvas()))));
+        let (bare_key, bare) = identities(View::new().child(canvas()));
+        assert_ne!(wrapped_key, bare_key, "the auto-key moved");
+        assert_eq!(wrapped, "canvas/0/0");
+        assert_eq!(bare, wrapped, "the identity did not");
     }
 
     #[test]
