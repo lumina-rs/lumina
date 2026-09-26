@@ -1,8 +1,9 @@
 # Fades as Filter Layers Plan
 
-> **Status:** IMPLEMENTED on branch `fade-under-clip` (2026-09-26). Open: the
-> lumina-ui scene-level test (it builds against this branch's lumina), and the
-> golden regeneration on the RTX 5090 (see "Goldens").
+> **Status:** IMPLEMENTED on branch `fade-under-clip` in lumina and lumina-ui
+> (2026-09-26). Merge lumina first — lumina-ui's test uses
+> `FilterRegion::is_fade`. Open: the golden regeneration on the RTX 5090 (see
+> "Goldens").
 >
 > **Problem:** a fading subtree flattens and fades as one surface only when no
 > ancestor clips it. Every lumina-ui app root sits inside a window-sized scroll
@@ -277,17 +278,27 @@ presence and node-transform tests); `layer_cache_key_tracks_the_texels`
 `pixel_centre_scissor_keeps_pixels_whose_centres_are_inside`;
 `a_layer_group_takes_opacity_on_its_composite` (`layer_transform.rs`).
 
-lumina-ui (open): a scene-level test that a presence child under the app's
-scroll viewport emits a fade region, so the runner shape stays covered.
+lumina-ui: `a_fade_under_the_scroll_viewport_renders_as_one_layer`
+(`src/app.rs`, `root_fill_tests`) lays an app root out through the runner's
+scroll wrapper and asserts a fading view renders in a fade region carrying
+the viewport's clip.
 
 ## Goldens
 
-Every baseline was rendered on the RTX 5090, so this Mac compares nothing.
-Rendered here before and after, the only changes are the `animations/`
-presence frames: `presence_toast_enter_00`–`02` and
-`presence_middle_dismiss_flip_00`–`03` differ at anti-aliased edges (up to 27
-levels), where the old path's resampled edges become the exact ones.
-Regenerate on the 5090 and inspect those, nothing else.
+Every baseline was rendered on the RTX 5090, so a Mac compares nothing.
+Rendered on the Mac before and after, these change — regenerate them on the
+5090 and inspect them, nothing else:
+
+- lumina `animations/`: `presence_toast_enter_00`–`02` and
+  `presence_middle_dismiss_flip_00`–`03`, at anti-aliased edges (up to 27
+  levels), where the old path's resampled edges become the exact ones.
+- lumina-ui `toast_host_enter_00`–`04` and `toast_host_middle_dismiss_00`:
+  the toasts now fade as one surface, so text and accent bars no longer blend
+  twice over their surface.
+- lumina-ui `aqua_buttons`, `aqua_graphite_buttons`, `aqua_widgets`: the gel
+  shine's blurred layer sits at a fractional position and now composites 1:1
+  instead of being resampled (§7) — differences at the shine's edges, up to 31
+  levels.
 
 ## Found along the way, not fixed here
 
