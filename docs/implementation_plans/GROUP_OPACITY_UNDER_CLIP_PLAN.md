@@ -11,6 +11,10 @@
 > **Solution:** carry a subtree's ancestor rectangle clip onto its
 > `FadeLayer` and apply it when the flattened texture is composited, the way
 > the layer-filter arm already applies an inherited clip to its composite.
+>
+> **Order:** the text-clip check at the end ("First: a text run's own clip
+> under an ancestor clip") runs before the design is built; its outcome sets
+> whether inner clips join this plan's scope.
 
 ---
 
@@ -32,7 +36,11 @@ which have no clipping root, and total in applications.
 - lumina-ui's `AppBuilder` defaults to `scrollable: true`, and
   `wrap_in_scroll_container` (`lumina-ui/src/app.rs`) puts the app root inside
   `app-scroll-viewport`, an `Overflow::Scroll` view filling the window. Every
-  view in the app inherits its clip.
+  view in the app inherits its clip. The viewport does not set
+  `cache_scroll_content`: caching it would make the whole app one content
+  layer, re-rendered on every change, where the cache is meant for the
+  scroll regions that pay for it (virtualized lists, `scroll_view`). So app
+  content carries the viewport's clip but no scroll key.
 - `capture_fade_subtree` (`src/layout/view_tree_scene.rs:376`) flattens only if
   `ctx.clip`, `ctx.clip_shapes` and `ctx.alpha_mask` are empty **and** every
   captured quad carries no clip and every captured text run has no
@@ -109,9 +117,22 @@ layer, not of its content:
 
 `FadeLayer` gains `clip: Option<[f32; 4]>` (logical pixels, the same space as
 `ClippedQuadGroup::clip_rect`), set to `ctx.clip`. The layer's quads and text
-are stored unclipped: the texture holds the whole subtree and the clip applies
+are stored unclipped: the texture holds the subtree and the clip applies
 once, at the composite. `FadeLayer::from_content` takes the clip as a
 parameter.
+
+The layer's `bounds` — which size the texture and position the composite —
+are the content extents intersected with the clip; a layer whose content lies
+entirely outside it is not emitted. Content extents alone are unbounded under
+the viewport: `render_quads_and_text_to_texture` sizes the target from
+`bounds`, `ViewTreeTargetPool::acquire` rounds each side up to a power of two,
+and nothing checks `max_texture_dimension_2d`. A page taller than the window
+fading in has a background quad spanning its full height — 9,000 px becomes a
+16,384 px target, past the limit on many devices — and a panel entering from
+past the window edge would render its off-screen part. Intersected, a layer is
+never larger than the window. Quads outside the texture region are dropped by
+the RTT pass's viewport; the scissor (§3) still cuts the edge, because the
+region's edges round outward.
 
 Exit ghosts take the same rule over their frozen primitives: flatten when every
 frozen quad's clip and text clip agree and carry no shapes or mask; the shared
@@ -126,9 +147,10 @@ The RTT is already premultiplied (it renders over a transparent clear), so the
 premultiplied composite is the exact operator and the un-premultiply round
 trip goes away.
 
-Verify before switching: that `PremultCompositeParams::opacity` scales all four
-channels (the premultiplied fade), and that the existing group-opacity pixel
-tests in `tests/features/presence.rs` still hold within their 0.015 budget.
+`fs_premult_composite` returns `src * coverage` with the opacity in
+`coverage`, so it scales all four channels — the premultiplied fade. The
+existing group-opacity pixel tests in `tests/features/presence.rs` must still
+hold within their 0.015 budget after the switch.
 
 ### 3. One pixel-centre scissor helper
 
@@ -170,14 +192,18 @@ GPU tests (`tests/features/presence.rs`, `#[ignore = "requires GPU backend"]`):
   for the same clip on unflattened content.
 - **Exit under a clip** — a ghost under a clipping root flattens and fades with
   the group blend.
+- **A layer taller than the device limit** — a fading view whose content is
+  taller than `max_texture_dimension_2d`, under a window-sized clip: it
+  flattens into a window-sized target and composites with the group blend.
 - **Fallback keeps the clip** — pool cap 0, a layer crossing its clip: nothing
   outside the clip.
 - **Overlay with transform and clip** — an overlay fading and sliding: its
   layer's clip travels with it.
 
 Unit tests (`view_tree_tests.rs`): a fading view under an `Overflow::Hidden`
-ancestor emits a `FadeLayer` with that clip and unclipped content; one whose
-subtree adds its own clip emits none.
+ancestor emits a `FadeLayer` with that clip, unclipped content, and bounds no
+larger than the clip; one whose subtree adds its own clip emits none; one whose
+content lies wholly outside the clip emits nothing.
 
 lumina-ui: a scene-level test that a presence child under the app's scroll
 viewport emits a fade layer, so the runner shape stays covered.
@@ -194,25 +220,44 @@ viewport emits a fade layer, so the runner shape stays covered.
   pass (`render_quads_and_text_to_texture` drops them today); it is the
   presence plan's named follow-up.
 - **Scroll-cached content** inside a fading subtree.
+- **A fade inside a cached scroll container.** lumina-ui's `scroll_view`
+  caches its content by default, so every quad under one carries a scroll key
+  and the flatten rule refuses it: a list row entering or leaving, or anything
+  fading in a scrolling sidebar, premultiplies. A fading child dirties the
+  container's content layer every frame, so composing a fade layer into a
+  cached content layer is its own design, not an extension of this one.
 
-## Found alongside: a text run's own clip under an ancestor clip
+## First: a text run's own clip under an ancestor clip
 
 `view_tree_scene.rs:1016` gives a text run the ancestor clip whenever one
 exists and computes its own clip (`TextOverflow::Clip`, `Ellipsis`,
-`MiddleEllipsis`) only when none does — the two are never intersected. Read
-literally, `Clip` text inside any clipping container is clipped to the
-container, not to its own box. Ellipsis text truncates at shaping, which would
-hide it there. Unverified: write the failing test first (a `Clip` label
-narrower than its text, inside an `Overflow::Hidden` parent).
+`MiddleEllipsis`) only when none does — the two are never intersected, so
+`Clip` text inside any clipping container is clipped to the container, not to
+its own box. The code reads unambiguously; the pixels are unconfirmed. Ellipsis
+text truncates at shaping, which would hide the bug for it.
 
-If it is real, fixing it interacts with this plan: an intersected clip no
-longer equals the ancestor's, so such text would keep its subtree on the
-premultiply fallback until inner clips are supported.
+This is settled before the design above is built, because its fix decides how
+far the design reaches. An intersected clip no longer equals the ancestor's,
+and the flatten rule sends any subtree holding such a run to the premultiply
+fallback. Every `.truncate()` label is `Ellipsis`, and lumina-ui truncates its
+chrome text (toolbar titles and items, library captions), so intersecting for
+every mode would put most real fades back where they are today.
+
+1. Write the failing test: a `Clip` label narrower than its text inside an
+   `Overflow::Hidden` parent draws past its own box.
+2. In the same test, measure whether a shaped `Ellipsis` or `MiddleEllipsis`
+   run draws any coverage outside its box (glyph overhang, the ellipsis
+   glyph's side bearing).
+3. If it does not, fix the bug by intersecting only for `TextOverflow::Clip`;
+   truncated runs take the ancestor clip alone, as they do now, and stay
+   flattenable. If it does, truncated text needs its own clip, and inner clips
+   (per-instance clips in the RTT pass) come into this plan's scope rather than
+   staying the presence plan's follow-up.
 
 ## Cost
 
-Touches `view_tree_scene.rs` (capture and ghost rules), `types.rs`
-(`FadeLayer::clip`), `request.rs` (`FadeComposite`), `compositor.rs`
+Touches `view_tree_scene.rs` (capture and ghost rules, the text clip),
+`types.rs` (`FadeLayer::clip`, clipped bounds), `request.rs` (`FadeComposite`), `compositor.rs`
 (`prepare_fade_composites`, `draw_fade_composites`, filter pass 3, the scissor
 helper), `renderer.rs` and `headless.rs` (overlay clip transform). Runtime: a
 fade in an app now spends a pooled target and one composite draw, the cost the
