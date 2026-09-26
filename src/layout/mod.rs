@@ -40,6 +40,8 @@ mod layer_transform;
 mod layout_lint;
 pub(crate) mod lis;
 mod overlay;
+#[cfg(feature = "devtools")]
+mod painted;
 mod pan;
 mod presence;
 pub(crate) mod scene_cache;
@@ -72,6 +74,8 @@ pub use layer_transform::LayerTransform;
 pub use overlay::{
     Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver, overlay_poses,
 };
+#[cfg(feature = "devtools")]
+pub use painted::{Carrier, Local, PaintedRegion};
 pub use screen_transition::{
     DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenLayerRenderData, ScreenRole, ScreenTransition,
