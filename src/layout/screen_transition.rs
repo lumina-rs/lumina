@@ -506,6 +506,44 @@ impl ScreenTransition {
         self.region.map(|r| r.width).unwrap_or(viewport.0)
     }
 
+    /// Where the `role` screen is painted this frame: its away-state
+    /// interpolated at the role's progress, scaling about the away-state's
+    /// anchor on the screen's laid-out bounds, at base z `base_z`.
+    ///
+    /// Every consumer that places a screen reads it from here, so the flat
+    /// and clipped render paths and the painted-region walk agree on where a
+    /// screen is.
+    pub fn layer_transform(
+        &self,
+        role: ScreenRole,
+        base_z: f32,
+        viewport: (f32, f32),
+    ) -> super::layer_transform::LayerTransform {
+        use super::layer_transform::LayerTransform;
+
+        let away = self.style.away_state(
+            role,
+            self.direction,
+            self.slide_width(viewport),
+            self.trailing_sign,
+        );
+        let (opacity, scale, offset_x, offset_y) = away.interpolate(self.role_progress(role));
+        let bounds = self
+            .tree_for(role)
+            .cached_bounds()
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
+        LayerTransform {
+            scale: LayerTransform::uniform_scale(scale),
+            anchor: [
+                bounds.x + bounds.width * away.scale_anchor[0],
+                bounds.y + bounds.height * away.scale_anchor[1],
+            ],
+            offset: [offset_x, offset_y],
+            opacity,
+            z_offset: base_z,
+        }
+    }
+
     /// Whether the transition has settled at `1.0` and is awaiting commit +
     /// clear.
     pub fn is_completed(&self) -> bool {
@@ -607,22 +645,14 @@ pub fn collect_screen_transition_render_data(
     viewport: (f32, f32),
     animated: bool,
 ) -> (Vec<crate::api::Quad>, Vec<super::types::PositionedText>) {
-    use super::layer_transform::LayerTransform;
-
-    let vw = transition.slide_width(viewport);
     let mut quads = Vec::new();
     let mut text = Vec::new();
 
     for (role, base_z) in transition.draw_order() {
-        let role_progress = transition.role_progress(role);
-        let away =
-            transition
-                .style
-                .away_state(role, transition.direction, vw, transition.trailing_sign);
-        let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
+        let xform = transition.layer_transform(role, base_z, viewport);
 
         // Fully transparent screen contributes nothing.
-        if opacity < 0.001 {
+        if xform.opacity < 0.001 {
             continue;
         }
 
@@ -631,20 +661,6 @@ pub fn collect_screen_transition_render_data(
             screen.generate_animated_render_data(state)
         } else {
             screen.generate_render_data()
-        };
-
-        let bounds = screen
-            .cached_bounds()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
-        let xform = LayerTransform {
-            scale: LayerTransform::uniform_scale(scale),
-            anchor: [
-                bounds.x + bounds.width * away.scale_anchor[0],
-                bounds.y + bounds.height * away.scale_anchor[1],
-            ],
-            offset: [offset_x, offset_y],
-            opacity,
-            z_offset: base_z,
         };
 
         // Clamp content into this layer's z-band so a screen's own z-index can
@@ -757,21 +773,13 @@ pub fn collect_screen_transition_layers(
     state: &super::InteractionContext,
     viewport: (f32, f32),
 ) -> Vec<ScreenLayerRenderData> {
-    use super::layer_transform::LayerTransform;
-
-    let vw = transition.slide_width(viewport);
     let mut layers = Vec::new();
 
     for (layer_idx, (role, base_z)) in transition.draw_order().into_iter().enumerate() {
-        let role_progress = transition.role_progress(role);
-        let away =
-            transition
-                .style
-                .away_state(role, transition.direction, vw, transition.trailing_sign);
-        let (opacity, scale, offset_x, offset_y) = away.interpolate(role_progress);
+        let transform = transition.layer_transform(role, base_z, viewport);
 
         // Fully transparent screen contributes nothing.
-        if opacity < 0.001 {
+        if transform.opacity < 0.001 {
             continue;
         }
 
@@ -800,16 +808,7 @@ pub fn collect_screen_transition_layers(
             role,
             groups,
             text,
-            transform: LayerTransform {
-                scale: LayerTransform::uniform_scale(scale),
-                anchor: [
-                    bounds.x + bounds.width * away.scale_anchor[0],
-                    bounds.y + bounds.height * away.scale_anchor[1],
-                ],
-                offset: [offset_x, offset_y],
-                opacity,
-                z_offset: base_z,
-            },
+            transform,
             bounds,
             content_is_static: !screen.has_continuous_animations(),
         });

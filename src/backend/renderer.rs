@@ -580,52 +580,6 @@ fn display_target(
     display
 }
 
-/// Each overlay layer's pose this frame, in layer order. A layer opened from
-/// another ([`OverlayLayer::parent`](crate::layout::OverlayLayer::parent))
-/// rides its parent's pose on top of its own, so a dropdown fades and slides
-/// with the modal that opened it. Parents precede their children in the
-/// layer list, so a parent's pose is final by the time its child composes
-/// with it.
-fn overlay_poses(
-    tree: &crate::layout::ViewTree,
-    viewport_w: f32,
-    viewport_h: f32,
-    z_step: f32,
-) -> Vec<crate::layout::LayerTransform> {
-    use crate::layout::LayerTransform;
-    let layers: Vec<&crate::layout::OverlayLayer> = tree.overlays().collect();
-    let mut poses: Vec<LayerTransform> = Vec::with_capacity(layers.len());
-    for (i, overlay) in layers.iter().enumerate() {
-        let transition = overlay.current_transition();
-        let (opacity, scale, offset_x, offset_y) =
-            transition.interpolate(overlay.animation_progress);
-        let bounds = overlay
-            .tree
-            .cached_bounds()
-            .unwrap_or(crate::layout::Rect::new(0.0, 0.0, viewport_w, viewport_h));
-        let own = LayerTransform {
-            scale: LayerTransform::uniform_scale(scale),
-            anchor: [
-                bounds.x + bounds.width * transition.scale_anchor[0],
-                bounds.y + bounds.height * transition.scale_anchor[1],
-            ],
-            offset: [offset_x, offset_y],
-            opacity,
-            z_offset: z_step * (i + 1) as f32 + 1.0,
-        };
-        let parent = overlay
-            .parent
-            .as_deref()
-            .and_then(|p| layers.iter().position(|l| l.key == p))
-            .filter(|&pi| pi < i);
-        poses.push(match parent {
-            Some(pi) => own.within(&poses[pi]),
-            None => own,
-        });
-    }
-    poses
-}
-
 impl<'window> Renderer<'window> {
     /// Creates a new renderer attached to a window.
     ///
@@ -3516,7 +3470,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(se_text);
         }
 
-        let poses = overlay_poses(tree, viewport_w, viewport_h, OVERLAY_Z_OFFSET);
+        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
             let xform = poses[i];
@@ -3652,7 +3606,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.queue_scene_text(se_text);
         }
 
-        let poses = overlay_poses(tree, viewport_w, viewport_h, OVERLAY_Z_OFFSET);
+        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
         for (i, overlay) in tree.overlays_mut().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
             let xform = poses[i];

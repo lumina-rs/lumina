@@ -34,7 +34,7 @@ pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let (test_x, test_y) = window_to_tree(tree, x, y)?;
 
     // The viewport clips the root the way Overflow::Hidden clips a subtree.
-    node_at_recursive(tree, tree.root(), 0.0, 0.0, test_x, test_y, 1.0, true)
+    node_at_recursive(tree, tree.root(), PaintFrame::ROOT, test_x, test_y, true)
 }
 
 /// Maps a window-space point into the tree's layout space by undoing the
@@ -69,41 +69,16 @@ fn transform_pivot_bounds(tree: &ViewTree) -> Rect {
 fn node_at_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
+    frame: PaintFrame,
     target_x: f32,
     target_y: f32,
-    accumulated_scale: f32,
     is_root: bool,
 ) -> Option<ViewId> {
-    let node = tree.get_node_for_view(view.id())?;
-    let layout = tree.get_layout(node).ok()?;
-
-    let x = parent_x + layout.location.x * accumulated_scale;
-    let y = parent_y + layout.location.y * accumulated_scale;
-
-    // Per-node render transform — mirror the render fold (offset + scale) so a
-    // transformed node is hittable at its *rendered* position (e.g. a toast
-    // mid-slide accepts clicks where the user sees it). Opacity is deliberately
-    // not applied: it never gates hits (CSS `opacity:0` ≠ `pointer-events:none`),
-    // and a faded-out view that should stop responding is an out-of-tree exit
-    // ghost, which `node_at` never visits.
-    let (x, y, accumulated_scale) = if let Some(nt) = tree.get_node_transform(view.id()) {
-        (
-            x + nt.offset.0 * accumulated_scale,
-            y + nt.offset.1 * accumulated_scale,
-            accumulated_scale * nt.scale,
-        )
-    } else {
-        (x, y, accumulated_scale)
-    };
-
-    // Post-layout translation moves the painted rect and, like the render
-    // walks, carries into the children's origin below.
-    let (x, y) = translated(&view.style, x, y, accumulated_scale);
-    let w = layout.size.width * accumulated_scale;
-    let h = layout.size.height * accumulated_scale;
-    let bounds = Rect::new(x, y, w, h);
+    // Opacity is deliberately not part of the placement: it never gates hits
+    // (CSS `opacity:0` ≠ `pointer-events:none`), and a faded-out view that
+    // should stop responding is an out-of-tree exit ghost, which `node_at`
+    // never visits.
+    let Placement { bounds, children } = place(tree, view, frame)?;
 
     // A planar rotation turns only this view's own quad; children paint
     // unrotated at their layout positions. Test the view against the point
@@ -136,39 +111,17 @@ fn node_at_recursive(
         return None;
     }
 
-    // Apply scroll offset to children's coordinate space (matches rendering)
-    //
     // Perspective (Style::perspective) is paint-only and deliberately absent
     // here: a projected subtree hit-tests against its flat layout rects,
     // matching how rotation_3d is treated. Projected-bounds hit-testing is
     // a named follow-up in the perspective transform plan.
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) =
-        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (
-                x + scroll_x * accumulated_scale,
-                y + scroll_y * accumulated_scale,
-            )
-        } else {
-            (x, y)
-        };
-
+    //
     // Visit children topmost-first, in the order the paint walk stacks
     // them: a higher `z_index` paints above its siblings, equal z keeps
     // tree order with later siblings on top (CSS stacking). Hitting in any
     // other order would let a sibling shadow a view that visibly covers it.
-    let hit_child = |child: &View| {
-        node_at_recursive(
-            tree,
-            child,
-            child_x,
-            child_y,
-            target_x,
-            target_y,
-            child_scale,
-            false,
-        )
-    };
+    let hit_child =
+        |child: &View| node_at_recursive(tree, child, children, target_x, target_y, false);
     let siblings_differ_in_z = view
         .children
         .windows(2)
@@ -269,72 +222,110 @@ fn get_bounds_recursive(
 /// canvas or a mid-slide toast. For layout-space bounds (what FLIP/presence
 /// detection diffs), use [`get_bounds`].
 pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
-    get_rendered_bounds_recursive(tree, tree.root(), 0.0, 0.0, 1.0, view_id)
+    get_rendered_bounds_recursive(tree, tree.root(), PaintFrame::ROOT, view_id)
 }
 
 fn get_rendered_bounds_recursive(
     tree: &ViewTree,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    accumulated_scale: f32,
+    frame: PaintFrame,
     target_id: ViewId,
 ) -> Option<Rect> {
+    let Placement { bounds, children } = place(tree, view, frame)?;
+    if view.id() == target_id {
+        return Some(painted_aabb(&view.style, bounds));
+    }
+    view.children
+        .iter()
+        .find_map(|child| get_rendered_bounds_recursive(tree, child, children, target_id))
+}
+
+// ==========================================================================
+// Placement
+// ==========================================================================
+
+/// The painted coordinate frame a view's children are placed in: the origin
+/// their layout locations are measured from, and the scale everything in
+/// the frame is painted at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PaintFrame {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) scale: f32,
+}
+
+impl PaintFrame {
+    /// The root's frame: tree-local space, unscaled.
+    pub(super) const ROOT: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+    };
+}
+
+/// Where a view is painted, before rotation, and the frame its children are
+/// placed in.
+pub(super) struct Placement {
+    /// The view's painted box, unrotated.
+    pub(super) bounds: Rect,
+    /// The frame for its children.
+    pub(super) children: PaintFrame,
+}
+
+/// Places `view` in its parent's painted frame, folding in exactly what the
+/// render walks fold: the layout location, the per-node
+/// [`NodeTransform`](super::types::NodeTransform) offset and scale,
+/// [`Style::translation`], then, for the children, `subtree_scale` and the
+/// scroll offset. Hit testing, [`get_rendered_bounds`] and the painted-region
+/// walk all place views through here, so where a view is hit, where it is
+/// reported to be, and where it is sampled as painted cannot disagree.
+///
+/// `None` when the view has no layout node yet.
+pub(super) fn place(tree: &ViewTree, view: &View, parent: PaintFrame) -> Option<Placement> {
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
 
-    let x = parent_x + layout.location.x * accumulated_scale;
-    let y = parent_y + layout.location.y * accumulated_scale;
+    let x = parent.x + layout.location.x * parent.scale;
+    let y = parent.y + layout.location.y * parent.scale;
 
-    // Per-node render transform, mirroring node_at_recursive: a transformed
-    // node reports the bounds it is painted at.
-    let (x, y, accumulated_scale) = if let Some(nt) = tree.get_node_transform(view.id()) {
-        (
-            x + nt.offset.0 * accumulated_scale,
-            y + nt.offset.1 * accumulated_scale,
-            accumulated_scale * nt.scale,
-        )
-    } else {
-        (x, y, accumulated_scale)
+    let (x, y, scale) = match tree.get_node_transform(view.id()) {
+        Some(nt) => (
+            x + nt.offset.0 * parent.scale,
+            y + nt.offset.1 * parent.scale,
+            parent.scale * nt.scale,
+        ),
+        None => (x, y, parent.scale),
     };
 
-    let (x, y) = translated(&view.style, x, y, accumulated_scale);
-
-    if view.id() == target_id {
-        let bounds = Rect::new(
-            x,
-            y,
-            layout.size.width * accumulated_scale,
-            layout.size.height * accumulated_scale,
-        );
-        return Some(match planar_rotation(&view.style) {
-            Some(angle) => rotated_aabb(&bounds, rotation_origin(&view.style, &bounds), angle),
-            None => bounds,
-        });
-    }
+    // Post-layout translation moves the painted rect and, like the render
+    // walks, carries into the children's origin.
+    let (x, y) = translated(&view.style, x, y, scale);
+    let bounds = Rect::new(x, y, layout.size.width * scale, layout.size.height * scale);
 
     // subtree_scale applies to children only; scroll offsets are stored in
     // the parent's local space, so they scale with it.
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) =
-        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (
-                x + scroll_x * accumulated_scale,
-                y + scroll_y * accumulated_scale,
-            )
-        } else {
-            (x, y)
-        };
+    let (child_x, child_y) = match tree.get_scroll_offset_current(view.id()) {
+        Some((scroll_x, scroll_y)) => (x + scroll_x * scale, y + scroll_y * scale),
+        None => (x, y),
+    };
 
-    for child in &view.children {
-        if let Some(rect) =
-            get_rendered_bounds_recursive(tree, child, child_x, child_y, child_scale, target_id)
-        {
-            return Some(rect);
-        }
+    Some(Placement {
+        bounds,
+        children: PaintFrame {
+            x: child_x,
+            y: child_y,
+            scale: scale * view.style.subtree_scale,
+        },
+    })
+}
+
+/// The axis-aligned box a view's own quad is painted in: `bounds`, or the
+/// box around its four corners when it has a planar rotation.
+pub(super) fn painted_aabb(style: &Style, bounds: Rect) -> Rect {
+    match planar_rotation(style) {
+        Some(angle) => rotated_aabb(&bounds, rotation_origin(style, &bounds), angle),
+        None => bounds,
     }
-
-    None
 }
 
 // ==========================================================================

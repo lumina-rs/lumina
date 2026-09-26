@@ -69,7 +69,9 @@ pub use animation::ViewAnimationState;
 pub use focus::FocusState;
 pub use interaction_state::InteractionContext;
 pub use layer_transform::LayerTransform;
-pub use overlay::{Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver};
+pub use overlay::{
+    Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayLayer, OverlayResolver, overlay_poses,
+};
 pub use screen_transition::{
     DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenLayerRenderData, ScreenRole, ScreenTransition,
