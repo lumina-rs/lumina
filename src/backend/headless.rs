@@ -1387,13 +1387,11 @@ impl HeadlessContext {
             self.compositor.queue_positioned_text(se_text);
         }
 
+        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
         for (i, overlay) in tree.overlays().enumerate() {
             let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-
-            let transition = overlay.current_transition();
-            let (opacity, scale, offset_x, offset_y) =
-                transition.interpolate(overlay.animation_progress);
-            let scale_anchor = transition.scale_anchor;
+            let xform = poses[i];
+            let opacity = xform.opacity;
 
             if opacity < 0.001 {
                 continue;
@@ -1441,22 +1439,6 @@ impl HeadlessContext {
             crate::layout::strip_all_scroll_keys(&mut scene);
             let content_groups = scene.quad_groups;
             let content_text = scene.text;
-
-            let overlay_bounds = overlay
-                .tree
-                .cached_bounds()
-                .unwrap_or(Rect::new(0.0, 0.0, viewport_w, viewport_h));
-            let anchor_x = overlay_bounds.x + overlay_bounds.width * scale_anchor[0];
-            let anchor_y = overlay_bounds.y + overlay_bounds.height * scale_anchor[1];
-
-            let z_offset = base_z + 1.0;
-            let xform = LayerTransform {
-                scale: LayerTransform::uniform_scale(scale),
-                anchor: [anchor_x, anchor_y],
-                offset: [offset_x, offset_y],
-                opacity,
-                z_offset,
-            };
 
             // 3c. Push each clipped group with overlay transforms applied
             for mut group in content_groups {

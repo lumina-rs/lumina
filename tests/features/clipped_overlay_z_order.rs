@@ -247,3 +247,74 @@ fn clipped_no_overlay_text_renders() {
         "Expected visible white text, found only {white_pixels} white pixels"
     );
 }
+
+// =============================================================================
+// Test: A child overlay rides its parent's pose
+// =============================================================================
+
+/// A full-viewport overlay holding one solid 40×40 card at `(left, top)`.
+fn overlay_with_card(left: f32, top: f32, color: Color) -> View {
+    View::new()
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+        .child(View::new().with_style(move |s| {
+            s.absolute()
+                .left(left)
+                .top(top)
+                .width(40.0)
+                .height(40.0)
+                .background(color)
+        }))
+}
+
+/// A menu opened from a sheet that is still sliding in is carried by the
+/// sheet's slide. The headless path must pose it as the renderer does, or
+/// every golden of a nested overlay mid-animation records the menu parked
+/// at its resting position while its sheet is elsewhere.
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_child_overlay_rides_its_parents_slide() {
+    let config = HeadlessConfig::new(W, H);
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+    let mut tree = ViewTree::new(View::new()).expect("tree");
+    // A manually managed overlay is laid out by its owner, not by the tree
+    // it is attached to.
+    let laid_out = |view: View| {
+        let mut overlay = ViewTree::new(view).expect("overlay tree");
+        overlay
+            .compute_layout(W as f32, H as f32)
+            .expect("overlay layout");
+        overlay
+    };
+
+    let mut sheet = OverlayLayer::new(
+        "sheet",
+        laid_out(overlay_with_card(20.0, 20.0, Color::srgb(0.9, 0.2, 0.2))),
+    )
+    .entry(lumina::ViewTransition::offset(200.0, 0.0));
+    sheet.animation_progress = 0.0;
+    let mut menu = OverlayLayer::new(
+        "menu",
+        laid_out(overlay_with_card(20.0, 200.0, Color::srgb(0.2, 0.9, 0.2))),
+    )
+    .parent("sheet");
+    menu.animation_progress = 1.0;
+    tree.set_overlay(sheet);
+    tree.set_overlay(menu);
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+
+    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let green_at = |x: u32, y: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        pixels[i + 1] > 150 && pixels[i] < 100
+    };
+
+    assert!(
+        green_at(240, 220),
+        "the menu's card is carried 200px right with its sheet"
+    );
+    assert!(
+        !green_at(40, 220),
+        "the menu's card is not left at its resting position"
+    );
+}

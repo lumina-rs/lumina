@@ -777,6 +777,45 @@ pub trait OverlayResolver {
 mod tests {
     use super::*;
 
+    fn overlay_tree() -> ViewTree {
+        let mut tree = ViewTree::new(
+            crate::api::View::new().style(crate::api::Style::new().width(100.0).height(40.0)),
+        )
+        .expect("overlay tree");
+        tree.compute_layout(800.0, 600.0).expect("layout");
+        tree
+    }
+
+    /// A menu opened from a sheet rides the sheet: while the sheet is still
+    /// sliding in, the menu is carried along by the same offset and fade.
+    #[test]
+    fn a_child_overlay_rides_its_parents_pose() {
+        let mut main = ViewTree::new(crate::api::View::new()).expect("tree");
+        main.compute_layout(800.0, 600.0).expect("layout");
+        let mut sheet = OverlayLayer::new("sheet", overlay_tree())
+            .entry(ViewTransition::offset(100.0, 0.0).combined(&ViewTransition::fade()));
+        sheet.animation_progress = 0.5;
+        let mut menu = OverlayLayer::new("menu", overlay_tree()).parent("sheet");
+        menu.animation_progress = 1.0;
+        main.set_overlay(sheet);
+        main.set_overlay(menu);
+
+        let poses = overlay_poses(&main, (800.0, 600.0), 10.0);
+        assert_eq!(poses.len(), 2);
+        let (sheet, menu) = (poses[0], poses[1]);
+        assert!(
+            sheet.offset[0] > 0.0 && sheet.offset[0] < 100.0,
+            "{sheet:?}"
+        );
+        assert!(sheet.opacity < 1.0, "{sheet:?}");
+        assert_eq!(
+            menu.offset, sheet.offset,
+            "menu is identity inside the sheet"
+        );
+        assert_eq!(menu.opacity, sheet.opacity);
+        assert_eq!(menu.z_offset, 21.0, "z stays the menu's own layer");
+    }
+
     #[test]
     fn backdrop_dim() {
         let b = Backdrop::dim(0.5);
