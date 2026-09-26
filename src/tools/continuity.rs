@@ -47,6 +47,13 @@ pub const JUMP_RATIO: f32 = 4.0;
 /// The frame duration the rest floors below are stated per.
 const NOMINAL_DT: f32 = 1.0 / 60.0;
 
+/// The longest step a change is spread over when judging its speed: a few
+/// dropped frames. An app that idles presents nothing until something
+/// changes, so the frame after a click can arrive seconds after the one
+/// before it; the change still happened between two presented frames, and
+/// dividing it by the idle time would hide any jump that ends one.
+const MAX_STEP: f32 = 4.0 * NOMINAL_DT;
+
 /// A change at or under a floor is not a jump, however sudden: a rounding
 /// shimmer, not something a person sees move.
 const FLOOR_PX: f32 = 2.0;
@@ -266,7 +273,7 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
         frame_ids.push(this_frame);
     }
 
-    let dt = |i: usize| frames[i].dt.max(f32::EPSILON);
+    let dt = |i: usize| frames[i].dt.clamp(f32::EPSILON, MAX_STEP);
     let parent_at = |region: &PaintedRegion, i: usize| -> Option<&PaintedRegion> {
         let parent = region.parent_key.as_deref()?;
         let id = *frame_ids[i].get(parent)?;
@@ -600,6 +607,17 @@ mod tests {
         }
         let report = recorder.finish();
         assert!(report.is_continuous(), "{report}");
+    }
+
+    #[test]
+    fn a_jump_on_the_first_frame_after_idling_is_a_jump() {
+        let mut recorder = ContinuityRecorder::new();
+        recorder.push(DT, vec![at_x("panel", 0.0)]);
+        recorder.push(10.0, vec![at_x("panel", 400.0)]);
+        recorder.push(DT, vec![at_x("panel", 400.0)]);
+        let report = recorder.finish();
+        assert_eq!(report.instant.len(), 1, "{report}");
+        assert_eq!(report.instant[0].changes, vec![Change::Moved]);
     }
 
     #[test]
