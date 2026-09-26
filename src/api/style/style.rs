@@ -1558,6 +1558,13 @@ impl Style {
         }
     }
 
+    /// Whether the border is drawn as per-edge rectangles rather than the SDF
+    /// annulus: some edge is visible and the edges are not all the same.
+    #[inline]
+    pub fn has_edge_borders(&self) -> bool {
+        self.uniform_border().is_none() && self.has_visible_border()
+    }
+
     #[inline]
     fn edge_visible(edge: Option<(f32, Color)>) -> bool {
         matches!(edge, Some((w, c)) if w > 0.0 && c.a > 0.0)

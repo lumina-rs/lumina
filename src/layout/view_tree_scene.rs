@@ -21,8 +21,8 @@ use super::types::{
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
     add_quad_to_group_with_scroll_key, apply_continuous_animation, inject_interaction_effects,
-    intersect_clip_rects, is_child_outside_clip, merge_clip_groups, per_edge_border_quads,
-    resolve_deferred_shape, scale_outline,
+    intersect_clip_rects, is_child_outside_clip, merge_clip_groups, resolve_deferred_shape,
+    scale_outline,
 };
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -886,28 +886,15 @@ fn generate_clipped_scene_recursive(
 
     let paints = effective_style.paints() || has_interaction_effects;
 
-    let edge_quads = if paints {
-        per_edge_border_quads(
-            &effective_style,
-            x,
-            y,
-            width,
-            height,
-            effective_z,
-            accumulated_scale,
-            camera,
-        )
-    } else {
-        Vec::new()
-    };
-
-    let main_quad = Quad {
+    let mut main_quad = Quad {
         position: [x, y, effective_z],
         size: [width, height],
         style: effective_style,
         render_layer: Default::default(),
         camera,
     };
+    // Before the outline clone, which would otherwise carry the edges too.
+    let edge_quads = main_quad.take_edge_borders(accumulated_scale);
     // Emitted whether or not the element paints: an outline on an invisible
     // element is legal, as in CSS, and how hit areas get debugged.
     let outline_quad = main_quad.outline_clone();
@@ -924,9 +911,8 @@ fn generate_clipped_scene_recursive(
         ));
 
         for quad in edge_quads {
-            let z = effective_z + 0.0005;
             quads.push((
-                z,
+                quad.position[2],
                 current_clip,
                 current_clip_shapes.to_vec(),
                 current_alpha_mask.cloned(),

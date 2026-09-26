@@ -279,6 +279,98 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
     }
 }
 
+/// A card whose only border is its left edge — the edges disagree, so it is
+/// drawn as a rectangle of its own rather than the SDF annulus.
+fn edge_border_scene(clip_root: bool) -> ViewTree {
+    let root_style = Style::new()
+        .width(TEST_WIDTH as f32)
+        .height(TEST_HEIGHT as f32)
+        .overflow(if clip_root {
+            lumina::Overflow::Hidden
+        } else {
+            lumina::Overflow::Visible
+        });
+    let root = View::new().style(root_style).child(
+        View::new().key("card").style(
+            Style::new()
+                .width(160.0)
+                .height(120.0)
+                .background(Color::linear(0.10, 0.10, 0.10, 1.0))
+                .border_left(16.0, Color::WHITE),
+        ),
+    );
+    let mut tree = ViewTree::new(root).expect("Failed to create tree");
+    tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .expect("Layout failed");
+    tree
+}
+
+/// A fading box's per-edge border fades with it on both inline routes: under
+/// a clipping ancestor (every app root clips to its window, so this is the
+/// route a real app's fades take) and past the fade-layer pool cap.
+///
+/// The border pixel is the border premultiplied over the premultiplied fill:
+/// `F·border + (1−F)·(F·fill + (1−F)·bg)`. An edge drawn at full opacity
+/// over its faded copy reads as the border colour itself.
+#[test]
+#[ignore = "requires GPU backend"]
+fn presence_fade_dims_a_per_edge_border_inline() {
+    use lumina::layout::NodeTransform;
+
+    const FADE: f32 = 0.25;
+    let bg = wgpu::Color {
+        r: 0.15,
+        g: 0.30,
+        b: 0.05,
+        a: 1.0,
+    };
+    let sample = |pixels: &[u8], x: u32| -> [u8; 3] {
+        let idx = ((60 * TEST_WIDTH + x) * 4) as usize;
+        [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+    };
+    const BORDER_X: u32 = 8;
+    const FILL_X: u32 = 80;
+
+    for clip_root in [true, false] {
+        let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
+        let mut ctx = pollster::block_on(HeadlessContext::new(config))
+            .expect("Failed to create HeadlessContext");
+        if !clip_root {
+            ctx.compositor_mut().set_max_view_tree_targets(0);
+        }
+
+        let mut tree = edge_border_scene(clip_root);
+        let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let border_px = sample(&opaque, BORDER_X);
+        let fill_px = sample(&opaque, FILL_X);
+        assert_ne!(
+            border_px, fill_px,
+            "the border sample must land on the border"
+        );
+
+        tree.set_node_transform_by_key(
+            "card",
+            NodeTransform {
+                opacity: FADE,
+                ..Default::default()
+            },
+        );
+        let faded = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let faded_px = sample(&faded, BORDER_X);
+
+        let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
+        for ch in 0..3 {
+            let fill = FADE * srgb_to_linear(fill_px[ch]) + (1.0 - FADE) * bg_lin[ch];
+            let expected = FADE * srgb_to_linear(border_px[ch]) + (1.0 - FADE) * fill;
+            let actual = srgb_to_linear(faded_px[ch]);
+            assert!(
+                (actual - expected).abs() < 0.015,
+                "clip_root={clip_root}, channel {ch}: expected {expected}, got {actual}"
+            );
+        }
+    }
+}
+
 /// Two toasts with differently-colored text, both mid-fade in one frame.
 ///
 /// Text carries its local overflow clip, and clip-carrying content

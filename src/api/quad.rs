@@ -53,6 +53,10 @@ use crate::api::style::Style;
 /// next row), below the next integer z-index step.
 pub const OUTLINE_Z_LIFT: f32 = 0.001;
 
+/// How far a per-edge border quad sits above the box it borders in z: above
+/// the box's fill, below its outline.
+pub const EDGE_BORDER_Z_LIFT: f32 = 0.0005;
+
 /// A positioned, sized shape with visual styling for direct GPU rendering.
 ///
 /// `Quad` provides fluent builder methods that delegate to [`Style`] for all
@@ -811,67 +815,57 @@ impl Quad {
         Some(clone)
     }
 
-    /// Converts this Quad to one or more QuadInstances for GPU rendering.
+    /// Takes this quad's per-edge borders out of its style and returns the
+    /// quads that draw them.
     ///
-    /// Unlike [`to_instance`], this method also generates additional quads for
-    /// per-edge borders. Use this when the quad may have non-uniform borders
-    /// (set via `border_top()`, `border_bottom()`, etc.).
+    /// Edges that agree are a uniform border, which the SDF shader draws as
+    /// the material's annulus; they stay on the quad and nothing is returned.
+    /// Edges that differ have no annulus, so each visible one becomes a flat
+    /// rectangle `width × width_scale` thick along its side of the box, lifted
+    /// [`EDGE_BORDER_Z_LIFT`] above it and carrying the quad's opacity, render
+    /// layer and camera, so it fades and projects with the box it borders.
     ///
-    /// Returns a `Vec` containing the main quad instance plus any per-edge
-    /// border instances.
-    pub fn to_instances(
-        &self,
-        compositor: &mut crate::compositor::Compositor,
-    ) -> Vec<crate::backend::buffers::QuadInstance> {
-        let mut result = Vec::with_capacity(1);
-        self.to_instances_into(compositor, &mut result);
-        result
-    }
-
-    /// Appends this Quad's instances (the main quad plus any per-edge border
-    /// quads) to `out`, reusing the caller's buffer instead of allocating a
-    /// fresh `Vec` per quad. This is the batch entry point: converting N quads
-    /// into one shared buffer is N pushes and one allocation, not N.
-    ///
-    /// See [`to_instances`](Self::to_instances) for the owned-`Vec` variant.
-    pub fn to_instances_into(
-        &self,
-        compositor: &mut crate::compositor::Compositor,
-        out: &mut Vec<crate::backend::buffers::QuadInstance>,
-    ) {
-        out.push(self.to_instance(compositor));
-
-        // Generate per-edge border quads for non-uniform borders
-        if self.style.uniform_border().is_none() && self.style.has_visible_border() {
-            let border_z = self.position[2] + 0.0005;
-            let edges = [
-                self.style.border_top,
-                self.style.border_right,
-                self.style.border_bottom,
-                self.style.border_left,
-            ];
-            let x = self.position[0];
-            let y = self.position[1];
-            let w = self.size[0];
-            let h = self.size[1];
-
-            for (i, edge) in edges.iter().enumerate() {
-                if let Some((bw, bc)) = edge
-                    && *bw > 0.0
-                    && bc.a > 0.0
-                {
-                    let (ex, ey, ew, eh) = match i {
-                        0 => (x, y, w, *bw),           // top
-                        1 => (x + w - *bw, y, *bw, h), // right
-                        2 => (x, y + h - *bw, w, *bw), // bottom
-                        3 => (x, y, *bw, h),           // left
-                        _ => continue,
-                    };
-                    let edge_quad = Quad::new().at(ex, ey).z(border_z).size(ew, eh).color(*bc);
-                    out.push(edge_quad.to_instance(compositor));
-                }
-            }
+    /// Taking the edges is what makes this happen once. The scene takes them
+    /// from every view's quad at its paint-time scale, and the compositor
+    /// takes them again from each quad it converts, for quads built by hand;
+    /// a quad the scene has already taken them from has none left to draw a
+    /// second time.
+    pub fn take_edge_borders(&mut self, width_scale: f32) -> Vec<Quad> {
+        if !self.style.has_edge_borders() {
+            return Vec::new();
         }
+        let edges = [
+            self.style.border_top.take(),
+            self.style.border_right.take(),
+            self.style.border_bottom.take(),
+            self.style.border_left.take(),
+        ];
+        let [x, y, _] = self.position;
+        let [w, h] = self.size;
+        let z = self.position[2] + EDGE_BORDER_Z_LIFT;
+
+        let mut quads = Vec::new();
+        for (i, edge) in edges.into_iter().enumerate() {
+            let Some((bw, bc)) = edge else { continue };
+            if bw <= 0.0 || bc.a <= 0.0 {
+                continue;
+            }
+            let bw = bw * width_scale;
+            let (ex, ey, ew, eh) = match i {
+                0 => (x, y, w, bw),
+                1 => (x + w - bw, y, bw, h),
+                2 => (x, y + h - bw, w, bw),
+                _ => (x, y, bw, h),
+            };
+            quads.push(Quad {
+                position: [ex, ey, z],
+                size: [ew, eh],
+                style: Style::new().background(bc).opacity(self.style.opacity),
+                render_layer: self.render_layer,
+                camera: self.camera,
+            });
+        }
+        quads
     }
 }
 
@@ -1548,5 +1542,80 @@ mod tests {
         let quad = Quad::new().distortion(0.05);
         let material = quad.to_material();
         assert!((material.build().unwrap().distortion - 0.05).abs() < 0.001);
+    }
+
+    // ==========================================================================
+    // Per-Edge Borders
+    // ==========================================================================
+
+    #[test]
+    fn a_uniform_border_stays_on_the_quad() {
+        let mut quad = Quad::new().border(2.0, Color::RED);
+        assert!(quad.take_edge_borders(1.0).is_empty());
+        assert_eq!(quad.style.uniform_border(), Some((2.0, Color::RED)));
+    }
+
+    #[test]
+    fn a_borderless_quad_has_no_edges_to_take() {
+        assert!(Quad::new().take_edge_borders(1.0).is_empty());
+    }
+
+    #[test]
+    fn mismatched_edges_lie_along_their_sides_of_the_box() {
+        let mut quad = Quad::new().at(10.0, 20.0).size(100.0, 80.0);
+        quad.style.border_top = Some((2.0, Color::RED));
+        quad.style.border_bottom = Some((3.0, Color::BLUE));
+
+        let edges = quad.take_edge_borders(1.0);
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].position[..2], [10.0, 20.0]);
+        assert_eq!(edges[0].size, [100.0, 2.0]);
+        assert_eq!(edges[1].position[..2], [10.0, 97.0]);
+        assert_eq!(edges[1].size, [100.0, 3.0]);
+        assert_eq!(edges[0].position[2], EDGE_BORDER_Z_LIFT);
+    }
+
+    #[test]
+    fn edge_width_takes_the_paint_time_scale() {
+        let mut quad = Quad::new().at(0.0, 0.0).size(100.0, 50.0);
+        quad.style.border_right = Some((2.0, Color::RED));
+
+        let edges = quad.take_edge_borders(1.5);
+        assert_eq!(edges[0].size, [3.0, 50.0]);
+        assert_eq!(edges[0].position[0], 97.0);
+    }
+
+    #[test]
+    fn an_edge_fades_projects_and_layers_with_its_box() {
+        let camera = crate::api::PerspectiveCamera {
+            distance: 800.0,
+            vanishing_point: [50.0, 50.0],
+        };
+        let mut quad = Quad::new().with_style(Style::new().opacity(0.5));
+        quad.style.border_left = Some((4.0, Color::RED));
+        quad.render_layer = crate::backend::buffers::RenderLayer::Overlay;
+        quad.camera = Some(camera);
+
+        let edges = quad.take_edge_borders(1.0);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].style.background, Color::RED);
+        assert_eq!(edges[0].style.opacity, 0.5);
+        assert_eq!(
+            edges[0].render_layer,
+            crate::backend::buffers::RenderLayer::Overlay
+        );
+        assert_eq!(edges[0].camera, Some(camera));
+    }
+
+    /// The property that keeps a converted quad from drawing its edges twice:
+    /// once taken, there is nothing left to take.
+    #[test]
+    fn taking_the_edges_leaves_none_behind() {
+        let mut quad = Quad::new();
+        quad.style.border_left = Some((1.0, Color::WHITE));
+
+        assert_eq!(quad.take_edge_borders(1.0).len(), 1);
+        assert!(!quad.style.has_edge_borders());
+        assert!(quad.take_edge_borders(1.0).is_empty());
     }
 }

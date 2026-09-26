@@ -1162,6 +1162,43 @@ fn view_tree_outline_only_view() {
     assert!(!quads[0].style.has_visible_border());
 }
 
+/// Every scene walk takes a view's per-edge borders out of the quads it
+/// emits, the outline clone's included, so converting those quads for the
+/// GPU finds no edges to draw a second time: one edge quad per visible edge.
+#[test]
+fn scene_walks_emit_each_per_edge_border_once() {
+    let root = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::BLACK)
+            .border_left(2.0, Color::WHITE)
+            .outline(2.0, Color::BLUE),
+    );
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let state = InteractionContext::new();
+
+    let clipped: Vec<Quad> = tree
+        .generate_clipped_scene_uncached(&state, 1.0)
+        .quad_groups
+        .into_iter()
+        .flat_map(|g| g.quads)
+        .collect();
+    for (walk, quads) in [
+        ("flat", tree.generate_quads()),
+        ("animated", tree.generate_animated_quads(&state)),
+        ("clipped", clipped),
+    ] {
+        assert!(
+            quads.iter().all(|q| !q.style.has_edge_borders()),
+            "{walk}: a quad still carries edges the compositor would draw again"
+        );
+        let edges = quads.iter().filter(|q| q.style.background == Color::WHITE);
+        assert_eq!(edges.count(), 1, "{walk}: the left edge is drawn once");
+    }
+}
+
 // === Text Layout Tests ===
 
 use super::TextMeasurer;

@@ -661,33 +661,23 @@ fn generate_quads_recursive(
         // Scale corner radii by combined scale (render transform + subtree scale)
         quad_style.scale_corner_radii(combined_scale);
 
-        // Per-edge border quads for non-uniform borders
-        for quad in per_edge_border_quads(
-            &quad_style,
-            x,
-            y,
-            width,
-            height,
-            effective_z,
-            accumulated_scale,
-            camera,
-        ) {
-            let z = effective_z + 0.0005;
-            quads.push((z, quad));
-        }
-
-        let main_quad = Quad {
+        let mut main_quad = Quad {
             position: [x, y, effective_z],
             size: [width, height],
             style: quad_style,
             render_layer: Default::default(),
             camera,
         };
+        // Before the outline clone, which would otherwise carry the edges too.
+        let edge_quads = main_quad.take_edge_borders(accumulated_scale);
         // Emitted whether or not the element paints: an outline on an
         // invisible element is legal, as in CSS, and how hit areas get debugged.
         let outline_quad = main_quad.outline_clone();
         if paints {
             quads.push((effective_z, main_quad));
+        }
+        for quad in edge_quads {
+            quads.push((quad.position[2], quad));
         }
         if let Some(outline_quad) = outline_quad {
             quads.push((outline_quad.position[2], outline_quad));
@@ -852,29 +842,15 @@ fn generate_animated_quads_recursive(
 
     let paints = effective_style.paints() || has_interaction_effects;
 
-    // Generate per-edge border quads before consuming effective_style
-    let edge_quads = if paints {
-        per_edge_border_quads(
-            &effective_style,
-            x,
-            y,
-            width,
-            height,
-            effective_z,
-            accumulated_scale,
-            camera,
-        )
-    } else {
-        Vec::new()
-    };
-
-    let main_quad = Quad {
+    let mut main_quad = Quad {
         position: [x, y, effective_z],
         size: [width, height],
         style: effective_style,
         render_layer: Default::default(),
         camera,
     };
+    // Before the outline clone, which would otherwise carry the edges too.
+    let edge_quads = main_quad.take_edge_borders(accumulated_scale);
     // Emitted whether or not the element paints: an outline on an invisible
     // element is legal, as in CSS, and how hit areas get debugged.
     let outline_quad = main_quad.outline_clone();
@@ -887,8 +863,7 @@ fn generate_animated_quads_recursive(
         quads.push((effective_z, main_quad));
 
         for quad in edge_quads {
-            let z = effective_z + 0.0005;
-            quads.push((z, quad));
+            quads.push((quad.position[2], quad));
         }
     }
 
@@ -1125,7 +1100,7 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 }
 
 // ==========================================================================
-// Per-Edge Border Helpers
+// Outline Helpers
 // ==========================================================================
 
 /// Folds a node's paint-time scale into its outline lengths. The outline
@@ -1134,62 +1109,6 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 pub(super) fn scale_outline(style: &mut Style, scale: f32) {
     style.outline_width *= scale;
     style.outline_offset *= scale;
-}
-
-/// Generates colored rectangle quads for per-edge borders. Each edge quad
-/// carries the style's opacity, so the edges fade with the box they border.
-///
-/// Returns an empty vec when borders are uniform (handled by the SDF material
-/// path) or when no borders are set.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn per_edge_border_quads(
-    style: &Style,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    effective_z: f32,
-    accumulated_scale: f32,
-    camera: Option<crate::api::PerspectiveCamera>,
-) -> Vec<Quad> {
-    // Uniform borders are rendered by the SDF shader via the material system
-    if style.uniform_border().is_some() || !style.has_visible_border() {
-        return Vec::new();
-    }
-
-    let border_z = effective_z + 0.0005;
-    let edges = [
-        style.border_top,
-        style.border_right,
-        style.border_bottom,
-        style.border_left,
-    ];
-
-    let mut quads = Vec::new();
-    for (i, edge) in edges.iter().enumerate() {
-        if let Some((bw, bc)) = edge
-            && *bw > 0.0
-            && bc.a > 0.0
-        {
-            // Scale border width by accumulated subtree scale
-            let sbw = *bw * accumulated_scale;
-            let (ex, ey, ew, eh) = match i {
-                0 => (x, y, width, sbw),                // top
-                1 => (x + width - sbw, y, sbw, height), // right
-                2 => (x, y + height - sbw, width, sbw), // bottom
-                3 => (x, y, sbw, height),               // left
-                _ => continue,
-            };
-            quads.push(Quad {
-                position: [ex, ey, border_z],
-                size: [ew, eh],
-                style: Style::new().background(*bc).opacity(style.opacity),
-                render_layer: Default::default(),
-                camera,
-            });
-        }
-    }
-    quads
 }
 
 // ==========================================================================
@@ -2002,55 +1921,6 @@ mod tests {
             "quad3 must not coalesce into quad1's group"
         );
         assert_eq!(groups[2].quads[0].position[2], 3.0);
-    }
-
-    // ======================================================================
-    // per_edge_border_quads
-    // ======================================================================
-
-    #[test]
-    fn per_edge_border_returns_empty_for_uniform_border() {
-        let style = Style::new().border(2.0, Color::RED);
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
-        assert!(quads.is_empty());
-    }
-
-    #[test]
-    fn per_edge_border_returns_empty_for_no_borders() {
-        let style = Style::new();
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
-        assert!(quads.is_empty());
-    }
-
-    #[test]
-    fn per_edge_border_generates_quads_for_mixed_borders() {
-        let mut style = Style::new();
-        style.border_top = Some((2.0, Color::RED));
-        style.border_bottom = Some((3.0, Color::BLUE));
-
-        let quads = per_edge_border_quads(&style, 10.0, 20.0, 100.0, 80.0, 0.0, 1.0, None);
-        assert_eq!(quads.len(), 2);
-
-        // Top border: at (10, 20), width=100, height=2
-        assert_eq!(quads[0].position[0], 10.0);
-        assert_eq!(quads[0].position[1], 20.0);
-        assert_eq!(quads[0].size, [100.0, 2.0]);
-
-        // Bottom border: at (10, 20+80-3=97), width=100, height=3
-        assert_eq!(quads[1].position[0], 10.0);
-        assert_eq!(quads[1].position[1], 97.0);
-        assert_eq!(quads[1].size, [100.0, 3.0]);
-    }
-
-    #[test]
-    fn per_edge_border_carries_the_box_opacity() {
-        let mut style = Style::new().opacity(0.5);
-        style.border_left = Some((4.0, Color::RED));
-
-        let quads = per_edge_border_quads(&style, 0.0, 0.0, 100.0, 100.0, 0.0, 1.0, None);
-        assert_eq!(quads.len(), 1);
-        assert_eq!(quads[0].style.opacity, 0.5);
-        assert_eq!(quads[0].style.background, Color::RED);
     }
 
     #[test]
