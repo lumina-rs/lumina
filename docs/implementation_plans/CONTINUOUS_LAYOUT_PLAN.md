@@ -231,8 +231,37 @@ them through the one function they already call.
 coordinates in their own units: `place()` folds the fit, and local
 coordinates are derived from `place()`. The workshop's move handlers divide
 pointer deltas by the zoom they were built with; they read the painted scale
-from the event instead. *To verify before building: that drag deltas are
-delivered in local units, or add that to the drag event.*
+from the event instead.
+
+### Checked against the code (2026-09-26)
+
+- **Pointer events carry no scale.** Dispatch (`view_tree_events.rs`, where
+  `local_x` is set) makes `local_x`/`local_y` and `view_width`/`view_height`
+  painted pixels, from `get_rendered_bounds`; `x`/`y` are window
+  coordinates. So a `PointerEvent::scale` (painted px per local unit, from
+  the same `place()` frame) is part of this step. `local_*` and `view_*`
+  stay as they are: they agree with each other, so ratio-based widgets
+  (sliders, the split divider) are already right under scale.
+- **The workshop's fit is not a bare `Contain`.** `zoom_factor`
+  (`canvas.rs`) fits the pane minus `2 × FIT_MARGIN` and minus the
+  `CHROME_STRIP`, clamped to `[0.25, 4.0]`. `Contain`/`Cover` fit the
+  container's content box (inside its padding), so the workshop's margin
+  becomes padding on a fit container above the chrome strip. Whether the
+  clamp survives (unclamped `Contain`, or a `max_scale`) is decided before
+  the enum is written.
+- **Composition:** the fit is outer, the app's transform inner —
+  offset `fit.offset + own.offset × fit.scale`, scale `fit.scale × own.scale`
+  — matching how `place()` applies an offset in the parent's frame.
+- **Readers.** Every render walk already reads `render_node_transform`. Two
+  sites read the raw slot and switch: `place()` (`view_tree_hit_test.rs`)
+  and the scroll-container walk in `view_tree_scene.rs`.
+  `presence.rs` and `shared_element.rs` read the app's own transform on
+  purpose and stay.
+- **Where the fit is computed:** `finish_layout_with_text` (after the
+  animated pass, before overlays resolve) and the tail of the text-free
+  `compute_layout`; stored per `ViewId`, never in `node_transforms`. A fit
+  that changes without a rebuild invalidates caches as a node-transform
+  write does.
 
 ---
 
