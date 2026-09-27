@@ -121,7 +121,7 @@ have; without it every Aqua button collapses to its padding (`aqua_buttons`,
 `aqua_widgets`, `aqua_graphite_buttons`). Such a view still cannot be narrower
 than its text, and wrapping text on such a view has no size at all (as
 before). The missing primitive is laying out a view's own text as an anonymous
-leaf, so it is measured wherever it sits.
+leaf, so it is measured wherever it sits. Handover: `TEXT_ON_A_VIEW_WITH_CHILDREN.md`.
 
 ### Rejected
 
