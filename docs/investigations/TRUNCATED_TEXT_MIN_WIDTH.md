@@ -1,8 +1,8 @@
 # A truncating label can't be narrower than its text
 
 > **Status:** OPEN — handover (2026-09-26). Cause located and confirmed at the
-> layout level; the fix is not designed or started. Found while writing
-> `tests/features/text_clip.rs` for `FADES_AS_FILTER_LAYERS_PLAN.md`.
+> layout level; direction decided (see "Decision"), not started. Found while
+> writing `tests/features/text_clip.rs` for `FADES_AS_FILTER_LAYERS_PLAN.md`.
 
 ## The symptom
 
@@ -71,32 +71,74 @@ The toolbar's handover note records the workaround as the rule ("an ellipsized
 label's min-content width is nothing" only once `min_width(0.0)` is set), so
 the convention exists but is easy to miss, and nothing fails when it is.
 
-## Directions (not decided)
+## Decision: truncating text lays out as `overflow-x: hidden`
 
-Write the pseudocode for each against the real code before choosing.
+Decided 2026-09-26. Two facts from taffy 0.14's source settle it:
 
-1. **Truncating text's min-content width is small.** Stop injecting for
-   `Clip`/`Ellipsis`/`MiddleEllipsis`, and have the measure function answer a
-   min-content probe (`AvailableSpace::MinContent`, or a definite width
-   narrower than the run) with the width it would truncate to — 0 for `Clip`,
-   the ellipsis glyph's width for the ellipsis modes — while max-content stays
-   the full width, so a label still hugs its text when there is room. This is
-   the CSS behaviour: an explicit width wins, and a truncating label shrinks in
-   a flex row by default. Needs the ellipsis width from the measurer (a
-   `TextMeasurer` addition, or measuring "…" through it).
-2. **Treat a truncating text view as `overflow: hidden` for layout.** Set
-   taffy's overflow to `Hidden` on that axis in `convert_style_to_taffy` when
-   the view's text truncates, and drop the injection; taffy then gives it a
-   zero automatic minimum. Smaller change; the minimum is 0 rather than the
-   ellipsis width, so a label can shrink to nothing (as in CSS).
-3. **Keep the injection, clamp it by the specified width.** Fixes the explicit
-   width case only; a `flex_grow` label in a row still needs `min_width(0.0)`.
-   Listed for completeness — it leaves the trap in place.
+- **taffy already clamps the automatic minimum by the specified width.**
+  `compute/flexbox.rs` (§4.5, "Automatic Minimum Size of Flex Items") takes the
+  min-content size `.maybe_min(child.size.main(dir))`, so a `width(100)` item
+  gets a minimum of at most 100. The injected `min_size` bypasses that clamp —
+  the explicit-width case is entirely ours.
+- **An `Overflow::Hidden` or `Scroll` item's automatic minimum is 0**, in
+  flexbox (`flexbox.rs`, `child.min_size.or(child.overflow.map(
+  Overflow::maybe_into_automatic_min_size))`) and grid (`grid_item.rs`).
+  `Overflow::Clip` keeps the content-based minimum. This is CSS: a
+  `text-overflow: ellipsis` element must set `overflow: hidden`, which makes it
+  shrinkable.
 
-Whichever lands, decide what a button whose label truncates should do. Today it
-can't shrink below its label; under 1 or 2 it can, unless the widget sets
-`flex_shrink(0.0)` or a minimum itself — which is the CSS answer, and makes the
-widget state its intent.
+Deleting the injection alone would not do: with no `min_size`, taffy measures
+the leaf's min-content width, and the measure function answers a non-wrapping
+run with its full width — so a truncating label that flexes would still hold
+at its text width.
+
+### The change
+
+- `convert_style_to_taffy` (`src/layout/style_convert.rs`): a view whose text
+  overflow is `Clip`, `Ellipsis` or `MiddleEllipsis` gets taffy
+  `overflow.x = Hidden`, unless the view's own overflow on that axis is already
+  `Scroll`. Only the horizontal axis — text truncates horizontally.
+- `apply_text_min_size` (`src/layout/tree_helpers.rs`) stops setting
+  `min_size.width`. With truncating text exempt, the only views still reaching
+  it are empty text, where the value is 0 plus padding — which taffy's own
+  padding-and-border floor already gives. Keep the height minimum: single-line
+  text keeps its line height.
+- Roughly 10–20 lines; no API change, no measurer change. The layout hash
+  (`style_hash` in `build_node_with_text_recursive_with_reuse`) already covers
+  text overflow through `view.style`/text content changes — confirm a mode
+  change still invalidates the node.
+
+A truncating label then behaves as in CSS: an explicit width wins, it hugs its
+text when there is room, and it shrinks — to nothing, if pressed — in a flex
+row without `min_width(0.0)`.
+
+### Rejected
+
+- **The ellipsis glyph's width as the minimum** (a label bottoms out at "…").
+  Needs the ellipsis width through `TextMeasurer` and changes the measure
+  function's min-content answers. CSS and AppKit both let a truncating label
+  shrink to nothing; a widget that wants a floor sets `min_width`.
+- **Clamp the injection by the specified width.** Fixes the explicit-width case
+  only; every truncating label that flexes keeps needing `min_width(0.0)`.
+
+### Consequences to handle in the same change
+
+- **A `.truncate()` button can shrink below its label** in a crowded row. That
+  is what truncation asks for; a widget that must not shrink sets
+  `flex_shrink(0.0)` (lumina-ui's `button_truncate` test is the place to state
+  which).
+- **Toolbar fold measurement is the main risk — verify it first.** The toolbar
+  wraps each item in a content-sized slot to measure what to fold, and a
+  truncating title once laid out 0 px wide in one (lumina-ui `44ea5fd`).
+  Toolbar item labels use `.truncate()` (`bar_label`), so run lumina-ui
+  `tests/toolbar_overflow.rs` and check the `toolbar_*` goldens. If a label
+  collapses in its slot, the slot must measure its item at max-content rather
+  than rely on the label's minimum.
+- **Remove the workarounds** in lumina-ui where `min_width(0.0)` sits on text
+  only to defeat this: the toolbar title (`src/widgets/toolbar.rs`), the image
+  viewer (`src/example_scenes/image_viewer/mod.rs`), the typography demo
+  (`src/example_scenes/widgets_demo/typography.rs`). The `min_width(0.0)` calls
+  in `scroll_view.rs` and `split_view.rs` are on containers and stay.
 
 ## How to test it
 
