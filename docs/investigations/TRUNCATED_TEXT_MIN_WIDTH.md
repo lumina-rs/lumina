@@ -1,8 +1,9 @@
 # A truncating label can't be narrower than its text
 
-> **Status:** OPEN — handover (2026-09-26). Cause located and confirmed at the
-> layout level; direction decided (see "Decision"), not started. Found while
-> writing `tests/features/text_clip.rs` for `FADES_AS_FILTER_LAYERS_PLAN.md`.
+> **Status:** Fixed 2026-09-26 on the `truncate-min-width` branch (lumina and
+> lumina-ui), as "The change" describes. One case stays open: text on a view
+> with children (see "Open: text on a view with children"). Found while writing
+> `tests/features/text_clip.rs` for `FADES_AS_FILTER_LAYERS_PLAN.md`.
 
 ## The symptom
 
@@ -46,26 +47,22 @@ button that never squeezes below its label. Wrapping later became the default
 and lazily measured, which removed the injection from ordinary text and left it
 only on truncating text.
 
-**The measure function has the same shape.** Removing the injection alone is
-not enough: `Layout::compute_with_measure` (`src/layout/taffy_layout.rs`)
-answers every probe of a non-wrapping run with its intrinsic width — its
-`max_width` is `None` unless `wrap` — so taffy's own automatic minimum for the
-leaf (its min-content size) is also the full text width. And lumina maps a
-view's `Overflow` to taffy's but a truncating label doesn't set
-`Overflow::Hidden` on itself (text overflow is a text property here, not the
-view's), so taffy never treats it as a scroll container with a zero minimum.
+**The injection is a truncating run's only size.** Only a lazily measured
+run carries a `NodeContext`, so taffy never measures a truncating leaf: the
+injected minimum is the whole of its width, and deleting it alone collapses
+every hugging label to its padding. And lumina maps a view's `Overflow` to
+taffy's but a truncating label doesn't set `Overflow::Hidden` on itself (text
+overflow is a text property here, not the view's), so taffy never gives it a
+zero automatic minimum.
 
 ## Who it affects
 
 lumina-ui truncates chrome text in 16 files (`grep -rln "truncate()" src`):
 tabs, table cells, menu items, breadcrumbs, select, badges, toasts, dialog
-titles, shortcut labels, colour picker, toolbar. Only the toolbar title
-(`src/widgets/toolbar.rs`, `bar_label(..).with_style(|s| s.flex_grow(1.0)
-.flex_shrink(1.0).min_width(0.0))`), the image viewer (`example_scenes/
-image_viewer/mod.rs`) and the typography demo set `min_width(0.0)` on the text.
-**Unverified:** that the others overflow their containers when space runs short
-(a narrow table column, a crowded tab strip). Verify before claiming it — lay
-one out narrow and read its bounds, or render it.
+titles, shortcut labels, colour picker, toolbar. Only the toolbar title and
+the typography demo set `min_width(0.0)` on the text. No golden scene squeezes
+any of the others: the full lumina-ui golden suite renders identically before
+and after the fix, so none of them was seen overflowing, and none changes.
 
 The toolbar's handover note records the workaround as the rule ("an ellipsized
 label's min-content width is nothing" only once `min_width(0.0)` is set), so
@@ -87,30 +84,44 @@ Decided 2026-09-26. Two facts from taffy 0.14's source settle it:
   `text-overflow: ellipsis` element must set `overflow: hidden`, which makes it
   shrinkable.
 
-Deleting the injection alone would not do: with no `min_size`, taffy measures
-the leaf's min-content width, and the measure function answers a non-wrapping
-run with its full width — so a truncating label that flexes would still hold
-at its text width.
+Deleting the injection alone would not do: a truncating leaf has no measure
+context, so without the injection it has no width at all.
 
 ### The change
 
-- `convert_style_to_taffy` (`src/layout/style_convert.rs`): a view whose text
-  overflow is `Clip`, `Ellipsis` or `MiddleEllipsis` gets taffy
-  `overflow.x = Hidden`, unless the view's own overflow on that axis is already
-  `Scroll`. Only the horizontal axis — text truncates horizontally.
-- `apply_text_min_size` (`src/layout/tree_helpers.rs`) stops setting
-  `min_size.width`. With truncating text exempt, the only views still reaching
-  it are empty text, where the value is 0 plus padding — which taffy's own
-  padding-and-border floor already gives. Keep the height minimum: single-line
-  text keeps its line height.
-- Roughly 10–20 lines; no API change, no measurer change. The layout hash
-  (`style_hash` in `build_node_with_text_recursive_with_reuse`) already covers
-  text overflow through `view.style`/text content changes — confirm a mode
-  change still invalidates the node.
+All in `src/layout/tree_helpers.rs`, on the text build path:
 
-A truncating label then behaves as in CSS: an explicit width wins, it hugs its
-text when there is room, and it shrinks — to nothing, if pressed — in a flex
-row without `min_width(0.0)`.
+- `text_node_context`: every non-empty run on a leaf carries a
+  `NodeContext::Text`, not only wrapping ones. A truncating run's context has
+  `wrap: false`, so `compute_with_measure` answers every probe with its
+  single-line size: it hugs its text, and its min-content width is its text.
+- `text_taffy_style`: a view whose text overflow is `Clip`, `Ellipsis` or
+  `MiddleEllipsis` gets taffy `overflow.x = Hidden` when its own overflow on
+  that axis is `Visible`. Its automatic minimum width is then 0, and taffy
+  clamps it by an explicit width.
+- `text_min_size` replaces `apply_text_min_size`. It keeps the height minimum
+  (one line plus padding) for single-line and empty runs, and sets a width
+  minimum only for text on a view with children (below).
+- The style hash covers whether the text truncates, the pinned minimums, and
+  whether the node has a context. A reused node's context is replaced when it
+  has one and cleared when its style changed, so a run whose text becomes
+  empty stops measuring its old text.
+
+A truncating label behaves as in CSS: an explicit width wins, it hugs its text
+when there is room, and it shrinks — to nothing, if pressed — in a flex row
+without `min_width(0.0)`.
+
+### Open: text on a view with children
+
+Taffy measures leaves only, so text set on a view that also has children
+(lumina-ui's gel button: label on the button, blurred highlights as absolute
+children) cannot carry a measure context. For those views `text_min_size`
+keeps the old width minimum — text plus padding — which is the only width they
+have; without it every Aqua button collapses to its padding (`aqua_buttons`,
+`aqua_widgets`, `aqua_graphite_buttons`). Such a view still cannot be narrower
+than its text, and wrapping text on such a view has no size at all (as
+before). The missing primitive is laying out a view's own text as an anonymous
+leaf, so it is measured wherever it sits.
 
 ### Rejected
 
@@ -121,39 +132,29 @@ row without `min_width(0.0)`.
 - **Clamp the injection by the specified width.** Fixes the explicit-width case
   only; every truncating label that flexes keeps needing `min_width(0.0)`.
 
-### Consequences to handle in the same change
+### Consequences
 
-- **A `.truncate()` button can shrink below its label** in a crowded row. That
-  is what truncation asks for; a widget that must not shrink sets
-  `flex_shrink(0.0)` (lumina-ui's `button_truncate` test is the place to state
-  which).
-- **Toolbar fold measurement is the main risk — verify it first.** The toolbar
-  wraps each item in a content-sized slot to measure what to fold, and a
-  truncating title once laid out 0 px wide in one (lumina-ui `44ea5fd`).
-  Toolbar item labels use `.truncate()` (`bar_label`), so run lumina-ui
-  `tests/toolbar_overflow.rs` and check the `toolbar_*` goldens. If a label
-  collapses in its slot, the slot must measure its item at max-content rather
-  than rely on the label's minimum.
-- **Remove the workarounds** in lumina-ui where `min_width(0.0)` sits on text
-  only to defeat this: the toolbar title (`src/widgets/toolbar.rs`), the image
-  viewer (`src/example_scenes/image_viewer/mod.rs`), the typography demo
-  (`src/example_scenes/widgets_demo/typography.rs`). The `min_width(0.0)` calls
-  in `scroll_view.rs` and `split_view.rs` are on containers and stay.
+- **A `.truncate()` button can shrink below its label** in a crowded row,
+  except a gel button (text on a view with children). A widget that must not
+  shrink sets `flex_shrink(0.0)`.
+- **Toolbar fold measurement is unaffected.** A slot measures its item at its
+  content size, and a truncating label's min-content width is still its text.
+  lumina-ui `tests/toolbar_overflow.rs` and every `toolbar_*` golden pass
+  unchanged.
+- **lumina-ui drops the text workarounds:** the toolbar title
+  (`src/widgets/toolbar.rs`) and the typography demo
+  (`src/example_scenes/widgets_demo/typography.rs`). The image viewer's
+  `min_width(0.0)` is on the `viewer-pane` column, not on text, and stays, as
+  do those in `scroll_view.rs` and `split_view.rs`.
 
-## How to test it
+## Tests
 
-- The confirmed case as a unit test in `view_tree_tests.rs`: a `.truncate()`
-  label with `width(100)` lays out 100 wide (`MockMeasurer` makes text width
-  `chars × font_size × 0.6`). Fails today.
-- A truncating label in a 150 px row next to a fixed 100 px sibling shrinks to
-  50 without `min_width(0.0)`; a hugging row with room keeps it at its text
-  width.
-- `view_tree_text_min_size_prevents_shrinking` (`view_tree_tests.rs`) pins the
-  button behaviour for **wrapping** text with `flex_shrink(0.0)`; it should
-  keep passing. Check `wrap_breaks_lines_and_truncate_keeps_one` too.
-- `tests/features/text_clip.rs` builds its label with `min_width(0.0)`; after
-  the fix, drop that and it should still pass.
-- lumina-ui: expect golden changes wherever a truncating label now fits its
-  slot (tables, tabs, menus). Inspect each; a label that newly shows an
-  ellipsis is the fix working. Then remove `min_width(0.0)` from the text sites
-  listed above where it only works around this.
+- `view_tree_tests.rs`: `truncating_label_takes_its_explicit_width`,
+  `truncating_label_shrinks_in_a_row_and_hugs_with_room`,
+  `truncating_text_on_a_view_with_children_holds_its_text_width`,
+  `truncating_label_emptied_on_rebuild_drops_its_measured_width`.
+- `tests/features/text_clip.rs` builds its label without `min_width(0.0)`.
+- lumina-ui `tests/toolbar_overflow.rs`: `a_title_gives_way_to_the_items_after_it`
+  fails against the old layout (Info ends at 528 px in a 240 px bar).
+- Goldens: lumina-ui's full suite, regenerated on one machine before the change
+  and compared after it, moves no image.
