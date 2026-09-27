@@ -358,6 +358,21 @@ pub struct ViewTree {
     /// where a view's layout style changes without a rebuild.
     layout_synced_at: Option<u64>,
 
+    /// The viewport of the latest main-tree layout, and whether it differed
+    /// from the one before. Size transitions read it: a size that changed
+    /// because the window did tracks the window edge instead of springing.
+    layout_viewport: Option<(f32, f32)>,
+    pub(super) viewport_changed: bool,
+
+    /// Size-transition springs for views that opted in with
+    /// [`View::animate_size`](crate::View::animate_size), by key (see
+    /// `size_transition`).
+    pub(super) size_springs: HashMap<Cow<'static, str>, super::size_transition::SizeSpring>,
+
+    /// Whether a size spring moved this frame's layout, including the frame
+    /// it landed on.
+    pub(super) sizes_in_motion: bool,
+
     /// The design tokens text tiers resolve against. Views are resolved as
     /// they enter the tree, and all of them again when the tokens change.
     design_tokens: crate::api::design::DesignTokens,
@@ -541,6 +556,10 @@ impl ViewTree {
             rebuild_counter: 0,
             reveal_request: None,
             layout_synced_at: None,
+            layout_viewport: None,
+            viewport_changed: false,
+            size_springs: HashMap::new(),
+            sizes_in_motion: false,
             design_tokens: crate::api::design::DesignTokens::default(),
             layout_styles_stale: false,
             scene_cache: super::scene_cache::SceneCache::new(),
@@ -1457,57 +1476,6 @@ impl ViewTree {
         Ok(())
     }
 
-    /// Applies value spring overrides to Taffy node styles before layout.
-    ///
-    /// Walks the view tree looking for views with `value_style` containing
-    /// layout properties (e.g., `width_percent`). For each, computes the
-    /// interpolated style using the value spring position and updates the
-    /// corresponding Taffy node.
-    ///
-    /// Call this after initial layout (which builds Taffy nodes) and before
-    /// a re-layout pass. Returns `true` if any overrides were applied,
-    /// indicating that layout should be re-run.
-    pub fn apply_value_overrides_to_layout(&mut self, state: &super::InteractionContext) -> bool {
-        let mut any_applied = false;
-        Self::apply_value_overrides_recursive(
-            &self.root,
-            state,
-            &self.view_to_node,
-            &mut self.layout,
-            &mut any_applied,
-        );
-        any_applied
-    }
-
-    fn apply_value_overrides_recursive(
-        view: &View,
-        state: &super::InteractionContext,
-        view_to_node: &std::collections::HashMap<crate::api::ViewId, taffy::NodeId>,
-        layout: &mut super::taffy_layout::Layout,
-        any_applied: &mut bool,
-    ) {
-        if let Some(interactive) = &view.interactive
-            && let Some(value_override) = &interactive.value
-            && value_override.width_percent.is_some()
-            && let Some(key) = view.get_key()
-            && let Some(anim) = state.get_animation(key)
-            && let Some(&node) = view_to_node.get(&view.id())
-        {
-            let effective = view
-                .style
-                .apply_override(value_override, anim.value.position());
-            let taffy_style =
-                super::style_convert::convert_style_to_taffy(&effective, Overflow::Visible);
-            if layout.set_style(node, taffy_style).is_ok() {
-                *any_applied = true;
-            }
-        }
-
-        for child in &view.children {
-            Self::apply_value_overrides_recursive(child, state, view_to_node, layout, any_applied);
-        }
-    }
-
     /// Computes layout with text measurement support.
     ///
     /// This method extends [`compute_layout`](Self::compute_layout) by measuring
@@ -1530,10 +1498,18 @@ impl ViewTree {
     ) -> Result<(), LayoutError> {
         let _span =
             tracing::trace_span!("ViewTree::compute_layout_with_text", width, height).entered();
-        // 1. Layout main tree
         self.compute_layout_with_text_internal(width, height, text_measurer)?;
+        self.layout_overlays_with_text(width, height, text_measurer)
+    }
 
-        // 2. If resolver is set, discover and create overlays
+    /// Resolves the overlay layers against the main tree's current bounds,
+    /// reconciles the open and closing set, and lays every overlay tree out.
+    pub(super) fn layout_overlays_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
         if let Some(resolver) = self.overlay_resolver.take() {
             // Call resolver with shared reference to self
             let layers = resolver.resolve(self, text_measurer, (width, height));
@@ -1615,8 +1591,8 @@ impl ViewTree {
             }
         }
 
-        // 3. Layout all overlay trees (ensures manually-set overlays get text
-        // measurement). Each lays out at its own box — an edge-anchored drawer is
+        // Manually-set overlays are laid out here too, so they get text
+        // measurement. Each lays out at its own box — an edge-anchored drawer is
         // `size`-wide, a sheet is `detent`-tall — so width/height-percent content
         // fills that box rather than stretching to the whole window. Manual
         // overlays without a declared box default to the viewport.
@@ -1640,6 +1616,21 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
+        self.layout_main_with_text(width, height, text_measurer)?;
+        self.finish_layout_with_text(text_measurer);
+        Ok(())
+    }
+
+    /// Lays this tree out as written, rebuilding the layout tree first if the
+    /// views changed since it was last synced.
+    pub(super) fn layout_main_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        self.viewport_changed =
+            self.layout_viewport.replace((width, height)) != Some((width, height));
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         self.scene_cache
             .invalidate_if_viewport_changed(width, height);
@@ -1663,7 +1654,20 @@ impl ViewTree {
             }
         }
 
-        // Compute layout with measure function for wrapping text
+        self.run_layout_with_text(width, height, text_measurer)?;
+        #[cfg(debug_assertions)]
+        self.lint_layout();
+        Ok(())
+    }
+
+    /// Runs the layout algorithm over the synced layout tree, measuring
+    /// wrapping text, and refreshes everything read from its result.
+    pub(super) fn run_layout_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
         if let Some(root) = self.root_node {
             self.layout.compute_with_measure(
                 root,
@@ -1683,13 +1687,13 @@ impl ViewTree {
                 },
             )?;
         }
-
         self.refresh_wrapped_text_measurements(text_measurer);
-
         self.update_cached_bounds();
-        #[cfg(debug_assertions)]
-        self.lint_layout();
+        Ok(())
+    }
 
+    /// The tail of a main-tree layout that reads its final bounds.
+    pub(super) fn finish_layout_with_text<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist.
         self.resolve_shared_pending();
@@ -1698,7 +1702,6 @@ impl ViewTree {
         // `compute_layout` tail cannot, and leaves them on the cross-fade
         // substrate).
         self.reflow_shared_morphs(text_measurer);
-        Ok(())
     }
 
     /// Re-lays every [`Relayout`](crate::api::TransitionContent::Relayout)
@@ -3566,6 +3569,8 @@ impl ViewTree {
     /// positions without a tree rebuild:
     ///
     /// * interaction springs in motion ([`InteractionContext::is_animating`])
+    /// * a size transition moving the layout
+    ///   ([`ViewTree::has_animating_sizes`])
     /// * an interaction state flip this frame
     ///   ([`InteractionContext::state_changed`]) — the only observable signal
     ///   for instant transitions, which snap before any spring is seen moving
@@ -3586,6 +3591,7 @@ impl ViewTree {
     /// re-render at all.
     pub fn should_bypass_content_caches(&self, state: &super::InteractionContext) -> bool {
         state.is_animating()
+            || self.sizes_in_motion
             || state.state_changed()
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()

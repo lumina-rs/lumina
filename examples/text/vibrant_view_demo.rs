@@ -193,7 +193,7 @@ impl App for VibrantViewApp {
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
         frame
             .renderer
-            .layout_view_tree(&mut tree, frame.width, frame.height)
+            .layout_view_tree(&mut tree, frame.width, frame.height, frame.dt)
             .expect("layout failed");
         let clear = wgpu::Color {
             r: 0.03,

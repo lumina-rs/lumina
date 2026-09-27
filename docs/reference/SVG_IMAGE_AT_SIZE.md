@@ -42,7 +42,7 @@ one-frame settle, no ambient rasterizer, no build-time renderer access.
 
 ## Wiring
 
-- Runner: after `renderer.layout_view_tree(tree, w, h)`, before the frame's
+- Runner: after `renderer.layout_view_tree(tree, w, h, dt)`, before the frame's
   `view_tree` walk (app.rs).
 - Golden harness: after `view_to_tree` (which lays out) at scale 1.0, before
   `render_clipped_view_tree`.

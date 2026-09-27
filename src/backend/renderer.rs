@@ -421,6 +421,9 @@ pub struct Renderer<'window> {
     // The design tokens views resolve against; its motion profile is the
     // transition for interactive views that don't set their own.
     design_tokens: crate::DesignTokens,
+    // The `time` of the last `frame()`, from which the next frame's `dt` is
+    // taken for the verbs that lay a tree out themselves.
+    last_frame_time: Option<f32>,
 
     // Text measurer for ViewTree layout in builds without the `text` feature,
     // installed via `set_text_measurer`. Text builds measure with the
@@ -883,6 +886,7 @@ impl<'window> Renderer<'window> {
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
             design_tokens: crate::DesignTokens::default(),
+            last_frame_time: None,
             #[cfg(not(feature = "text"))]
             text_measurer: None,
             color_scheme: crate::platform::ColorScheme::detect(),
@@ -2498,6 +2502,10 @@ impl<'window> Renderer<'window> {
             format: Some(self.render_format),
             ..Default::default()
         });
+        let dt = self
+            .last_frame_time
+            .replace(time)
+            .map_or(0.0, |previous| (time - previous).max(0.0));
 
         Ok(Frame {
             renderer: self,
@@ -2505,6 +2513,7 @@ impl<'window> Renderer<'window> {
             view,
             clear_color,
             time,
+            dt,
             quads: None,
             cursor: None, // None means use renderer's internal cursor
             texture: None,
@@ -2578,18 +2587,20 @@ impl<'window> Renderer<'window> {
         self.text_measurer = Some(Box::new(measurer));
     }
 
-    /// Computes layout for a ViewTree using the internal text measurer.
+    /// Lays out one frame of a ViewTree using the internal text measurer.
     ///
-    /// This is a convenience method that calls `tree.compute_layout_with_text()`
-    /// using the Renderer's internal TextRenderer for measurement. Without the
-    /// `text` feature, measurement uses the measurer installed via
-    /// [`set_text_measurer`](Self::set_text_measurer), or measures text as
-    /// zero-size if none is installed.
+    /// Runs [`InteractionContext::layout_frame`](crate::layout::InteractionContext::layout_frame)
+    /// against the renderer's interaction state: the tree as written, any size
+    /// transitions in flight (their springs advance by `dt`, the seconds this
+    /// frame advances), the overlays, then interaction springs for new views
+    /// and presence. Without the `text` feature, measurement uses the measurer
+    /// installed via [`set_text_measurer`](Self::set_text_measurer), or
+    /// measures text as zero-size if none is installed.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// renderer.layout_view_tree(&mut tree, window_width, window_height)?;
+    /// renderer.layout_view_tree(&mut tree, window_width, window_height, dt)?;
     /// renderer.frame(clear, time)?.view_tree(&tree).present()?;
     /// ```
     pub fn layout_view_tree(
@@ -2597,10 +2608,12 @@ impl<'window> Renderer<'window> {
         tree: &mut crate::layout::ViewTree,
         width: f32,
         height: f32,
+        dt: f32,
     ) -> Result<(), crate::layout::LayoutError> {
         // Automatically sync scale factor so users don't have to
         tree.set_scale_factor(self.scale_factor);
-        // Text tiers resolve against the app's tokens before text is measured.
+        // Text tiers resolve against the app's tokens before text is measured,
+        // and their motion profile is the ambient spring.
         tree.set_design_tokens(self.design_tokens);
 
         #[cfg(feature = "text")]
@@ -2609,49 +2622,19 @@ impl<'window> Renderer<'window> {
                 .compositor
                 .text_renderer_mut()
                 .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
-            tree.compute_layout_with_text(width, height, text_renderer)?;
+            self.interaction_state
+                .layout_frame(tree, width, height, dt, text_renderer)
         }
         #[cfg(not(feature = "text"))]
         match self.text_measurer.as_mut() {
-            Some(measurer) => tree.compute_layout_with_text(width, height, measurer)?,
-            None => tree.compute_layout_with_text(width, height, &mut ZeroTextMeasurer)?,
+            Some(measurer) => self
+                .interaction_state
+                .layout_frame(tree, width, height, dt, measurer),
+            None => {
+                self.interaction_state
+                    .layout_frame(tree, width, height, dt, &mut ZeroTextMeasurer)
+            }
         }
-
-        // Auto-initialize animation state for any new interactive views
-        let default_transition = self.default_transition();
-        self.interaction_state
-            .init_animations_from_tree(tree, default_transition);
-
-        // Also initialize for overlay trees (dropdowns, modals, tooltips)
-        for overlay in tree.overlays() {
-            self.interaction_state
-                .init_animations_from_tree(&overlay.tree, default_transition);
-        }
-
-        // Apply value spring overrides to layout properties (e.g., width_percent)
-        // and re-layout if any were applied. This is the pre-layout pass that
-        // ensures animated layout properties affect Taffy node dimensions.
-        if tree.apply_value_overrides_to_layout(&self.interaction_state) {
-            tree.compute_layout(width, height)?;
-        }
-
-        // Reconcile presence (enter/move/re-enter detection) against the final
-        // laid-out bounds, for the main tree and every overlay tree. Seeding
-        // here — not in the per-frame presence tick — makes
-        // `has_active_presence` truthful immediately after layout, so a
-        // rebuild that starts an animation forces the next frame even in loops
-        // that decided their redraw flags before layout ran. The tick
-        // (`InteractionContext::update_presence_animations`) re-reconciles
-        // idempotently and must still run after this, since ghosts may only
-        // be dropped once a re-entering key has read their progress.
-        let motion = tree.motion_preference();
-        self.interaction_state.reconcile_presence(tree, motion);
-        for overlay in tree.overlays() {
-            self.interaction_state
-                .reconcile_presence(&overlay.tree, motion);
-        }
-
-        Ok(())
     }
 
     // ========================================================================
@@ -2907,6 +2890,9 @@ pub struct Frame<'r, 'window> {
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
     time: f32,
+    /// Seconds since the previous frame; the size springs of a tree this
+    /// frame lays out advance by it.
+    dt: f32,
     quads: Option<&'r [Quad]>,
     cursor: Option<&'r CursorPosition>,
     /// Texture bind group for quads that use textures
@@ -3189,7 +3175,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// layered tree take the same path with the same capabilities.
     fn accumulate_tree(&mut self, tree: &mut crate::layout::ViewTree, animated: bool) {
         let (w, h) = self.renderer.size();
-        if let Err(e) = self.renderer.layout_view_tree(tree, w, h) {
+        if let Err(e) = self.renderer.layout_view_tree(tree, w, h, self.dt) {
             let verb = if animated {
                 "animated_view_tree"
             } else {

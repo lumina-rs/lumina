@@ -16,8 +16,8 @@ use crate::api::text_content::{
 };
 use crate::api::transition::{StateTransitions, Transition};
 use crate::api::{
-    ChildAnimation, Color, ForeignTextureId, PanGesture, PanPhase, Shape, Style, TextureId,
-    ViewPresence, ViewTransition,
+    ChildAnimation, Color, ForeignTextureId, PanGesture, PanPhase, Shape, SizeTransition, Style,
+    TextureId, ViewPresence, ViewTransition,
 };
 
 /// How a shared element's subtree content behaves during a hero morph.
@@ -865,6 +865,47 @@ impl View {
     pub fn animate_layout(mut self, on: bool) -> Self {
         self.presence_mut().animate_layout = Some(on);
         self
+    }
+
+    /// This view's laid-out size moves to each new value on a spring instead
+    /// of jumping, and the views that reflow around it move with it. Uses the
+    /// ambient motion profile's spring.
+    ///
+    /// What springs is the resolved size in pixels, so the old and new sizes
+    /// may come from different units: a pane going from `width_percent(60.0)`
+    /// to `width(0.0)` moves between the two pixel widths they resolve to.
+    /// While the spring runs, the view is laid out at the spring's size and
+    /// the tree is laid out again around it every frame.
+    ///
+    /// The spring is kept by the view's key, so give it a declared
+    /// [`key`](Self::key) if a rebuild can move it in the tree. A view's first
+    /// frame is at its natural size: arriving is
+    /// [`animate_children`](Self::animate_children)'s job. Reduced motion
+    /// lands every size at once. Applies to the main tree; overlay content
+    /// lays out as written.
+    ///
+    /// Direct manipulation is tracked, not chased. A size the window's own
+    /// resize changes lands at once; leave the transition off while the user
+    /// drags a size directly (a divider, a resize handle), so the edge stays
+    /// under the pointer.
+    pub fn animate_size(mut self) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition::Ambient);
+        self
+    }
+
+    /// As [`animate_size`](Self::animate_size), on a spring of its own.
+    pub fn size_transition(mut self, transition: Transition) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition::Spring(transition));
+        self
+    }
+
+    /// The spring this view's size moves on, if it opted in, with `ambient`
+    /// standing in for the motion profile.
+    pub(crate) fn size_spring(&self, ambient: Transition) -> Option<Transition> {
+        match self.presence.as_ref()?.size_transition? {
+            SizeTransition::Ambient => Some(ambient),
+            SizeTransition::Spring(transition) => Some(transition),
+        }
     }
 
     /// The container child-animation spec, if this view opted in via
@@ -2913,12 +2954,14 @@ impl View {
     ///
     /// The value spring target is set via
     /// [`InteractionContext::set_value()`](crate::layout::InteractionContext::set_value).
-    /// The override is interpolated at `t = value_spring.position()`.
+    /// The override is interpolated at `t = value_spring.position()`. It is
+    /// visual and never reaches layout; a laid-out size that should move on a
+    /// spring is [`animate_size`](Self::animate_size)'s job.
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // Progress bar fill: full-width in layout, scaled by value spring.
+    /// // A meter's fill: full-width in layout, scaled by value spring.
     /// // scaleX=0 at spring=0, scaleX=1 at spring=1. transform_origin at
     /// // the left edge so the fill grows left-to-right.
     /// View::new()

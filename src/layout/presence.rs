@@ -20,6 +20,7 @@
 //! `prune_animations` can't GC them mid-exit).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use glam::Vec2;
@@ -124,7 +125,7 @@ pub(crate) struct PresenceState {
     /// FLIP/move offset spring: `current` is the residual (old − new) px that
     /// springs to `(0, 0)`. Move adds only a translation — no scale or fade.
     mv: Spring,
-    /// Previous frame's laid-out box (layout space) for move detection.
+    /// The box painted last frame (layout space), for move detection.
     prev_bounds: Rect,
     /// Whether this child FLIPs (container spec ∧ not reduced-motion).
     layout: bool,
@@ -171,15 +172,23 @@ impl PresenceState {
 
     /// Reconciles an already-tracked key: keep entering toward identity (in case
     /// a re-enter cancelled an exit), refresh the away-state, and detect a FLIP
-    /// move from the new laid-out bounds.
-    fn reconcile(&mut self, spec: &ResolvedChildSpec, bounds: Rect, motion: MotionPreference) {
+    /// move of `detected` from the box painted last frame. `painted` is the
+    /// box this frame paints; it differs from `detected` only while a size
+    /// transition moves the child.
+    fn reconcile(
+        &mut self,
+        spec: &ResolvedChildSpec,
+        detected: Rect,
+        painted: Rect,
+        motion: MotionPreference,
+    ) {
         self.enter.set_target(1.0);
         self.enter_away = spec.enter_away.clone();
         self.layout = spec.layout && !motion.prefers_reduced();
 
         if self.layout {
-            let dx = self.prev_bounds.x - bounds.x;
-            let dy = self.prev_bounds.y - bounds.y;
+            let dx = self.prev_bounds.x - detected.x;
+            let dy = self.prev_bounds.y - detected.y;
             if dx.abs() > MOVE_EPSILON || dy.abs() > MOVE_EPSILON {
                 // Accumulate the new layout delta onto any in-flight offset so a
                 // second move mid-glide keeps the rendered position continuous:
@@ -189,7 +198,7 @@ impl PresenceState {
                 self.mv.set_target(Vec2::ZERO);
             }
         }
-        self.prev_bounds = bounds;
+        self.prev_bounds = painted;
     }
 
     /// Advances both springs. Returns true while either is animating (or the
@@ -378,6 +387,19 @@ impl InteractionContext {
     /// (see [`ViewTree::set_root`]); this reads the live, laid-out tree to seed
     /// new keys and detect FLIP moves of surviving keys.
     pub fn reconcile_presence(&mut self, tree: &ViewTree, motion: MotionPreference) {
+        self.reconcile_presence_against(tree, motion, None);
+    }
+
+    /// [`reconcile_presence`](Self::reconcile_presence), detecting moves
+    /// against `detect`'s box for each key it holds instead of the painted
+    /// one. A size transition passes its held pass here, so the reflow it
+    /// paints is never read as a move (see `size_transition`).
+    pub(super) fn reconcile_presence_against(
+        &mut self,
+        tree: &ViewTree,
+        motion: MotionPreference,
+        detect: Option<&HashMap<Cow<'static, str>, Rect>>,
+    ) {
         for spec in collect_presence_children(tree.root()) {
             let Some(id) = tree.find_view_by_key(&spec.key) else {
                 continue;
@@ -385,6 +407,10 @@ impl InteractionContext {
             let Some(bounds) = tree.get_bounds(id) else {
                 continue;
             };
+            let detected = detect
+                .and_then(|boxes| boxes.get(&spec.key))
+                .copied()
+                .unwrap_or(bounds);
             let ghost_progress = tree.presence_ghost_progress(&spec.key);
             match self.presence.entry(spec.key.clone()) {
                 // A live ghost for an occupied key means the key re-entered
@@ -395,7 +421,7 @@ impl InteractionContext {
                     Some(progress) => {
                         *e.get_mut() = PresenceState::seed(&spec, bounds, Some(progress), motion);
                     }
-                    None => e.get_mut().reconcile(&spec, bounds, motion),
+                    None => e.get_mut().reconcile(&spec, detected, bounds, motion),
                 },
                 Entry::Vacant(e) => {
                     e.insert(PresenceState::seed(&spec, bounds, ghost_progress, motion));

@@ -283,7 +283,7 @@ impl App for AlphaMaskApp {
 
         frame
             .renderer
-            .layout_view_tree(&mut tree, frame.width, frame.height)
+            .layout_view_tree(&mut tree, frame.width, frame.height, frame.dt)
             .expect("layout failed");
 
         // Render using clipped path (stencil + alpha mask + scissor).

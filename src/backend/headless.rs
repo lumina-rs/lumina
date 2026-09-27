@@ -895,6 +895,33 @@ impl HeadlessContext {
         );
     }
 
+    /// Lays out one frame of `tree` with this context's text renderer and
+    /// interaction state: the headless counterpart of
+    /// `Renderer::layout_view_tree`, so a test steps a tree through the same
+    /// frame the live app does, size transitions and presence included. `dt`
+    /// is the seconds the frame advances.
+    ///
+    /// # Errors
+    ///
+    /// [`LayoutError::TextMeasurerNotAvailable`](crate::layout::LayoutError::TextMeasurerNotAvailable)
+    /// if the context was built without text, or any error a layout pass
+    /// returns.
+    #[cfg(feature = "text")]
+    pub fn layout_view_tree(
+        &mut self,
+        tree: &mut ViewTree,
+        width: f32,
+        height: f32,
+        dt: f32,
+    ) -> Result<(), crate::layout::LayoutError> {
+        let text_renderer = self
+            .compositor
+            .text_renderer_mut()
+            .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
+        self.interaction_state
+            .layout_frame(tree, width, height, dt, text_renderer)
+    }
+
     /// Clears the render target to a solid color.
     pub fn clear(&mut self, color: wgpu::Color) {
         let mut encoder = self

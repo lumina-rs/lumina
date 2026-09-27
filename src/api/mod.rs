@@ -53,8 +53,8 @@ mod bloom;
 #[cfg(feature = "hdr")]
 mod hdr;
 
-pub(crate) use child_animation::ViewPresence;
 pub use child_animation::{ChildAnimation, ExitMode};
+pub(crate) use child_animation::{SizeTransition, ViewPresence};
 pub use color::{Color, srgb_u8_to_linear};
 pub use cursor::CursorStyle;
 pub use design::{

@@ -1,0 +1,321 @@
+//! Size transitions: a view's laid-out size moving to a new value on a spring.
+//!
+//! A view opts in with [`View::animate_size`](crate::View::animate_size).
+//! [`InteractionContext::layout_frame`] lays the main tree out in up to three
+//! passes:
+//!
+//! 1. **Natural.** The tree as written. Each opted-in view's size here is its
+//!    spring's target. A target that moved by more than half a pixel starts
+//!    the spring from the size the view was painted at, unless the viewport
+//!    moved it: a window being resized is being manipulated directly, so the
+//!    views that fill it track its edge. A spring already running retargets
+//!    from where it is either way.
+//! 2. **Held**, only while a spring runs and the tree has children that FLIP.
+//!    The tree as written, with every animating view at the size it was
+//!    painted last frame. Presence detects moves against this pass.
+//! 3. **Animated**, only while a spring runs. The springs tick by the frame's
+//!    `dt`, every animating view is pinned to its spring's size, and the tree
+//!    is laid out again, so the views that flex around it reflow on every
+//!    frame. This is the layout that is painted.
+//!
+//! **Why presence reads the held pass.** FLIP turns a move the layout makes
+//! in one frame into a glide. A size spring already moves the views around
+//! it continuously, so FLIP must not see that motion, or it would glide
+//! behind every frame of the reflow. Nor can it read the natural pass: on the
+//! frame a size changes, every sibling after the view jumps by the whole
+//! change in the natural layout while the animated layout has barely begun to
+//! move it, and the glide would be added on top of the reflow. The held pass
+//! differs from last frame's painted layout by exactly what a rebuild or a
+//! resize moved, which is what FLIP smooths; on a frame where only the
+//! springs moved, it is last frame's painted layout and nothing moves.
+//!
+//! A pin is a Taffy style written for one pass and restored right after it,
+//! so between frames the layout tree holds the styles as written.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use glam::Vec2;
+use taffy::style::{Dimension, LengthPercentageAuto};
+
+use super::interaction_state::InteractionContext;
+use super::presence::collect_presence_children;
+use super::text_measurer::TextMeasurer;
+use super::types::{LayoutError, Rect};
+use super::view_tree::ViewTree;
+use crate::api::{Transition, ViewId};
+use crate::math::Spring;
+
+/// A change of natural size below this (logical px, per axis) lands at once
+/// instead of starting a spring.
+const RESIZE_EPSILON: f32 = 0.5;
+
+/// A view pinned for one pass: its width and height, `None` for an axis left
+/// as written.
+type Pin = (ViewId, [Option<f32>; 2]);
+
+/// One view's size spring: `current` is the size it is painted at, `target`
+/// its natural size.
+#[derive(Debug, Clone)]
+pub(crate) struct SizeSpring {
+    spring: Spring,
+}
+
+impl SizeSpring {
+    fn at_rest(size: Vec2) -> Self {
+        Self {
+            spring: Spring::new(size),
+        }
+    }
+
+    /// Points the spring at this frame's natural size. `start` is whether a
+    /// change may start the spring rather than land at once.
+    fn aim(&mut self, natural: Vec2, transition: Transition, start: bool) {
+        self.spring.stiffness = transition.stiffness;
+        self.spring.damping = transition.damping;
+        let moved = (natural - self.spring.target).abs().max_element() > RESIZE_EPSILON;
+        if !(self.spring.is_animating() || (start && moved)) {
+            self.land(natural);
+        } else {
+            self.spring.set_target(natural);
+        }
+    }
+
+    /// Puts the spring at rest at `size`.
+    fn land(&mut self, size: Vec2) {
+        self.spring.current = size;
+        self.spring.target = size;
+        self.spring.velocity = Vec2::ZERO;
+    }
+
+    fn is_animating(&self) -> bool {
+        self.spring.is_animating()
+    }
+
+    /// The size to pin each axis to while the spring moves it.
+    fn pin(&self) -> [Option<f32>; 2] {
+        let s = &self.spring;
+        let axis = |current: f32, target: f32, velocity: f32| {
+            (current != target || velocity != 0.0).then_some(current)
+        };
+        [
+            axis(s.current.x, s.target.x, s.velocity.x),
+            axis(s.current.y, s.target.y, s.velocity.y),
+        ]
+    }
+}
+
+impl InteractionContext {
+    /// Lays out one frame of `tree`: the main tree as written, then any size
+    /// transitions in flight (see the [module docs](self)), then the overlays
+    /// against the bounds that will be painted. Initializes interaction
+    /// springs for new views and reconciles presence, for the main tree and
+    /// every overlay tree.
+    ///
+    /// Call once per frame, in place of
+    /// [`ViewTree::compute_layout_with_text`]. `dt` is the time the frame
+    /// advances, in seconds: the size springs tick by it between the passes,
+    /// so a size and everything laid out from it are current in the frame
+    /// that paints them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if a layout pass fails.
+    pub fn layout_frame<M: TextMeasurer>(
+        &mut self,
+        tree: &mut ViewTree,
+        width: f32,
+        height: f32,
+        dt: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        tree.layout_main_with_text(width, height, text_measurer)?;
+        let flip_bounds = tree.animate_sizes(width, height, dt, text_measurer)?;
+        tree.finish_layout_with_text(text_measurer);
+        tree.layout_overlays_with_text(width, height, text_measurer)?;
+
+        let ambient = tree.design_tokens().motion.transition();
+        self.init_animations_from_tree(tree, ambient);
+        for overlay in tree.overlays() {
+            self.init_animations_from_tree(&overlay.tree, ambient);
+        }
+
+        // Seeding presence here rather than in its per-frame tick makes
+        // `has_active_presence` truthful as soon as layout returns, so a
+        // rebuild that starts an animation forces the next frame even in
+        // loops that decided their redraw flags before layout ran. The tick
+        // (`update_presence_animations`) re-reconciles against the painted
+        // bounds, which by then are the bounds just recorded, and must still
+        // run: ghosts may only be dropped once a re-entering key has read
+        // their progress.
+        let motion = tree.motion_preference();
+        self.reconcile_presence_against(tree, motion, flip_bounds.as_ref());
+        for overlay in tree.overlays() {
+            self.reconcile_presence(&overlay.tree, motion);
+        }
+        Ok(())
+    }
+}
+
+impl ViewTree {
+    /// Whether a size spring moved this frame's layout, including the frame
+    /// it landed on.
+    #[must_use]
+    pub fn has_animating_sizes(&self) -> bool {
+        self.sizes_in_motion
+    }
+
+    /// Aims the size springs at the natural pass, and while any is in flight
+    /// runs the held and animated passes. Returns the held bounds of the
+    /// children that FLIP, when the held pass ran.
+    fn animate_sizes<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        dt: f32,
+        text_measurer: &mut M,
+    ) -> Result<Option<HashMap<Cow<'static, str>, Rect>>, LayoutError> {
+        self.aim_size_springs();
+        let moving: Vec<(Cow<'static, str>, ViewId)> = self
+            .size_springs
+            .iter()
+            .filter(|(_, size)| size.is_animating())
+            .filter_map(|(key, _)| Some((key.clone(), self.find_view_by_key(key)?)))
+            .collect();
+        self.sizes_in_motion = !moving.is_empty();
+        if moving.is_empty() {
+            return Ok(None);
+        }
+
+        let flip_keys: Vec<Cow<'static, str>> = collect_presence_children(self.root())
+            .into_iter()
+            .filter(|spec| spec.layout)
+            .map(|spec| spec.key)
+            .collect();
+        let flip_bounds = if flip_keys.is_empty() {
+            None
+        } else {
+            let held = self.size_pins(&moving);
+            self.relayout_pinned(width, height, &held, text_measurer)?;
+            Some(
+                flip_keys
+                    .into_iter()
+                    .filter_map(|key| {
+                        let bounds = self.get_bounds(self.find_view_by_key(&key)?)?;
+                        Some((key, bounds))
+                    })
+                    .collect(),
+            )
+        };
+
+        for (key, _) in &moving {
+            if let Some(size) = self.size_springs.get_mut(key) {
+                size.spring.update(dt);
+            }
+        }
+        let animated = self.size_pins(&moving);
+        self.relayout_pinned(width, height, &animated, text_measurer)?;
+        Ok(flip_bounds)
+    }
+
+    /// Records the natural size of every view as its spring's target, and
+    /// drops the records of views that left the tree. A view that opted out
+    /// keeps its record, landed at the natural size, so opting back in moves
+    /// from the size it is painted at: a pane that sat out a divider drag
+    /// animates the next change from where the drag left it.
+    fn aim_size_springs(&mut self) {
+        let ambient = self.design_tokens().motion.transition();
+        let reduce = self.motion_preference().prefers_reduced();
+        let start = !self.viewport_changed;
+        let mut natural: Vec<(Cow<'static, str>, Vec2, Option<Transition>)> = Vec::new();
+        self.for_each_view(|view| {
+            let Some(key) = view.get_key() else {
+                return;
+            };
+            let transition = view.size_spring(ambient);
+            if (transition.is_some() || self.size_springs.contains_key(key))
+                && let Some(bounds) = self.get_bounds(view.id())
+            {
+                natural.push((
+                    Cow::Owned(key.to_owned()),
+                    Vec2::new(bounds.width, bounds.height),
+                    transition,
+                ));
+            }
+        });
+
+        let mut springs = std::mem::take(&mut self.size_springs);
+        for (key, size, transition) in natural {
+            let spring = match springs.remove(&key) {
+                Some(mut spring) => {
+                    match transition {
+                        Some(transition) if !reduce => spring.aim(size, transition, start),
+                        _ => spring.land(size),
+                    }
+                    spring
+                }
+                // A view's first frame is at its natural size: arriving is
+                // presence's job.
+                None => SizeSpring::at_rest(size),
+            };
+            self.size_springs.insert(key, spring);
+        }
+    }
+
+    /// The pins that put each of `moving` at its spring's size.
+    fn size_pins(&self, moving: &[(Cow<'static, str>, ViewId)]) -> Vec<Pin> {
+        moving
+            .iter()
+            .filter_map(|(key, id)| {
+                let pin = self.size_springs.get(key)?.pin();
+                (pin != [None, None]).then_some((*id, pin))
+            })
+            .collect()
+    }
+
+    /// Lays the main tree out again with each pinned view fixed at its pinned
+    /// size, then restores the styles as written.
+    ///
+    /// A pin sets the axis's size, minimum, and maximum alike, so neither
+    /// flexing nor a declared bound can move it: the pin is the size the view
+    /// gets.
+    fn relayout_pinned<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        pins: &[Pin],
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        let mut written = Vec::with_capacity(pins.len());
+        for &(id, [pin_width, pin_height]) in pins {
+            let Some(node) = self.get_node_for_view(id) else {
+                continue;
+            };
+            let as_written = self.layout.style(node)?.clone();
+            let mut pinned = as_written.clone();
+            if let Some(w) = pin_width {
+                pinned.size.width = Dimension::length(w);
+                pinned.min_size.width = LengthPercentageAuto::length(w);
+                pinned.max_size.width = LengthPercentageAuto::length(w);
+            }
+            if let Some(h) = pin_height {
+                pinned.size.height = Dimension::length(h);
+                pinned.min_size.height = LengthPercentageAuto::length(h);
+                pinned.max_size.height = LengthPercentageAuto::length(h);
+            }
+            self.layout.set_style(node, pinned)?;
+            written.push((node, as_written));
+        }
+        let result = self.run_layout_with_text(width, height, text_measurer);
+        // Restoring marks the nodes dirty but keeps their computed layout, so
+        // this frame still reads the pinned boxes.
+        for (node, style) in written {
+            self.layout.set_style(node, style)?;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+#[path = "size_transition_tests.rs"]
+mod tests;

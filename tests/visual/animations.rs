@@ -527,37 +527,21 @@ fn golden_continuous_pulse() {
 }
 
 // ============================================================================
-// Value spring (animated width via value_style)
+// Size transition (animate_size)
 // ============================================================================
 
-/// Golden test: value spring animating width_percent via value_style.
-///
-/// A fill bar starts at 20% width and springs toward 80%. Each frame
-/// captures the interpolated width, verifying the value spring integration
-/// with StyleOverride::width_percent.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_value_spring_width() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(300, 60)).expect("Failed to create harness");
-
-    let dt = 1.0 / FPS;
-    let mut ctx = InteractionContext::new();
-
-    // Set initial value (will be snapped on init)
-    ctx.set_value("fill", 0.2);
-
+/// A 260px track whose fill is `percent` of it wide and animates its size.
+fn size_transition_track(percent: f32) -> View {
     let fill = View::new()
         .key("fill")
         .style(
             Style::new()
-                .width_percent(0.0)
+                .width_percent(percent)
                 .height_percent(100.0)
                 .background(Color::srgb(0.2, 0.6, 1.0))
                 .corner_radius(Radius::Px(4.0)),
         )
-        .value_style(StyleOverride::new().width_percent(100.0))
-        .value_transition(Transition::SMOOTH);
+        .size_transition(Transition::SMOOTH);
 
     let track = View::new()
         .style(
@@ -569,7 +553,7 @@ fn golden_value_spring_width() {
         )
         .child(fill);
 
-    let root = View::new()
+    View::new()
         .style(
             Style::new()
                 .width(300.0)
@@ -577,34 +561,43 @@ fn golden_value_spring_width() {
                 .background(Color::WHITE)
                 .center(),
         )
-        .child(track);
+        .child(track)
+}
 
-    let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
-    tree.compute_layout(300.0, 60.0).expect("Layout failed");
+/// Golden test: a fill's width springs from 20% of its track to 80%, laid out
+/// each frame through `HeadlessContext::layout_view_tree` as the app runner
+/// lays it out.
+#[test]
+#[ignore = "requires GPU backend"]
+fn golden_size_transition_width() {
+    let config = HeadlessConfig::new(300, 60).with_text();
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+    let dt = 1.0 / FPS;
 
-    // Initialize animations — snaps value spring to 0.2
-    ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
-
-    // Change target to 0.8 — spring will animate from 0.2 toward 0.8
-    ctx.set_value("fill", 0.8);
+    let mut tree = ViewTree::new(size_transition_track(20.0)).expect("Failed to create ViewTree");
+    ctx.layout_view_tree(&mut tree, 300.0, 60.0, dt)
+        .expect("Layout failed");
+    tree.set_root(size_transition_track(80.0))
+        .expect("set_root failed");
 
     for frame in 0..FRAME_COUNT {
-        ctx.update_animations(dt);
-
-        // Apply value spring to Taffy nodes and re-layout
-        if tree.apply_value_overrides_to_layout(&ctx) {
-            tree.compute_layout(300.0, 60.0).expect("Re-layout failed");
-        }
-
-        let quads = tree.generate_animated_quads(&ctx);
-        let result = harness
-            .render_quads_and_compare(
-                &format!("animations/value_spring_width_{frame:02}"),
-                &quads,
-                wgpu::Color::WHITE,
-            )
+        ctx.layout_view_tree(&mut tree, 300.0, 60.0, dt)
+            .expect("Layout failed");
+        let pixels = ctx
+            .render_clipped_view_tree(&tree, wgpu::Color::WHITE)
             .expect("Render failed");
-
+        let result = GoldenTest::from_env("tests/golden")
+            .with_subdir("animations")
+            .with_tolerance(2)
+            .with_adapter(ctx.adapter_info())
+            .compare(
+                &format!("size_transition_width_{frame:02}"),
+                &pixels,
+                300,
+                60,
+            )
+            .expect("Golden comparison failed");
         assert!(
             result.matches,
             "Frame {frame}: {:.2}% different",

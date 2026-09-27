@@ -344,7 +344,7 @@ impl App for ClipShapeApp {
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
         frame
             .renderer
-            .layout_view_tree(&mut tree, w, h)
+            .layout_view_tree(&mut tree, w, h, frame.dt)
             .expect("layout failed");
 
         // Render using the clipped path (stencil + scissor).

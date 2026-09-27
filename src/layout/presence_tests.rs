@@ -111,6 +111,7 @@ fn reconcile_accumulates_consecutive_moves() {
     state.reconcile(
         &spec,
         Rect::new(0.0, 60.0, 50.0, 50.0),
+        Rect::new(0.0, 60.0, 50.0, 50.0),
         MotionPreference::NoPreference,
     );
     assert_eq!(state.mv.position(), Vec2::new(0.0, 40.0));
@@ -120,9 +121,45 @@ fn reconcile_accumulates_consecutive_moves() {
     state.reconcile(
         &spec,
         Rect::new(0.0, 30.0, 50.0, 50.0),
+        Rect::new(0.0, 30.0, 50.0, 50.0),
         MotionPreference::NoPreference,
     );
     assert_eq!(state.mv.position(), Vec2::new(0.0, 70.0));
+}
+
+#[test]
+fn reconcile_detects_against_the_held_box_and_records_the_painted_one() {
+    let spec = spec_with(ViewTransition::fade());
+    let mut state = PresenceState::seed(&spec, item_bounds(), None, MotionPreference::NoPreference);
+
+    // A size transition above the child paints it 5px lower than the held
+    // pass has it, which is where it was last frame: no move.
+    state.reconcile(
+        &spec,
+        item_bounds(),
+        Rect::new(0.0, 105.0, 50.0, 50.0),
+        MotionPreference::NoPreference,
+    );
+    assert_eq!(state.mv.position(), Vec2::ZERO);
+
+    // Next frame the held pass (the spring at last frame's size) has the
+    // child where it was painted: still no move.
+    state.reconcile(
+        &spec,
+        Rect::new(0.0, 105.0, 50.0, 50.0),
+        Rect::new(0.0, 110.0, 50.0, 50.0),
+        MotionPreference::NoPreference,
+    );
+    assert_eq!(state.mv.position(), Vec2::ZERO);
+
+    // A rebuild inserts 20px above it: the held pass moves it by that alone.
+    state.reconcile(
+        &spec,
+        Rect::new(0.0, 130.0, 50.0, 50.0),
+        Rect::new(0.0, 135.0, 50.0, 50.0),
+        MotionPreference::NoPreference,
+    );
+    assert_eq!(state.mv.position(), Vec2::new(0.0, -20.0));
 }
 
 #[test]
@@ -132,6 +169,7 @@ fn reconcile_ignores_sub_epsilon_layout_jitter() {
 
     state.reconcile(
         &spec,
+        Rect::new(0.3, 100.2, 50.0, 50.0),
         Rect::new(0.3, 100.2, 50.0, 50.0),
         MotionPreference::NoPreference,
     );
@@ -146,6 +184,7 @@ fn reconcile_without_layout_never_moves() {
 
     state.reconcile(
         &spec,
+        Rect::new(0.0, 0.0, 50.0, 50.0),
         Rect::new(0.0, 0.0, 50.0, 50.0),
         MotionPreference::NoPreference,
     );

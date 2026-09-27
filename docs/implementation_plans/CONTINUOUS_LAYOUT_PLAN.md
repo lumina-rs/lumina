@@ -1,6 +1,7 @@
 # Continuous Layout Plan
 
-> **Status:** PROPOSED (2026-09-26).
+> **Status:** IN PROGRESS. Step 1, size transitions, is built (2026-09-26);
+> `split_view` is on it. Steps 2–5 are open.
 >
 > **Problem:** a change that resizes a pane cannot move as one thing. The
 > engine animates positions (FLIP), entrances and exits (presence), and
@@ -69,19 +70,10 @@ Section 3 rebuilds the workshop's minify on 1 and 2.
 
 ## 1. Size transitions
 
-### Today
-
-A view animates between its style and a *value* override on a 0–1 spring
-(`View::value_style`), and `ViewTree::apply_value_overrides_to_layout`
-writes the interpolated style into the view's Taffy node before a second
-layout pass (`renderer.rs`, `layout_view_tree`). Only `width_percent`
-reaches layout, and the progress bar's fill is the only user. It proves the
-frame loop can re-lay out a tree every frame for an animated size; it is
-not a size transition, because the author has to express the change as a
-position between two fixed styles instead of just setting the new size.
-
-FLIP (`animate_children` with `ChildAnimation::layout`) moves a box to its
-new position through a `NodeTransform` and never resizes it.
+Built: `src/layout/size_transition.rs`, driven by
+`InteractionContext::layout_frame`, which `Renderer::layout_view_tree` and
+`HeadlessContext::layout_view_tree` both call, so a headless test steps a tree
+through the frame the app runs.
 
 ### The primitive
 
@@ -102,71 +94,88 @@ a detail pane is `flex_grow(1)`: every one of them resolves to pixels, and
 pixels are the one unit every pair of endpoints shares. So a transition
 between `width_percent(60)` and `width(0)` needs no rule for mixing units.
 
-**Per frame, while any size spring in the tree is active:**
+### Per frame
 
-1. Lay the tree out as authored (the *natural* pass). Each animating view's
-   natural size is its spring's target; a target that moved since the last
-   frame (a window resize mid-animation) retargets the spring from where it
-   is, as every spring in the engine does.
-2. Tick each spring by the frame's `dt`.
-3. Override each animating view's Taffy style with its spring's current size
-   (`width`/`height` in pixels, `flex_grow` and `flex_shrink` 0 so the
-   override is the size it gets), and lay out again (the *animated* pass).
-   Siblings that flex fill the rest, so they reflow continuously.
-4. When a spring settles, drop its override; the next frame's natural pass
-   and the settled size agree, so the release is seamless.
+1. **Natural.** The tree as written. Each animating view's natural size is
+   its spring's target; a target that moves while the spring runs (a window
+   resize mid-animation) retargets it from where it is.
+2. **Held**, only while a spring runs and the tree has children that FLIP:
+   the tree as written, with every animating view at the size it was painted
+   last frame. Presence detects moves against this pass (below).
+3. **Animated**, only while a spring runs. The springs tick by the frame's
+   `dt`; each animating view's Taffy style is pinned to its spring's size on
+   the axes still moving (size, minimum and maximum alike, so neither flexing
+   nor a declared bound moves it), and the tree is laid out again. Siblings
+   that flex fill the rest, so they reflow continuously. A pin is restored
+   right after its pass, so between frames the layout tree holds the styles
+   as written.
 
-A frame with no active spring does one pass, as today. The existing
-value-override pass folds into this one, since it is the same two-pass
-shape; `value_style`'s `width_percent` becomes a size transition on the
-fill, and `apply_value_overrides_to_layout` is deleted.
+When a spring lands its pin is gone and the next natural pass is the landed
+size. A frame with no spring in flight does one pass.
 
-**Where it starts.** A view that opts in records its natural size every
-frame. When a rebuild or resize changes it by more than half a pixel, a
-spring starts from the recorded size. The first frame a view exists has no
-recorded size, so it appears at its natural size: arriving is presence's
-job, not this one's.
+The value-override pass this replaces is deleted with
+`ViewTree::apply_value_overrides_to_layout` and `StyleOverride::width_percent`:
+`value_style` is visual and never reaches layout. The progress bar's fill is a
+`width_percent` fill with `animate_size()`, and its `.signal()` hook, which
+existed only to feed the value pass, is gone.
 
-**Frame order.** The springs tick inside the layout step, between the two
-passes, so a size and everything derived from it (the fit below, scroll
-extents, presence's bounds) are current in the same frame. `APP_RUNNER.md`
-records it with the reason, in the same commit.
+### Where a spring starts
 
-**Direct manipulation stays direct.** A divider being dragged must track the
-pointer, so a view opts in only while nothing is dragging it: `split_view`
-builds its panes with `animate_size()` except during a divider drag. The
-guideline's exemption for direct manipulation is a build decision, not
-engine policy.
+A view that opts in records its natural size every frame. A change of more
+than half a pixel starts a spring from the recorded size, with two
+exceptions, both direct manipulation:
 
-**Reduced motion** completes every size spring at once, as it completes
-every other.
+- **The viewport moved it.** A window being resized is being dragged; the
+  views that fill it track its edge. A spring already in flight still
+  retargets.
+- **The view opted out** (`split_view` while its divider is dragged: it
+  builds its panes without `animate_size()` for the length of the drag). An
+  opted-out view keeps its record, landed at its natural size, so the first
+  change after the drag moves from where the drag left it.
 
-**Cost.** Two layout passes per animating frame, for the length of the
-spring (about 0.3 s), and one otherwise. The first build step measures one
-layout pass of the workshop's tree (its heaviest: a few hundred views) in
-the frame profiler; if two passes do not fit a 120 Hz frame with room to
-spare, the second pass is limited to the animating view's parent chain
-before anything else is built on it.
+The first frame a view exists has no record, so it appears at its natural
+size: arriving is presence's job. Reduced motion lands every spring at once.
 
-### Must be decided before building: size transitions and FLIP
+Springs are kept on the `ViewTree` they size, by view key, like presence's
+exit ghosts: each layout drops the records of views that left the tree, and
+two trees sharing one renderer never touch each other's springs. They apply
+to the main tree; overlay content lays out as written.
+
+### Size transitions and FLIP
 
 Presence reconciles every frame against laid-out bounds and FLIPs any keyed
 child whose position moved (`presence.rs`, `reconcile_presence`). A size
-transition moves its siblings a little every frame by design, so FLIP
-would chase each of those moves with a spring of its own, trailing behind
-the reflow it is meant to smooth.
+transition moves its siblings a little every frame by design, so reconciling
+against the painted layout would FLIP each of those moves and glide behind
+the reflow.
 
-**Recommendation:** presence reconciles against the **natural** pass. A
-size transition's reflow is then invisible to FLIP (the natural layout of a
-sibling does not move while its neighbour animates), and a genuine rebuild
-that moves a child still FLIPs from where the natural layout had it. The
-painted position of a FLIP'd child is its animated-pass box plus its FLIP
-offset, which composes correctly because the offset is relative.
+Reconciling against the natural pass, this plan's first recommendation,
+fails on the frame a size changes: every sibling after the view jumps by the
+whole change in the natural layout while the animated layout has barely
+begun to move it, so the FLIP offset is added on top of the reflow and the
+sibling is painted a full step away. (`a_flipped_child_is_not_chased_by_the_reflow`
+fails under that rule.)
 
-The alternative, suspending FLIP detection for siblings of an animating
-view, loses real moves that happen during the animation, and was rejected.
+**Presence detects moves against the held pass** and records the painted
+box. The held pass differs from last frame's painted layout by exactly what a
+rebuild or a resize moved, which is what FLIP smooths; on a frame where only
+the springs moved it *is* last frame's painted layout, so nothing moves. A
+real move during a size transition (a row inserted above a growing one) still
+glides from where the child was painted.
 
----
+### Frame order
+
+The springs tick inside the layout step, between the passes, so a size and
+everything derived from it (overlays anchored to it, presence's bounds, scroll
+extents, `after_layout`) are current in the frame that paints them.
+lumina-ui's `APP_RUNNER.md` records it with the reason.
+
+### Cost
+
+One layout pass of the glass workshop's full tree (186 views, overlays
+included) is 46 µs in a release build and 0.44 ms in a debug build; three
+passes fit a 120 Hz frame many times over, so the passes cover the whole
+tree.
 
 ## 2. Content fit
 
@@ -330,11 +339,12 @@ changed.
 
 ## Order
 
-1. Size transitions, with the FLIP decision above settled first, and the
+1. **Built.** Size transitions, with the FLIP decision above, and the
    value-override pass folded in. Tests: a spring from a percentage to a
    pixel size; a retarget mid-flight; siblings that flex reflow every
    frame; a FLIP'd child is not chased by the reflow; reduced motion is
-   instant.
+   instant; a window resize tracks the edge; opting out lands; the progress
+   fill and `split_view`'s collapse move on a spring.
 2. Content fit. Tests: contain, cover and scale against the painted-region
    walk and `get_rendered_bounds`; a hit on fitted content lands on the
    painted child; the fit is current in the frame its container resizes.

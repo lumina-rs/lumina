@@ -2986,15 +2986,6 @@ impl Style {
             result.backdrop = result.backdrop_blur > 0.0;
         }
 
-        // Layout properties
-        if let Some(wp) = override_style.width_percent {
-            let base = match result.width {
-                Dimension::Percent(p) => p,
-                _ => 0.0,
-            };
-            result.width = Dimension::Percent(lerp_f32(base, wp, t));
-        }
-
         // Outline properties
         if let Some(ow) = override_style.outline_width {
             result.outline_width = lerp_f32(result.outline_width, ow, t);

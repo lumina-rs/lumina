@@ -267,22 +267,9 @@ impl ScrollKeyframes {
         }
     }
 
-    /// Sorts `frames` by stop. A `width_percent` in any stop is dropped with
-    /// a warning: the timeline is evaluated after layout by design, and a
-    /// layout property driven by scroll would relayout every frame.
+    /// Sorts `frames` by stop.
     pub fn new(frames: impl IntoIterator<Item = (f32, StyleOverride)>) -> Self {
-        let mut frames: Vec<_> = frames
-            .into_iter()
-            .map(|(stop, mut style)| {
-                if style.width_percent.take().is_some() {
-                    tracing::warn!(
-                        stop,
-                        "scroll keyframes cannot drive width_percent; the stop's width is ignored"
-                    );
-                }
-                (stop, style)
-            })
-            .collect();
+        let mut frames: Vec<_> = frames.into_iter().collect();
         frames.sort_by(|a, b| a.0.total_cmp(&b.0));
         Self { frames }
     }
@@ -559,12 +546,6 @@ mod tests {
         assert!(near(frames.apply(&base, 0.0).translation[1], 0.0));
         assert!(near(frames.apply(&base, 0.5).translation[1], 50.0));
         assert!(near(frames.apply(&base, 1.0).translation[1], 100.0));
-    }
-
-    #[test]
-    fn width_percent_is_rejected() {
-        let frames = ScrollKeyframes::new([(1.0, StyleOverride::new().width_percent(50.0))]);
-        assert!(frames.frames()[0].1.width_percent.is_none());
     }
 
     #[test]

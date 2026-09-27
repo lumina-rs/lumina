@@ -132,12 +132,23 @@ impl ChildAnimation {
     }
 }
 
+/// The spring a view's laid-out size moves on, set by
+/// [`View::animate_size`](crate::View::animate_size) or
+/// [`View::size_transition`](crate::View::size_transition).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SizeTransition {
+    /// The ambient motion profile's spring, read from the tree's design tokens.
+    Ambient,
+    /// A spring of the view's own.
+    Spring(Transition),
+}
+
 /// Per-view presence-animation configuration, stored boxed on a [`View`](crate::View)
 /// only when one of the presence builders is used (most views carry `None`).
 ///
-/// Holds both the container opt-in ([`child_animation`](Self::child_animation))
-/// and the per-child overrides, since a single view is at most one of those in
-/// practice and a single optional box keeps non-animating views lean.
+/// Holds the container opt-in ([`child_animation`](Self::child_animation)),
+/// the per-child overrides, and the view's own size transition, since a
+/// single optional box keeps non-animating views lean.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ViewPresence {
     /// Set when this view is a container that auto-animates its children.
@@ -148,6 +159,8 @@ pub(crate) struct ViewPresence {
     pub transition_out: Option<ViewTransition>,
     /// Override of whether this child participates in FLIP.
     pub animate_layout: Option<bool>,
+    /// Set when this view's laid-out size springs to each new value.
+    pub size_transition: Option<SizeTransition>,
 }
 
 #[cfg(test)]
