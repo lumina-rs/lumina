@@ -1270,6 +1270,105 @@ fn view_tree_text_min_size_prevents_shrinking() {
     );
 }
 
+/// Lays `label` out as the second child of a row of `row_width`, after a
+/// fixed 100 px sibling, and returns the label's width.
+fn truncating_label_width_in_row(label: View, row_width: f32) -> f32 {
+    let id = label.id();
+    let root = View::new()
+        .style(
+            Style::new()
+                .row()
+                .gap(Space::Px(0.0))
+                .width(row_width)
+                .height(40.0),
+        )
+        .child(View::new().style(Style::new().width(100.0).flex_shrink(0.0)))
+        .child(label);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout_with_text(row_width, 40.0, &mut MockMeasurer)
+        .expect("layout");
+    tree.get_bounds(id).expect("bounds").width
+}
+
+#[test]
+fn truncating_label_takes_its_explicit_width() {
+    // 10 chars * 24 * 0.6 = 144 px of text in a 100 px label.
+    let label = View::new()
+        .style(Style::new().width(100.0).height(40.0))
+        .text("abcdefghij")
+        .font_size(24.0)
+        .truncate();
+    let id = label.id();
+    let mut tree = ViewTree::new(View::new().child(label)).expect("tree");
+    tree.compute_layout_with_text(800.0, 600.0, &mut MockMeasurer)
+        .expect("layout");
+    assert_eq!(tree.get_bounds(id).expect("bounds").width, 100.0);
+}
+
+#[test]
+fn truncating_label_shrinks_in_a_row_and_hugs_with_room() {
+    // 10 chars * 10 * 0.6 = 60 px of text.
+    let label = || View::new().text("abcdefghij").font_size(10.0).truncate();
+    assert_eq!(truncating_label_width_in_row(label(), 150.0), 50.0);
+    assert_eq!(truncating_label_width_in_row(label(), 400.0), 60.0);
+    assert_eq!(
+        truncating_label_width_in_row(label().style(Style::new().flex_shrink(0.0)), 150.0),
+        60.0,
+        "flex_shrink(0) keeps a truncating label at its text"
+    );
+}
+
+#[test]
+fn truncating_text_on_a_view_with_children_holds_its_text_width() {
+    // Taffy measures leaves only; an absolute child makes this a container,
+    // whose text is sized by its minimum. 10 chars * 10 * 0.6 = 60 px.
+    let label = View::new()
+        .style(Style::new().padding_edges(
+            Space::Px(0.0),
+            Space::Px(8.0),
+            Space::Px(0.0),
+            Space::Px(8.0),
+        ))
+        .text("abcdefghij")
+        .font_size(10.0)
+        .truncate()
+        .child(View::new().style(Style::new().absolute().left(0.0).right(0.0).height(4.0)));
+    let id = label.id();
+    let root = View::new()
+        .style(Style::new().row().height(40.0))
+        .child(label);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout_with_text(400.0, 40.0, &mut MockMeasurer)
+        .expect("layout");
+    assert_eq!(tree.get_bounds(id).expect("bounds").width, 76.0);
+}
+
+#[test]
+fn truncating_label_emptied_on_rebuild_drops_its_measured_width() {
+    let row = |text: &str| {
+        View::new().style(Style::new().row().height(40.0)).child(
+            View::new()
+                .key("label")
+                .text(text)
+                .font_size(10.0)
+                .truncate(),
+        )
+    };
+    let mut tree = ViewTree::new(row("abcdefghij")).expect("tree");
+    tree.compute_layout_with_text(400.0, 40.0, &mut MockMeasurer)
+        .expect("layout");
+    let width = |tree: &ViewTree| {
+        let id = tree.root().children[0].id();
+        tree.get_bounds(id).expect("bounds").width
+    };
+    assert_eq!(width(&tree), 60.0);
+
+    tree.set_root(row("")).expect("set root");
+    tree.compute_layout_with_text(400.0, 40.0, &mut MockMeasurer)
+        .expect("layout");
+    assert_eq!(width(&tree), 0.0);
+}
+
 #[test]
 fn view_tree_text_positioned_width_matches_content_area() {
     // When min_size is honored, content_width should be >= text_width

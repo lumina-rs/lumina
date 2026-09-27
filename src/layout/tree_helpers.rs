@@ -359,8 +359,8 @@ pub fn build_node_recursive_with_reuse(
 /// Recursively builds Taffy nodes with keyed subtree reuse, text measurements,
 /// and incremental layout.
 ///
-/// Same as [`build_node_recursive_with_reuse`] but also applies text measurement
-/// constraints as min_size.
+/// Same as [`build_node_recursive_with_reuse`] but also sizes text: see
+/// [`text_node_context`] and [`text_taffy_style`].
 pub(super) fn build_node_with_text_recursive_with_reuse(
     view: &View,
     layout: &mut Layout,
@@ -372,11 +372,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     stats: &mut DiffStats,
     parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    // Check if this is wrapping text that needs lazy measurement
-    let needs_lazy_measure = view
-        .text_content
-        .as_ref()
-        .is_some_and(|tc| !tc.text.is_empty() && matches!(tc.overflow, TextOverflow::Wrap { .. }));
+    let context = text_node_context(view, text_measurements);
 
     // Recurse children first
     let child_overflow = view.style.overflow;
@@ -410,22 +406,20 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         child_nodes
     };
 
-    // Compute a combined hash that includes both style and text measurement.
-    // Text measurements affect taffy::Style.min_size, so they must be part of
-    // the hash to avoid stale layout when text changes.
+    // The style hash covers everything `text_taffy_style` reads beyond the
+    // view's style: whether the text truncates, and the size it pins.
     let style_hash = {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
         view.style.layout_hash().hash(&mut hasher);
-        // Include text measurement in hash (affects min_size)
-        if !needs_lazy_measure
-            && let Some(&(tw, th)) = text_measurements.get(&view.id()).map(|m| &m.intrinsic)
-        {
-            tw.to_bits().hash(&mut hasher);
-            th.to_bits().hash(&mut hasher);
-        }
-        // Include lazy measure flag (affects node context)
-        needs_lazy_measure.hash(&mut hasher);
+        view.text_content
+            .as_ref()
+            .is_some_and(|tc| truncates(tc.overflow))
+            .hash(&mut hasher);
+        let min_size = text_min_size(view, text_measurements);
+        min_size.width.map(f32::to_bits).hash(&mut hasher);
+        min_size.height.map(f32::to_bits).hash(&mut hasher);
+        context.is_some().hash(&mut hasher);
         hasher.finish()
     };
 
@@ -438,14 +432,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
 
         if let Some(old_pn) = old_persistent.get(key) {
             if style_hash != old_pn.style_hash {
-                let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-                apply_text_min_size(
-                    &view.style,
-                    &mut taffy_style,
-                    view.id(),
-                    text_measurements,
-                    needs_lazy_measure,
-                );
+                let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
                 layout.set_style(old_node, taffy_style)?;
                 style_changed = true;
             }
@@ -455,14 +442,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             }
         } else {
             // No persistent state — fall back to always updating
-            let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-            apply_text_min_size(
-                &view.style,
-                &mut taffy_style,
-                view.id(),
-                text_measurements,
-                needs_lazy_measure,
-            );
+            let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
             let old_style = layout.style(old_node)?;
             if taffy_style != *old_style {
                 layout.set_style(old_node, taffy_style)?;
@@ -472,24 +452,12 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             children_changed = true;
         }
 
-        // Always update node context for wrapping text (content may have changed)
-        if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
-            let context = NodeContext::Text {
-                text: tc.text.clone(),
-                font_size: tc.font_size,
-                line_height: tc.line_height,
-                wrap: true,
-                max_lines: tc.overflow.max_lines(),
-                intrinsic: text_measurements
-                    .get(&view.id())
-                    .map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
-                min_content: text_measurements
-                    .get(&view.id())
-                    .and_then(|m| m.min_content),
-                font_weight: tc.weight.map(|w| w.to_value()),
-                font_family: tc.font_family.clone(),
-            };
-            layout.set_node_context(old_node, Some(context))?;
+        // A measured run's text may have changed under an unchanged style, so
+        // its context is always replaced. Setting a context dirties the node,
+        // so a node without one is cleared only when its style changed — the
+        // hash covers losing a context, as when a run's text becomes empty.
+        if context.is_some() || style_changed {
+            layout.set_node_context(old_node, context)?;
         }
 
         if style_changed {
@@ -516,38 +484,11 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     }
 
     // Create path
-    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
-    apply_text_min_size(
-        &view.style,
-        &mut taffy_style,
-        view.id(),
-        text_measurements,
-        needs_lazy_measure,
-    );
-
-    let node = if child_nodes.is_empty() {
-        if let (true, Some(tc)) = (needs_lazy_measure, view.text_content.as_ref()) {
-            let context = NodeContext::Text {
-                text: tc.text.clone(),
-                font_size: tc.font_size,
-                line_height: tc.line_height,
-                wrap: true,
-                max_lines: tc.overflow.max_lines(),
-                intrinsic: text_measurements
-                    .get(&view.id())
-                    .map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
-                min_content: text_measurements
-                    .get(&view.id())
-                    .and_then(|m| m.min_content),
-                font_weight: tc.weight.map(|w| w.to_value()),
-                font_family: tc.font_family.clone(),
-            };
-            layout.create_node_with_context(taffy_style, context)?
-        } else {
-            layout.create_node(taffy_style)?
-        }
-    } else {
-        layout.create_node_with_children(taffy_style, &child_nodes)?
+    let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
+    let node = match (child_nodes.is_empty(), context) {
+        (true, Some(context)) => layout.create_node_with_context(taffy_style, context)?,
+        (true, None) => layout.create_node(taffy_style)?,
+        (false, _) => layout.create_node_with_children(taffy_style, &child_nodes)?,
     };
 
     stats.nodes_created += 1;
@@ -567,31 +508,105 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     Ok(node)
 }
 
-/// Applies text measurement constraints as min_size on the taffy style.
-fn apply_text_min_size(
-    style: &crate::api::Style,
-    taffy_style: &mut taffy::Style,
-    view_id: ViewId,
-    text_measurements: &HashMap<ViewId, TextRunSize>,
-    needs_lazy_measure: bool,
-) {
-    if !needs_lazy_measure
-        && let Some(&(text_width, text_height)) =
-            text_measurements.get(&view_id).map(|m| &m.intrinsic)
-    {
-        let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(style);
-        let [pt, pr, pb, pl] = style.padding_px();
-        let padding_h = pr + pl + cpr + cpl;
-        let padding_v = pt + pb + cpt + cpb;
+/// Whether a run of this overflow mode is cut to its box rather than wrapped.
+fn truncates(overflow: TextOverflow) -> bool {
+    !matches!(overflow, TextOverflow::Wrap { .. })
+}
 
-        if matches!(style.min_width, Dimension::Auto) {
-            taffy_style.min_size.width =
-                taffy::LengthPercentageAuto::length(text_width + padding_h);
-        }
-        if matches!(style.min_height, Dimension::Auto) {
-            taffy_style.min_size.height =
-                taffy::LengthPercentageAuto::length(text_height + padding_v);
-        }
+/// The measure context of a view's text. Every non-empty run on a leaf is
+/// measured by taffy, wrapping or not, so a run hugs its text when there is
+/// room; a truncating run answers every probe with its single-line size.
+/// Taffy measures leaves only, so text on a view with children has none.
+fn text_node_context(
+    view: &View,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
+) -> Option<NodeContext> {
+    if !view.children.is_empty() {
+        return None;
+    }
+    let tc = view
+        .text_content
+        .as_ref()
+        .filter(|tc| !tc.text.is_empty())?;
+    let measured = text_measurements.get(&view.id());
+    Some(NodeContext::Text {
+        text: tc.text.clone(),
+        font_size: tc.font_size,
+        line_height: tc.line_height,
+        wrap: !truncates(tc.overflow),
+        max_lines: tc.overflow.max_lines(),
+        intrinsic: measured.map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
+        min_content: measured.and_then(|m| m.min_content),
+        font_weight: tc.weight.map(|w| w.to_value()),
+        font_family: tc.font_family.clone(),
+    })
+}
+
+/// A view's taffy style with what its text asks of layout.
+///
+/// Truncating text lays out as `overflow-x: hidden`, as a CSS element with
+/// `text-overflow: ellipsis` must: its automatic minimum width is zero, so
+/// an explicit width wins over its text and it shrinks in a flex row without
+/// a `min_width(0.0)`. Its min-content width is still its text, so a parent
+/// sized to content still makes room for it.
+fn text_taffy_style(
+    view: &View,
+    parent_overflow: Overflow,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
+) -> taffy::Style {
+    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+    if let Some(tc) = &view.text_content
+        && truncates(tc.overflow)
+        && taffy_style.overflow.x == taffy::Overflow::Visible
+    {
+        taffy_style.overflow.x = taffy::Overflow::Hidden;
+    }
+    let min_size = text_min_size(view, text_measurements);
+    if let Some(width) = min_size.width {
+        taffy_style.min_size.width = taffy::LengthPercentageAuto::length(width);
+    }
+    if let Some(height) = min_size.height {
+        taffy_style.min_size.height = taffy::LengthPercentageAuto::length(height);
+    }
+    taffy_style
+}
+
+/// The minimum a single-line or empty run holds its box at, per axis the
+/// style leaves automatic. Wrapping runs size through the measure function
+/// instead.
+///
+/// Height: one line plus padding. Width: only for text on a view with
+/// children, which taffy cannot measure — its text plus padding is the only
+/// width it has, so such a view does not shrink below its text.
+fn text_min_size(
+    view: &View,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
+) -> taffy::Size<Option<f32>> {
+    let none = taffy::Size {
+        width: None,
+        height: None,
+    };
+    let Some(tc) = &view.text_content else {
+        return none;
+    };
+    if !truncates(tc.overflow) && !tc.text.is_empty() {
+        return none;
+    }
+    let Some(&TextRunSize {
+        intrinsic: (text_width, text_height),
+        ..
+    }) = text_measurements.get(&view.id())
+    else {
+        return none;
+    };
+    let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(&view.style);
+    let [pt, pr, pb, pl] = view.style.padding_px();
+    let unmeasured = !view.children.is_empty() && !tc.text.is_empty();
+    taffy::Size {
+        width: (unmeasured && matches!(view.style.min_width, Dimension::Auto))
+            .then(|| text_width + pr + pl + cpr + cpl),
+        height: matches!(view.style.min_height, Dimension::Auto)
+            .then(|| text_height + pt + pb + cpt + cpb),
     }
 }
 

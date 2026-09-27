@@ -29,8 +29,7 @@ fn label_scene(ctx: &mut HeadlessContext, root_overflow: Overflow, mode: TextOve
         .style(
             Style::new()
                 .width(LABEL_WIDTH as f32)
-                .height(LABEL_HEIGHT as f32)
-                .min_width(0.0),
+                .height(LABEL_HEIGHT as f32),
         );
     let root = View::new()
         .style(
