@@ -1314,7 +1314,7 @@ impl HeadlessContext {
     ) -> Result<Vec<u8>, HeadlessError> {
         use crate::Color;
         use crate::api::{Quad, Style};
-        use crate::layout::{ClippedQuadGroup, LayerTransform};
+        use crate::layout::ClippedQuadGroup;
 
         const OVERLAY_Z_OFFSET: f32 = 1000.0;
 
