@@ -3036,10 +3036,12 @@ impl ViewTree {
     /// "TextField") regardless of any user-provided labels. Falls back to
     /// "View" for generic containers or when accessibility is disabled.
     pub fn get_type_name(&self, view_id: ViewId) -> String {
-        let Some(view) = self.view_at(view_id) else {
-            return "View".to_string();
-        };
+        self.view_at(view_id)
+            .map_or_else(|| "View".to_string(), Self::type_name_of)
+    }
 
+    /// [`get_type_name`](Self::get_type_name) for a view already in hand.
+    pub(crate) fn type_name_of(view: &View) -> String {
         match view.a11y.role {
             crate::a11y::Role::Heading { level } => format!("Heading(h{level})"),
             role => role.name().unwrap_or("View").to_string(),
@@ -3049,27 +3051,34 @@ impl ViewTree {
     /// Gets the display label for a view.
     pub fn get_display_label(&self, view_id: ViewId) -> Option<String> {
         let view = self.view_at(view_id)?;
+        Some(self.display_label_of(view, || self.get_view_path(view_id)))
+    }
 
+    /// The label a tool shows for `view`: its accessibility label, else its
+    /// role, else `path` (where it sits, as [`get_view_path`](Self::get_view_path)
+    /// spells it), else a summary of its style.
+    ///
+    /// `path` is only called for a view with no label and no role. A walk
+    /// that tracks the path as it descends passes it in; a single lookup
+    /// searches for it.
+    pub(crate) fn display_label_of(
+        &self,
+        view: &View,
+        path: impl FnOnce() -> Option<String>,
+    ) -> String {
         if let Some(label) = &view.a11y.label {
-            return Some(label.clone());
+            return label.clone();
         }
-
         if let crate::a11y::Role::Heading { level } = view.a11y.role {
-            return Some(format!("Heading (h{level})"));
+            return format!("Heading (h{level})");
         }
-        let role_name = view.a11y.role.name();
-
-        if let Some(role) = role_name {
-            return Some(role.to_string());
+        if let Some(role) = view.a11y.role.name() {
+            return role.to_string();
         }
-
-        if let Some(path) = self.get_view_path(view_id)
-            && !path.is_empty()
-        {
-            return Some(path);
+        match path() {
+            Some(path) if !path.is_empty() => path,
+            _ => self.get_style_summary(view.id()),
         }
-
-        Some(self.get_style_summary(view_id))
     }
 
     /// Gets the hierarchical path to a view.

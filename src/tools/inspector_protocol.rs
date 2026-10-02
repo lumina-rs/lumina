@@ -10,7 +10,7 @@
 //! ```text
 //! lumina (this crate)
 //! ├── Inspector + InspectorData        ← in-process overlay (inspector.rs)
-//! ├── WidgetSnapshot + InspectorEvent  ← serializable tree + diffs (this file)
+//! ├── WidgetSnapshot                  ← serializable tree (this file)
 //! └── InspectorCommand                 ← inbound commands (this file)
 //!
 //! lumina-devtools (separate crate)
@@ -22,7 +22,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use lumina::tools::{WidgetSnapshot, InspectorCommand, InspectorEvent};
+//! use lumina::tools::{WidgetSnapshot, InspectorCommand};
 //!
 //! // Take a snapshot of the widget tree
 //! let snapshot = view_tree.snapshot();
@@ -40,7 +40,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::ViewId;
-use crate::layout::{Rect, ViewTree};
+use crate::layout::{PaintFrame, Rect, ViewTree, rendered_placement};
 
 /// A serializable snapshot of a single widget and its children.
 ///
@@ -91,44 +91,6 @@ pub struct WidgetSnapshot {
     /// Whether the element is checked (checkboxes).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
-}
-
-/// Events emitted by the inspector to keep external tools synchronized.
-///
-/// External tools subscribe to this stream to maintain a live view of the
-/// widget tree without polling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum InspectorEvent {
-    /// The tree was fully rebuilt — request a fresh snapshot.
-    TreeRebuilt,
-    /// A node was added to the tree.
-    NodeAdded {
-        /// Parent widget ID.
-        parent_id: u64,
-        /// The newly added subtree.
-        node: WidgetSnapshot,
-    },
-    /// A node was removed from the tree.
-    NodeRemoved {
-        /// ID of the removed widget.
-        id: u64,
-    },
-    /// A property on a node changed (e.g., label, style).
-    PropertyChanged {
-        /// Widget ID.
-        id: u64,
-        /// Property name.
-        key: String,
-        /// New value as a string representation.
-        value: String,
-    },
-    /// Layout bounds changed for a node.
-    LayoutChanged {
-        /// Widget ID.
-        id: u64,
-        /// New bounds: `[x, y, width, height]`.
-        bounds: [f32; 4],
-    },
 }
 
 /// Commands sent from external tools to the running application.
@@ -195,15 +157,23 @@ impl ViewTree {
     /// let json = serde_json::to_string_pretty(&snapshot).unwrap();
     /// ```
     pub fn snapshot(&self) -> WidgetSnapshot {
-        self.snapshot_view(self.root())
+        self.snapshot_view(self.root(), Some(PaintFrame::ROOT), &mut Vec::new())
     }
 
     /// Produces a snapshot for a single view subtree by its ID.
     ///
+    /// Its bounds and labels are the ones the full snapshot reports, which
+    /// depend on everything above the view, so this costs a full snapshot.
+    ///
     /// Returns `None` if the view is not found in the tree.
     pub fn snapshot_of(&self, view_id: ViewId) -> Option<WidgetSnapshot> {
-        let view = self.view_at(view_id)?;
-        Some(self.snapshot_view(view))
+        fn find(node: WidgetSnapshot, id: u64) -> Option<WidgetSnapshot> {
+            if node.id == id {
+                return Some(node);
+            }
+            node.children.into_iter().find_map(|child| find(child, id))
+        }
+        find(self.snapshot(), view_id.0)
     }
 
     /// Maps tree-local bounds through this tree's render transform, so an
@@ -224,30 +194,58 @@ impl ViewTree {
         )
     }
 
-    fn snapshot_view(&self, view: &crate::api::View) -> WidgetSnapshot {
+    /// Snapshots `view` and everything below it in one walk.
+    ///
+    /// Each view's box and label depend on the views above it, so they travel
+    /// down with the walk instead of being searched for from the root once per
+    /// view: `frame` is the painted frame `view` is placed in (`None` below a
+    /// view with no layout, where nothing has a box), and `path` the parts of
+    /// its [`get_view_path`](ViewTree::get_view_path), the label of a view with
+    /// no label or role of its own.
+    fn snapshot_view(
+        &self,
+        view: &crate::api::View,
+        frame: Option<PaintFrame>,
+        path: &mut Vec<String>,
+    ) -> WidgetSnapshot {
         let view_id = view.id();
         let id = view_id.0;
 
-        let display_label = self
-            .get_display_label(view_id)
-            .unwrap_or_else(|| format!("View({})", id));
+        let display_label =
+            self.display_label_of(view, || (!path.is_empty()).then(|| path.join(" > ")));
 
-        let bounds = self
-            .get_rendered_bounds(view_id)
-            .map(|r| self.tree_transform_to_window(r))
+        let placement = frame.and_then(|frame| rendered_placement(self, view, frame));
+        let bounds = placement
+            .map(|(r, _)| self.tree_transform_to_window(r))
             .map(|r| [r.x, r.y, r.width, r.height])
             .unwrap_or([0.0; 4]);
+        let child_frame = placement.map(|(_, children)| children);
 
         let padding = self.get_computed_padding(view_id).unwrap_or([0.0; 4]);
         let margin = self.get_computed_margin(view_id).unwrap_or([0.0; 4]);
 
-        let children = view
-            .child_views()
-            .iter()
-            .map(|child| self.snapshot_view(child))
-            .collect();
+        let depth = path.len();
+        path.push(
+            view.a11y
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("View({id})")),
+        );
+        let mut children = Vec::with_capacity(view.child_views().len());
+        for (index, child) in view.child_views().iter().enumerate() {
+            path.push(
+                child
+                    .a11y
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("child[{index}]")),
+            );
+            children.push(self.snapshot_view(child, child_frame, path));
+            path.pop();
+        }
+        path.truncate(depth);
 
-        let type_name = self.get_type_name(view_id);
+        let type_name = Self::type_name_of(view);
 
         // Text content from the view's .text() call
         let text = view.text_content().map(|tc| tc.text.clone());
@@ -257,7 +255,7 @@ impl ViewTree {
             let a = &view.a11y;
             let role = match a.role {
                 crate::a11y::Role::GenericContainer => None,
-                _ => Some(self.get_type_name(view_id)),
+                _ => Some(type_name.clone()),
             };
             (
                 role,
@@ -414,6 +412,94 @@ mod tests {
         assert_eq!(child.bounds[1], 252.0);
     }
 
+    /// A tree that exercises every input to a view's position and label:
+    /// scroll offsets, subtree scale, translation, rotation, accessibility
+    /// labels and roles, and unlabeled views several levels deep.
+    fn varied_tree() -> ViewTree {
+        use crate::Overflow;
+        use crate::a11y::Role;
+
+        let leaf = |w: f32| View::new().with_style(move |s| s.width(w).height(30.0));
+        let rows = (0..6).map(|_| leaf(120.0));
+        let scroller = View::new()
+            .with_style(|mut s| {
+                s.overflow = Overflow::Scroll;
+                s.width = 200.0.into();
+                s.height = 90.0.into();
+                s.column()
+            })
+            .children(rows);
+        let rotated = View::new()
+            .with_style(|mut s| {
+                s.rotation = 0.4;
+                s.width = 60.0.into();
+                s.height = 40.0.into();
+                s
+            })
+            .child(leaf(20.0).child(leaf(10.0)));
+        let panel = View::new()
+            .with_style(|mut s| {
+                s.subtree_scale = 1.5;
+                s.translation = [12.0, 6.0];
+                s = s.padding(Space::Px(4.0));
+                s
+            })
+            .child(rotated)
+            .child(leaf(40.0).label("Inner"));
+        let root = View::new()
+            .with_style(|s| {
+                s.width(600.0)
+                    .height(400.0)
+                    .padding(Space::Px(8.0))
+                    .column()
+            })
+            .child(leaf(80.0).role(Role::Heading { level: 2 }))
+            .child(leaf(80.0).role(Role::Button).label("Save"))
+            .child(panel)
+            .child(scroller);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(800.0, 600.0).expect("layout");
+        let scroller = tree.root().child_views()[3].id();
+        tree.set_scroll_offset_current(scroller, 0.0, -45.0);
+        tree
+    }
+
+    /// Every node of a snapshot, depth first.
+    fn nodes(snapshot: &WidgetSnapshot) -> Vec<&WidgetSnapshot> {
+        let mut out = vec![snapshot];
+        for child in &snapshot.children {
+            out.extend(nodes(child));
+        }
+        out
+    }
+
+    #[test]
+    fn snapshot_agrees_with_the_per_view_queries() {
+        let mut tree = varied_tree();
+        tree.set_transform(RenderTransform::with_offset(30.0, 20.0));
+        let snapshot = tree.snapshot();
+        let all = nodes(&snapshot);
+        assert_eq!(all.len(), 15, "every view is in the snapshot");
+
+        for node in all {
+            let id = ViewId(node.id);
+            let bounds = tree
+                .get_rendered_bounds(id)
+                .map(|r| tree.tree_transform_to_window(r))
+                .map(|r| [r.x, r.y, r.width, r.height])
+                .unwrap_or([0.0; 4]);
+            assert_eq!(node.bounds, bounds, "bounds of {:?}", node.display_label);
+            assert_eq!(
+                Some(&node.display_label),
+                tree.get_display_label(id).as_ref(),
+                "label of view {}",
+                node.id
+            );
+            assert_eq!(node.type_name, tree.get_type_name(id));
+        }
+    }
+
     #[test]
     fn snapshot_of_finds_subtree() {
         let tree = create_test_tree();
@@ -473,30 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn inspector_event_serializes() {
-        let events = vec![
-            InspectorEvent::TreeRebuilt,
-            InspectorEvent::NodeRemoved { id: 42 },
-            InspectorEvent::LayoutChanged {
-                id: 1,
-                bounds: [10.0, 20.0, 100.0, 50.0],
-            },
-            InspectorEvent::PropertyChanged {
-                id: 1,
-                key: "label".to_string(),
-                value: "Hello".to_string(),
-            },
-        ];
-
-        for event in &events {
-            let json = serde_json::to_string(event).unwrap();
-            let deserialized: InspectorEvent = serde_json::from_str(&json).unwrap();
-            // Verify round-trip doesn't panic
-            let _ = serde_json::to_string(&deserialized).unwrap();
-        }
-    }
-
-    #[test]
     fn inspector_command_serializes() {
         let commands = vec![
             InspectorCommand::Highlight { id: 1 },
@@ -539,26 +601,6 @@ mod tests {
             InspectorCommand::Resize { width, height } => {
                 assert_eq!(width, 600.0);
                 assert_eq!(height, 400.0);
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn node_added_event_round_trips() {
-        let tree = create_test_tree();
-        let snapshot = tree.snapshot();
-        let event = InspectorEvent::NodeAdded {
-            parent_id: 0,
-            node: snapshot,
-        };
-
-        let json = serde_json::to_string(&event).unwrap();
-        let deserialized: InspectorEvent = serde_json::from_str(&json).unwrap();
-        match deserialized {
-            InspectorEvent::NodeAdded { parent_id, node } => {
-                assert_eq!(parent_id, 0);
-                assert!(!node.children.is_empty());
             }
             _ => panic!("wrong variant"),
         }

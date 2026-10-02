@@ -225,6 +225,23 @@ pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
     get_rendered_bounds_recursive(tree, tree.root(), PaintFrame::ROOT, view_id)
 }
 
+/// One step of a walk that reports every view's [`get_rendered_bounds`] in a
+/// single pass: `view`'s screen-space box, placed in its parent's `frame`, and
+/// the frame its children are placed in. Walking down from
+/// [`PaintFrame::ROOT`] gives each view the box [`get_rendered_bounds`] would
+/// find for it, without searching from the root once per view.
+///
+/// `None` when the view has no layout node; nothing below it has a box either.
+#[cfg(feature = "devtools")]
+pub(crate) fn rendered_placement(
+    tree: &ViewTree,
+    view: &View,
+    frame: PaintFrame,
+) -> Option<(Rect, PaintFrame)> {
+    let Placement { bounds, children } = place(tree, view, frame)?;
+    Some((painted_aabb(&view.style, bounds), children))
+}
+
 fn get_rendered_bounds_recursive(
     tree: &ViewTree,
     view: &View,
@@ -248,7 +265,7 @@ fn get_rendered_bounds_recursive(
 /// their layout locations are measured from, and the scale everything in
 /// the frame is painted at.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PaintFrame {
+pub(crate) struct PaintFrame {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) scale: f32,
@@ -256,7 +273,7 @@ pub(super) struct PaintFrame {
 
 impl PaintFrame {
     /// The root's frame: tree-local space, unscaled.
-    pub(super) const ROOT: Self = Self {
+    pub(crate) const ROOT: Self = Self {
         x: 0.0,
         y: 0.0,
         scale: 1.0,
