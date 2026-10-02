@@ -323,7 +323,6 @@ mod tests {
             .tab_index(3)
             .focusable(true)
             .on_click(|| {});
-        recycled.collection_tag = true;
 
         recycled.reset();
 
@@ -341,7 +340,6 @@ mod tests {
         assert!(recycled.drag.is_none());
         assert!(recycled.animation.is_none());
         assert!(recycled.foreign_texture_id.is_none());
-        assert!(!recycled.collection_tag);
         assert!(!recycled.is_interactive());
     }
 

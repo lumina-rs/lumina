@@ -621,20 +621,9 @@ impl QuadVertex {
 /// gradients, textures) are stored in a separate `MaterialBuffer` and referenced
 /// by `material_id`.
 ///
-/// # Shader Locations
-///
-/// Uses 10 shader locations (2-11), under the 16-location limit:
-/// - loc 2: position (Float32x3)
-/// - loc 3: size (Float32x2)
-/// - loc 4: rotation (Float32x4)
-/// - loc 5: scale (Float32x3)
-/// - loc 6: transform_origin (Float32x3)
-/// - loc 7: color (Float32x4)
-/// - loc 8: radii (Float32x4)
-/// - loc 9: material_flags (Uint32x4)
-/// - loc 10: exposure (Float32)
-/// - loc 11: opacity (Float32)
-/// - loc 12: clip_rect (Float32x4)
+/// This is the CPU-side form. The GPU never binds it as a vertex buffer: each
+/// quad uploads as a [`CompactInstance`] (geometry, `clip_rect`, `style_id`)
+/// whose appearance lives in a deduplicated [`InstanceStyle`] row.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct QuadInstance {
@@ -782,87 +771,9 @@ impl QuadInstance {
 }
 
 impl QuadInstance {
-    /// Vertex buffer layout for instanced rendering.
+    /// Default QuadInstance value, usable where a const is required.
     ///
-    /// Uses 11 shader locations (2-12), under the 16-location limit.
-    /// Locations 0-1 are reserved for QuadVertex (position, uv).
-    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &[
-            // position [x, y, z]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 2,
-            },
-            // size [width, height]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 12,
-                shader_location: 3,
-            },
-            // rotation [x, y, z, w] quaternion
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 20,
-                shader_location: 4,
-            },
-            // scale [x, y, z]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 36,
-                shader_location: 5,
-            },
-            // transform_origin [x, y, z]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 48,
-                shader_location: 6,
-            },
-            // color [r, g, b, a]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 60,
-                shader_location: 7,
-            },
-            // radii [tl, tr, br, bl]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 76,
-                shader_location: 8,
-            },
-            // material_flags [material_id, flags, texture_layer, polygon_id]
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Uint32x4,
-                offset: 92,
-                shader_location: 9,
-            },
-            // exposure (EV stops)
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
-                offset: 108,
-                shader_location: 10,
-            },
-            // opacity
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32,
-                offset: 112,
-                shader_location: 11,
-            },
-            // clip_rect [x, y, width, height] in physical pixels
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 116,
-                shader_location: 12,
-            },
-        ],
-    };
-
-    /// Default QuadInstance value for use in const contexts (e.g., array initialization).
-    ///
-    /// This is equivalent to `QuadInstance::new()` but can be used where a const value is required,
-    /// such as initializing fixed-size arrays in `StaticQuadBuffer`.
+    /// This is equivalent to `QuadInstance::new()`.
     pub const DEFAULT: Self = Self {
         position: [0.0, 0.0, 0.0],
         size: [100.0, 100.0],
@@ -1593,8 +1504,8 @@ pub struct CompactInstance {
 impl CompactInstance {
     /// Vertex buffer layout for instanced rendering.
     ///
-    /// Uses 6 shader locations (2-7), reduced from QuadInstance's 11.
-    /// Appearance data is fetched from the style storage buffer via `style_id`.
+    /// Uses 6 shader locations (2-7). Appearance data is fetched from the
+    /// style storage buffer via `style_id`.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,

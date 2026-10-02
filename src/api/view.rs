@@ -589,11 +589,6 @@ pub struct View {
     /// most views to save memory).
     pub(crate) raster_image: Option<RasterImageSource>,
 
-    /// Internal marker: this view's children form a keyed collection.
-    /// When true, the engine applies LIS-based diffing instead of positional matching.
-    /// Set by `for_each()` and `for_count()`.
-    pub(crate) collection_tag: bool,
-
     /// Presence/layout animation configuration (boxed; `None` for the vast
     /// majority of views). Set by [`animate_children`](Self::animate_children)
     /// on a container, or by the per-child override builders. The engine reads
@@ -696,7 +691,6 @@ impl View {
             foreign_texture_id: None,
             svg_image: None,
             raster_image: None,
-            collection_tag: false,
             presence: None,
             hit_testable: false,
             scroll_timeline: None,
@@ -772,7 +766,6 @@ impl View {
         self.foreign_texture_id = None;
         self.svg_image = None;
         self.raster_image = None;
-        self.collection_tag = false;
         self.presence = None;
         self.scroll_timeline = None;
         self.scroll_keyframes = None;
@@ -1219,12 +1212,10 @@ impl View {
 
     /// Builds keyed children from a collection.
     ///
-    /// This marks the view as a keyed collection, enabling the engine to use
-    /// LIS-based diffing for minimal reorder operations on rebuild.
-    ///
-    /// Each item produces a keyed child view. The key extractor returns any
-    /// `Display` type — `u64`, `String`, `Uuid`, etc. Keys are prefixed with
-    /// `"fe-"` internally to namespace them.
+    /// Each item produces a keyed child view, and a rebuild matches children by
+    /// key, so an item keeps its layout node when the collection reorders. The
+    /// key extractor returns any `Display` type — `u64`, `String`, `Uuid`, etc.
+    /// Keys are prefixed with `"fe-"` internally to namespace them.
     ///
     /// # Example
     ///
@@ -1248,7 +1239,6 @@ impl View {
                 view_fn(item).key(key)
             })
             .collect();
-        self.collection_tag = true;
         self
     }
 
@@ -1271,7 +1261,6 @@ impl View {
                 view_fn(i).key(key)
             })
             .collect();
-        self.collection_tag = true;
         self
     }
 
@@ -1414,7 +1403,6 @@ impl View {
         view.foreign_texture_id = self.foreign_texture_id;
         view.svg_image = self.svg_image.clone();
         view.raster_image = self.raster_image.clone();
-        view.collection_tag = self.collection_tag;
         view.presence = self.presence.clone();
         view.children = self.children.iter().map(View::clone_structural).collect();
         view

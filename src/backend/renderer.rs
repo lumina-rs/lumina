@@ -258,9 +258,11 @@ pub struct RendererConfig {
     pub glyph_atlas_size: Option<u32>,
     /// Maximum glyph atlas size for auto-growth. Default: 4096.
     ///
-    /// Increase for apps with many font sizes or large character sets.
+    /// Increase for apps with many font sizes or large character sets. Clamped
+    /// to the device's 2D texture limit.
     pub glyph_atlas_max_size: Option<u32>,
-    /// Maximum SDF atlas size for auto-growth. Default: 4096.
+    /// Maximum SDF atlas size for auto-growth. Default: 4096. Clamped to the
+    /// device's 2D texture limit.
     pub sdf_atlas_max_size: Option<u32>,
     /// Backdrop blur regions the compositor can render per frame. Default: 8.
     ///

@@ -29,6 +29,8 @@
 
 use std::collections::HashMap;
 
+use super::atlas::{atlas_extent, grown_size};
+
 /// UV coordinates for a cached SDF glyph in the atlas.
 #[derive(Debug, Clone, Copy)]
 pub struct SdfGlyphUv {
@@ -230,9 +232,19 @@ impl SdfAtlas {
     /// Creates a new SDF atlas with the given initial and maximum sizes.
     ///
     /// The atlas starts at `size` and automatically doubles when full,
-    /// up to `max_size`. If `max_size < size`, it is clamped to `size`.
+    /// up to `max_size`. Both are clamped to the device's 2D texture limit,
+    /// and a `max_size` below `size` means no growth.
     pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
-        let max_size = max_size.max(size);
+        let limit = device.limits().max_texture_dimension_2d;
+        if size.max(max_size) > limit {
+            tracing::warn!(
+                size,
+                max_size,
+                limit,
+                "SDF atlas request exceeds the device's texture limit; clamping"
+            );
+        }
+        let (size, max_size) = atlas_extent(size, max_size, limit);
         tracing::info!(size, max_size, "Creating SDF atlas");
         let texture = Self::create_texture(device, size);
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -434,7 +446,7 @@ impl SdfAtlas {
         }
         self.needs_growth = false;
 
-        let new_size = (self.size * 2).min(self.max_size);
+        let new_size = grown_size(self.size, self.max_size);
         if new_size == self.size {
             return;
         }
@@ -1009,27 +1021,6 @@ mod tests {
     // =========================================================================
     // Auto-Growth Logic Tests
     // =========================================================================
-
-    #[test]
-    fn sdf_growth_size_calculation() {
-        let size: u32 = 2048;
-        let max_size: u32 = 4096;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, 4096);
-
-        // At max, no growth
-        let size: u32 = 4096;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, 4096);
-    }
-
-    #[test]
-    fn sdf_max_size_clamped_to_initial() {
-        let size: u32 = 4096;
-        let max_size: u32 = 2048;
-        let effective_max = max_size.max(size);
-        assert_eq!(effective_max, 4096);
-    }
 
     #[test]
     fn sdf_uv_coordinates_change_after_size_increase() {

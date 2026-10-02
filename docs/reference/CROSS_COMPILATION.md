@@ -201,7 +201,7 @@ pcmanfm --desktop-off
 | Kiosk with text | `embedded` | DRM/KMS + text rendering |
 | Icon-only display | `embedded-minimal` | Smallest binary, no text |
 | Kiosk with touch | `embedded` | Includes evdev touch support |
-| Full-featured | `embedded,blur,devtools` | For development/debugging |
+| Full-featured | `embedded,devtools` | For development/debugging |
 
 ## Troubleshooting
 
@@ -241,29 +241,16 @@ sudo chvt 2  # Switch to TTY2
 3. Verify you're using the correct graphics backend (Vulkan/GLES)
 4. Profile with `WGPU_TRACE=trace.txt` environment variable
 
-## Example: Minimal Kiosk Application
+## Example: Kiosk Application
 
-```rust
-use lumina::{View, Style, Color, StaticQuadBuffer, QuadInstance};
+`examples/platform/kiosk_demo` is the complete embedded route: a `ViewTree`
+rendered on the GPU, presented through DRM/KMS (`DrmPresenter`), with touch,
+mouse and keyboard from evdev and, under `platform-logind`, VT switching.
 
-fn main() {
-    // Use static buffer for predictable memory
-    let mut quads: StaticQuadBuffer<100> = StaticQuadBuffer::new();
-
-    // Build UI
-    quads.push(
-        QuadInstance::DEFAULT
-            .at(100.0, 100.0)
-            .size(200.0, 100.0)
-            .color(0.2, 0.5, 0.8, 1.0)
-            .corner_radius(8.0)
-    ).unwrap();
-
-    // Render loop...
-}
+```bash
+cargo run --release --example kiosk_demo --features embedded,platform-logind
 ```
 
 ## See Also
 
 - [BUILDROOT_INTEGRATION.md](./BUILDROOT_INTEGRATION.md) - Buildroot/Yocto packaging
-- [Phase 13 Documentation](./PHASE_13_EMBEDDED.md) - Full embedded optimization details

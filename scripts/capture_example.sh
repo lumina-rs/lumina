@@ -10,7 +10,7 @@
 #   example_name  - Name of the cargo example (e.g., hello_lumina, ripple_demo)
 #   delay_secs    - Seconds to wait before capture (default: 2)
 #   output_path   - Where to save the PNG (default: /tmp/lumina_<example>.png)
-#   features      - Cargo features to enable (default: none, e.g., "svg" or "svg,blur")
+#   features      - Cargo features to enable (default: none, e.g., "svg" or "svg,hdr")
 #
 # Examples:
 #   ./scripts/capture_example.sh hello_lumina

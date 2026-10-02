@@ -1085,3 +1085,36 @@ fn named_adapter_that_does_not_exist_lists_the_candidates() {
         other => panic!("expected AdapterNotFound, got {:?}", other.map(|_| ())),
     }
 }
+
+/// A device whose 2D texture limit is below what the atlases ask for — as on
+/// Raspberry Pi, where V3DV stops at 4096 — gets atlases that fit it, rather
+/// than a texture creation that fails validation.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn atlases_fit_a_device_with_a_small_texture_limit() {
+    const LIMIT: u32 = 2048;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("adapter");
+    let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Small texture limit"),
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: LIMIT,
+            ..lumina::backend::device_limits(&adapter)
+        },
+        ..Default::default()
+    }))
+    .expect("device");
+
+    let atlas = lumina::text::GlyphAtlas::new(&device, 2 * LIMIT, 4 * LIMIT);
+    assert_eq!((atlas.size(), atlas.max_size()), (LIMIT, LIMIT));
+    #[cfg(feature = "text-sdf")]
+    {
+        let atlas = lumina::text::SdfAtlas::new(&device, 2 * LIMIT, 4 * LIMIT);
+        assert_eq!((atlas.size(), atlas.max_size()), (LIMIT, LIMIT));
+    }
+}

@@ -13,7 +13,6 @@ use crate::api::text_content::TextOverflow;
 use crate::api::{Dimension, Overflow, View, ViewId};
 
 use super::LayoutError;
-use super::lis::longest_increasing_subsequence;
 use super::style_convert::convert_style_to_taffy;
 use super::taffy_layout::{Layout, NodeContext};
 use super::text_measurer::TextMeasurer;
@@ -265,9 +264,10 @@ pub fn build_node_recursive_with_reuse(
 ) -> Result<NodeId, LayoutError> {
     // Recurse children first — need child NodeIds before creating/updating parent
     let child_overflow = view.style.overflow;
-    let child_nodes = if view.collection_tag {
-        build_collection_children(
-            view,
+    let mut child_nodes = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        child_nodes.push(build_node_recursive_with_reuse(
+            child,
             layout,
             view_to_node,
             old_key_to_node,
@@ -275,23 +275,8 @@ pub fn build_node_recursive_with_reuse(
             new_persistent,
             stats,
             child_overflow,
-        )?
-    } else {
-        let mut child_nodes = Vec::with_capacity(view.children.len());
-        for child in &view.children {
-            child_nodes.push(build_node_recursive_with_reuse(
-                child,
-                layout,
-                view_to_node,
-                old_key_to_node,
-                old_persistent,
-                new_persistent,
-                stats,
-                child_overflow,
-            )?);
-        }
-        child_nodes
-    };
+        )?);
+    }
 
     let style_hash = view.style.layout_hash();
 
@@ -400,9 +385,10 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
 
     // Recurse children first
     let child_overflow = view.style.overflow;
-    let child_nodes = if view.collection_tag {
-        build_collection_children_with_text(
-            view,
+    let mut child_nodes = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        child_nodes.push(build_node_with_text_recursive_with_reuse(
+            child,
             layout,
             view_to_node,
             view_to_text_node,
@@ -412,25 +398,8 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             new_persistent,
             stats,
             child_overflow,
-        )?
-    } else {
-        let mut child_nodes = Vec::with_capacity(view.children.len());
-        for child in &view.children {
-            child_nodes.push(build_node_with_text_recursive_with_reuse(
-                child,
-                layout,
-                view_to_node,
-                view_to_text_node,
-                text_measurements,
-                old_key_to_node,
-                old_persistent,
-                new_persistent,
-                stats,
-                child_overflow,
-            )?);
-        }
-        child_nodes
-    };
+        )?);
+    }
 
     let reused = view
         .key
@@ -709,127 +678,6 @@ pub(super) fn text_insets(
             bottom: view_layout.size.height - leaf.location.y - leaf.size.height,
         },
     }
-}
-
-// =============================================================================
-// Collection Diffing (for_each containers)
-// =============================================================================
-
-/// Builds child nodes for a collection-tagged container using LIS-based diffing.
-///
-/// This is the Tier 2 optimization: instead of positional matching, children
-/// are matched by key and the LIS algorithm determines which items stay in place.
-fn build_collection_children(
-    view: &View,
-    layout: &mut Layout,
-    view_to_node: &mut HashMap<ViewId, NodeId>,
-    old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
-    old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
-    new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
-    stats: &mut DiffStats,
-    parent_overflow: Overflow,
-) -> Result<Vec<NodeId>, LayoutError> {
-    // Build old key → index map for LIS
-    let old_keys: Vec<Cow<'static, str>> = view
-        .children
-        .iter()
-        .filter_map(|c| c.key.clone())
-        .filter(|k| old_key_to_node.contains_key(k))
-        .collect();
-
-    // Map old keys to their indices for LIS computation
-    let old_key_to_index: HashMap<&Cow<'static, str>, usize> =
-        old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
-
-    // For each new child, find its old index (if it existed before)
-    let old_indices: Vec<Option<usize>> = view
-        .children
-        .iter()
-        .map(|child| {
-            child
-                .key
-                .as_ref()
-                .and_then(|k| old_key_to_index.get(k).copied())
-        })
-        .collect();
-
-    // Compute LIS on the existing items' old indices
-    let existing_indices: Vec<usize> = old_indices.iter().filter_map(|&i| i).collect();
-    let _lis = longest_increasing_subsequence(&existing_indices);
-
-    // Build all child nodes (reuse handled by recursive calls)
-    let mut child_nodes = Vec::with_capacity(view.children.len());
-    for child in &view.children {
-        child_nodes.push(build_node_recursive_with_reuse(
-            child,
-            layout,
-            view_to_node,
-            old_key_to_node,
-            old_persistent,
-            new_persistent,
-            stats,
-            parent_overflow,
-        )?);
-    }
-
-    Ok(child_nodes)
-}
-
-/// Builds child nodes for a collection-tagged container with text measurements.
-fn build_collection_children_with_text(
-    view: &View,
-    layout: &mut Layout,
-    view_to_node: &mut HashMap<ViewId, NodeId>,
-    view_to_text_node: &mut HashMap<ViewId, NodeId>,
-    text_measurements: &HashMap<ViewId, TextRunSize>,
-    old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
-    old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
-    new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
-    stats: &mut DiffStats,
-    parent_overflow: Overflow,
-) -> Result<Vec<NodeId>, LayoutError> {
-    // Same LIS logic as above, but delegates to the text-aware builder
-    let old_keys: Vec<Cow<'static, str>> = view
-        .children
-        .iter()
-        .filter_map(|c| c.key.clone())
-        .filter(|k| old_key_to_node.contains_key(k))
-        .collect();
-
-    let old_key_to_index: HashMap<&Cow<'static, str>, usize> =
-        old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
-
-    let old_indices: Vec<Option<usize>> = view
-        .children
-        .iter()
-        .map(|child| {
-            child
-                .key
-                .as_ref()
-                .and_then(|k| old_key_to_index.get(k).copied())
-        })
-        .collect();
-
-    let existing_indices: Vec<usize> = old_indices.iter().filter_map(|&i| i).collect();
-    let _lis = longest_increasing_subsequence(&existing_indices);
-
-    let mut child_nodes = Vec::with_capacity(view.children.len());
-    for child in &view.children {
-        child_nodes.push(build_node_with_text_recursive_with_reuse(
-            child,
-            layout,
-            view_to_node,
-            view_to_text_node,
-            text_measurements,
-            old_key_to_node,
-            old_persistent,
-            new_persistent,
-            stats,
-            parent_overflow,
-        )?);
-    }
-
-    Ok(child_nodes)
 }
 
 // =============================================================================
