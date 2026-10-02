@@ -111,7 +111,10 @@ occlusion-aware and idle-suppressed by construction: the loop sleeps
 while the window is hidden — no `ControlFlow::Poll` + unconditional
 `request_redraw()` busy loop. Time-driven demos return `is_animating() =
 true` and advance their own clock by the paced `FrameCx::dt` (zero across
-hidden intervals, so animation freezes and resumes in place).
+hidden intervals, so animation freezes and resumes in place). An app with a
+`ViewTree` delivers input with `cx.renderer.dispatch_to_tree(tree, event)` for
+every event, `RedrawRequested` included: the runner has already given the
+renderer its part, which `dispatch_event` would repeat.
 
 Any `AppLoop` app can capture itself: `LUMINA_CAPTURE_PNG=<path>` writes the
 frame presented `LUMINA_CAPTURE_AFTER_MS` (default 1000) after startup and
