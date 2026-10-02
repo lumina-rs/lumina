@@ -1053,29 +1053,38 @@ fn generate_clipped_scene_recursive(
     if let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
-        // Padding in scaled space
-        let padding_scaled = [
-            layout.padding.top * accumulated_scale,
-            layout.padding.right * accumulated_scale,
-            layout.padding.bottom * accumulated_scale,
-            layout.padding.left * accumulated_scale,
+        // Text box insets in scaled space
+        let insets = tree.text_insets(view.id(), layout);
+        let insets_scaled = [
+            insets.top * accumulated_scale,
+            insets.right * accumulated_scale,
+            insets.bottom * accumulated_scale,
+            insets.left * accumulated_scale,
         ];
 
-        let content_x = base_x + padding_scaled[3];
-        let content_y = base_y + padding_scaled[0];
-        let content_width = width - padding_scaled[1] - padding_scaled[3];
-        let content_height = height - padding_scaled[0] - padding_scaled[2];
+        let content_x = base_x + insets_scaled[3];
+        let content_y = base_y + insets_scaled[0];
+        let content_width = width - insets_scaled[1] - insets_scaled[3];
+        let content_height = height - insets_scaled[0] - insets_scaled[2];
 
         // Base dimensions for cosmic-text shaping (unscaled)
-        let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
-        let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
+        let content_width_base = layout.size.width - insets.right - insets.left;
+        let content_height_base = layout.size.height - insets.top - insets.bottom;
 
         // Text measurements
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
+        let intrinsic_width_base = tree
+            .get_intrinsic_text_measurement(view.id())
+            .map_or(text_width_base, |(w, _)| w);
 
-        let text_width = text_width_base * accumulated_scale;
+        let text_width = super::view_tree_text::aligned_width(
+            tc,
+            text_width_base,
+            intrinsic_width_base,
+            content_width_base,
+        ) * accumulated_scale;
         let text_height = text_height_base * accumulated_scale;
 
         // Text alignment
@@ -1148,12 +1157,8 @@ fn generate_clipped_scene_recursive(
             None => current_clip,
         };
 
-        let effective_width_base = super::view_tree_text::shaping_width(
-            tc,
-            tree.get_intrinsic_text_measurement(view.id())
-                .map_or(text_width_base, |(w, _)| w),
-            content_width_base,
-        );
+        let effective_width_base =
+            super::view_tree_text::shaping_width(tc, intrinsic_width_base, content_width_base);
 
         // Resolve text color from already-computed effective_style (no extra compute_effective_style)
         // Priority: effective_style.text_color > tc.color > inherited > BLACK
