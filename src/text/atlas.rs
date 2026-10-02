@@ -127,6 +127,22 @@ impl std::error::Error for AtlasError {}
 /// Minimum number of frames a shelf must be unused before it can be evicted.
 const EVICTION_MIN_AGE_FRAMES: u64 = 300;
 
+/// Edge lengths, in texels, of a square atlas texture: where it starts and how
+/// far it may grow.
+///
+/// Both stay within the device: a texture past `max_texture_dimension_2d` is a
+/// validation error (V3DV on Raspberry Pi stops at 4096), and an empty one is
+/// invalid everywhere. The maximum never falls below the start.
+pub(crate) fn atlas_extent(size: u32, max_size: u32, device_limit: u32) -> (u32, u32) {
+    let size = size.max(1).min(device_limit);
+    (size, max_size.max(size).min(device_limit))
+}
+
+/// The edge a full atlas grows to: double, capped at `max_size`.
+pub(crate) fn grown_size(size: u32, max_size: u32) -> u32 {
+    size.saturating_mul(2).min(max_size)
+}
+
 /// A shelf in the bin packing algorithm.
 #[derive(Debug)]
 struct Shelf {
@@ -196,10 +212,19 @@ impl GlyphAtlas {
     /// Creates a new glyph atlas with the given initial and maximum sizes.
     ///
     /// The atlas starts at `size` and automatically doubles when full,
-    /// up to `max_size`. If `max_size < size`, it is clamped to `size`
-    /// (i.e., no growth).
+    /// up to `max_size`. Both are clamped to the device's 2D texture limit,
+    /// and a `max_size` below `size` means no growth.
     pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
-        let max_size = max_size.max(size);
+        let limit = device.limits().max_texture_dimension_2d;
+        if size.max(max_size) > limit {
+            tracing::warn!(
+                size,
+                max_size,
+                limit,
+                "Glyph atlas request exceeds the device's texture limit; clamping"
+            );
+        }
+        let (size, max_size) = atlas_extent(size, max_size, limit);
         tracing::info!(size, max_size, "Creating glyph atlas");
         let texture = Self::create_texture(device, size);
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -414,7 +439,7 @@ impl GlyphAtlas {
         }
         self.needs_growth = false;
 
-        let new_size = (self.size * 2).min(self.max_size);
+        let new_size = grown_size(self.size, self.max_size);
         if new_size == self.size {
             // Already at max — nothing to do, insert will return Full
             return;
@@ -1028,40 +1053,32 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn max_size_clamped_to_initial() {
-        // If max_size < size, it should be clamped up to size
-        // We can't construct GlyphAtlas without a device, but we can test
-        // the clamping logic directly
-        let size: u32 = 2048;
-        let max_size: u32 = 1024;
-        let effective_max = max_size.max(size);
-        assert_eq!(effective_max, 2048);
+    fn extent_keeps_a_request_the_device_allows() {
+        assert_eq!(atlas_extent(1024, 4096, 8192), (1024, 4096));
     }
 
     #[test]
-    fn growth_size_calculation() {
-        // Growth doubles the size, capped at max
-        let size: u32 = 1024;
-        let max_size: u32 = 4096;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, 2048);
-
-        let size: u32 = 2048;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, 4096);
-
-        // At max, no growth
-        let size: u32 = 4096;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, 4096); // capped
+    fn extent_clamps_to_the_device_limit() {
+        assert_eq!(atlas_extent(1024, 8192, 4096), (1024, 4096));
+        assert_eq!(atlas_extent(8192, 16384, 4096), (4096, 4096));
     }
 
     #[test]
-    fn growth_stops_at_max() {
-        let size: u32 = 4096;
-        let max_size: u32 = 4096;
-        let new_size = (size * 2).min(max_size);
-        assert_eq!(new_size, size); // No change — at max
+    fn extent_max_below_start_means_no_growth() {
+        assert_eq!(atlas_extent(2048, 1024, 8192), (2048, 2048));
+    }
+
+    #[test]
+    fn extent_is_never_empty() {
+        assert_eq!(atlas_extent(0, 0, 8192), (1, 1));
+    }
+
+    #[test]
+    fn growth_doubles_up_to_the_max() {
+        assert_eq!(grown_size(1024, 4096), 2048);
+        assert_eq!(grown_size(2048, 3000), 3000);
+        assert_eq!(grown_size(4096, 4096), 4096);
+        assert_eq!(grown_size(u32::MAX, u32::MAX), u32::MAX);
     }
 
     #[test]
@@ -1138,5 +1155,31 @@ mod tests {
             shelf_index: 3,
         };
         assert_eq!(loc.shelf_index, 3);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Growing from any extent reaches the maximum and never passes the
+        /// device limit, so no growth step creates an invalid texture.
+        #[test]
+        fn growth_stays_within_the_device(
+            size in 0_u32..40_000,
+            max_size in 0_u32..40_000,
+            device_limit in 1_u32..=32_768,
+        ) {
+            let (start, max) = atlas_extent(size, max_size, device_limit);
+            prop_assert!(1 <= start && start <= max && max <= device_limit);
+            let mut edge = start;
+            while edge < max {
+                edge = grown_size(edge, max);
+                prop_assert!(edge <= device_limit);
+            }
+            prop_assert_eq!(edge, max);
+        }
     }
 }

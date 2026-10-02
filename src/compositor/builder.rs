@@ -373,11 +373,12 @@ impl CompositorBuilder {
     ///
     /// The atlas starts at the initial size (see [`glyph_atlas_size()`](Self::glyph_atlas_size))
     /// and automatically doubles when full, up to this cap. Once at max size,
-    /// the atlas cannot grow further (future work: LRU eviction).
+    /// it makes room by evicting its least recently used shelves.
     ///
     /// Default: 4096. Increase for apps with many simultaneous font sizes or
     /// large character sets (CJK, emoji). Decrease to limit GPU memory on
-    /// constrained devices.
+    /// constrained devices. Either way the atlas stays within the device's 2D
+    /// texture limit, so a cap above it is clamped (4096 on Raspberry Pi).
     #[must_use]
     pub fn glyph_atlas_max_size(mut self, max_size: u32) -> Self {
         self.glyph_atlas_max_size = max_size.max(256);
