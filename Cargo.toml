@@ -229,9 +229,6 @@ text = ["cosmic-text", "fontdb", "dep:wuff"]
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.
 default-fonts = []
 
-# Backdrop blur effects (compute-heavy, optional for performance)
-blur = []
-
 # SVG loading and rasterization via resvg
 # Enables TextureManager::load_svg() for rendering SVG files to textures
 svg = ["dep:resvg"]
@@ -280,8 +277,6 @@ dx12 = ["wgpu/dx12"]
 webgpu = ["wgpu/webgpu"]
 # Enable OpenGL ES backend for embedded devices
 gles = ["wgpu/gles"]
-# WASM/Web target support (automatically enabled for wasm32 builds)
-wasm = []
 
 # === Platform Integration (Linux) ===
 
@@ -320,7 +315,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "blur", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
+full = ["desktop", "a11y", "text", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
 
 [lints.rust]
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the

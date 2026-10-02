@@ -39,7 +39,6 @@ pub mod engine;
 pub(crate) mod hash;
 pub mod layout;
 pub mod math;
-pub mod memory;
 pub mod ripple;
 
 // Accessibility: declarative types (Role, attrs) are always available so
@@ -280,11 +279,6 @@ pub use backend::BlendSpace;
 // Platform trait re-exports (requires platform-trait feature)
 #[cfg(feature = "platform-trait")]
 pub use backend::{PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers};
-
-// Memory utilities re-exports (always available)
-pub use memory::{
-    BufferFullError, FrameAllocation, FrameAllocator, ObjectPool, PoolHandle, StaticQuadBuffer,
-};
 
 // Web-specific re-exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
