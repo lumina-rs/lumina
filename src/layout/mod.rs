@@ -38,7 +38,6 @@ mod interaction_state;
 mod layer_transform;
 #[cfg(debug_assertions)]
 mod layout_lint;
-pub(crate) mod lis;
 mod overlay;
 #[cfg(feature = "devtools")]
 mod painted;
