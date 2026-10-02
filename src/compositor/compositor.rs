@@ -13,13 +13,13 @@
 use std::sync::Arc;
 
 use crate::api::{Color, ColorMatrix, FilterChain};
-use crate::backend::buffers::QuadInstance;
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::StyledTextInstance;
 #[cfg(feature = "text")]
 use crate::backend::buffers::TextInstance;
+use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::materials::MaterialCache;
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
@@ -39,6 +39,11 @@ use crate::compositor::diagnostics::trace_quad_upload;
 use crate::compositor::diagnostics::trace_text_upload;
 use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
+#[cfg(feature = "text")]
+use crate::compositor::layer_overlay::is_layer_overlay_text;
+use crate::compositor::layer_overlay::{
+    OverlayPhases, has_lifted_quads, kept_quads, releases_layer_overlay,
+};
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
 use crate::compositor::request::{RttComposite, ScreenComposite};
@@ -4297,14 +4302,24 @@ impl Compositor {
         // Overlay and screen-transition phase counts, from group metadata.
         // Groups with no content produce no `ClippedGroupRange` (they are
         // skipped below), so count only groups that will actually render —
-        // keeping these equal to what the range-building loop emits.
-        let num_overlays = groups
-            .iter()
-            .filter(|g| !g.quads.is_empty() || g.filter.is_some())
-            .filter_map(|g| g.overlay_index)
-            .map(|i| i + 1)
-            .max()
-            .unwrap_or(0);
+        // keeping these equal to what the range-building loop emits. A group
+        // whose quads all leave for the layer-overlay phase renders nothing
+        // of its own.
+        #[cfg(feature = "text")]
+        let has_layer_overlay_text = self.state.queued_text.iter().any(is_layer_overlay_text);
+        #[cfg(not(feature = "text"))]
+        let has_layer_overlay_text = false;
+        let overlays = OverlayPhases {
+            tree: groups
+                .iter()
+                .filter(|g| kept_quads(g).next().is_some() || g.filter.is_some())
+                .filter_map(|g| g.overlay_index)
+                .map(|i| i + 1)
+                .max()
+                .unwrap_or(0),
+            layer: has_lifted_quads(groups) || has_layer_overlay_text,
+        };
+        let num_overlays = overlays.count();
         // Screen layers are the exception to counting from groups alone: a
         // screen composites whether or not it owns quads (a text-only screen,
         // or one whose only quads were lifted into the shared-element phase),
@@ -4323,7 +4338,7 @@ impl Compositor {
         // screen layers and the overlays; 0 or 1 phases total.
         let has_shared_phase = groups
             .iter()
-            .filter(|g| !g.quads.is_empty() || g.filter.is_some())
+            .filter(|g| kept_quads(g).next().is_some() || g.filter.is_some())
             .any(|g| g.shared_element);
         let num_shared_phases = usize::from(has_shared_phase);
 
@@ -4341,7 +4356,7 @@ impl Compositor {
             &container_z,
             num_screen_layers,
             has_shared_phase,
-            num_overlays,
+            overlays,
         );
         #[cfg(not(feature = "text"))]
         let phase_cuts = PhaseCuts {
@@ -4349,8 +4364,8 @@ impl Compositor {
                 container_z.iter().copied(),
                 groups
                     .iter()
-                    .filter(|g| super::clip_planning::is_main_phase_group(g))
-                    .flat_map(|g| g.quads.iter().map(|q| q.position[2])),
+                    .filter(|g| is_main_phase_group(g))
+                    .flat_map(|g| kept_quads(g).map(|q| q.position[2])),
             ),
             screen: Vec::new(),
             shared: Vec::new(),
@@ -4403,70 +4418,91 @@ impl Compositor {
                 inst.clip_rect = phys_clip;
             }
 
-            // A group whose quads straddle one of its phase's z-band cuts is
-            // split into one group per band so text can interleave between
-            // the pieces. Isolation groups (filter / alpha-mask) composite
-            // atomically at their stacking position and are never split.
-            let cuts = phase_cuts.for_group(
-                group.overlay_index,
-                group.screen_layer,
-                group.shared_element,
-                group.scroll_container_key.as_deref(),
-            );
-            let bandable = !cuts.is_empty()
-                && group.filter.is_none()
-                && group.alpha_mask.is_none()
-                && group.isolated_layer.is_none();
-            let straddles_cut = bandable
-                && instances.windows(2).any(|w| {
-                    super::z_band::band_of(cuts, w[0].position[2])
-                        != super::z_band::band_of(cuts, w[1].position[2])
-                });
+            // Overlay-layer quads leave a group that draws straight into the
+            // scene, as a piece of their own in the layer-overlay phase that
+            // keeps the group's clip.
+            let lifted = if releases_layer_overlay(group) {
+                let (lifted, kept): (Vec<_>, Vec<_>) = instances
+                    .into_iter()
+                    .partition(|inst| inst.render_layer() == RenderLayer::Overlay);
+                instances = kept;
+                lifted
+            } else {
+                Vec::new()
+            };
+            let lifted_piece =
+                (!lifted.is_empty()).then(|| (lifted, overlays.layer_index(), false));
+            let pieces = std::iter::once((instances, group.overlay_index, group.shared_element))
+                .chain(lifted_piece);
 
-            if straddles_cut {
-                // Bucket by band, preserving relative order within each band
-                // (instances arrive z-ascending from the scene walk, so this
-                // is a split into contiguous runs; for unsorted callers it is
-                // a stable partition — band order *is* the fix's contract).
-                let mut buckets: std::collections::BTreeMap<
-                    u32,
-                    Vec<crate::backend::buffers::QuadInstance>,
-                > = std::collections::BTreeMap::new();
-                for inst in instances {
-                    buckets
-                        .entry(super::z_band::band_of(cuts, inst.position[2]))
-                        .or_default()
-                        .push(inst);
-                }
-                for (_band, band_instances) in buckets {
+            for (instances, overlay_index, shared_element) in pieces {
+                // A group whose quads straddle one of its phase's z-band cuts
+                // is split into one group per band so text can interleave
+                // between the pieces. Isolation groups (filter / alpha-mask)
+                // composite atomically at their stacking position and are
+                // never split.
+                let cuts = phase_cuts.for_group(
+                    overlay_index,
+                    group.screen_layer,
+                    shared_element,
+                    group.scroll_container_key.as_deref(),
+                );
+                let bandable = !cuts.is_empty()
+                    && group.filter.is_none()
+                    && group.alpha_mask.is_none()
+                    && group.isolated_layer.is_none();
+                let straddles_cut = bandable
+                    && instances.windows(2).any(|w| {
+                        super::z_band::band_of(cuts, w[0].position[2])
+                            != super::z_band::band_of(cuts, w[1].position[2])
+                    });
+
+                if straddles_cut {
+                    // Bucket by band, preserving relative order within each
+                    // band (instances arrive z-ascending from the scene walk,
+                    // so this is a split into contiguous runs; for unsorted
+                    // callers it is a stable partition — band order *is* the
+                    // fix's contract).
+                    let mut buckets: std::collections::BTreeMap<
+                        u32,
+                        Vec<crate::backend::buffers::QuadInstance>,
+                    > = std::collections::BTreeMap::new();
+                    for inst in instances {
+                        buckets
+                            .entry(super::z_band::band_of(cuts, inst.position[2]))
+                            .or_default()
+                            .push(inst);
+                    }
+                    for (_band, band_instances) in buckets {
+                        converted_groups.push((
+                            group.clip_rect,
+                            group.clip_shapes.clone(),
+                            group.alpha_mask.clone(),
+                            overlay_index,
+                            group.screen_layer,
+                            shared_element,
+                            band_instances,
+                            group.scroll_container_key.clone(),
+                            group.filter.clone(),
+                            layer_filter_cache_key(group, scale),
+                            group.isolated_layer.clone(),
+                        ));
+                    }
+                } else {
                     converted_groups.push((
                         group.clip_rect,
                         group.clip_shapes.clone(),
                         group.alpha_mask.clone(),
-                        group.overlay_index,
+                        overlay_index,
                         group.screen_layer,
-                        group.shared_element,
-                        band_instances,
+                        shared_element,
+                        instances,
                         group.scroll_container_key.clone(),
                         group.filter.clone(),
                         layer_filter_cache_key(group, scale),
                         group.isolated_layer.clone(),
                     ));
                 }
-            } else {
-                converted_groups.push((
-                    group.clip_rect,
-                    group.clip_shapes.clone(),
-                    group.alpha_mask.clone(),
-                    group.overlay_index,
-                    group.screen_layer,
-                    group.shared_element,
-                    instances,
-                    group.scroll_container_key.clone(),
-                    group.filter.clone(),
-                    layer_filter_cache_key(group, scale),
-                    group.isolated_layer.clone(),
-                ));
             }
         }
 
@@ -4675,6 +4711,9 @@ impl Compositor {
             // …and neither is an isolated layer holding only text (a hero
             // whose flying content is a bare label).
             if instances.is_empty() && filter.is_none() && isolated_layer.is_none() {
+                // Its stencil writes were built all the same (that walk sees
+                // every group); step past them so the next group's line up.
+                clip_shape_offset += clip_shapes.len();
                 continue;
             }
 
@@ -5268,7 +5307,8 @@ impl Compositor {
         // =========================================================================
         // Phased rendering:
         //   main band 0 → text band 0 → main band 1 → text band 1 → … →
-        //   screen layer 0 → its text → … → overlay 0 → its text → …
+        //   screen layer 0 → its text → … → overlay 0 → its text → … →
+        //   the layer-overlay phase (`RenderLayer::Overlay` content) → its text
         //
         // The non-clipped path interleaves quads and text by z-index via
         // SortedRenderData. The clipped path can't do that (needs per-group
@@ -5303,7 +5343,7 @@ impl Compositor {
             scale,
             num_screen_layers,
             has_shared_phase,
-            num_overlays,
+            overlays,
             &phase_cuts,
             &mut group_ranges,
         )?;
@@ -6166,7 +6206,7 @@ impl Compositor {
         scale: f32,
         num_screen_layers: usize,
         has_shared_phase: bool,
-        num_overlays: usize,
+        overlays: OverlayPhases,
         phase_cuts: &PhaseCuts,
         group_ranges: &mut [ClippedGroupRange],
     ) -> Result<ClippedTextPlan, CompositorError> {
@@ -6209,6 +6249,11 @@ impl Compositor {
                  samples the live backdrop); compositing it above the sum"
             );
         }
+
+        // Overlay-layer text renders in the layer-overlay phase, above every
+        // other, whatever its z.
+        let (mut layer_overlay_text, all_text): (Vec<_>, Vec<_>) =
+            all_text.into_iter().partition(is_layer_overlay_text);
 
         // Main-phase text first — the shared predicate keeps this partition
         // and the z-band cut computation in exact agreement about which text
@@ -6268,7 +6313,7 @@ impl Compositor {
         // Phases, in render order: main, screen layers, shared elements,
         // overlays — each indexed [phase][z_band] (band count varies per
         // phase).
-        let num_phases = 1 + num_screen_layers + usize::from(has_shared_phase) + num_overlays;
+        let num_phases = 1 + num_screen_layers + usize::from(has_shared_phase) + overlays.count();
         let mut phase_plain_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_styled_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
         let mut phase_sdf_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
@@ -6698,13 +6743,18 @@ impl Compositor {
 
         // Phases after screen layers: per-overlay text, banded per overlay.
         let mut remaining_overlay_text = overlay_text;
-        for overlay_idx in 0..num_overlays {
-            let z_lo = OVERLAY_Z_OFFSET * (overlay_idx + 1) as f32;
-            let z_hi = OVERLAY_Z_OFFSET * (overlay_idx + 2) as f32;
-            let (this_text, rest): (Vec<_>, Vec<_>) = remaining_overlay_text
-                .into_iter()
-                .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
-            remaining_overlay_text = rest;
+        for overlay_idx in 0..overlays.count() {
+            let this_text = if overlays.layer_index() == Some(overlay_idx) {
+                std::mem::take(&mut layer_overlay_text)
+            } else {
+                let z_lo = OVERLAY_Z_OFFSET * (overlay_idx + 1) as f32;
+                let z_hi = OVERLAY_Z_OFFSET * (overlay_idx + 2) as f32;
+                let (this_text, rest): (Vec<_>, Vec<_>) = remaining_overlay_text
+                    .into_iter()
+                    .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
+                remaining_overlay_text = rest;
+                this_text
+            };
 
             let cuts = phase_cuts
                 .overlay
@@ -10546,8 +10596,6 @@ impl Compositor {
         bounds: crate::layout::Rect,
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<usize, CompositorError> {
-        #[cfg(feature = "text")]
-        use crate::backend::buffers::RenderLayer;
         use crate::backend::pipelines::SdfFrameUniforms;
         #[cfg(feature = "text")]
         use crate::compositor::state::QueuedText;
