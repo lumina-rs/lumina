@@ -249,27 +249,28 @@ fn generate_text_recursive(
     let tx = translation[0] * combined_scale;
     let ty = translation[1] * combined_scale;
 
-    // Padding in scaled space (for position computation)
-    let padding_scaled = [
-        layout.padding.top * accumulated_scale,
-        layout.padding.right * accumulated_scale,
-        layout.padding.bottom * accumulated_scale,
-        layout.padding.left * accumulated_scale,
-    ];
-
-    // Content area in scaled space (for position / alignment)
-    let content_x = base_x + padding_scaled[3];
-    let content_y = base_y + padding_scaled[0];
-    let content_width = view_width - padding_scaled[1] - padding_scaled[3];
-    let content_height = view_height - padding_scaled[0] - padding_scaled[2];
-
-    // Content area at base (for cosmic-text shaping — must match font_size scale)
-    let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
-    let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
-
     if let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
+        // Text box insets in scaled space (for position computation)
+        let insets = tree.text_insets(view.id(), layout);
+        let insets_scaled = [
+            insets.top * accumulated_scale,
+            insets.right * accumulated_scale,
+            insets.bottom * accumulated_scale,
+            insets.left * accumulated_scale,
+        ];
+
+        // Text box in scaled space (for position / alignment)
+        let content_x = base_x + insets_scaled[3];
+        let content_y = base_y + insets_scaled[0];
+        let content_width = view_width - insets_scaled[1] - insets_scaled[3];
+        let content_height = view_height - insets_scaled[0] - insets_scaled[2];
+
+        // Text box at base (for cosmic-text shaping — must match font_size scale)
+        let content_width_base = layout.size.width - insets.right - insets.left;
+        let content_height_base = layout.size.height - insets.top - insets.bottom;
+
         // Base text measurements (unscaled — matches base font_size for cosmic-text)
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
@@ -578,24 +579,6 @@ fn generate_clipped_text_recursive(
     let tx = translation[0] * combined_scale;
     let ty = translation[1] * combined_scale;
 
-    // Padding in scaled space (for position computation)
-    let padding_scaled = [
-        layout.padding.top * accumulated_scale,
-        layout.padding.right * accumulated_scale,
-        layout.padding.bottom * accumulated_scale,
-        layout.padding.left * accumulated_scale,
-    ];
-
-    // Content area in scaled space (for position / alignment)
-    let content_x = base_x + padding_scaled[3];
-    let content_y = base_y + padding_scaled[0];
-    let content_width = view_width - padding_scaled[1] - padding_scaled[3];
-    let content_height = view_height - padding_scaled[0] - padding_scaled[2];
-
-    // Content area at base (for cosmic-text shaping — must match font_size scale)
-    let content_width_base = layout.size.width - layout.padding.right - layout.padding.left;
-    let content_height_base = layout.size.height - layout.padding.top - layout.padding.bottom;
-
     // Apply render transform and per-view translation (matches quad pipeline)
     let (x, y, width, height, scale, opacity_mult) = if apply_transform {
         if let Some(transform) = tree.render_transform() {
@@ -638,6 +621,25 @@ fn generate_clipped_text_recursive(
     if let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
+        // Text box insets in scaled space (for position computation)
+        let insets = tree.text_insets(view.id(), layout);
+        let insets_scaled = [
+            insets.top * accumulated_scale,
+            insets.right * accumulated_scale,
+            insets.bottom * accumulated_scale,
+            insets.left * accumulated_scale,
+        ];
+
+        // Text box in scaled space (for position / alignment)
+        let content_x = base_x + insets_scaled[3];
+        let content_y = base_y + insets_scaled[0];
+        let content_width = view_width - insets_scaled[1] - insets_scaled[3];
+        let content_height = view_height - insets_scaled[0] - insets_scaled[2];
+
+        // Text box at base (for cosmic-text shaping — must match font_size scale)
+        let content_width_base = layout.size.width - insets.right - insets.left;
+        let content_height_base = layout.size.height - insets.top - insets.bottom;
+
         // Base text measurements (unscaled — matches base font_size for cosmic-text)
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())

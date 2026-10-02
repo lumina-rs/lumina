@@ -1,7 +1,8 @@
 # Text on a view with children is not measured
 
-> **Status:** OPEN — handover (2026-09-26). Behaviour confirmed at the layout
-> level; direction recommended, not decided. Left open by
+> **Status:** Resolved 2026-10-02 on the `text-leaf` branch (lumina and
+> lumina-ui): a view with both text and children lays its text out in an
+> anonymous leaf, as recommended below. See "Resolution". Left open by
 > `TRUNCATED_TEXT_MIN_WIDTH.md`, whose fix covers text on leaves only.
 
 ## The symptom
@@ -117,3 +118,65 @@ fallback test and add the table above as tests.
   goldens don't move (their buttons have room).
 - A focused button in an underline-focus theme lays out the same width as the
   unfocused one.
+
+## Resolution
+
+The anonymous text leaf, built as recommended. In `src/layout/tree_helpers.rs`:
+
+- `text_leaf_style` gives a view with laid-out text and children a leaf as its
+  first layout child: `flex_grow(1)`, stretched on both self axes,
+  `overflow-x: hidden` when its text truncates, and one line of minimum height
+  for a single-line or empty run. The leaf carries the measure context; the
+  view node carries none.
+- `text_min_size` became `text_min_height`. The width fallback is gone; the
+  view keeps its one-line-plus-padding minimum height, so a view with an
+  explicit height below its line still grows to it, with children or without.
+  A truncating view stays `overflow-x: hidden` itself: its min-content width is
+  still its leaf's text, so without that it could not shrink.
+- `text_insets` is the one answer to "where does this view's text lay out": its
+  padding on a leaf, the leaf's rectangle otherwise. The three text walks and
+  `measure_wrapped_runs` read it through `ViewTree::text_insets`, which looks
+  the leaf up in `view_to_text_node`. On a leaf view the insets are the padding
+  values, so every existing text placement is bit-identical.
+- `PersistentNode::text_leaf` carries the leaf across rebuilds. A leaf is
+  reused only while it is still a child of the node its view reuses
+  (`Layout::parent`), so it can never be claimed twice, even under duplicate
+  keys. The text-free builds (`set_root`'s, `patch_subtree`'s) size no text and
+  make no leaves, so a `set_root` frees the leaves and the next text layout
+  makes new ones; a text rebuild alone (new design tokens) reuses them.
+  `patch_subtree` keeps the parent's leaf first in the child list it rewrites.
+  All three builds free orphans through one `remove_orphaned_nodes`, which
+  counts leaves as live.
+
+The open questions, as settled:
+
+- **The leaf's box** fills the view's content box, so a view whose children are
+  all absolute lays out and draws exactly as the same view without them. Its
+  three text walks were compared directly
+  (`a_view_draws_its_text_where_it_would_without_absolute_children`).
+- **In-flow children** lay out after the text, in the space it leaves; the
+  text grows into whatever they don't take, so the view's `justify_content`
+  has no free space to distribute. In a column the text takes the leftover
+  height and `valign` places it there.
+- **Grid** has no "fill the content box" placement that leaves the children's
+  cells alone, so there the leaf is what CSS makes of text in a grid: an
+  ordinary item, auto-placed into the first free cell and stretched across it.
+  No grid view with text and children exists in either repo.
+- **Unchanged:** a scroll container's own text does not scroll. Its leaf counts
+  toward the content size; the walks still draw the text against the view's
+  box, before the children's scroll offset.
+
+Found while verifying the gel button, and fixed beside it: a run an ellipsis
+cuts was aligned by its full width while shaped to its box, so a centered or
+end-aligned label that truncated was drawn left of its box and clipped — wholly,
+once its overflow passed half the box. That held for every truncating label
+since the truncation fix let them shrink, children or not. It now aligns as a
+box-wide run once it overflows, as CSS start-aligns an overflowing line
+(`view_tree_text::aligned_width`).
+
+Verified by `src/layout/text_leaf_tests.rs` (the table above, wrapping in the
+leaf's width, in-flow, column and grid placement, leaf reuse and freeing), and
+in lumina-ui by `a_truncating_gel_button_shrinks_in_a_narrow_row`,
+`an_underline_focus_indicator_leaves_the_button_width_alone`, and the
+`aqua_button_truncated` golden. No existing golden in either repo moves; the
+`aqua_*` gel scenes render byte-identically before and after.

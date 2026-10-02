@@ -1,8 +1,9 @@
 # A truncating label can't be narrower than its text
 
 > **Status:** Fixed 2026-09-26 on the `truncate-min-width` branch (lumina and
-> lumina-ui), as "The change" describes. One case stays open: text on a view
-> with children (see "Open: text on a view with children"). Found while writing
+> lumina-ui), as "The change" describes. The one case it left open, text on a
+> view with children, was closed 2026-10-02 by an anonymous text leaf
+> (`TEXT_ON_A_VIEW_WITH_CHILDREN.md`). Found while writing
 > `tests/features/text_clip.rs` for `FADES_AS_FILTER_LAYERS_PLAN.md`.
 
 ## The symptom
@@ -112,6 +113,9 @@ when there is room, and it shrinks — to nothing, if pressed — in a flex row
 without `min_width(0.0)`.
 
 ### Open: text on a view with children
+
+> Closed 2026-10-02: such a view lays its text out in an anonymous leaf, and
+> `text_min_size`'s width fallback is gone (`TEXT_ON_A_VIEW_WITH_CHILDREN.md`).
 
 Taffy measures leaves only, so text set on a view that also has children
 (lumina-ui's gel button: label on the button, blurred highlights as absolute

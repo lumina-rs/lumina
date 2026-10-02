@@ -39,6 +39,9 @@ pub struct PersistentNode {
     pub style_hash: u64,
     /// Ordered list of child Taffy NodeIds (for set_children comparison).
     pub child_node_ids: Vec<NodeId>,
+    /// The anonymous leaf the view's text lays out in, when the view has
+    /// both text and children (the first of `child_node_ids`).
+    pub text_leaf: Option<NodeId>,
 }
 
 /// Aggregate stats from a layout diff operation.
@@ -164,15 +167,16 @@ fn measure_min_content<M: TextMeasurer>(
     (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h)
 }
 
-/// Re-measures every wrapping run that overflows its laid-out content width
-/// at that width, recording the wrapped extent in `wrapped` (see
-/// `ViewTree::refresh_wrapped_text_measurements`). Runs that fit on the line
-/// their `intrinsic` measurement describes are skipped.
+/// Re-measures every wrapping run that overflows the laid-out width of its
+/// text box (see [`text_insets`]) at that width, recording the wrapped extent
+/// in `wrapped` (see `ViewTree::refresh_wrapped_text_measurements`). Runs
+/// that fit on the line their `intrinsic` measurement describes are skipped.
 pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
     view: &View,
     measurer: &mut M,
     layout: &Layout,
     view_to_node: &HashMap<ViewId, NodeId>,
+    view_to_text_node: &HashMap<ViewId, NodeId>,
     intrinsic: &HashMap<ViewId, TextRunSize>,
     wrapped: &mut HashMap<ViewId, (f32, f32)>,
 ) {
@@ -183,7 +187,11 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         && let Ok(laid_out) = layout.get_layout(node)
         && let Some(intrinsic_width) = intrinsic.get(&view.id()).map(|m| m.intrinsic.0)
     {
-        let content_width = laid_out.size.width - laid_out.padding.left - laid_out.padding.right;
+        let leaf = view_to_text_node
+            .get(&view.id())
+            .and_then(|&leaf| layout.get_layout(leaf).ok());
+        let insets = text_insets(laid_out, leaf);
+        let content_width = laid_out.size.width - insets.left - insets.right;
         if content_width > 0.0
             && let Some(width) =
                 super::view_tree_text::breaking_width(tc, intrinsic_width, content_width)
@@ -204,7 +212,15 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         }
     }
     for child in &view.children {
-        measure_wrapped_runs(child, measurer, layout, view_to_node, intrinsic, wrapped);
+        measure_wrapped_runs(
+            child,
+            measurer,
+            layout,
+            view_to_node,
+            view_to_text_node,
+            intrinsic,
+            wrapped,
+        );
     }
 }
 
@@ -234,6 +250,9 @@ pub(super) fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
 /// Old nodes consumed from `old_key_to_node` are removed from the map.
 /// After the full tree is built, any remaining entries in `old_key_to_node`
 /// are orphans that should be removed from the Taffy tree.
+///
+/// This build sizes no text, so it gives no view a text leaf; a reused node
+/// that had one lets it go with its old child list.
 pub fn build_node_recursive_with_reuse(
     view: &View,
     layout: &mut Layout,
@@ -323,6 +342,7 @@ pub fn build_node_recursive_with_reuse(
                 taffy_node: old_node,
                 style_hash,
                 child_node_ids: child_nodes,
+                text_leaf: None,
             },
         );
 
@@ -348,6 +368,7 @@ pub fn build_node_recursive_with_reuse(
                 taffy_node: node,
                 style_hash,
                 child_node_ids: child_nodes,
+                text_leaf: None,
             },
         );
     }
@@ -360,11 +381,14 @@ pub fn build_node_recursive_with_reuse(
 /// and incremental layout.
 ///
 /// Same as [`build_node_recursive_with_reuse`] but also sizes text: see
-/// [`text_node_context`] and [`text_taffy_style`].
+/// [`text_node_context`], [`text_taffy_style`] and [`text_leaf_style`]. A
+/// view with both text and children gets an anonymous text leaf as its first
+/// layout child, recorded in `view_to_text_node`.
 pub(super) fn build_node_with_text_recursive_with_reuse(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
+    view_to_text_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, TextRunSize>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
@@ -381,6 +405,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             view,
             layout,
             view_to_node,
+            view_to_text_node,
             text_measurements,
             old_key_to_node,
             old_persistent,
@@ -395,6 +420,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
                 child,
                 layout,
                 view_to_node,
+                view_to_text_node,
                 text_measurements,
                 old_key_to_node,
                 old_persistent,
@@ -406,8 +432,36 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         child_nodes
     };
 
+    let reused = view
+        .key
+        .as_ref()
+        .and_then(|key| Some((key, old_key_to_node.remove(key)?)));
+
+    // Taffy measures leaves only: a view with children measures its text in
+    // its text leaf, and has no context of its own.
+    let leaf_style = text_leaf_style(view, text_measurements);
+    let (context, leaf_context) = match leaf_style {
+        Some(_) => (None, context),
+        None => (context, None),
+    };
+    let text_leaf = match leaf_style {
+        Some(style) => {
+            // A leaf is reused only while it still hangs from the node this
+            // view reuses, so it can never be claimed twice.
+            let old_leaf = reused
+                .and_then(|(key, node)| Some((old_persistent.get(key)?.text_leaf?, node)))
+                .filter(|&(leaf, node)| layout.parent(leaf) == Some(node))
+                .map(|(leaf, _)| leaf);
+            let leaf = sync_text_leaf(layout, old_leaf, style, leaf_context)?;
+            view_to_text_node.insert(view.id(), leaf);
+            Some(leaf)
+        }
+        None => None,
+    };
+    let child_nodes: Vec<NodeId> = text_leaf.into_iter().chain(child_nodes).collect();
+
     // The style hash covers everything `text_taffy_style` reads beyond the
-    // view's style: whether the text truncates, and the size it pins.
+    // view's style: whether the text truncates, and the height it pins.
     let style_hash = {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
@@ -416,17 +470,14 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             .as_ref()
             .is_some_and(|tc| truncates(tc.overflow))
             .hash(&mut hasher);
-        let min_size = text_min_size(view, text_measurements);
-        min_size.width.map(f32::to_bits).hash(&mut hasher);
-        min_size.height.map(f32::to_bits).hash(&mut hasher);
+        text_min_height(view, text_measurements)
+            .map(f32::to_bits)
+            .hash(&mut hasher);
         context.is_some().hash(&mut hasher);
         hasher.finish()
     };
 
-    // Check for reusable node
-    if let Some(ref key) = view.key
-        && let Some(old_node) = old_key_to_node.remove(key)
-    {
+    if let Some((key, old_node)) = reused {
         let mut style_changed = false;
         let mut children_changed = false;
 
@@ -476,6 +527,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
                 taffy_node: old_node,
                 style_hash,
                 child_node_ids: child_nodes,
+                text_leaf,
             },
         );
 
@@ -500,6 +552,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
                 taffy_node: node,
                 style_hash,
                 child_node_ids: child_nodes,
+                text_leaf,
             },
         );
     }
@@ -508,22 +561,39 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     Ok(node)
 }
 
+/// Gives a view's text leaf its style and measure context, reusing `old`
+/// when there is one.
+fn sync_text_leaf(
+    layout: &mut Layout,
+    old: Option<NodeId>,
+    style: taffy::Style,
+    context: Option<NodeContext>,
+) -> Result<NodeId, LayoutError> {
+    match old {
+        Some(leaf) => {
+            layout.set_style(leaf, style)?;
+            layout.set_node_context(leaf, context)?;
+            Ok(leaf)
+        }
+        None => match context {
+            Some(context) => layout.create_node_with_context(style, context),
+            None => layout.create_node(style),
+        },
+    }
+}
+
 /// Whether a run of this overflow mode is cut to its box rather than wrapped.
 fn truncates(overflow: TextOverflow) -> bool {
     !matches!(overflow, TextOverflow::Wrap { .. })
 }
 
-/// The measure context of a view's text. Every non-empty run on a leaf is
-/// measured by taffy, wrapping or not, so a run hugs its text when there is
-/// room; a truncating run answers every probe with its single-line size.
-/// Taffy measures leaves only, so text on a view with children has none.
+/// The measure context of a view's text. Every non-empty run is measured by
+/// taffy, wrapping or not, so a run hugs its text when there is room; a
+/// truncating run answers every probe with its single-line size.
 fn text_node_context(
     view: &View,
     text_measurements: &HashMap<ViewId, TextRunSize>,
 ) -> Option<NodeContext> {
-    if !view.children.is_empty() {
-        return None;
-    }
     let tc = view
         .text_content
         .as_ref()
@@ -561,52 +631,83 @@ fn text_taffy_style(
     {
         taffy_style.overflow.x = taffy::Overflow::Hidden;
     }
-    let min_size = text_min_size(view, text_measurements);
-    if let Some(width) = min_size.width {
-        taffy_style.min_size.width = taffy::LengthPercentageAuto::length(width);
-    }
-    if let Some(height) = min_size.height {
+    if let Some(height) = text_min_height(view, text_measurements) {
         taffy_style.min_size.height = taffy::LengthPercentageAuto::length(height);
     }
     taffy_style
 }
 
-/// The minimum a single-line or empty run holds its box at, per axis the
-/// style leaves automatic. Wrapping runs size through the measure function
-/// instead.
+/// The style of the anonymous leaf a view lays its text out in when it also
+/// has children, or `None` for a view that is a leaf itself or lays out no
+/// text.
 ///
-/// Height: one line plus padding. Width: only for text on a view with
-/// children, which taffy cannot measure — its text plus padding is the only
-/// width it has, so such a view does not shrink below its text.
-fn text_min_size(
+/// The leaf fills the view's content box — it grows along a flex main axis
+/// and stretches across it — so a view whose children are all absolutely
+/// positioned sizes and draws its text exactly as it would without them.
+/// In-flow children lay out after the text, in the space it leaves. In a
+/// grid the leaf is an ordinary item: auto-placed into the first free cell
+/// and stretched across it. A truncating run's leaf is `overflow-x: hidden`
+/// for the reason its view is (see [`text_taffy_style`]).
+fn text_leaf_style(
     view: &View,
     text_measurements: &HashMap<ViewId, TextRunSize>,
-) -> taffy::Size<Option<f32>> {
-    let none = taffy::Size {
-        width: None,
-        height: None,
-    };
-    let Some(tc) = &view.text_content else {
-        return none;
-    };
-    if !truncates(tc.overflow) && !tc.text.is_empty() {
-        return none;
+) -> Option<taffy::Style> {
+    let tc = view.text_content.as_ref().filter(|tc| tc.is_laid_out())?;
+    if view.children.is_empty() {
+        return None;
     }
-    let Some(&TextRunSize {
-        intrinsic: (text_width, text_height),
-        ..
-    }) = text_measurements.get(&view.id())
-    else {
-        return none;
+    let mut style = taffy::Style {
+        flex_grow: 1.0,
+        align_self: Some(taffy::AlignSelf::STRETCH),
+        justify_self: Some(taffy::JustifySelf::STRETCH),
+        ..taffy::Style::default()
     };
-    let (cpt, cpr, cpb, cpl) = super::style_convert::callout_padding_offsets(&view.style);
-    let [pt, pr, pb, pl] = view.style.padding_px();
-    let unmeasured = !view.children.is_empty() && !tc.text.is_empty();
-    taffy::Size {
-        width: (unmeasured && matches!(view.style.min_width, Dimension::Auto))
-            .then(|| text_width + pr + pl + cpr + cpl),
-        height: matches!(view.style.min_height, Dimension::Auto)
-            .then(|| text_height + pt + pb + cpt + cpb),
+    if truncates(tc.overflow) {
+        style.overflow.x = taffy::Overflow::Hidden;
+    }
+    if let Some(line) = line_height_floor(view, text_measurements) {
+        style.min_size.height = taffy::LengthPercentageAuto::length(line);
+    }
+    Some(style)
+}
+
+/// The minimum height a view's text pins on it where its style leaves the
+/// minimum automatic: one line plus padding.
+fn text_min_height(view: &View, text_measurements: &HashMap<ViewId, TextRunSize>) -> Option<f32> {
+    let line = line_height_floor(view, text_measurements)?;
+    if !matches!(view.style.min_height, Dimension::Auto) {
+        return None;
+    }
+    let (cpt, _, cpb, _) = super::style_convert::callout_padding_offsets(&view.style);
+    let [pt, _, pb, _] = view.style.padding_px();
+    Some(line + pt + pb + cpt + cpb)
+}
+
+/// The one line a single-line or empty run holds its text box at. Wrapping
+/// runs size through the measure function instead.
+fn line_height_floor(view: &View, text_measurements: &HashMap<ViewId, TextRunSize>) -> Option<f32> {
+    let tc = view.text_content.as_ref()?;
+    if !truncates(tc.overflow) && !tc.text.is_empty() {
+        return None;
+    }
+    text_measurements.get(&view.id()).map(|m| m.intrinsic.1)
+}
+
+/// Where a view's text lays out, as insets from the view's laid-out border
+/// box: its padding, or on a view with children the rectangle of its text
+/// leaf, which taffy lays out relative to the view.
+pub(super) fn text_insets(
+    view_layout: &taffy::Layout,
+    leaf_layout: Option<&taffy::Layout>,
+) -> taffy::Rect<f32> {
+    match leaf_layout {
+        None => view_layout.padding,
+        Some(leaf) => taffy::Rect {
+            left: leaf.location.x,
+            top: leaf.location.y,
+            right: view_layout.size.width - leaf.location.x - leaf.size.width,
+            bottom: view_layout.size.height - leaf.location.y - leaf.size.height,
+        },
     }
 }
 
@@ -679,6 +780,7 @@ fn build_collection_children_with_text(
     view: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
+    view_to_text_node: &mut HashMap<ViewId, NodeId>,
     text_measurements: &HashMap<ViewId, TextRunSize>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
@@ -717,6 +819,7 @@ fn build_collection_children_with_text(
             child,
             layout,
             view_to_node,
+            view_to_text_node,
             text_measurements,
             old_key_to_node,
             old_persistent,
@@ -892,3 +995,7 @@ pub fn record_visual_hashes_into(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "text_leaf_tests.rs"]
+mod text_leaf_tests;

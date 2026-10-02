@@ -185,6 +185,11 @@ pub struct ViewTree {
     pub(super) layout: Layout,
     /// Mapping from ViewId to Taffy NodeId
     pub(super) view_to_node: HashMap<ViewId, NodeId>,
+    /// The anonymous leaf each view with both text and children lays its
+    /// text out in, from the last text layout. Taffy measures leaves only, so
+    /// such a view's text needs a node of its own; it is the view node's
+    /// first child and appears in no other map.
+    pub(super) view_to_text_node: HashMap<ViewId, NodeId>,
     /// Mapping from stable key to ViewId (for O(1) lookup by key)
     pub(super) key_to_id: HashMap<Cow<'static, str>, ViewId>,
     /// Mapping from ViewId to its path from the root as a sequence of child
@@ -506,6 +511,7 @@ impl ViewTree {
             root,
             layout: Layout::new(),
             view_to_node: HashMap::new(),
+            view_to_text_node: HashMap::new(),
             key_to_id: HashMap::new(),
             view_paths: HashMap::new(),
             #[cfg(debug_assertions)]
@@ -596,8 +602,7 @@ impl ViewTree {
         self.layout_styles_stale = false;
 
         // Phase 1: Capture ALL old NodeIds for orphan cleanup.
-        let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-        self.view_to_node.clear();
+        let old_all_nodes = self.take_layout_nodes();
         self.key_to_id.clear();
         self.view_paths.clear();
 
@@ -636,35 +641,7 @@ impl ViewTree {
         self.last_diff_stats = stats;
 
         // Phase 4: Remove orphaned taffy nodes.
-        //
-        // Any node that existed before the rebuild but isn't in the new
-        // view_to_node map is dead. Must remove in parent-first order
-        // because taffy's remove() accesses children to clear their parent
-        // references — if a child was already removed, that panics.
-        {
-            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> = old_all_nodes
-                .into_iter()
-                .filter(|n| !live.contains(n))
-                .collect();
-
-            while !orphans.is_empty() {
-                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
-                let mut deferred = Vec::new();
-                for node in orphans {
-                    let parent_is_orphan = self
-                        .layout
-                        .parent(node)
-                        .is_some_and(|p| orphan_set.contains(&p));
-                    if parent_is_orphan {
-                        deferred.push(node);
-                    } else {
-                        let _ = self.layout.remove_node(node);
-                    }
-                }
-                orphans = deferred;
-            }
-        }
+        self.remove_orphaned_nodes(old_all_nodes);
 
         // Phase 5: Populate key_to_id mapping
         let keys = Self::collect_keys_from_view(&self.root);
@@ -715,6 +692,51 @@ impl ViewTree {
             if let Some(&node_id) = self.view_to_node.get(view_id) {
                 self.old_key_to_node.insert(key.clone(), node_id);
             }
+        }
+    }
+
+    /// Empties the maps of the taffy nodes this tree's views own — their own
+    /// and their text leaves — returning every node they held: the
+    /// candidates for orphan cleanup once the tree is rebuilt.
+    fn take_layout_nodes(&mut self) -> Vec<NodeId> {
+        self.view_to_node
+            .drain()
+            .map(|(_, node)| node)
+            .chain(self.view_to_text_node.drain().map(|(_, leaf)| leaf))
+            .collect()
+    }
+
+    /// Frees every node in `candidates` that neither a view nor a text leaf
+    /// holds any more.
+    ///
+    /// Parents go first: taffy's `remove` clears its children's parent
+    /// references, which panics on a child that was already removed.
+    fn remove_orphaned_nodes(&mut self, candidates: impl IntoIterator<Item = NodeId>) {
+        let live: HashSet<NodeId> = self
+            .view_to_node
+            .values()
+            .chain(self.view_to_text_node.values())
+            .copied()
+            .collect();
+        let mut orphans: Vec<NodeId> = candidates
+            .into_iter()
+            .filter(|n| !live.contains(n))
+            .collect();
+        while !orphans.is_empty() {
+            let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
+            let mut deferred = Vec::new();
+            for node in orphans {
+                let parent_is_orphan = self
+                    .layout
+                    .parent(node)
+                    .is_some_and(|p| orphan_set.contains(&p));
+                if parent_is_orphan {
+                    deferred.push(node);
+                } else {
+                    let _ = self.layout.remove_node(node);
+                }
+            }
+            orphans = deferred;
         }
     }
 
@@ -1077,10 +1099,12 @@ impl ViewTree {
         //    get the same treatment; `view_paths` is dropped here and
         //    repopulated in the next step so the invariant holds from this
         //    point forward.
+        let mut stale_text_leaves = Vec::new();
         for (k, id) in &old_subtree_keys_vec {
             self.key_to_id.remove(k);
             self.view_to_node.remove(id);
             self.view_paths.remove(id);
+            stale_text_leaves.extend(self.view_to_text_node.remove(id));
         }
 
         // 7. Detect layout change, repopulate `view_paths` for the new
@@ -1138,15 +1162,21 @@ impl ViewTree {
             (layout_changed, new_root_node)
         };
 
-        // 9. Update parent's Taffy children list (or install the new root
-        //    if we replaced the root itself).
+        // 9. Update parent's Taffy children list, its text leaf first if it
+        //    has one (or install the new root if we replaced the root itself).
         if let Some(parent_vid) = parent_id {
             if let Some(&parent_node) = self.view_to_node.get(&parent_vid) {
                 let child_nodes: Vec<NodeId> = view_at_in(&self.root, &self.view_paths, parent_vid)
                     .map(|pv| {
-                        pv.children
+                        let children = pv
+                            .children
                             .iter()
-                            .filter_map(|c| self.view_to_node.get(&c.id()).copied())
+                            .filter_map(|c| self.view_to_node.get(&c.id()).copied());
+                        self.view_to_text_node
+                            .get(&parent_vid)
+                            .copied()
+                            .into_iter()
+                            .chain(children)
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1165,35 +1195,18 @@ impl ViewTree {
         //    key than it was registered under; its stale old key lingers here
         //    while the node is very much alive under the new one. Freeing such
         //    a node would corrupt a live view (and, before `Layout` guarded
-        //    stale ids, panic taffy). So an orphan is an old node that is no
-        //    longer in `view_to_node` — the same definition the full-rebuild
+        //    stale ids, panic taffy). So an orphan is an old node no view or
+        //    text leaf holds any more — the same definition the full-rebuild
         //    paths (`build_layout_tree`, `rebuild_layout_tree_with_text`) use.
-        {
-            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> = self
-                .old_key_to_node
-                .drain()
-                .map(|(_, n)| n)
-                .filter(|n| !live.contains(n))
-                .collect();
-
-            while !orphans.is_empty() {
-                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
-                let mut deferred = Vec::new();
-                for node in orphans {
-                    let parent_is_orphan = self
-                        .layout
-                        .parent(node)
-                        .is_some_and(|p| orphan_set.contains(&p));
-                    if parent_is_orphan {
-                        deferred.push(node);
-                    } else {
-                        let _ = self.layout.remove_node(node);
-                    }
-                }
-                orphans = deferred;
-            }
-        }
+        //    The replaced views' text leaves are candidates too: this build
+        //    sizes no text, so the next text layout gives them new ones.
+        let candidates: Vec<NodeId> = self
+            .old_key_to_node
+            .drain()
+            .map(|(_, n)| n)
+            .chain(stale_text_leaves)
+            .collect();
+        self.remove_orphaned_nodes(candidates);
 
         // 11. Collect new keys from the patched subtree
         if let Some(new_sub) = view_at_in(&self.root, &self.view_paths, target_id) {
@@ -1412,6 +1425,17 @@ impl ViewTree {
             .get(&id)
             .copied()
             .or_else(|| self.text_measurements.get(&id).map(|m| m.intrinsic))
+    }
+
+    /// Where a view's text is laid out, aligned and clipped, as insets from
+    /// `layout` (the view's own laid-out box): its padding, or on a view with
+    /// children the rectangle of its text leaf.
+    pub(super) fn text_insets(&self, id: ViewId, layout: &taffy::Layout) -> taffy::Rect<f32> {
+        let leaf = self
+            .view_to_text_node
+            .get(&id)
+            .and_then(|&leaf| self.layout.get_layout(leaf).ok());
+        super::tree_helpers::text_insets(layout, leaf)
     }
 
     /// Returns the content size of a view after layout.
@@ -1823,6 +1847,7 @@ impl ViewTree {
             text_measurer,
             &self.layout,
             &self.view_to_node,
+            &self.view_to_text_node,
             &self.text_measurements,
             &mut self.wrapped_text_measurements,
         );
@@ -1837,8 +1862,7 @@ impl ViewTree {
 
         // Phase 1: Snapshot old state for reuse + capture all old NodeIds for cleanup
         self.snapshot_keyed_nodes_from_current();
-        let old_all_nodes: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-        self.view_to_node.clear();
+        let old_all_nodes = self.take_layout_nodes();
         self.key_to_id.clear();
 
         // Phase 2: Build with reuse + text measurements + incremental layout
@@ -1849,6 +1873,7 @@ impl ViewTree {
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
+            &mut self.view_to_text_node,
             &self.text_measurements,
             &mut self.old_key_to_node,
             &old_persistent,
@@ -1869,31 +1894,8 @@ impl ViewTree {
         );
         self.last_diff_stats = stats;
 
-        // Phase 3: Remove orphaned taffy nodes (parent-first order, see build_layout_tree)
-        {
-            let live: HashSet<NodeId> = self.view_to_node.values().copied().collect();
-            let mut orphans: Vec<NodeId> = old_all_nodes
-                .into_iter()
-                .filter(|n| !live.contains(n))
-                .collect();
-
-            while !orphans.is_empty() {
-                let orphan_set: HashSet<NodeId> = orphans.iter().copied().collect();
-                let mut deferred = Vec::new();
-                for node in orphans {
-                    let parent_is_orphan = self
-                        .layout
-                        .parent(node)
-                        .is_some_and(|p| orphan_set.contains(&p));
-                    if parent_is_orphan {
-                        deferred.push(node);
-                    } else {
-                        let _ = self.layout.remove_node(node);
-                    }
-                }
-                orphans = deferred;
-            }
-        }
+        // Phase 3: Remove orphaned taffy nodes.
+        self.remove_orphaned_nodes(old_all_nodes);
 
         // Phase 4: Populate key_to_id mapping
         let keys = Self::collect_keys_from_view(&self.root);

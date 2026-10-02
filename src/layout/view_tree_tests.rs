@@ -1319,31 +1319,6 @@ fn truncating_label_shrinks_in_a_row_and_hugs_with_room() {
 }
 
 #[test]
-fn truncating_text_on_a_view_with_children_holds_its_text_width() {
-    // Taffy measures leaves only; an absolute child makes this a container,
-    // whose text is sized by its minimum. 10 chars * 10 * 0.6 = 60 px.
-    let label = View::new()
-        .style(Style::new().padding_edges(
-            Space::Px(0.0),
-            Space::Px(8.0),
-            Space::Px(0.0),
-            Space::Px(8.0),
-        ))
-        .text("abcdefghij")
-        .font_size(10.0)
-        .truncate()
-        .child(View::new().style(Style::new().absolute().left(0.0).right(0.0).height(4.0)));
-    let id = label.id();
-    let root = View::new()
-        .style(Style::new().row().height(40.0))
-        .child(label);
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout_with_text(400.0, 40.0, &mut MockMeasurer)
-        .expect("layout");
-    assert_eq!(tree.get_bounds(id).expect("bounds").width, 76.0);
-}
-
-#[test]
 fn truncating_label_emptied_on_rebuild_drops_its_measured_width() {
     let row = |text: &str| {
         View::new().style(Style::new().row().height(40.0)).child(
