@@ -61,6 +61,8 @@ mod view_tree_accessibility;
 mod view_tree_evdev;
 mod view_tree_events;
 mod view_tree_hit_test;
+#[cfg(feature = "devtools")]
+pub(crate) use view_tree_hit_test::{PaintFrame, rendered_placement};
 mod view_tree_render;
 mod view_tree_scene;
 mod view_tree_text;
