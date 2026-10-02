@@ -1074,8 +1074,16 @@ fn generate_clipped_scene_recursive(
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
+        let intrinsic_width_base = tree
+            .get_intrinsic_text_measurement(view.id())
+            .map_or(text_width_base, |(w, _)| w);
 
-        let text_width = text_width_base * accumulated_scale;
+        let text_width = super::view_tree_text::aligned_width(
+            tc,
+            text_width_base,
+            intrinsic_width_base,
+            content_width_base,
+        ) * accumulated_scale;
         let text_height = text_height_base * accumulated_scale;
 
         // Text alignment
@@ -1148,12 +1156,8 @@ fn generate_clipped_scene_recursive(
             None => current_clip,
         };
 
-        let effective_width_base = super::view_tree_text::shaping_width(
-            tc,
-            tree.get_intrinsic_text_measurement(view.id())
-                .map_or(text_width_base, |(w, _)| w),
-            content_width_base,
-        );
+        let effective_width_base =
+            super::view_tree_text::shaping_width(tc, intrinsic_width_base, content_width_base);
 
         // Resolve text color from already-computed effective_style (no extra compute_effective_style)
         // Priority: effective_style.text_color > tc.color > inherited > BLACK

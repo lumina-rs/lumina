@@ -38,6 +38,31 @@ pub(super) fn shaping_width(tc: &TextContent, intrinsic_width: f32, content_widt
     }
 }
 
+/// The width a run is aligned by in its content box: its measured width,
+/// except for a run an ellipsis cuts to the box. That run is shaped no wider
+/// than the box, so aligning it by its full width would push it off the
+/// box's start by part of its overflow — all of it, for a centered label
+/// squeezed below half its width. It aligns as a box-wide run instead: at
+/// the start, as CSS aligns a line its content overflows. The fit decision
+/// is [`breaking_width`]'s, so a run that fits within rounding keeps its own
+/// width.
+pub(super) fn aligned_width(
+    tc: &TextContent,
+    measured_width: f32,
+    intrinsic_width: f32,
+    content_width: f32,
+) -> f32 {
+    let ellipsized = matches!(
+        tc.overflow,
+        TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+    ) && breaking_width(tc, intrinsic_width, content_width).is_some();
+    if ellipsized {
+        content_width
+    } else {
+        measured_width
+    }
+}
+
 /// The width a run that overflows its content box breaks or truncates at,
 /// letter spacing taken out; `None` for a run that fits on one line within
 /// the pixel layout rounding can take off a box. The one fit decision the
@@ -249,9 +274,17 @@ fn generate_text_recursive(
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
+        let intrinsic_width_base = tree
+            .get_intrinsic_text_measurement(view.id())
+            .map_or(text_width_base, |(w, _)| w);
 
         // Scaled text measurements for position alignment
-        let text_width = text_width_base * accumulated_scale;
+        let text_width = aligned_width(
+            tc,
+            text_width_base,
+            intrinsic_width_base,
+            content_width_base,
+        ) * accumulated_scale;
         let text_height = text_height_base * accumulated_scale;
 
         // Compute text position in scaled space (for screen placement)
@@ -286,12 +319,7 @@ fn generate_text_recursive(
         };
 
         // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = shaping_width(
-            tc,
-            tree.get_intrinsic_text_measurement(view.id())
-                .map_or(text_width_base, |(w, _)| w),
-            content_width_base,
-        );
+        let effective_width_base = shaping_width(tc, intrinsic_width_base, content_width_base);
 
         // Only set clip_bounds for text that actually needs clipping
         let needs_clipping = matches!(
@@ -614,9 +642,17 @@ fn generate_clipped_text_recursive(
         let (text_width_base, text_height_base) = tree
             .get_text_measurement(view.id())
             .unwrap_or((0.0, tc.line_height));
+        let intrinsic_width_base = tree
+            .get_intrinsic_text_measurement(view.id())
+            .map_or(text_width_base, |(w, _)| w);
 
         // Scaled text measurements for position alignment
-        let text_width = text_width_base * accumulated_scale;
+        let text_width = aligned_width(
+            tc,
+            text_width_base,
+            intrinsic_width_base,
+            content_width_base,
+        ) * accumulated_scale;
         let text_height = text_height_base * accumulated_scale;
 
         // Compute text position in scaled space (for screen placement)
@@ -687,12 +723,7 @@ fn generate_clipped_text_recursive(
         };
 
         // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = shaping_width(
-            tc,
-            tree.get_intrinsic_text_measurement(view.id())
-                .map_or(text_width_base, |(w, _)| w),
-            content_width_base,
-        );
+        let effective_width_base = shaping_width(tc, intrinsic_width_base, content_width_base);
 
         // Resolve text color with inheritance from ancestors
         let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);
@@ -1433,6 +1464,50 @@ mod tests {
         let items = generate_positioned_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0].overflow, TextOverflow::Ellipsis));
+    }
+
+    /// A run an ellipsis cuts is shaped to its box, so wherever it is aligned
+    /// it starts at the box: aligned by its full 60 px in a 20 px box, a
+    /// centered run would start 20 px left of the box and be clipped away.
+    #[test]
+    fn an_ellipsized_run_starts_at_its_box_however_it_is_aligned() {
+        let label = |width: f32, align: TextAlign, overflow: TextOverflow| {
+            View::new()
+                .style(
+                    Style::new()
+                        .width(width)
+                        .height(20.0)
+                        .padding(Space::Px(4.0)),
+                )
+                .text("abcdefghij")
+                .font_size(10.0)
+                .text_align(align)
+                .text_overflow(overflow)
+        };
+        let starts = |view: View| {
+            let mut tree = make_tree_with_text(view, 400.0, 100.0);
+            let state = InteractionContext::new();
+            let x = |items: Vec<PositionedText>| items.iter().map(|t| t.x).collect::<Vec<_>>();
+            [
+                x(generate_positioned_text(&tree, None, true)),
+                x(generate_clipped_positioned_text(&tree, None, 0.0)),
+                x(tree.generate_clipped_scene(&state, 0.0).text),
+            ]
+        };
+        for overflow in [TextOverflow::Ellipsis, TextOverflow::MiddleEllipsis] {
+            for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+                assert_eq!(
+                    starts(label(28.0, align, overflow)),
+                    [[4.0], [4.0], [4.0]],
+                    "{align:?} {overflow:?}"
+                );
+            }
+        }
+        // A run with room keeps its alignment.
+        assert_eq!(
+            starts(label(200.0, TextAlign::Center, TextOverflow::Ellipsis)),
+            [[70.0], [70.0], [70.0]]
+        );
     }
 
     // === Style translation applied to text position ===
