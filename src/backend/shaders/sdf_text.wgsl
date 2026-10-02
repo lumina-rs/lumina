@@ -11,7 +11,7 @@
 // - Consistent anti-aliasing via screen_px_range
 
 // Uniforms for viewport transformation and SDF parameters
-// Layout: 32 bytes total (2x vec4)
+// Layout: 48 bytes total (3x vec4)
 struct Uniforms {
     // [viewport_width, viewport_height, atlas_width, atlas_height]
     viewport_atlas: vec4<f32>,

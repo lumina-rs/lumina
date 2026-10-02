@@ -11,8 +11,11 @@ use crate::api::ViewId;
 /// designed for game engine integration scenarios where you need focus
 /// tracking separate from the full ViewTree event handling system.
 ///
-/// For most applications, use [`ViewTree::set_focus`](super::ViewTree::set_focus) and
-/// [`ViewTree::focused`](super::ViewTree::focused) instead. This struct is provided for
+/// For most applications, focus lives in the
+/// [`InteractionContext`](super::InteractionContext), keyed by stable view key:
+/// use [`set_focused`](super::InteractionContext::set_focused) and
+/// [`focused`](super::InteractionContext::focused), with Tab order from
+/// [`ViewTree::focus_next`](super::ViewTree::focus_next). This struct is provided for
 /// cases where you're managing input routing yourself (e.g., in a game engine integration).
 ///
 /// # Example

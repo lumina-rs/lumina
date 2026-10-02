@@ -533,7 +533,7 @@ pub const DEFAULT_SOLID_REGION_CAPACITY: usize = 64;
 
 /// Maximum gap (in instances) between two dirty ranges before they are coalesced
 /// into a single write. The overhead of an extra `queue.write_buffer` call (~0.5-1µs)
-/// exceeds the cost of uploading a few unchanged instances (~0.05µs per 52 bytes),
+/// exceeds the cost of uploading a few unchanged instances (~0.05µs per 68-byte instance),
 /// so merging ranges with small gaps reduces total upload latency.
 const COALESCE_GAP_THRESHOLD: usize = 4;
 
@@ -727,12 +727,12 @@ impl TrackedBuffer {
 /// timing-dependent buffer overwrites that occur when multiple passes share
 /// a single buffer.
 ///
-/// # Delta Uploads (Phase 7)
+/// # Delta Uploads
 ///
 /// Each buffer tracks its previous frame's data. On [`upload_delta`](Self::upload_delta),
 /// only changed byte ranges are written to the GPU:
 /// - **Static frame:** 0 bytes uploaded (skip entirely)
-/// - **Single hover:** ~52 bytes (1 CompactInstance)
+/// - **Single hover:** 68 bytes (1 CompactInstance)
 /// - **Structural change:** Full re-upload (same as [`upload`](Self::upload))
 ///
 /// # Why Separate Buffers?

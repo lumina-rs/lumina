@@ -156,7 +156,7 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 ### GPU Constraints
 
-**Vertex Attributes:** 16 max (0-15). Locations 0-14 are in use — unit-quad geometry at 0-1, then per-instance attributes at 2-11 (`QuadInstance`, ending in `clip_rect` at 11) and 2-14 (`StyledTextInstance`, `SdfTextInstance`). Only location **15** is free.
+**Vertex Attributes:** 16 max (0-15). Locations 0-14 are in use — unit-quad geometry at 0-1, then per-instance attributes at 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-14 (`StyledTextInstance`, `SdfTextInstance`). Only location **15** is free.
 
 **QuadInstance:** 168 bytes on the CPU side; the GPU sees a 68-byte `CompactInstance` plus a 128-byte `InstanceStyle` row per distinct appearance. For additional per-instance data, extend `InstanceStyle` (as `exposure` and `opacity` do); for per-material data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
 

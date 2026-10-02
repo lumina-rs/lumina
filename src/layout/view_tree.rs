@@ -221,9 +221,10 @@ pub struct ViewTree {
     wrapped_text_measurements: HashMap<ViewId, (f32, f32)>,
 
     // === Keyed Subtree Reuse ===
-    /// Maps user-provided keys to their Taffy NodeIds from the previous frame.
-    /// Used during rebuild to find reusable nodes.
-    /// Only populated for keys that don't start with "__" (auto-keys excluded).
+    /// Maps keys to their Taffy NodeIds from the previous frame.
+    /// Used during rebuild to find reusable nodes. Holds auto-keys ("__"
+    /// prefix) as well as user keys: both reuse their node by key, and the
+    /// entries left after the rebuild are the nodes to free.
     pub(super) old_key_to_node: HashMap<Cow<'static, str>, NodeId>,
     /// Cached text measurements keyed by stable user keys.
     /// Survives across rebuilds — entries are validated against current text content.
@@ -698,13 +699,14 @@ impl ViewTree {
 
     /// Snapshots view-to-node mappings for reuse and cleanup during rebuild.
     ///
-    /// User-provided keys participate in structural reuse (the rebuild will
-    /// look them up in `old_key_to_node` and reuse the taffy node).
+    /// Every key participates in structural reuse: the rebuild looks it up in
+    /// `old_key_to_node` and reuses the taffy node. That includes auto-keys
+    /// (starting with "__"), which are positional, so inserting a sibling
+    /// hands later siblings each other's nodes.
     ///
-    /// Auto-keys (starting with "__") are also captured so their taffy nodes
-    /// can be cleaned up after the rebuild. Without this, auto-key nodes leak
-    /// on every `set_root()` call — harmless on 64-bit but causes a slotmap
-    /// capacity overflow on wasm32.
+    /// Capturing auto-keys also lets their unclaimed nodes be freed after the
+    /// rebuild. Without this, auto-key nodes leak on every `set_root()` call —
+    /// harmless on 64-bit but causes a slotmap capacity overflow on wasm32.
     ///
     /// Called by `set_root()` BEFORE `key_to_id` is cleared.
     fn snapshot_keyed_nodes(&mut self) {

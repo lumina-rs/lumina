@@ -1,15 +1,16 @@
 //! Style buffer for deduplicated instance appearance data.
 //!
-//! Part of Phase 15: Style-Indexed Instancing. Extracts shared appearance
-//! fields from [`QuadInstance`] into a GPU storage buffer, reducing per-instance
-//! vertex data from 112 bytes to 52 bytes for repeated-style UIs.
+//! Extracts shared appearance fields from
+//! [`QuadInstance`](crate::backend::buffers::QuadInstance) into a GPU storage
+//! buffer, reducing per-instance vertex data from 168 bytes to 68 bytes for
+//! repeated-style UIs.
 //!
 //! # Architecture
 //!
 //! ```text
-//! QuadInstance (112 bytes)
-//!   ├── geometry fields → CompactInstance (52 bytes, vertex buffer)
-//!   └── appearance fields → InstanceStyle (64 bytes, storage buffer, deduplicated)
+//! QuadInstance (168 bytes)
+//!   ├── geometry fields → CompactInstance (68 bytes, vertex buffer)
+//!   └── appearance fields → InstanceStyle (128 bytes, storage buffer, deduplicated)
 //! ```
 //!
 //! The `StyleBuffer` maintains a hash map for O(1) style deduplication.

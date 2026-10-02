@@ -196,7 +196,7 @@ struct InstanceStyle {
 }
 
 struct InstanceInput {
-    // Geometry (3D-ready) - CompactInstance layout (52 bytes)
+    // Geometry (3D-ready) - CompactInstance layout (68 bytes)
     @location(2) quad_pos: vec3<f32>,         // [x, y, z]
     @location(3) quad_size: vec2<f32>,        // [width, height]
 

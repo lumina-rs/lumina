@@ -23,7 +23,7 @@
 //! ```ignore
 //! use lumina::{Compositor, PipelineSet};
 //!
-//! // Default: STANDARD preset (Sdf, Text, Kawase, Blit)
+//! // Default: STANDARD preset (Sdf, Text, Kawase, Material, Blit)
 //! let compositor = Compositor::new(&device, &queue, w, h, format, scale)?;
 //!
 //! // Custom: Use builder for advanced control

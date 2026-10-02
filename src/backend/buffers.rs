@@ -784,7 +784,7 @@ impl QuadInstance {
 impl QuadInstance {
     /// Vertex buffer layout for instanced rendering.
     ///
-    /// Uses 9 shader locations (2-10), well under the 16-location limit.
+    /// Uses 11 shader locations (2-12), under the 16-location limit.
     /// Locations 0-1 are reserved for QuadVertex (position, uv).
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -1428,7 +1428,7 @@ impl QuadInstance {
 }
 
 // =========================================================================
-// Style-Indexed Instancing (Phase 15)
+// Style-Indexed Instancing
 // =========================================================================
 
 /// Appearance fields extracted from [`QuadInstance`] for style deduplication.
@@ -1437,7 +1437,7 @@ impl QuadInstance {
 /// (color, radii, material, exposure, opacity) but differ only in position
 /// and size. By storing shared appearance in a GPU storage buffer and
 /// referencing it via a `style_id` index, per-instance vertex data drops to
-/// 52 bytes.
+/// 68 bytes.
 ///
 /// # GPU Layout
 ///
@@ -1565,12 +1565,13 @@ impl InstanceStyle {
 ///
 /// # Vertex Attributes
 ///
-/// Uses 5 shader locations (2-6):
+/// Uses 6 shader locations (2-7):
 /// - loc 2: position (Float32x3)
 /// - loc 3: size (Float32x2)
 /// - loc 4: rotation (Float32x4)
 /// - loc 5: scale (Float32x3)
 /// - loc 6: style_id (Uint32) with `@interpolate(flat)`
+/// - loc 7: clip_rect (Float32x4)
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct CompactInstance {
@@ -1592,7 +1593,7 @@ pub struct CompactInstance {
 impl CompactInstance {
     /// Vertex buffer layout for instanced rendering.
     ///
-    /// Uses 5 shader locations (2-6), reduced from QuadInstance's 9 locations.
+    /// Uses 6 shader locations (2-7), reduced from QuadInstance's 11.
     /// Appearance data is fetched from the style storage buffer via `style_id`.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,

@@ -776,12 +776,13 @@ impl Default for QuadMaterial {
 
 /// Expected size of QuadMaterial in WGSL (in bytes).
 /// This value is computed by counting the struct fields in sdf.wgsl.
-/// 336 (base, after collapsing the old 48-byte shadow block to a 16-byte
-/// (offset, count) range) + 16 (shadow mode: caustic params + pad)
+/// 336 (base, shadows as a 16-byte (offset, count) range)
+/// + 16 (shadow mode: caustic params + pad)
 /// + 16 (ripple_count) + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
 /// + 16 (blur dispatch: algorithm/capture scale/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
-/// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp) = 544
+/// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
+/// + 16 (edge-band displacement) + 32 (colour-stage rim) = 592
 pub const QUAD_MATERIAL_WGSL_SIZE: usize = 592;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
@@ -3017,13 +3018,7 @@ mod tests {
             0,
             "QuadMaterial size {size} is not 16-byte aligned"
         );
-        // 336 (base; shadow block collapsed to a 16-byte range)
-        // + 16 (caustic shadow mode) + 16 (ripple_count)
-        // + 16 (ripple_color) + 48 (3×ripple) + 32 (reveal)
-        // + 16 (blur dispatch: algorithm/capture scale/flags/layer)
-        // + 16 (solid fallback) + 16 (adaptive scalars)
-        // + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
-        // + 16 (edge-band displacement) + 32 (colour-stage rim) = 592
+        // Field-by-field breakdown: QUAD_MATERIAL_WGSL_SIZE.
         assert_eq!(size, 592, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
