@@ -39,6 +39,8 @@ jobs:
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       # cache-on-failure: the save step is otherwise skipped when the job
       # fails, so a run that fails on a lint after a cold build throws the
       # whole build away and the next push starts cold again (Sep 2026: eight
@@ -47,6 +49,9 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: lumina
+      # Formatting first: it builds nothing and needs no system packages, so
+      # a misformatted push fails in seconds.
+      - run: cargo fmt --check
       # --all-features enables `desktop` (tray-icon links gtk3 on Linux) and
       # `platform-gbm` (gbm-sys links libgbm).
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
