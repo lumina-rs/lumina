@@ -63,6 +63,9 @@ mod gel;
 #[path = "visual/z_order.rs"]
 mod z_order;
 
+#[path = "visual/clipped_layer_overlay.rs"]
+mod clipped_layer_overlay;
+
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 

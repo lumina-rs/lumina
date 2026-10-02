@@ -53,6 +53,7 @@ mod frame_capture;
 #[cfg(feature = "gpu-profiler")]
 pub(crate) mod gpu_timestamps;
 mod layer_filter_cache;
+mod layer_overlay;
 mod occlusion;
 mod overlay;
 pub mod profiler;

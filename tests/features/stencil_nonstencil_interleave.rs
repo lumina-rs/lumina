@@ -193,3 +193,63 @@ fn multiple_interleaved_groups_paint_in_order() {
          Last stencil group should paint on top of interleaved non-stencil."
     );
 }
+
+/// A group with clip shapes but no quads must not shift the stencil shapes of
+/// the groups after it.
+///
+/// Every group's clip shapes become stencil-write quads, but a group with no
+/// quads draws nothing and is skipped — which must step past its stencil
+/// writes too, or the next group writes the empty group's shape instead of
+/// its own.
+///
+/// Layout (200x100):
+/// - Group 0: no quads, clipped to the left half
+/// - Group 1: a full-surface green quad, clipped to the right half
+///
+/// Green belongs only in the right half.
+#[test]
+#[ignore = "requires GPU backend"]
+fn empty_stencil_group_keeps_later_clip_shapes_aligned() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
+
+    let clipped_to = |bounds: [f32; 4], quads: Vec<Quad>| ClippedQuadGroup {
+        clip_shapes: vec![ClipRegion {
+            shape: Shape::RoundedRect,
+            bounds,
+            corner_radii: [0.0; 4],
+            depth: 1,
+        }],
+        quads,
+        ..Default::default()
+    };
+    let groups = vec![
+        clipped_to([0.0, 0.0, 100.0, 100.0], Vec::new()),
+        clipped_to(
+            [100.0, 0.0, 100.0, 100.0],
+            vec![
+                Quad::new()
+                    .at(0.0, 0.0)
+                    .size(200.0, 100.0)
+                    .color(Color::srgb(0.1, 0.9, 0.1)),
+            ],
+        ),
+    ];
+
+    let pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("Render failed");
+
+    let green_at = |x: usize, y: usize| {
+        let idx = (y * 200 + x) * 4;
+        pixels[idx + 1] > 150 && pixels[idx] < 80
+    };
+    assert!(
+        green_at(150, 50),
+        "the right half is group 1's clip and must show its green quad"
+    );
+    assert!(
+        !green_at(50, 50),
+        "green in the left half: group 1 wrote the empty group 0's clip shape"
+    );
+}

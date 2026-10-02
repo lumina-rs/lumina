@@ -129,9 +129,10 @@ the runner does the rest — the toggle, hover/click hit-testing, and drawing
 the overlay above the app's own frame. Because the app owns its frame chain
 through `present()`, the overlay is *pushed* into the renderer beforehand
 (`Renderer::set_devtools_overlay`, drained by `Frame::present`) rather than
-appended; inside a frame chain `Frame::overlay_quads` is still the way. Needs
-the `text` feature too — most of the overlay is labels. Run it with
-`cargo run --release --features devtools --example backdrop_demo`.
+appended; inside a frame chain `Frame::add_render_data` is the way. Its quads
+and labels are on `RenderLayer::Overlay`, which both render paths draw above
+everything else. Needs the `text` feature too — most of the overlay is labels.
+Run it with `cargo run --release --features devtools --example backdrop_demo`.
 
 `AppLoop` is native-only. It does not fit apps that drive the `Compositor`
 directly (they own their loop and adopt `FramePacer` via

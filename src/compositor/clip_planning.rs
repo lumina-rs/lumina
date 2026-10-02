@@ -11,6 +11,10 @@
 
 use crate::backend::buffers::QuadInstance;
 use crate::compositor::config::BackdropConfig;
+#[cfg(feature = "text")]
+use crate::compositor::layer_overlay::{
+    OverlayPhases, is_layer_overlay_text, kept_quads, lifted_quads,
+};
 
 /// First overlay z-band: quads and text with z at or above this render in the
 /// dedicated per-overlay phases instead of the main phase.
@@ -375,8 +379,9 @@ pub(super) fn in_shared_element_band(z: f32, has_shared_phase: bool) -> bool {
 }
 
 /// True when a queued text item belongs to the *main* text phase: not carved
-/// into a filter layer's RTT, not scroll-container text, not overlay text,
-/// and not inside a live screen-transition or shared-element band.
+/// into a filter layer's RTT, not scroll-container text, not overlay or
+/// layer-overlay text, and not inside a live screen-transition or
+/// shared-element band.
 ///
 /// Shared by the z-band cut computation and the phase partition in
 /// `render_clipped_quads` so the two can never disagree about which text the
@@ -388,6 +393,7 @@ pub(super) fn is_main_phase_text(
 ) -> bool {
     !is_filter_carved_text(t)
         && !is_isolation_carved_text(t)
+        && !is_layer_overlay_text(t)
         && t.scroll_container_key.is_none()
         && t.z_index < OVERLAY_Z_OFFSET
         && !is_screen_transition_text(t)
@@ -406,7 +412,8 @@ pub(super) struct PhaseCuts {
     pub(super) screen: Vec<Vec<f32>>,
     /// The shared-element phase (all morphs render in one phase).
     pub(super) shared: Vec<f32>,
-    /// Indexed by overlay.
+    /// Indexed by overlay; the layer-overlay phase, when the frame has one,
+    /// is the last.
     pub(super) overlay: Vec<Vec<f32>>,
     /// Keyed by scroll container.
     pub(super) scroll: std::collections::HashMap<String, Vec<f32>>,
@@ -492,11 +499,6 @@ impl ClippedTextPlan {
     }
 }
 
-/// Computes every phase's z-band cuts from the frame's queued text and quad
-/// groups. Text selectors mirror the phase partition in
-/// `render_clipped_quads` exactly: overlay and screen text is selected by z
-/// range regardless of scroll key (those partitions run before the scroll
-/// one), scroll text is the below-overlay, out-of-band remainder.
 /// A group of the main phase: not routed to an overlay, screen layer, shared
 /// element, or scroll container.
 pub(super) fn is_main_phase_group(g: &crate::layout::ClippedQuadGroup) -> bool {
@@ -506,6 +508,12 @@ pub(super) fn is_main_phase_group(g: &crate::layout::ClippedQuadGroup) -> bool {
         && g.scroll_container_key.is_none()
 }
 
+/// Computes every phase's z-band cuts from the frame's queued text and quad
+/// groups. Text selectors mirror the phase partition in
+/// `render_clipped_quads` exactly: layer-overlay text is selected by its
+/// render layer, overlay and screen text by z range regardless of scroll key
+/// (those partitions run before the scroll one), and scroll text is the
+/// below-overlay, out-of-band remainder.
 #[cfg(feature = "text")]
 pub(super) fn compute_phase_cuts(
     queued_text: &[crate::compositor::state::QueuedText],
@@ -513,7 +521,7 @@ pub(super) fn compute_phase_cuts(
     container_z: &[f32],
     num_screen_layers: usize,
     has_shared_phase: bool,
-    num_overlays: usize,
+    overlays: OverlayPhases,
 ) -> PhaseCuts {
     // Lazy z-value streams: `compute_cuts` consumes each exactly once (a fold
     // over quads, a filter+collect over text), so feeding it the iterator
@@ -530,7 +538,7 @@ pub(super) fn compute_phase_cuts(
         groups
             .iter()
             .filter(move |g| pred(g))
-            .flat_map(|g| g.quads.iter().map(|q| q.position[2]))
+            .flat_map(|g| kept_quads(g).map(|q| q.position[2]))
     }
     fn text_z_where<'a>(
         queued_text: &'a [crate::compositor::state::QueuedText],
@@ -562,7 +570,7 @@ pub(super) fn compute_phase_cuts(
     let shared = if has_shared_phase {
         super::z_band::compute_cuts(
             text_z_where(queued_text, |t| {
-                in_shared_element_band(t.z_index, has_shared_phase)
+                !is_layer_overlay_text(t) && in_shared_element_band(t.z_index, has_shared_phase)
             }),
             quad_z_where(groups, |g| g.shared_element),
         )
@@ -570,12 +578,20 @@ pub(super) fn compute_phase_cuts(
         Vec::new()
     };
 
-    let overlay = (0..num_overlays)
+    let overlay = (0..overlays.count())
         .map(|idx| {
+            if overlays.layer_index() == Some(idx) {
+                return super::z_band::compute_cuts(
+                    text_z_where(queued_text, is_layer_overlay_text),
+                    groups.iter().flat_map(lifted_quads).map(|q| q.position[2]),
+                );
+            }
             let lo = OVERLAY_Z_OFFSET * (idx + 1) as f32;
             let hi = OVERLAY_Z_OFFSET * (idx + 2) as f32;
             super::z_band::compute_cuts(
-                text_z_where(queued_text, move |t| t.z_index >= lo && t.z_index < hi),
+                text_z_where(queued_text, move |t| {
+                    !is_layer_overlay_text(t) && t.z_index >= lo && t.z_index < hi
+                }),
                 quad_z_where(groups, move |g| g.overlay_index == Some(idx)),
             )
         })
@@ -665,7 +681,13 @@ mod tests {
     #[cfg(feature = "text")]
     mod container_cuts {
         use crate::api::{Color, Quad, Style};
+        use crate::compositor::layer_overlay::OverlayPhases;
         use crate::layout::ClippedQuadGroup;
+
+        const NO_OVERLAYS: OverlayPhases = OverlayPhases {
+            tree: 0,
+            layer: false,
+        };
 
         fn main_group(z: f32) -> ClippedQuadGroup {
             ClippedQuadGroup {
@@ -683,15 +705,38 @@ mod tests {
         #[test]
         fn a_container_below_a_lifted_quad_cuts_the_main_phase() {
             let groups = [main_group(0.0), main_group(1.0)];
-            let cuts = super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, 0);
+            let cuts =
+                super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, NO_OVERLAYS);
             assert_eq!(cuts.main, vec![0.0]);
         }
 
         #[test]
         fn a_container_with_nothing_above_it_adds_no_cut() {
             let groups = [main_group(0.0)];
-            let cuts = super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, 0);
+            let cuts =
+                super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, NO_OVERLAYS);
             assert!(cuts.main.is_empty());
+        }
+
+        /// An overlay-layer quad above the container leaves the main phase,
+        /// so it no longer cuts it; the layer-overlay phase bands it instead.
+        #[test]
+        fn a_lifted_quad_leaves_the_main_phase_cuts() {
+            let mut group = main_group(0.0);
+            group.quads.push(
+                Quad::new()
+                    .z(1.0)
+                    .size(10.0, 10.0)
+                    .color(Color::WHITE)
+                    .layer(crate::backend::buffers::RenderLayer::Overlay),
+            );
+            let overlays = OverlayPhases {
+                tree: 0,
+                layer: true,
+            };
+            let cuts = super::super::compute_phase_cuts(&[], &[group], &[0.0], 0, false, overlays);
+            assert!(cuts.main.is_empty());
+            assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
         }
     }
 

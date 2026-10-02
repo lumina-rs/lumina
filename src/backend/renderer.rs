@@ -508,7 +508,7 @@ pub struct Renderer<'window> {
 
     /// Overlay content a developer tool pushed for the next frame, drained by
     /// [`Frame::present`]. The pulled counterpart is
-    /// [`Frame::overlay_quads`]; this exists because a tool outside the app —
+    /// [`Frame::add_render_data`]; this exists because a tool outside the app —
     /// the [`AppLoop`](crate::app_loop::AppLoop) inspector — has no access to
     /// the frame chain the app owns through `present()`.
     #[cfg(feature = "devtools")]
@@ -1538,11 +1538,11 @@ impl<'window> Renderer<'window> {
     /// inspector over an app that owns its own `frame(..)…present()`. The
     /// overlay is consumed by the next [`Frame::present`] and applies to that
     /// frame only, so a tool pushes it every frame it should be visible.
-    /// Inside a frame chain, prefer [`Frame::overlay_quads`].
+    /// Inside a frame chain, prefer [`Frame::add_render_data`].
     ///
-    /// The quads carry their own [`RenderLayer`](crate::api::quad::RenderLayer),
-    /// so an overlay-layer quad composites above the app's content regardless
-    /// of z.
+    /// The quads and text carry their own
+    /// [`RenderLayer`](crate::RenderLayer), so overlay-layer content
+    /// composites above the app's on either render path, regardless of z.
     #[cfg(feature = "devtools")]
     pub fn set_devtools_overlay(
         &mut self,
@@ -2969,6 +2969,20 @@ pub struct Frame<'r, 'window> {
     filtered_quads: Option<Vec<Quad>>,
 }
 
+/// Appends a clipped frame's flat quads to its groups as one unclipped group,
+/// z-sorted as the flat path sorts them (stable, so equal z keeps call
+/// order). No quads, no group.
+fn push_flat_quads(groups: &mut Vec<crate::layout::ClippedQuadGroup>, mut flat: Vec<Quad>) {
+    if flat.is_empty() {
+        return;
+    }
+    flat.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+    groups.push(crate::layout::ClippedQuadGroup {
+        quads: flat,
+        ..Default::default()
+    });
+}
+
 /// Stores data for a ViewTree that needs render-to-texture.
 ///
 /// When a ViewTree has an active `RenderTransform` (scale != 1.0 or opacity < 1.0),
@@ -3002,6 +3016,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// whether `quads()` is called before or after the tree. On a quads-only
     /// frame, replaces any previously set quads (and borrows the slice
     /// directly, no copy).
+    ///
+    /// On a clipped frame ([`animated_clipped_view_tree`](Self::animated_clipped_view_tree),
+    /// [`clipped_groups`](Self::clipped_groups)) they draw unclipped, after
+    /// the groups' main content. Quads on
+    /// [`RenderLayer::Overlay`](crate::RenderLayer::Overlay) draw
+    /// above everything on either path.
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
         if self.accumulated_quads.is_some() {
@@ -3336,18 +3356,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 tracing::warn!(%error, "web accessibility tree not published");
             }
         }
-    }
-
-    /// Appends extra quads on top of the view tree output.
-    ///
-    /// Use this for overlay rendering (e.g. inspector highlights) that should
-    /// appear above the view tree but doesn't come from a ViewTree itself.
-    /// Must be called after [`animated_view_tree`](Self::animated_view_tree).
-    pub fn overlay_quads(mut self, extra: &[Quad]) -> Self {
-        if let Some(ref mut accumulated) = self.accumulated_quads {
-            accumulated.extend_from_slice(extra);
-        }
-        self
     }
 
     /// Like [`animated_view_tree`](Self::animated_view_tree), but with scissor-based
@@ -3787,7 +3795,8 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// Use this when you have pre-generated render data that doesn't
     /// come from a ViewTree. Keeps quads and text together, avoiding
-    /// the awkward ordering of separate API calls.
+    /// the awkward ordering of separate API calls. The quads join the scene
+    /// as [`quads()`](Self::quads) describes, on either render path.
     ///
     /// # Example (OS Compositor)
     ///
@@ -3912,6 +3921,19 @@ impl<'r, 'window> Frame<'r, 'window> {
             if !overlay.text.is_empty() {
                 self.renderer.compositor.queue_positioned_text(overlay.text);
             }
+        }
+
+        // A clipped frame draws only its groups, so its flat quads — from
+        // `quads()`, `add_render_data()` and the overlay above — join them as
+        // one unclipped group after the tree's content. Overlay-layer quads
+        // among them still draw above everything: the compositor lifts them
+        // into a phase of their own.
+        if let Some(groups) = self.clipped_groups.as_mut() {
+            let flat = match self.accumulated_quads.take() {
+                Some(accumulated) => accumulated,
+                None => self.quads.take().map(<[Quad]>::to_vec).unwrap_or_default(),
+            };
+            push_flat_quads(groups, flat);
         }
 
         // Get effective quads: the accumulated scene if any tree/quads were
@@ -4249,6 +4271,41 @@ impl<'r, 'window> Frame<'r, 'window> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_quads_join_a_clipped_frame_as_one_unclipped_z_sorted_group() {
+        let tree_group = crate::layout::ClippedQuadGroup {
+            clip_rect: Some([0.0, 0.0, 10.0, 10.0]),
+            quads: vec![Quad::new().z(5.0)],
+            ..Default::default()
+        };
+        let mut groups = vec![tree_group];
+        let flat = vec![
+            Quad::new().z(2.0).at(1.0, 0.0),
+            Quad::new().z(1.0),
+            Quad::new().z(2.0).at(2.0, 0.0),
+        ];
+
+        push_flat_quads(&mut groups, flat);
+
+        assert_eq!(groups.len(), 2, "the tree's group stays first");
+        let joined = &groups[1];
+        assert_eq!(joined.clip_rect, None);
+        assert_eq!(joined.overlay_index, None);
+        let order: Vec<[f32; 3]> = joined.quads.iter().map(|q| q.position).collect();
+        assert_eq!(
+            order,
+            vec![[0.0, 0.0, 1.0], [1.0, 0.0, 2.0], [2.0, 0.0, 2.0]],
+            "z ascending, equal z in call order"
+        );
+    }
+
+    #[test]
+    fn no_flat_quads_add_no_group() {
+        let mut groups = Vec::new();
+        push_flat_quads(&mut groups, Vec::new());
+        assert!(groups.is_empty());
+    }
 
     #[test]
     fn presentation_mode_to_wgpu() {
