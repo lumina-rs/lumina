@@ -1169,6 +1169,12 @@ impl<'window> Renderer<'window> {
     }
 
     /// Resizes the rendering surface.
+    ///
+    /// It reconfigures even at the current size, and the window setup relies
+    /// on that: once the window is visible it reconfigures at the same size,
+    /// since macOS may not apply a configure made while it was hidden. A
+    /// second resize per event is a caller handling the event twice, not
+    /// something to skip here.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
             tracing::info!(width, height, "Renderer resized");
