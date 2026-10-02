@@ -1672,20 +1672,25 @@ impl<'window> Renderer<'window> {
         self.design_tokens.motion.transition()
     }
 
-    /// Handles common window events that affect rendering.
+    /// Handles the renderer's own part of a window event: the part that
+    /// belongs to the window, whatever the app draws in it.
     ///
-    /// This method automatically handles:
-    /// - `WindowEvent::Resized` - resizes the surface
-    /// - `WindowEvent::ScaleFactorChanged` - updates the scale factor
-    /// - `WindowEvent::CursorMoved` - updates cursor position for late-latching
+    /// - `Resized` resizes the surface
+    /// - `ScaleFactorChanged` updates the scale factor
+    /// - `CursorMoved` and `Touch` update the late-latching cursor
+    /// - `ThemeChanged` updates the color scheme
     ///
-    /// Returns `true` if the event was handled, `false` otherwise.
+    /// With the `a11y` feature, every event is also forwarded to the
+    /// accessibility adapter. Call this once per event, from whatever owns
+    /// the event loop. [`dispatch_event`](Self::dispatch_event) calls it for
+    /// you; [`dispatch_to_tree`](Self::dispatch_to_tree) does not.
+    ///
+    /// Returns `true` if the event was one of the above, `false` otherwise.
     ///
     /// # Example
     ///
     /// ```ignore
     /// fn window_event(&mut self, event: WindowEvent) {
-    ///     // Let renderer handle resize/scale factor/cursor automatically
     ///     renderer.handle_window_event(&event);
     ///
     ///     match event {
@@ -1694,6 +1699,12 @@ impl<'window> Renderer<'window> {
     /// }
     /// ```
     pub fn handle_window_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        // AccessKit must see every window event before the app handles it.
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
+            bridge.process_event(window, event);
+        }
+
         match event {
             winit::event::WindowEvent::Resized(size) => {
                 self.resize(size.width, size.height);
@@ -1728,17 +1739,19 @@ impl<'window> Renderer<'window> {
     /// Dispatches a winit event to both the Renderer and a ViewTree in one call.
     ///
     /// This handles everything an application needs for input:
-    /// 1. Renderer concerns (resize, scale factor, cursor late-latching)
-    /// 2. ViewTree input dispatch (pointer, keyboard, IME → focused view)
-    /// 3. Platform output (cursor style, IME state) applied to the window
+    /// 1. Renderer concerns ([`handle_window_event`](Self::handle_window_event))
+    /// 2. ViewTree input dispatch and the platform output it produces
+    ///    ([`dispatch_to_tree`](Self::dispatch_to_tree))
+    ///
+    /// This is for an event loop you write yourself. A runner that already
+    /// gives the renderer its part, as [`AppLoop`](crate::app_loop::AppLoop)
+    /// does, delivers input with `dispatch_to_tree` instead; this would
+    /// repeat that part, resizing the surface twice on every resize.
     ///
     /// Requires the Renderer to have been created with [`from_arc_window`](Self::from_arc_window).
     ///
-    /// Returns whether the tree consumed the event (see
-    /// [`EventResponse`](crate::layout::EventResponse)) — a focused view,
-    /// overlay, or engine interaction took it. App-level fallbacks that
-    /// share a trigger with tree behavior (an Escape shortcut, system back)
-    /// should stand down when this is `true`.
+    /// Returns whether the tree consumed the event, as `dispatch_to_tree`
+    /// does.
     ///
     /// # Example
     ///
@@ -1752,18 +1765,34 @@ impl<'window> Renderer<'window> {
         tree: &mut crate::layout::ViewTree,
         event: &winit::event::WindowEvent,
     ) -> bool {
-        // Forward to accessibility adapter FIRST (per AccessKit docs)
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
-            bridge.process_event(window, event);
-        }
+        self.handle_window_event(event);
+        self.dispatch_to_tree(tree, event)
+    }
 
+    /// Dispatches a winit event to a ViewTree and applies the platform output
+    /// it produces (cursor style, IME state) to the window. The renderer's
+    /// own part of the event is the caller's:
+    /// [`handle_window_event`](Self::handle_window_event).
+    ///
+    /// Pass every event, `RedrawRequested` included: focus can change
+    /// without input (a programmatic `request_focus`), and each redraw
+    /// brings the cursor and IME up to date with it.
+    ///
+    /// Returns whether the tree consumed the event (see
+    /// [`EventResponse`](crate::layout::EventResponse)) — a focused view,
+    /// overlay, or engine interaction took it. App-level fallbacks that
+    /// share a trigger with tree behavior (an Escape shortcut, system back)
+    /// should stand down when this is `true`.
+    pub fn dispatch_to_tree(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        event: &winit::event::WindowEvent,
+    ) -> bool {
         // Deliver text input queued by the web driver before this event, so
         // ordering between committed text and subsequent keystrokes holds.
         #[cfg(target_arch = "wasm32")]
         self.pump_web_input(tree);
 
-        self.handle_window_event(event);
         let response = tree.handle_window_event(&mut self.interaction_state, event);
         if let Some(mut output) = response.output {
             self.attach_ime_caret(&mut output);

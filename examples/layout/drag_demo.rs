@@ -313,9 +313,10 @@ impl App for DragApp {
             cx.exit();
         }
 
-        // Dispatch all events through the ViewTree (handles drag, hover, keyboard).
+        // Every event goes to the ViewTree (drag, hover, keyboard); the
+        // runner has already given the renderer its part.
         if let Some(tree) = &mut self.view_tree {
-            cx.renderer.dispatch_event(tree, event);
+            cx.renderer.dispatch_to_tree(tree, event);
         }
     }
 
