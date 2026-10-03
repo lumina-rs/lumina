@@ -576,9 +576,9 @@ pub struct View {
     /// Evaluated during quad generation each frame without view rebuilds.
     pub(crate) animation: Option<ContinuousAnimation>,
 
-    /// Foreign texture to composite into this view's layout bounds.
-    /// When set, the renderer blits the registered foreign texture into this
-    /// view's screen-space rectangle during compositing.
+    /// The foreign texture this view shows. Its image is already in `style`;
+    /// this marks the view as content that changes without a rebuild, so the
+    /// tree never serves it from a content cache.
     pub(crate) foreign_texture_id: Option<ForeignTextureId>,
 
     /// SVG source rasterized at the laid-out size by the post-layout resolve
@@ -928,21 +928,29 @@ impl View {
         self.presence.as_ref().and_then(|p| p.animate_layout)
     }
 
-    /// Associates a foreign texture with this view for compositing.
+    /// Shows a foreign texture — content another renderer draws — as this
+    /// view's image, stretched to its layout box.
     ///
-    /// During rendering, Lumina composites the registered foreign texture into
-    /// this view's layout bounds. The foreign renderer is responsible for
-    /// rendering content to the texture before each frame.
+    /// It is drawn like [`image`](Self::image): clipped, rounded, faded and
+    /// ordered with everything around it. Unlike an image, its pixels change
+    /// whenever its producer renders, so no content cache holds this view.
+    /// Size the texture to the box's physical pixels for a 1:1 copy. Like
+    /// `image`, a later [`style`](Self::style) call replaces it.
     ///
     /// # Example
     ///
     /// ```ignore
+    /// let viewport = renderer.register_foreign_texture(engine_view)?;
     /// View::new()
-    ///     .foreign_texture(viewport_id)
+    ///     .foreign_texture(viewport)
     ///     .flex(1.0)
     /// ```
     #[inline]
     pub fn foreign_texture(mut self, id: ForeignTextureId) -> Self {
+        self.style = self
+            .style
+            .texture(id.texture(), 1.0)
+            .image_fit(crate::api::ImageFit::Fill);
         self.foreign_texture_id = Some(id);
         self
     }

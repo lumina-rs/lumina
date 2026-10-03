@@ -1,197 +1,173 @@
-//! Foreign texture registration and compositing support.
+//! Foreign textures: GPU content another renderer draws, shown by a view.
 //!
-//! Foreign textures are GPU textures created and rendered to by external code
-//! (web engines, PDF viewers, terminals, game viewports) that Lumina composites
-//! into the scene without owning or managing the texture.
+//! A web engine, PDF renderer, terminal or game viewport renders into a
+//! texture it owns, on the same `wgpu::Device` as Lumina. Registered, the
+//! texture is an image like any other: a view or quad samples it in the SDF
+//! pipeline, so it is clipped, rounded, faded, ordered and transformed with
+//! the content around it on every render path, with no copy of its pixels.
 //!
-//! # Architecture
-//!
-//! The foreign renderer and Lumina share the same `wgpu::Device`. The foreign
-//! renderer writes to a GPU texture, and Lumina composites that texture into
-//! the correct viewport area using the blit pipeline. No CPU readback. No pixel
-//! copies.
-//!
-//! # Renderer API (recommended)
-//!
-//! For applications using [`Renderer`](crate::Renderer), foreign texture
-//! viewports are positioned automatically when a [`View`](crate::View) has
-//! [`foreign_texture()`](crate::View::foreign_texture) set:
+//! # Renderer API
 //!
 //! ```ignore
-//! // 1. Register the foreign texture
-//! let format = renderer.render_target_format();
-//! let texture = device.create_texture(&wgpu::TextureDescriptor { format, /* ... */ });
-//! let view = Arc::new(texture.create_view(&Default::default()));
-//! let foreign_id = renderer.register_foreign_texture(view, (1280, 720), format)?;
-//!
-//! // 2. Sync foreign content before each frame
-//! renderer.on_pre_render(move |device, queue| {
-//!     my_engine.render(device, queue)  // returns Option<CommandBuffer>
+//! // 1. Create the texture in a format Lumina samples in linear light
+//! //    (Rgba8UnormSrgb, Bgra8UnormSrgb or Rgba16Float), with
+//! //    TEXTURE_BINDING usage, and register a view of it.
+//! let texture = device.create_texture(&wgpu::TextureDescriptor {
+//!     format: wgpu::TextureFormat::Rgba8UnormSrgb,
+//!     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+//!     // ...
 //! });
+//! let viewport = renderer.register_foreign_texture(Arc::new(texture.create_view(&Default::default())))?;
 //!
-//! // 3. Associate with a View — layout sets the dest_rect automatically
-//! let content_view = View::new()
-//!     .foreign_texture(foreign_id)
-//!     .flex(1.0);
+//! // 2. Render into it before each frame.
+//! renderer.on_pre_render(move |device, queue| my_engine.render(device, queue));
 //!
-//! // 4. Render — compositing happens automatically in Frame::present()
-//! renderer.frame(clear, time)?
-//!     .animated_view_tree(&mut tree)
-//!     .present()?;
+//! // 3. Show it: the view's layout box is where it lands.
+//! let content = View::new().foreign_texture(viewport).flex(1.0);
 //! ```
 //!
-//! # Compositor API (advanced)
+//! On resize the producer recreates its texture and hands the new view to
+//! [`Renderer::update_foreign_texture`](crate::Renderer::update_foreign_texture);
+//! the id, and every view showing it, stay valid.
 //!
-//! Game engines and OS shells using [`Compositor`](crate::Compositor) directly
-//! can construct [`ForeignComposite`] values and call
-//! [`Compositor::composite_foreign_textures()`](crate::Compositor::composite_foreign_textures):
+//! # Compositor API
 //!
-//! ```ignore
-//! let composite = ForeignComposite {
-//!     view: foreign_texture_view,
-//!     dest_rect: [100.0, 50.0, 800.0, 600.0],
-//!     opacity: 1.0,
-//!     z_index: 0.0,
-//! };
-//! compositor.composite_foreign_textures(device, &mut encoder, output, vec![composite], viewport)?;
-//! ```
+//! Without a `Renderer`, register the view on the
+//! [`TextureManager`](crate::TextureManager) passed to the compositor's render
+//! calls ([`TextureManager::register_foreign`](crate::TextureManager::register_foreign))
+//! and draw it with [`Quad::foreign_texture`](crate::Quad::foreign_texture).
 
-use std::sync::Arc;
+use crate::api::TextureId;
 
-/// Unique identifier for a foreign texture registered with the renderer.
+/// A texture another renderer owns and draws into, registered for Lumina to
+/// sample.
 ///
-/// Unlike [`TextureId`](crate::TextureId), which identifies textures owned by
-/// [`TextureManager`](crate::TextureManager), a `ForeignTextureId` refers to a
-/// texture created and managed by external code. Lumina only borrows the
-/// texture view for compositing.
-///
-/// `ForeignTextureId` is [`Copy`] and cheap to pass around.
+/// Show it with [`View::foreign_texture`](crate::View::foreign_texture) or
+/// [`Quad::foreign_texture`](crate::Quad::foreign_texture). Unlike a
+/// [`TextureId`], whose pixels Lumina uploaded, a foreign texture's pixels
+/// change whenever its producer renders, so content caches never hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForeignTextureId(pub(crate) u32);
 
-/// A registered foreign texture that Lumina can composite into the scene.
-///
-/// The application owns the underlying `wgpu::Texture` and is responsible for:
-/// - Creating it on the same `wgpu::Device` as the renderer
-/// - Rendering content to it before each frame (via the pre-render callback)
-/// - Recreating it when the size or format changes
-///
-/// Lumina holds an `Arc<wgpu::TextureView>` for reading during compositing.
-#[derive(Debug)]
-pub(crate) struct ForeignTextureEntry {
-    /// The GPU texture view for sampling during compositing.
-    pub view: Arc<wgpu::TextureView>,
-    /// Size in physical pixels (width, height).
-    pub size: (u32, u32),
-    /// Texture format (must match renderer's render target format).
-    pub format: wgpu::TextureFormat,
-    /// Screen-space destination rectangle [x, y, width, height] in logical pixels.
-    /// Set when a View with this foreign texture is laid out.
-    pub dest_rect: Option<[f32; 4]>,
-    /// Opacity for compositing (0.0 to 1.0).
-    pub opacity: f32,
-    /// Z-index for layering with other content.
-    pub z_index: f32,
+impl ForeignTextureId {
+    /// The texture binding a quad samples. It shares the
+    /// [`TextureManager`](crate::TextureManager)'s id space with owned textures.
+    pub(crate) fn texture(self) -> TextureId {
+        TextureId(self.0)
+    }
 }
 
-/// Error when registering a foreign texture with an incompatible format.
-///
-/// The foreign renderer must create its texture in the same format as the
-/// renderer's current render target. When Lumina switches modes (e.g., SDR to
-/// HDR), a `ViewportEvent::Reconfigure` will notify the foreign renderer to
-/// recreate its texture in the new format.
+/// Why a foreign texture could not be registered or updated.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForeignTextureError {
-    /// Foreign texture format doesn't match the renderer's render target format.
-    FormatMismatch {
-        /// The renderer's expected format.
-        expected: wgpu::TextureFormat,
-        /// The format provided by the foreign renderer.
-        got: wgpu::TextureFormat,
+    /// The SDF pipeline works in linear light, which sampling gives only for
+    /// sRGB-encoded 8-bit and float formats; a plain UNORM texture would be
+    /// read as linear and drawn too bright.
+    UnsupportedFormat {
+        /// The texture's format.
+        format: wgpu::TextureFormat,
     },
-    /// The specified foreign texture ID was not found.
+    /// The texture lacks `TextureUsages::TEXTURE_BINDING`, so no shader can
+    /// sample it.
+    MissingTextureBinding,
+    /// Only a single-sampled 2D texture can be drawn as a quad's image.
+    NotSingleSample2d {
+        /// The texture's dimension.
+        dimension: wgpu::TextureDimension,
+        /// The texture's sample count.
+        sample_count: u32,
+    },
+    /// No foreign texture is registered under this id.
     NotFound {
-        /// The ID that was not found.
+        /// The unknown id.
         id: ForeignTextureId,
     },
+    /// The compositor has no GPU resources yet, so there is no texture binding
+    /// layout to register against.
+    CompositorNotInitialized,
 }
 
 impl core::fmt::Display for ForeignTextureError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::FormatMismatch { expected, got } => {
-                write!(
-                    f,
-                    "foreign texture format mismatch: expected {expected:?}, got {got:?}"
-                )
-            }
-            Self::NotFound { id } => {
-                write!(f, "foreign texture not found: {:?}", id)
-            }
+            Self::UnsupportedFormat { format } => write!(
+                f,
+                "foreign texture format {format:?} is not sampled in linear light; \
+                 use Rgba8UnormSrgb, Bgra8UnormSrgb or Rgba16Float"
+            ),
+            Self::MissingTextureBinding => write!(
+                f,
+                "foreign texture lacks TextureUsages::TEXTURE_BINDING, so it cannot be sampled"
+            ),
+            Self::NotSingleSample2d {
+                dimension,
+                sample_count,
+            } => write!(
+                f,
+                "foreign texture must be single-sampled 2D, got {dimension:?} with \
+                 {sample_count} samples"
+            ),
+            Self::NotFound { id } => write!(f, "no foreign texture is registered as {id:?}"),
+            Self::CompositorNotInitialized => write!(
+                f,
+                "the compositor has no GPU resources yet; register foreign textures after it \
+                 is created"
+            ),
         }
     }
 }
 
 impl std::error::Error for ForeignTextureError {}
 
-/// Describes a foreign texture to composite during a frame.
-///
-/// Used by the compositor to blit a foreign texture to a specific
-/// screen-space rectangle. Applications using the `Renderer` API don't
-/// need this directly — use [`Renderer::register_foreign_texture()`] instead.
-/// Compositor-level users (game engines, OS shells) can construct these
-/// manually for `Compositor::composite_foreign_textures()`.
-#[derive(Debug, Clone)]
-pub struct ForeignComposite {
-    /// The texture view to sample from.
-    pub view: Arc<wgpu::TextureView>,
-    /// Destination rectangle [x, y, width, height] in logical pixels.
-    pub dest_rect: [f32; 4],
-    /// Compositing opacity.
-    pub opacity: f32,
-    /// Z-index for ordering with other content.
-    pub z_index: f32,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn foreign_texture_id_is_copy() {
-        let id = ForeignTextureId(1);
-        let id2 = id;
-        assert_eq!(id, id2);
+    fn foreign_texture_id_names_its_texture_binding() {
+        assert_eq!(ForeignTextureId(7).texture(), TextureId(7));
     }
 
     #[test]
-    fn foreign_texture_id_hash() {
-        use std::collections::HashSet;
-        let mut set = HashSet::new();
-        set.insert(ForeignTextureId(1));
-        set.insert(ForeignTextureId(2));
-        set.insert(ForeignTextureId(1)); // duplicate
-        assert_eq!(set.len(), 2);
+    fn unsupported_format_names_the_format_and_the_ones_that_work() {
+        let msg = ForeignTextureError::UnsupportedFormat {
+            format: wgpu::TextureFormat::Bgra8Unorm,
+        }
+        .to_string();
+        assert!(msg.contains("Bgra8Unorm "), "{msg}");
+        assert!(msg.contains("Rgba8UnormSrgb"), "{msg}");
+        assert!(msg.contains("Rgba16Float"), "{msg}");
     }
 
     #[test]
-    fn foreign_texture_error_display() {
-        let err = ForeignTextureError::FormatMismatch {
-            expected: wgpu::TextureFormat::Bgra8UnormSrgb,
-            got: wgpu::TextureFormat::Rgba16Float,
-        };
-        let msg = format!("{err}");
-        assert!(msg.contains("format mismatch"));
-        assert!(msg.contains("Bgra8UnormSrgb"));
-        assert!(msg.contains("Rgba16Float"));
+    fn not_single_sample_2d_reports_what_it_got() {
+        let msg = ForeignTextureError::NotSingleSample2d {
+            dimension: wgpu::TextureDimension::D3,
+            sample_count: 4,
+        }
+        .to_string();
+        assert!(msg.contains("D3"), "{msg}");
+        assert!(msg.contains("4 samples"), "{msg}");
     }
 
     #[test]
-    fn foreign_texture_error_not_found_display() {
-        let err = ForeignTextureError::NotFound {
-            id: ForeignTextureId(42),
-        };
-        let msg = format!("{err}");
-        assert!(msg.contains("not found"));
+    fn remaining_errors_say_what_went_wrong() {
+        assert!(
+            ForeignTextureError::MissingTextureBinding
+                .to_string()
+                .contains("TEXTURE_BINDING")
+        );
+        assert!(
+            ForeignTextureError::NotFound {
+                id: ForeignTextureId(42)
+            }
+            .to_string()
+            .contains("ForeignTextureId(42)")
+        );
+        assert!(
+            ForeignTextureError::CompositorNotInitialized
+                .to_string()
+                .contains("no GPU resources")
+        );
     }
 }

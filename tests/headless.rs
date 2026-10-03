@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::save_png;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -238,130 +236,6 @@ fn debug_font_selection() {
         }
     }
     println!("No glyph found!");
-}
-
-/// Test foreign texture compositing: create a foreign texture, clear it to
-/// a solid color, composite it into the render target, and verify pixels.
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn foreign_texture_compositing() {
-    let config = HeadlessConfig::new(200, 200).software();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let format = ctx.format();
-
-    // Create a "foreign" texture (simulating an external renderer's output)
-    // Use device_arc/queue_arc to avoid borrow conflicts with ctx
-    let device = ctx.device_arc();
-    let queue = ctx.queue_arc();
-
-    let foreign_texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Foreign Test Texture"),
-        size: wgpu::Extent3d {
-            width: 100,
-            height: 100,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let foreign_view = Arc::new(foreign_texture.create_view(&Default::default()));
-
-    // "Foreign renderer" clears its texture to green
-    {
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Foreign Clear Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &foreign_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::GREEN),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        queue.submit(std::iter::once(encoder.finish()));
-    }
-
-    // First render a white background
-    ctx.render(&[], wgpu::Color::WHITE);
-
-    // Now composite the foreign texture onto the render target
-    {
-        let mut encoder = device.create_command_encoder(&Default::default());
-
-        let composite = lumina::ForeignComposite {
-            view: foreign_view,
-            dest_rect: [50.0, 50.0, 100.0, 100.0],
-            opacity: 1.0,
-            z_index: 0.0,
-        };
-
-        ctx.compositor()
-            .composite_foreign_textures(
-                &device,
-                &mut encoder,
-                &ctx.render_target().view,
-                vec![composite],
-                [200.0, 200.0],
-            )
-            .expect("Foreign texture compositing failed");
-
-        queue.submit(std::iter::once(encoder.finish()));
-    }
-
-    // Read back and verify
-    let pixels = ctx.read_pixels().expect("Failed to read pixels");
-    assert_eq!(pixels.len(), 200 * 200 * 4);
-
-    // Check center of foreign texture area (100, 100) should be green
-    let center_x = 100;
-    let center_y = 100;
-    let idx = (center_y * 200 + center_x) * 4;
-    assert!(
-        pixels[idx] < 50,
-        "Red channel should be low at foreign texture center, got {}",
-        pixels[idx]
-    );
-    assert!(
-        pixels[idx + 1] > 100,
-        "Green channel should be high at foreign texture center, got {}",
-        pixels[idx + 1]
-    );
-    assert!(
-        pixels[idx + 2] < 50,
-        "Blue channel should be low at foreign texture center, got {}",
-        pixels[idx + 2]
-    );
-
-    // Check corner (10, 10) should still be white (outside foreign rect)
-    let corner_idx = (10 * 200 + 10) * 4;
-    assert!(
-        pixels[corner_idx] > 200,
-        "Red should be high outside foreign area, got {}",
-        pixels[corner_idx]
-    );
-    assert!(
-        pixels[corner_idx + 1] > 200,
-        "Green should be high outside foreign area, got {}",
-        pixels[corner_idx + 1]
-    );
-    assert!(
-        pixels[corner_idx + 2] > 200,
-        "Blue should be high outside foreign area, got {}",
-        pixels[corner_idx + 2]
-    );
 }
 
 /// Repeated SVG resolves at one size share a texture; a new size rasterizes anew.

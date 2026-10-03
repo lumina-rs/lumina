@@ -240,7 +240,6 @@ impl ProbeRenderer {
                 textures: Some(&self.textures),
                 cursor: None,
                 rtt_composites: None,
-                foreign_composites: None,
             },
         );
         self.ctx.queue().submit(std::iter::once(encoder.finish()));

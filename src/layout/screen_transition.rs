@@ -711,7 +711,8 @@ pub struct ScreenLayerRenderData {
     ///
     /// False when the screen carries a [`ContinuousAnimation`] — a rotation,
     /// pulse or breathe, which advances with the clock rather than with a tree
-    /// rebuild, and which reusing an image would freeze. Everything *else* about
+    /// rebuild — or shows a foreign texture, which its producer redraws without
+    /// one; reusing an image would freeze either. Everything *else* about
     /// a screen is static for the ~250 ms it exists: nothing ticks a screen
     /// tree's own springs, and the transient screens receive no pointer events.
     ///
@@ -809,7 +810,8 @@ pub fn collect_screen_transition_layers(
             text,
             transform,
             bounds,
-            content_is_static: !screen.has_continuous_animations(),
+            content_is_static: !screen.has_continuous_animations()
+                && !screen.has_foreign_textures(),
         });
     }
 
@@ -1342,6 +1344,32 @@ mod tests {
         assert!(
             outgoing.content_is_static,
             "one animated screen must not cost the other its reuse"
+        );
+    }
+
+    /// A foreign texture's producer redraws it every frame without a rebuild,
+    /// so a screen showing one is never served from a snapshot.
+    #[test]
+    fn a_screen_showing_a_foreign_texture_reports_non_static_content() {
+        let viewport = View::new()
+            .foreign_texture(crate::api::ForeignTextureId(1))
+            .with_style(|s| s.width(40.0).height(40.0));
+        let t = ScreenTransition::new(
+            laid_out(View::new().child(viewport)),
+            laid_out(View::new()),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+
+        let layers = layers_of(&t);
+        let outgoing = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Outgoing)
+            .expect("outgoing screen composites");
+        assert!(
+            !outgoing.content_is_static,
+            "a snapshot would freeze the foreign content mid-transition"
         );
     }
 

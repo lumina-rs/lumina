@@ -1,6 +1,8 @@
 # Foreign Texture Compositing Plan
 
-> **Status:** PHASE 1 COMPLETE
+> **Status:** PHASE 1 COMPLETE (lumina). A foreign texture is the image of
+> the view or quad that shows it, on every render path. Phase 2's lumina-ui
+> `viewport()` widget and input forwarding are not started.
 >
 > **Goal:** Let applications embed non-Lumina-rendered content (web engines, PDF viewers, terminals, game viewports) into a Lumina UI by compositing externally-rendered GPU textures.
 
@@ -28,7 +30,7 @@ Today, Lumina owns the entire render pipeline from quad submission to swapchain 
 
 ### Core Concept
 
-The foreign renderer and Lumina share the same `wgpu::Device`. The foreign renderer writes to a GPU texture. Lumina composites that texture into the correct viewport area using the existing blit pipeline. No CPU readback. No pixel copies.
+The foreign renderer and Lumina share the same `wgpu::Device`. The foreign renderer writes to a GPU texture. Lumina samples that texture as the image of the view (or quad) that shows it, in the SDF pipeline every quad goes through — so it is clipped, rounded, faded, ordered and transformed like any other content. No CPU readback. No pixel copies.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -49,7 +51,7 @@ The foreign renderer and Lumina share the same `wgpu::Device`. The foreign rende
 │  │                                                              │  │
 │  │  Per frame:                                                  │  │
 │  │   1. Foreign renderer encodes passes → shared texture        │  │
-│  │   2. Lumina encodes shell + blits shared texture → surface   │  │
+│  │   2. Lumina draws shell; a quad samples the shared texture   │  │
 │  │   3. Single queue.submit([foreign_cmds, lumina_cmds])        │  │
 │  └──────────────────────────────────────────────────────────────┘  │
 │           │                                                       │
@@ -75,22 +77,21 @@ viewport(content_texture)
 
 ## Current State
 
-### What Already Exists
+### As Built (lumina)
 
-| Piece | Status | Location |
-|-------|--------|----------|
-| `Renderer::device_arc()` / `queue_arc()` | **Exists** | `backend/renderer.rs:650,665` |
-| `TextureManager` with `load_rgba()`, `update()` | **Exists** | `backend/textures.rs` |
-| `BlitPipeline` with positioned compositing | **Exists** | `backend/pipelines/blit.rs` |
-| `TextureId` handle system | **Exists** | `api/style/enums.rs` |
-| Render-to-texture for ViewTrees | **Exists** | `compositor/`, `backend/renderer.rs:2596` |
+| Piece | Where |
+|-------|-------|
+| `ForeignTextureId`, `ForeignTextureError` | `api/foreign_texture.rs` |
+| `TextureManager::register_foreign` / `update_foreign` / `unregister_foreign` / `is_foreign` | `backend/textures/foreign.rs` |
+| `Renderer` and `HeadlessContext` wrappers (`register_foreign_texture`, …) | `backend/renderer.rs`, `backend/headless.rs` |
+| `View::foreign_texture`, `Quad::foreign_texture` | `api/view.rs`, `api/quad.rs` |
+| `on_pre_render` frame sync hook | `backend/renderer.rs` |
+| Content caches refuse foreign content | `ViewTree::has_foreign_textures`, `layer_filter_cache_key` |
 
 ### What's Missing
 
 | Piece | Scope | Phase |
 |-------|-------|-------|
-| `ForeignTexture` — register external `wgpu::TextureView` | New type + registration path | 1 |
-| Frame synchronization callback | `pre_render` hook | 1 |
 | `viewport()` widget in lumina-ui | New widget | 2 |
 | Input forwarding from viewport to foreign renderer | Event plumbing | 2 |
 | Resize coordination | Texture recreation on layout change | 2 |
@@ -99,112 +100,63 @@ viewport(content_texture)
 
 ## Phase 1: ForeignTexture Primitive (Lumina)
 
-### 1.1 ForeignTexture Type
+### 1.1 A foreign texture is a texture binding
 
-A handle representing an externally-created GPU texture that Lumina can composite.
+`ForeignTextureId` names an entry in the `TextureManager`, in the same id
+space and with the same bind group layout as the textures Lumina owns — so
+any quad can sample it, and every render path already knows how. What the
+manager holds is the application's `Arc<wgpu::TextureView>`; it never writes,
+resizes or frees the texture.
 
-```rust
-// src/api/foreign_texture.rs
-
-/// A GPU texture created and rendered to by external code.
-/// Lumina composites this into the scene without owning or managing the texture.
-#[derive(Debug, Clone)]
-pub struct ForeignTexture {
-    id: ForeignTextureId,
-    view: Arc<wgpu::TextureView>,
-    size: (u32, u32),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ForeignTextureId(u32);
-```
-
-Key difference from `TextureId`: Lumina does **not** own the underlying `wgpu::Texture`. The application creates it, renders to it, and is responsible for its lifetime. Lumina only holds an `Arc<wgpu::TextureView>` for reading during compositing.
-
-### 1.2 Registration API
+### 1.2 Registration
 
 ```rust
-// On Renderer
 impl Renderer<'_> {
-    /// Register an externally-created texture for compositing.
-    ///
-    /// The texture must be created on the same wgpu::Device as this renderer
-    /// and its format must match the renderer's current render target format.
-    /// The application is responsible for rendering content to it before each frame.
-    pub fn register_foreign_texture(
-        &mut self,
-        view: Arc<wgpu::TextureView>,
-        size: (u32, u32),
-        format: wgpu::TextureFormat,
-    ) -> Result<ForeignTextureId, FormatMismatchError> { ... }
-
-    /// Update the texture view (e.g., after resize or format change).
-    pub fn update_foreign_texture(
-        &mut self,
-        id: ForeignTextureId,
-        view: Arc<wgpu::TextureView>,
-        size: (u32, u32),
-        format: wgpu::TextureFormat,
-    ) -> Result<(), FormatMismatchError> { ... }
-
-    /// Remove a foreign texture registration.
-    pub fn unregister_foreign_texture(&mut self, id: ForeignTextureId) { ... }
+    pub fn register_foreign_texture(&mut self, view: Arc<wgpu::TextureView>)
+        -> Result<ForeignTextureId, ForeignTextureError>;
+    pub fn update_foreign_texture(&mut self, id: ForeignTextureId, view: Arc<wgpu::TextureView>)
+        -> Result<(), ForeignTextureError>;
+    pub fn unregister_foreign_texture(&mut self, id: ForeignTextureId)
+        -> Result<(), ForeignTextureError>;
 }
 ```
 
-### 1.3 Compositing Integration
+The view alone is enough: size, format, usage and sample count come from
+`view.texture()`. Registration checks what sampling needs and names what is
+missing — `TEXTURE_BINDING` usage, a single-sampled 2D texture, and a format
+sampled in linear light (`Rgba8UnormSrgb`, `Bgra8UnormSrgb` or `Rgba16Float`).
+The bind group is built at registration and rebuilt by `update`.
+`HeadlessContext` has the same three methods; `Compositor` users call the
+`TextureManager` methods directly.
 
-The blit pipeline already supports positioned texture compositing (`BlitPositionedParams`). Foreign textures plug into this path:
+### 1.3 Compositing
 
-1. During `Frame::present()`, after main quad rendering, iterate registered foreign textures that have associated viewport bounds
-2. For each, encode a positioned blit from the foreign texture to the output at the viewport's screen-space rect
-3. This happens after shell rendering so foreign content appears "inside" the viewport area
+There is no compositing step of its own. `View::foreign_texture(id)` sets the
+view's image to the texture (`texture_mix` 1, `ImageFit::Fill`), and
+`Quad::foreign_texture(id)` does the same for hand-built quads. The quad is
+drawn wherever its view falls in paint order — between the siblings before
+and after it, under the clips of its ancestors (scissor, stencil, rounded
+alpha mask), inside fades, filters, scroll containers, transition screens and
+RTT trees. Sized to the view's physical pixels, a texture is copied 1:1.
 
-```
-Frame render order:
-  1. Occlusion cull
-  2. RTT (render-to-texture) for transformed ViewTrees
-  3. Main shell rendering (quads + text)
-  4. Foreign texture compositing  ← NEW
-  5. HDR tone-mapping (if enabled)
-  6. Present
-```
+Content caches would freeze a texture its producer redraws without Lumina's
+knowledge, so none holds one: a tree with a foreign view bypasses the
+whole-frame caches (`ViewTree::has_foreign_textures` in
+`should_bypass_content_caches`), a transition screen showing one is never
+snapshotted, and a filter layer sampling one has no cache key.
 
 ### 1.4 Frame Synchronization
 
-The application needs to know when to render foreign content so it's ready before Lumina reads it.
-
 ```rust
 impl Renderer<'_> {
-    /// Register a callback invoked before each frame render.
-    /// Foreign renderers should encode their GPU commands here.
     pub fn on_pre_render<F>(&mut self, callback: F)
     where
-        F: FnMut(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder) + 'static
-    { ... }
+        F: FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer> + 'static;
 }
 ```
 
-The callback receives the shared encoder so foreign commands and Lumina commands are submitted together in a single `queue.submit()`, guaranteeing execution order.
-
-**Alternative:** If the foreign renderer needs its own encoder (e.g., for complex multi-pass rendering), it can submit a separate `CommandBuffer` which Lumina includes in the same `queue.submit()` batch:
-
-```rust
-pub fn on_pre_render<F>(&mut self, callback: F)
-where
-    F: FnMut(&wgpu::Device, &wgpu::Queue) -> Option<wgpu::CommandBuffer> + 'static
-{ ... }
-```
-
-### 1.5 Bind Group Management
-
-Foreign textures need bind groups compatible with the blit pipeline. Two options:
-
-**Option A:** Create a bind group at registration time, update on `update_foreign_texture()`.
-
-**Option B:** Create bind groups lazily per-frame (simpler, slight overhead).
-
-Recommend **Option A** — registration is infrequent, and it mirrors how `TextureManager` already caches bind groups.
+A returned command buffer is submitted before Lumina's own in the same
+`queue.submit()`, so the texture is written before any quad samples it.
 
 ---
 
@@ -256,25 +208,17 @@ The `Reconfigure` variant is critical — when the viewport's layout size change
 
 ### 2.3 View Integration
 
-The View struct needs a new field to associate a foreign texture:
-
-```rust
-// In View
-pub fn foreign_texture(mut self, id: ForeignTextureId) -> Self {
-    self.foreign_texture_id = Some(id);
-    self
-}
-```
-
-During layout, the renderer records the screen-space bounds of any view with a `foreign_texture_id`. During compositing (Phase 1.3), it uses those bounds to position the blit.
+Built in lumina: `View::foreign_texture(id)` (Phase 1.3). The widget builds on
+it; its layout box is where the texture lands.
 
 ### 2.4 Z-Order and Clipping
 
-Foreign textures must respect Lumina's z-ordering and clipping:
-
-- If a Lumina view overlaps the viewport (e.g., a dropdown menu), the dropdown renders on top
-- If the viewport is inside a scrollable container, the foreign texture is clipped to the scroll bounds
-- This falls out naturally from render order: foreign textures blit at a specific z-layer, and subsequent Lumina content renders on top
+These fall out of the primitive: a foreign view is a quad in paint order, so a
+dropdown over the viewport draws over it and a scroll container clips it,
+exactly as for an image. One limit is shared with every image: inside a
+rounded `Overflow::Hidden` ancestor on the clipped path, the alpha mask's
+pooled target stretches its content over a power-of-two texture, so the
+texture is resampled rather than copied 1:1.
 
 ---
 
@@ -305,7 +249,7 @@ fn main() {
     // Engine renders to this texture
     let web_texture = engine.create_output_texture(1280, 720);
     let viewport_id = app.renderer_mut()
-        .register_foreign_texture(web_texture.view(), (1280, 720));
+        .register_foreign_texture(web_texture.view())?;
 
     // Sync: engine renders before Lumina composites
     app.renderer_mut().on_pre_render(move |device, queue| {
@@ -334,18 +278,13 @@ fn main() {
 
 ## Implementation Order
 
-| Phase | Work | Where | Depends On |
-|-------|------|-------|------------|
-| 1.1 | `ForeignTexture` type + `ForeignTextureId` | lumina | — |
-| 1.2 | Registration API on `Renderer` | lumina | 1.1 |
-| 1.5 | Bind group creation for foreign textures | lumina | 1.2 |
-| 1.3 | Compositing in `Frame::present()` | lumina | 1.5 |
-| 1.4 | `on_pre_render` frame sync hook | lumina | — |
-| 2.1 | `viewport()` widget | lumina-ui | 1.2 |
-| 2.2 | Input forwarding + `ViewportEvent` | lumina-ui | 2.1 |
-| 2.3 | `View::foreign_texture()` + layout bounds tracking | lumina | 1.3, 2.1 |
-| 2.4 | Z-order and clipping validation | lumina | 2.3 |
-| 3 | Orbital subsurface promotion | lumina-orbital | 2.1 |
+| Phase | Work | Where | Status |
+|-------|------|-------|--------|
+| 1.1–1.4 | Foreign texture binding, registration, quad sampling, frame sync | lumina | Done |
+| 2.3 | `View::foreign_texture()` | lumina | Done |
+| 2.1 | `viewport()` widget | lumina-ui | Not started |
+| 2.2 | Input forwarding + `ViewportEvent` | lumina-ui | Not started |
+| 3 | Orbital subsurface promotion | lumina-orbital | Not started |
 
 ---
 
@@ -353,14 +292,15 @@ fn main() {
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
-| Compositing strategy | Shared wgpu::Device | Universal — works everywhere wgpu runs, no platform integration needed |
+| Sharing strategy | Shared wgpu::Device | Universal — works everywhere wgpu runs, no platform integration needed |
+| Compositing | The texture is a quad's image in the SDF pipeline | One mechanism gives clips, paint order, fades, transforms and caching rules on every render path; a separate blit at a z-index got none of them on the clipped path |
 | Texture ownership | App owns, Lumina borrows `Arc<TextureView>` | Lumina shouldn't manage foreign renderer lifecycles |
 | Frame sync | `on_pre_render` callback | Single `queue.submit()` guarantees ordering without fences |
-| Bind groups | Eager at registration | Mirrors TextureManager pattern, avoids per-frame allocation |
+| Bind groups | Eager at registration, in the `TextureManager` | Same id space and layout as owned textures; no per-frame allocation |
 | Input model | Forward all events, let foreign renderer handle | Lumina can't interpret foreign content semantics |
 | Subsurface promotion | Deferred to lumina-orbital | Keep core portable; platform optimization is opt-in |
-| Color space / format | Validate at registration, reject mismatches | Foreign renderer is responsible for matching Lumina's format — no silent conversion |
+| Color space / format | sRGB 8-bit or `Rgba16Float`, validated at registration | The shader works in linear light, which only these formats give on sampling; independent of Lumina's render target |
 
 ## Resolved Questions
 
-1. **Color space / HDR** — Registration validates that the foreign texture format matches Lumina's render target format (`Bgra8UnormSrgb` for SDR, `Rgba16Float` for HDR). Mismatches are rejected, not silently converted. The foreign renderer is responsible for producing content in the correct format. When Lumina switches modes (e.g., SDR → HDR), a `ViewportEvent::Reconfigure { size, format }` notifies the foreign renderer to recreate its texture.
+1. **Color space / HDR** — The foreign texture is sampled, not copied, so its format need not match Lumina's render target: any of `Rgba8UnormSrgb`, `Bgra8UnormSrgb` or `Rgba16Float` decodes to linear light on sampling, and the SDF pipeline encodes for whatever it renders to. A plain UNORM texture would be read as linear and drawn too bright, so registration rejects it. Switching between SDR and HDR therefore does not force the foreign renderer to recreate its texture; `ViewportEvent::Reconfigure` is for size changes.

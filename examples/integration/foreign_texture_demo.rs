@@ -2,8 +2,9 @@
 //!
 //! This demonstrates how an application shell (browser, terminal, IDE) can embed
 //! content rendered by a foreign engine into a Lumina UI. The foreign renderer
-//! and Lumina share the same `wgpu::Device` — compositing is a single GPU blit
-//! with zero CPU copies.
+//! and Lumina share the same `wgpu::Device`; the foreign texture is drawn as a
+//! quad's image, with no copy of its pixels, so it takes rounded corners and
+//! sits under the shell's floating badge like any other quad.
 //!
 //! # Architecture
 //!
@@ -32,6 +33,10 @@ use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{ForeignTextureId, Quad};
+
+/// The foreign renderer's texture format. Lumina samples any sRGB or float
+/// format in linear light, independent of what it renders to.
+const FOREIGN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -42,14 +47,23 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 struct ForeignRenderer {
     texture: wgpu::Texture,
     view: Arc<wgpu::TextureView>,
-    width: u32,
-    height: u32,
     time: f32,
 }
 
 impl ForeignRenderer {
-    fn new(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let texture = Self::create_texture(device, width, height);
+        let view = Arc::new(texture.create_view(&Default::default()));
+
+        Self {
+            texture,
+            view,
+            time: 0.0,
+        }
+    }
+
+    fn create_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Foreign Content Texture"),
             size: wgpu::Extent3d {
                 width,
@@ -59,19 +73,10 @@ impl ForeignRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: FOREIGN_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
-        });
-        let view = Arc::new(texture.create_view(&Default::default()));
-
-        Self {
-            texture,
-            view,
-            width,
-            height,
-            time: 0.0,
-        }
+        })
     }
 
     /// Simulates foreign content by clearing to an animated color.
@@ -113,38 +118,57 @@ impl ForeignRenderer {
         encoder.finish()
     }
 
-    fn resize(
-        &mut self,
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-    ) {
-        self.texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Foreign Content Texture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+    fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.texture = Self::create_texture(device, width, height);
         self.view = Arc::new(self.texture.create_view(&Default::default()));
-        self.width = width;
-        self.height = height;
     }
 }
 
 const TOOLBAR_HEIGHT: f32 = 48.0;
 const STATUS_HEIGHT: f32 = 28.0;
+const VIEWPORT_PADDING: f32 = 10.0;
 
-fn create_shell_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
+/// The foreign viewport's rect `[x, y, width, height]` in logical pixels.
+fn viewport_rect(width: f32, height: f32) -> [f32; 4] {
+    [
+        VIEWPORT_PADDING,
+        TOOLBAR_HEIGHT + VIEWPORT_PADDING,
+        (width - VIEWPORT_PADDING * 2.0).max(1.0),
+        (height - TOOLBAR_HEIGHT - STATUS_HEIGHT - VIEWPORT_PADDING * 2.0).max(1.0),
+    ]
+}
+
+/// The viewport's size in physical pixels, for a 1:1 foreign texture.
+fn viewport_physical_size(renderer: &lumina::Renderer) -> (u32, u32) {
+    let (logical_w, logical_h) = renderer.size();
+    let (physical_w, _) = renderer.physical_size();
+    let scale = physical_w as f32 / logical_w;
+    let [_, _, w, h] = viewport_rect(logical_w, logical_h);
+    (((w * scale) as u32).max(1), ((h * scale) as u32).max(1))
+}
+
+fn create_shell_quads(width: f32, height: f32, time: f32, viewport: ForeignTextureId) -> Vec<Quad> {
     let mut quads = Vec::new();
+
+    // The foreign content, rounded like any quad.
+    let [x, y, w, h] = viewport_rect(width, height);
+    quads.push(
+        Quad::new()
+            .at(x, y)
+            .size(w, h)
+            .foreign_texture(viewport)
+            .corner_radii([10.0; 4]),
+    );
+
+    // A badge floating over the foreign content.
+    quads.push(
+        Quad::new()
+            .at(x + w - 132.0, y + 12.0)
+            .size(120.0, 28.0)
+            .color(Color::srgba(0.1, 0.1, 0.14, 0.85))
+            .corner_radii([14.0; 4])
+            .z(1.0),
+    );
 
     // Toolbar background
     quads.push(
@@ -217,59 +241,16 @@ struct ForeignTextureApp {
 
 impl App for ForeignTextureApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
-        // === Foreign texture setup ===
-        // Step 1: Query the format the foreign texture must use
-        let format = renderer.render_target_format();
-        let device = renderer.device_arc();
-
-        // Step 2: Compute viewport in logical pixels (for layout positioning)
-        // and physical pixels (for GPU texture creation)
-        let (logical_w, logical_h) = renderer.size();
-        let padding = 10.0;
-        let vp_logical_w = (logical_w - padding * 2.0).max(1.0);
-        let vp_logical_h = (logical_h - TOOLBAR_HEIGHT - STATUS_HEIGHT - padding * 2.0).max(1.0);
-
-        // Physical pixel dimensions for the actual GPU texture
-        let (phys_w, _phys_h) = renderer.physical_size();
-        let scale = phys_w as f32 / logical_w;
-        let vp_phys_w = (vp_logical_w * scale) as u32;
-        let vp_phys_h = (vp_logical_h * scale) as u32;
-
-        // Step 3: Create foreign renderer on the SAME device (physical pixels)
-        let foreign = ForeignRenderer::new(&device, vp_phys_w.max(1), vp_phys_h.max(1), format);
-
-        // Step 4: Register the foreign texture with Lumina
+        // The foreign renderer draws on the same device, into a texture sized
+        // to the viewport's physical pixels, which Lumina then samples 1:1.
+        let (vp_w, vp_h) = viewport_physical_size(renderer);
+        let foreign = ForeignRenderer::new(renderer.device(), vp_w, vp_h);
         let foreign_id = renderer
-            .register_foreign_texture(
-                foreign.view.clone(),
-                (foreign.width, foreign.height),
-                format,
-            )
+            .register_foreign_texture(foreign.view.clone())
             .expect("Failed to register foreign texture");
 
-        // Step 5: Set where the foreign texture appears on screen (logical pixels)
-        renderer.set_foreign_texture_dest(
-            foreign_id,
-            [
-                padding,
-                TOOLBAR_HEIGHT + padding,
-                vp_logical_w,
-                vp_logical_h,
-            ],
-            1.0,
-            0.0,
-        );
-
-        // Step 6: Register pre-render callback for frame synchronization
-        // (In this demo we render inline, but real apps would use this)
-        // renderer.on_pre_render(move |device, queue| { foreign.render(device, queue) });
-
         println!("Lumina v{} - Foreign Texture Compositing", lumina::VERSION);
-        println!("Format: {:?}", format);
-        println!(
-            "Viewport: {:.0}x{:.0} logical, {}x{} physical",
-            vp_logical_w, vp_logical_h, vp_phys_w, vp_phys_h
-        );
+        println!("Foreign texture: {vp_w}x{vp_h} {FOREIGN_FORMAT:?}");
         println!("Press Q or Escape to quit");
 
         self.foreign_renderer = Some(foreign);
@@ -292,43 +273,19 @@ impl App for ForeignTextureApp {
             }
             WindowEvent::Resized(_) => {
                 // The runner already forwarded the resize to the renderer;
-                // recreate the foreign texture to match the new physical
-                // viewport and re-register it.
+                // the foreign renderer recreates its texture at the new
+                // physical viewport size and hands Lumina the new view.
                 if let (Some(foreign), Some(foreign_id)) =
                     (&mut self.foreign_renderer, self.foreign_id)
                 {
-                    let format = cx.renderer.render_target_format();
-                    let device = cx.renderer.device_arc();
-
-                    // Recompute viewport in logical and physical pixels
-                    let (lw, lh) = cx.renderer.size();
-                    let padding = 10.0;
-                    let vp_lw = (lw - padding * 2.0).max(1.0);
-                    let vp_lh = (lh - TOOLBAR_HEIGHT - STATUS_HEIGHT - padding * 2.0).max(1.0);
-
-                    let (pw, _ph) = cx.renderer.physical_size();
-                    let scale = pw as f32 / lw;
-                    let vp_pw = ((vp_lw * scale) as u32).max(1);
-                    let vp_ph = ((vp_lh * scale) as u32).max(1);
-
-                    // Recreate foreign texture at new physical size
-                    foreign.resize(&device, vp_pw, vp_ph, format);
-
-                    // Update registration with new view
-                    let _ = cx.renderer.update_foreign_texture(
-                        foreign_id,
-                        foreign.view.clone(),
-                        (vp_pw, vp_ph),
-                        format,
-                    );
-
-                    // Update logical dest rect
-                    cx.renderer.set_foreign_texture_dest(
-                        foreign_id,
-                        [padding, TOOLBAR_HEIGHT + padding, vp_lw, vp_lh],
-                        1.0,
-                        0.0,
-                    );
+                    let (vp_w, vp_h) = viewport_physical_size(cx.renderer);
+                    foreign.resize(cx.renderer.device(), vp_w, vp_h);
+                    if let Err(e) = cx
+                        .renderer
+                        .update_foreign_texture(foreign_id, foreign.view.clone())
+                    {
+                        eprintln!("Foreign texture update failed: {e}");
+                    }
                 }
             }
             _ => {}
@@ -346,8 +303,10 @@ impl App for ForeignTextureApp {
             frame.renderer.queue().submit(std::iter::once(foreign_cmds));
         }
 
-        // Lumina renders the shell + composites the foreign texture
-        let quads = create_shell_quads(frame.width, frame.height, time);
+        let Some(viewport) = self.foreign_id else {
+            return Ok(());
+        };
+        let quads = create_shell_quads(frame.width, frame.height, time, viewport);
 
         frame
             .renderer

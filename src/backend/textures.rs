@@ -53,11 +53,14 @@
 //! ```
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::raster_decode::{
     RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, ladder_step, mip_policy,
 };
 use crate::api::{ImageFit, TextureId};
+
+mod foreign;
 
 /// Texture loading and update errors.
 #[derive(Debug, thiserror::Error)]
@@ -242,6 +245,9 @@ pub struct TextureManager {
     /// their entry with the current value, which is what protects them from
     /// eviction within the pass.
     image_pass: u64,
+    /// Views of textures another renderer owns, by id (shared with
+    /// `textures`). See [`register_foreign`](Self::register_foreign).
+    foreign: HashMap<u32, Arc<wgpu::TextureView>>,
 }
 
 /// A cached image texture with LRU bookkeeping.
@@ -345,6 +351,7 @@ impl TextureManager {
             raster_waker: None,
             raster_decoder: None,
             image_pass: 0,
+            foreign: HashMap::new(),
         }
     }
 
@@ -1214,7 +1221,10 @@ impl TextureManager {
     ///
     /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
     pub fn dimensions(&self, id: TextureId) -> Option<(u32, u32)> {
-        self.textures.get(&id.0).map(|t| (t.width, t.height))
+        self.textures
+            .get(&id.0)
+            .map(|t| (t.width, t.height))
+            .or_else(|| self.foreign_dimensions(id))
     }
 
     /// Returns the number of loaded textures.
@@ -1231,10 +1241,8 @@ impl TextureManager {
     ///
     /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
     pub fn get_info(&self, id: TextureId) -> Option<TextureInfo> {
-        self.textures.get(&id.0).map(|t| TextureInfo {
-            width: t.width,
-            height: t.height,
-        })
+        self.dimensions(id)
+            .map(|(width, height)| TextureInfo { width, height })
     }
 
     /// Updates an existing texture with new pixel data.

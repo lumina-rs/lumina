@@ -69,3 +69,6 @@ mod text_clip;
 
 #[path = "features/fade_layers.rs"]
 mod fade_layers;
+
+#[path = "features/foreign_texture.rs"]
+mod foreign_texture;
