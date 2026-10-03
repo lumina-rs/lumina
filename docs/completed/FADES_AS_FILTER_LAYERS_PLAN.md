@@ -1,9 +1,8 @@
 # Fades as Filter Layers Plan
 
-> **Status:** IMPLEMENTED on branch `fade-under-clip` in lumina and lumina-ui
-> (2026-09-26). Merge lumina first — lumina-ui's test uses
-> `FilterRegion::is_fade`. Open: the golden regeneration on the RTX 5090 (see
-> "Goldens").
+> **Status:** COMPLETE — lumina `9f2ca870` and lumina-ui `355f640`
+> (2026-09-26); the goldens below were regenerated on the RTX 5090 on
+> 2026-10-03.
 >
 > **Problem:** a fading subtree flattens and fades as one surface only when no
 > ancestor clips it. Every lumina-ui app root sits inside a window-sized scroll
@@ -305,12 +304,15 @@ Rendered on the Mac before and after, these change — regenerate them on the
 - **The premultiply fallback does not fade glass.** A backdrop quad at quad
   opacity 0 still paints its full frost: the backdrop composite ignores the
   quad's opacity. Every fade that takes the fallback — past the pool, under a
-  stencil clip, with a clip inside it — leaves its glass standing.
+  stencil clip, with a clip inside it — leaves its glass standing. Still open
+  2026-10-03: neither `BackdropRegion` nor `MaterialUniforms` carries an
+  opacity, and the material composite's alpha is its edge mask alone.
 - **An explicit width loses to a single-line run's text.**
   `apply_text_min_size` (`tree_helpers.rs`) sets a non-wrapping text view's
   `min_width` to its text's width, so `.width(100)` on a truncating label still
   lays out at its natural width unless the caller also sets `.min_width(0.0)`.
-  CSS resolves a specified width first.
+  CSS resolves a specified width first. Fixed 2026-09-26: truncating text lays
+  out as `overflow-x: hidden` (`docs/investigations/TRUNCATED_TEXT_MIN_WIDTH.md`).
 
 ## Out of scope
 

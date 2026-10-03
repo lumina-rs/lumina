@@ -443,12 +443,14 @@ fn golden_rtt_mixed_trees() {
         .text_color(Color::WHITE)
         .font_size(14.0);
 
+    // A layout root always sits at the origin (taffy ignores its insets), so
+    // the right half is reached with padding rather than `left`.
     let container2 = View::new()
         .style(
             Style::new()
-                .left(TEST_WIDTH as f32 / 2.0)
-                .width(TEST_WIDTH as f32 / 2.0)
+                .width(TEST_WIDTH as f32)
                 .height(TEST_HEIGHT as f32)
+                .padding_left(Space::Px(TEST_WIDTH as f32 / 2.0))
                 .center(),
         )
         .child(box2);
@@ -460,7 +462,7 @@ fn golden_rtt_mixed_trees() {
             .text_renderer_mut()
             .expect("text renderer");
         tree2
-            .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
+            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
             .expect("Layout failed");
     }
     tree2.set_transform(RenderTransform::new().scale(0.9).opacity(0.8));
@@ -470,6 +472,19 @@ fn golden_rtt_mixed_trees() {
         .render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK)
         .unwrap();
     let (width, height) = ctx.dimensions();
+
+    // Box interiors above the labels: the direct box spans x 50..150, and the
+    // RTT box, scaled 0.9 about the tree's centre (200, 150), spans 245..335.
+    let direct = crate::common::pixel_at(&pixels, 100, 125, width).expect("in bounds");
+    let rtt = crate::common::pixel_at(&pixels, 290, 125, width).expect("in bounds");
+    assert!(
+        direct[0] > 2 * direct[1],
+        "direct box should be red at (100, 125), got {direct:?}"
+    );
+    assert!(
+        rtt[1] > 2 * rtt[0],
+        "RTT box should be green at (290, 125), got {rtt:?}"
+    );
 
     let golden = create_golden_test(&ctx);
     let result = golden
