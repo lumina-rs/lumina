@@ -968,43 +968,6 @@ impl Compositor {
                     );
                     is_first = false;
                 }
-                RenderBatch::ForeignTextureQuad {
-                    view,
-                    dest_rect,
-                    opacity,
-                    ..
-                } => {
-                    // See TextureQuad above: clear the background to clear_color,
-                    // then composite the foreign texture over it (Load).
-                    if is_first {
-                        self.clear_target(encoder, target, ctx.clear_color)?;
-                    }
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    resources.blit_pipeline.encode_positioned(
-                        encoder,
-                        device,
-                        &crate::backend::pipelines::BlitPositionedParams {
-                            source_premultiplied: false,
-                            source: view,
-                            target,
-                            source_rect: [0.0, 0.0, 1.0, 1.0],
-                            dest_rect: [
-                                dest_rect[0] * scale,
-                                dest_rect[1] * scale,
-                                dest_rect[2] * scale,
-                                dest_rect[3] * scale,
-                            ],
-                            viewport_size: [width as f32, height as f32],
-                            opacity: *opacity,
-                            corner_radii: [0.0; 4],
-                            clear: false,
-                        },
-                    );
-                    is_first = false;
-                }
             }
         }
 

@@ -2818,7 +2818,7 @@ impl Compositor {
                             ));
                         }
                     }
-                    RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                    RenderBatch::TextureQuad { .. } => {
                         // Texture quads have no text to accumulate - rendered via blit in the render loop
                     }
                     RenderBatch::VibrantText(text_items) => {
@@ -3139,37 +3139,6 @@ impl Compositor {
                             );
                         }
                     }
-                    RenderBatch::ForeignTextureQuad {
-                        view,
-                        dest_rect,
-                        opacity,
-                        ..
-                    } => {
-                        // Blit foreign texture to output at its z-position
-                        if first_batch {
-                            Self::clear_view_background(encoder, target, wgpu_clear_color);
-                        }
-                        let resources = self
-                            .resources
-                            .as_ref()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        resources.blit_pipeline.encode_positioned(
-                            encoder,
-                            &device,
-                            &crate::backend::pipelines::BlitPositionedParams {
-                                source_premultiplied: false,
-                                source: view,
-                                target,
-                                source_rect: [0.0, 0.0, 1.0, 1.0],
-                                dest_rect: *dest_rect,
-                                viewport_size: [width as f32, height as f32],
-                                opacity: *opacity,
-                                corner_radii: [0.0; 4],
-                                clear: false,
-                            },
-                        );
-                        first_batch = false;
-                    }
                 }
             }
 
@@ -3196,7 +3165,7 @@ impl Compositor {
 
         // Non-text feature: the same sorted-batch compositing as the text
         // arm, minus the glyph passes — quads render through the
-        // style-indexed instancing path and RTT/foreign composites blit at
+        // style-indexed instancing path and RTT composites blit at
         // their z-positions. A `None` clear color keeps the overlay
         // semantic: the first pass loads existing content instead of
         // clearing over it.
@@ -3315,37 +3284,6 @@ impl Compositor {
                                 "TextureQuad references invalid target_index"
                             );
                         }
-                    }
-                    RenderBatch::ForeignTextureQuad {
-                        view,
-                        dest_rect,
-                        opacity,
-                        ..
-                    } => {
-                        // Blit foreign texture to output at its z-position
-                        if first_batch && first_clear {
-                            Self::clear_view_background(encoder, target, wgpu_clear_color);
-                        }
-                        let resources = self
-                            .resources
-                            .as_ref()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        resources.blit_pipeline.encode_positioned(
-                            encoder,
-                            &device,
-                            &crate::backend::pipelines::BlitPositionedParams {
-                                source_premultiplied: false,
-                                source: view,
-                                target,
-                                source_rect: [0.0, 0.0, 1.0, 1.0],
-                                dest_rect: *dest_rect,
-                                viewport_size: [width as f32, height as f32],
-                                opacity: *opacity,
-                                corner_radii: [0.0; 4],
-                                clear: false,
-                            },
-                        );
-                        first_batch = false;
                     }
                 }
             }
@@ -3854,61 +3792,6 @@ impl Compositor {
         Ok(())
     }
 
-    /// Composites foreign textures into the output.
-    ///
-    /// For each foreign texture with a destination rectangle, encodes a
-    /// positioned blit from the foreign texture to the output view.
-    /// Foreign textures are blitted in z-index order.
-    ///
-    /// This is called automatically by `Frame::present()` for `Renderer` users.
-    /// Compositor-level users (game engines, OS shells) can call this directly.
-    pub fn composite_foreign_textures(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        mut composites: Vec<crate::api::ForeignComposite>,
-        viewport_size: [f32; 2],
-    ) -> Result<(), CompositorError> {
-        use crate::backend::pipelines::BlitPositionedParams;
-
-        if composites.is_empty() {
-            return Ok(());
-        }
-
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-
-        // Sort by z-index so they layer correctly
-        composites.sort_by(|a, b| {
-            a.z_index
-                .partial_cmp(&b.z_index)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        for composite in &composites {
-            resources.blit_pipeline.encode_positioned(
-                encoder,
-                device,
-                &BlitPositionedParams {
-                    source_premultiplied: false,
-                    source: &composite.view,
-                    target: output,
-                    source_rect: [0.0, 0.0, 1.0, 1.0], // Full source texture
-                    dest_rect: composite.dest_rect,
-                    viewport_size,
-                    opacity: composite.opacity,
-                    corner_radii: [0.0; 4],
-                    clear: false, // Load existing content
-                },
-            );
-        }
-
-        Ok(())
-    }
-
     /// Renders a range of pre-uploaded vibrant text instances.
     ///
     /// Vibrant text automatically adapts color based on backdrop luminance.
@@ -4388,6 +4271,7 @@ impl Compositor {
             Option<u64>,
             Option<crate::layout::IsolatedLayer>,
         )> = Vec::with_capacity(groups.len());
+        let is_foreign = |id| textures.is_some_and(|t| t.is_foreign(id));
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
 
@@ -4484,7 +4368,7 @@ impl Compositor {
                             band_instances,
                             group.scroll_container_key.clone(),
                             group.filter.clone(),
-                            layer_filter_cache_key(group, scale),
+                            layer_filter_cache_key(group, scale, is_foreign),
                             group.isolated_layer.clone(),
                         ));
                     }
@@ -4499,7 +4383,7 @@ impl Compositor {
                         instances,
                         group.scroll_container_key.clone(),
                         group.filter.clone(),
-                        layer_filter_cache_key(group, scale),
+                        layer_filter_cache_key(group, scale, is_foreign),
                         group.isolated_layer.clone(),
                     ));
                 }
@@ -8559,14 +8443,14 @@ impl Compositor {
                     }
                     rendered_coalesced.insert(coalesced_idx);
 
-                    // Alpha mask blits composite onto existing content — do NOT
-                    // pre-clear the surface here. The masked blit's blend mode
-                    // handles transparency correctly: masked-out regions remain
-                    // untouched (preserving whatever was already drawn or the
-                    // initial transparent state). Pre-clearing to the clear color
-                    // would fill corners with that color instead of transparency.
-                    let first_blit = !surface_cleared;
-                    surface_cleared = true;
+                    // The masked blit blends over what the pass has drawn, so
+                    // the surface takes the pass's load op first: masked-out
+                    // corners show the frame's clear, as they would under a
+                    // group drawn after any other.
+                    if !surface_cleared {
+                        apply_load_op(encoder, target, load_op);
+                        surface_cleared = true;
+                    }
 
                     let coalesced = &coalesced_masks[coalesced_idx];
 
@@ -9005,7 +8889,7 @@ impl Compositor {
                                 viewport_size: [width as f32, height as f32],
                                 opacity: 1.0,
                                 corner_radii: [0.0; 4],
-                                clear: first_blit,
+                                clear: false,
                             },
                         );
                     }
@@ -10850,7 +10734,7 @@ impl Compositor {
                 RenderBatch::VibrantText(_) => {
                     // Skip vibrant text in RTT
                 }
-                RenderBatch::TextureQuad { .. } | RenderBatch::ForeignTextureQuad { .. } => {
+                RenderBatch::TextureQuad { .. } => {
                     // Skip nested texture quads in RTT
                 }
             }

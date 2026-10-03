@@ -443,6 +443,18 @@ impl Quad {
         self
     }
 
+    /// Shows a foreign texture — content another renderer draws, registered
+    /// with [`TextureManager::register_foreign`](crate::TextureManager::register_foreign)
+    /// — stretched to the quad's box.
+    #[inline]
+    pub fn foreign_texture(mut self, id: crate::api::ForeignTextureId) -> Self {
+        self.style = self
+            .style
+            .texture(id.texture(), 1.0)
+            .image_fit(crate::api::ImageFit::Fill);
+        self
+    }
+
     /// Sets texture tiling scale.
     ///
     /// Values > 1.0 tile the texture, values < 1.0 stretch it.

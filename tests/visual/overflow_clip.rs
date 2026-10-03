@@ -201,6 +201,65 @@ fn golden_viewtree_overflow_rounded() {
     );
 }
 
+/// A rounded clip whose group is the frame's first draw: its masked-out
+/// corners, and everything else the frame never paints, show the clear colour.
+/// The masked blit blends over the surface, so the surface must take the
+/// pass's clear before it — not be cleared to transparent by the blit.
+#[test]
+#[ignore = "requires GPU backend"]
+fn rounded_overflow_clip_as_the_first_draw_keeps_the_clear() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
+    let clear = wgpu::Color {
+        r: 0.2,
+        g: 0.4,
+        b: 0.8,
+        a: 1.0,
+    };
+
+    let container = View::new()
+        .with_style(|s| {
+            s.width(120.0)
+                .height(120.0)
+                .overflow(Overflow::Hidden)
+                .corner_radius(Radius::Px(24.0))
+        })
+        .child(View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(Color::srgb(0.9, 0.2, 0.2))
+        }));
+    let root = View::new()
+        .with_style(|s| s.width(200.0).height(200.0).center())
+        .child(container);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+    let groups = tree
+        .generate_clipped_scene_uncached(&InteractionContext::new(), 0.0)
+        .quad_groups;
+
+    let pixels = harness
+        .render_clipped_groups(&groups, clear)
+        .expect("Render failed");
+    let at = |x, y| crate::common::pixel_at(&pixels, x, y, 200).expect("in bounds");
+
+    let unpainted = at(5, 5);
+    assert!(
+        unpainted[3] == 255 && unpainted[2] > unpainted[0],
+        "outside the container shows the opaque blue clear, got {unpainted:?}"
+    );
+    assert_eq!(
+        at(41, 41),
+        unpainted,
+        "the masked-out corner shows the clear"
+    );
+    let inside = at(100, 100);
+    assert!(
+        inside[0] > 200 && inside[2] < 100,
+        "inside is the red child, got {inside:?}"
+    );
+}
+
 /// Overflow:hidden WITHOUT corner_radius should clip rectangularly (no stencil).
 /// Child extends beyond parent bounds — should be cut at the rect edge.
 #[test]

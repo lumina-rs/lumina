@@ -11164,7 +11164,7 @@ fn patch_subtree_layout_correct_after_compute() {
 
 // === Animation counter delta tests ===
 //
-// `patch_subtree` maintains `continuous_animation_count` as a delta against
+// `patch_subtree` maintains the live-content counts as a delta against
 // the patched subtree, instead of walking the whole tree. These tests pin the
 // invariant for the four interesting transitions: add, remove, stable, and
 // nested-under-patched-root.
@@ -11299,6 +11299,82 @@ fn patch_subtree_counts_nested_animations_in_replacement_subtree() {
     // Two animations were introduced; the boolean accessor should now be true,
     // and the debug invariant inside patch_subtree would have caught a bad delta.
     assert!(tree.has_continuous_animations());
+}
+
+// === Foreign texture counter ===
+//
+// A foreign texture's producer redraws it without a rebuild, so the tree must
+// know it holds one — through construction, `set_root` and `patch_subtree` —
+// and refuse every content cache while it does.
+
+fn foreign_viewport(key: &'static str) -> View {
+    View::new()
+        .key(key)
+        .foreign_texture(crate::api::ForeignTextureId(1))
+        .with_style(|s| s.width(50.0).height(50.0))
+}
+
+fn page(content: View) -> View {
+    View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().key("panel").child(content))
+}
+
+#[test]
+fn a_nested_foreign_texture_bypasses_content_caches_at_rest() {
+    let tree = ViewTree::new(page(foreign_viewport("viewport"))).expect("tree");
+    let mut state = InteractionContext::new();
+    state.clear_state_changed();
+
+    assert!(tree.has_foreign_textures());
+    assert!(!tree.has_continuous_animations());
+    assert!(
+        tree.should_bypass_content_caches(&state),
+        "a cache holding a foreign texture would freeze it"
+    );
+}
+
+#[test]
+fn set_root_recounts_foreign_textures() {
+    let mut tree = ViewTree::new(page(View::new().key("still"))).expect("tree");
+    assert!(!tree.has_foreign_textures());
+
+    tree.set_root(page(foreign_viewport("viewport")))
+        .expect("set_root");
+    assert!(tree.has_foreign_textures());
+
+    tree.set_root(page(View::new().key("still")))
+        .expect("set_root");
+    assert!(!tree.has_foreign_textures());
+}
+
+#[test]
+fn patch_subtree_adds_and_removes_a_foreign_texture() {
+    let mut tree = ViewTree::new(page(View::new().key("slot"))).expect("tree");
+
+    tree.patch_subtree("slot", foreign_viewport("slot"))
+        .expect("patch in");
+    assert!(tree.has_foreign_textures());
+
+    tree.patch_subtree("slot", View::new().key("slot"))
+        .expect("patch out");
+    assert!(!tree.has_foreign_textures());
+}
+
+#[test]
+fn patching_one_foreign_view_away_keeps_another() {
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(foreign_viewport("left"))
+        .child(foreign_viewport("right"));
+    let mut tree = ViewTree::new(root).expect("tree");
+
+    tree.patch_subtree("left", View::new().key("left"))
+        .expect("patch");
+    assert!(
+        tree.has_foreign_textures(),
+        "the delta applies to the cached count, not a recount of the patch"
+    );
 }
 
 // =============================================================================

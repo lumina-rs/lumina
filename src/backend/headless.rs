@@ -833,6 +833,46 @@ impl HeadlessContext {
         &self.textures
     }
 
+    /// Registers a view of a texture another renderer draws into, to show
+    /// with [`View::foreign_texture`](crate::View::foreign_texture) or
+    /// [`Quad::foreign_texture`](crate::Quad::foreign_texture) — the headless
+    /// twin of [`Renderer::register_foreign_texture`](crate::Renderer::register_foreign_texture).
+    ///
+    /// # Errors
+    ///
+    /// The [`ForeignTextureError`](crate::ForeignTextureError) naming the
+    /// requirement the texture misses.
+    pub fn register_foreign_texture(
+        &mut self,
+        view: std::sync::Arc<wgpu::TextureView>,
+    ) -> Result<crate::api::ForeignTextureId, crate::api::ForeignTextureError> {
+        let layout = self
+            .compositor
+            .texture_bind_group_layout()
+            .ok_or(crate::api::ForeignTextureError::CompositorNotInitialized)?;
+        self.textures.register_foreign(&self.device, layout, view)
+    }
+
+    /// Replaces a foreign texture's view; see
+    /// [`Renderer::update_foreign_texture`](crate::Renderer::update_foreign_texture).
+    ///
+    /// # Errors
+    ///
+    /// [`ForeignTextureError::NotFound`](crate::ForeignTextureError::NotFound)
+    /// for an unregistered id, or the error naming the requirement the new
+    /// texture misses.
+    pub fn update_foreign_texture(
+        &mut self,
+        id: crate::api::ForeignTextureId,
+        view: std::sync::Arc<wgpu::TextureView>,
+    ) -> Result<(), crate::api::ForeignTextureError> {
+        let layout = self
+            .compositor
+            .texture_bind_group_layout()
+            .ok_or(crate::api::ForeignTextureError::CompositorNotInitialized)?;
+        self.textures.update_foreign(&self.device, layout, id, view)
+    }
+
     /// Loads an SVG image as a GPU texture.
     ///
     /// Rasterizes the SVG at the given `width` × `height` (logical pixels),
@@ -1250,7 +1290,6 @@ impl HeadlessContext {
                 textures: Some(&self.textures),
                 cursor: None,
                 rtt_composites: rtt_refs,
-                foreign_composites: None,
             },
         ) {
             tracing::error!(error = %e, "Headless Frame API path render failed");

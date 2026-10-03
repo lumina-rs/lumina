@@ -521,14 +521,6 @@ impl Compositor {
                 .extend_from_slice(composites);
         }
 
-        // Store foreign composites for injection into SortedRenderData
-        self.state.pending_foreign_composites.clear();
-        if let Some(composites) = request.foreign_composites {
-            self.state
-                .pending_foreign_composites
-                .extend_from_slice(composites);
-        }
-
         // Convert Quads to QuadInstances, auto-registering materials
         #[cfg(feature = "profiler")]
         let convert_start = web_time::Instant::now();
@@ -733,17 +725,6 @@ impl Compositor {
                 );
             }
 
-            // Inject foreign texture composites at their z-positions
-            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
-            for composite in pending_foreign {
-                render_data.insert_foreign_texture_quad(
-                    composite.view,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.z_index,
-                );
-            }
-
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
@@ -858,9 +839,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. }
-                    | RenderBatch::TextureQuad { .. }
-                    | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -1022,7 +1001,7 @@ impl Compositor {
         }
 
         // Non-text: the same sorted-batch executor path, minus the glyph
-        // passes — RTT and foreign composites z-interleave with quads
+        // passes — RTT composites z-interleave with quads
         // identically in both configurations.
         #[cfg(not(feature = "text"))]
         {
@@ -1038,17 +1017,6 @@ impl Compositor {
                     composite.corner_radii,
                     composite.z_index,
                     composite.content_size,
-                );
-            }
-
-            // Inject foreign texture composites at their z-positions
-            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
-            for composite in pending_foreign {
-                render_data.insert_foreign_texture_quad(
-                    composite.view,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.z_index,
                 );
             }
 
@@ -1227,17 +1195,6 @@ impl Compositor {
                 );
             }
 
-            // Inject foreign texture composites at their z-positions
-            let pending_foreign = std::mem::take(&mut self.state.pending_foreign_composites);
-            for composite in pending_foreign {
-                render_data.insert_foreign_texture_quad(
-                    composite.view,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.z_index,
-                );
-            }
-
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
             self.state.current_max_z = Some(render_data.max_z);
@@ -1350,9 +1307,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. }
-                    | RenderBatch::TextureQuad { .. }
-                    | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -1463,8 +1418,8 @@ impl Compositor {
         let render_data = {
             let mut render_data = SortedRenderData::from_quads(instances);
 
-            // Inject pending RTT and foreign composites at their z-positions,
-            // matching the text arm above.
+            // Inject pending RTT composites at their z-positions, matching the
+            // text arm above.
             for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
                 render_data.insert_texture_quad(
                     composite.target_index,
@@ -1473,14 +1428,6 @@ impl Compositor {
                     composite.corner_radii,
                     composite.z_index,
                     composite.content_size,
-                );
-            }
-            for composite in std::mem::take(&mut self.state.pending_foreign_composites) {
-                render_data.insert_foreign_texture_quad(
-                    composite.view,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.z_index,
                 );
             }
 
@@ -1773,9 +1720,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. }
-                    | RenderBatch::TextureQuad { .. }
-                    | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 
@@ -2392,9 +2337,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. }
-                    | RenderBatch::TextureQuad { .. }
-                    | RenderBatch::ForeignTextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
                 }
             }
 

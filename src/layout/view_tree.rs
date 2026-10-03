@@ -396,14 +396,13 @@ pub struct ViewTree {
     /// `key_to_id`, so the per-frame timeline drive touches only them.
     pub(super) scroll_timeline_views: Vec<ViewId>,
 
-    /// Number of views in the current tree that have a `ContinuousAnimation`.
+    /// How many views draw pixels that change without a rebuild.
     ///
     /// Maintained incrementally: initialized by `ViewTree::new` and `set_root`
     /// from a single full walk, then adjusted by `patch_subtree` via the
-    /// (new − old) animation count of the patched subtree. This avoids the
+    /// (new − old) counts of the patched subtree. This avoids the
     /// O(total tree) walk that would otherwise run on every partial update.
-    /// `has_continuous_animations()` returns `count > 0`.
-    continuous_animation_count: usize,
+    live_content: LiveContent,
 
     /// Set when any scroll offset changes this frame. Cleared after scene
     /// generation. Used by the renderer to bypass content layer caches so
@@ -506,7 +505,7 @@ impl ViewTree {
     pub fn new(root: View) -> Result<Self, LayoutError> {
         let _span = tracing::debug_span!("ViewTree::new").entered();
         let now = Instant::now();
-        let initial_animation_count = count_continuous_animations(&root);
+        let initial_live_content = LiveContent::of(&root);
         let mut tree = Self {
             root,
             layout: Layout::new(),
@@ -571,7 +570,7 @@ impl ViewTree {
             layout_styles_stale: false,
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
-            continuous_animation_count: initial_animation_count,
+            live_content: initial_live_content,
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
             presence_ghosts: Vec::new(),
@@ -915,7 +914,7 @@ impl ViewTree {
         // about to evict. Only runs when `begin_shared_transition` armed it.
         self.capture_shared_elements(&old_root, &old_node_transforms);
 
-        self.continuous_animation_count = count_continuous_animations(&self.root);
+        self.live_content = LiveContent::of(&self.root);
         self.build_layout_tree()?;
 
         // Restore captured_view by key
@@ -1005,7 +1004,7 @@ impl ViewTree {
         let old_layout_hash = old_view.style.layout_hash();
         let old_children_count = old_view.children.len();
         let old_key = old_view.key.clone();
-        let old_subtree_animation_count = count_continuous_animations(old_view);
+        let old_subtree_live_content = LiveContent::of(old_view);
         let mut old_subtree_keys_vec = Vec::new();
         Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
         let old_subtree_key_set: HashSet<Cow<'static, str>> = old_subtree_keys_vec
@@ -1269,28 +1268,27 @@ impl ViewTree {
         }
         self.scene_cache.propagate_rebuild_dirty();
 
-        // 13. Update continuous animation count via subtree delta and bump
-        //     the rebuild counter. The old subtree's animation count was
-        //     captured in step 2 from `old_view`; here we walk only the
-        //     replacement subtree (O(component size)) and apply the delta
-        //     to the cached count, avoiding the O(total tree) walk that
-        //     was on the partial-update hot path.
-        let new_subtree_animation_count = view_at_in(&self.root, &self.view_paths, target_id)
-            .map(count_continuous_animations)
-            .unwrap_or(0);
-        self.continuous_animation_count = self
-            .continuous_animation_count
-            .saturating_sub(old_subtree_animation_count)
-            + new_subtree_animation_count;
+        // 13. Update the live-content counts via subtree delta and bump
+        //     the rebuild counter. The old subtree's counts were captured in
+        //     step 2 from `old_view`; here we walk only the replacement
+        //     subtree (O(component size)) and apply the delta to the cached
+        //     counts, avoiding the O(total tree) walk that was on the
+        //     partial-update hot path.
+        let new_subtree_live_content = view_at_in(&self.root, &self.view_paths, target_id)
+            .map(LiveContent::of)
+            .unwrap_or_default();
+        self.live_content = self
+            .live_content
+            .patched(old_subtree_live_content, new_subtree_live_content);
         self.rebuild_counter += 1;
 
         #[cfg(debug_assertions)]
         {
             self.debug_verify_view_paths();
             debug_assert_eq!(
-                self.continuous_animation_count,
-                count_continuous_animations(&self.root),
-                "continuous_animation_count out of sync with tree after patch_subtree",
+                self.live_content,
+                LiveContent::of(&self.root),
+                "live_content out of sync with tree after patch_subtree",
             );
         }
 
@@ -2456,18 +2454,6 @@ impl ViewTree {
             .quad_groups
     }
 
-    /// Collects screen-space viewports for views with foreign textures.
-    ///
-    /// After layout is computed, call this to discover which views have
-    /// `foreign_texture_id` set and where they are positioned. The renderer
-    /// uses this to automatically set destination rects for compositing.
-    ///
-    /// This is called automatically by `Frame::view_tree()` and related methods.
-    /// You only need to call this directly when using the `Compositor` API.
-    pub fn collect_foreign_viewports(&self) -> Vec<view_tree_render::ForeignViewport> {
-        view_tree_render::collect_foreign_viewports(self)
-    }
-
     // ==========================================================================
     // Animated Clipped Quad Generation
     // ==========================================================================
@@ -3514,7 +3500,16 @@ impl ViewTree {
     /// frame without triggering a view tree rebuild.
     #[inline]
     pub fn has_continuous_animations(&self) -> bool {
-        self.continuous_animation_count > 0
+        self.live_content.continuous_animations > 0
+    }
+
+    /// Returns true if any view in the current tree shows a foreign texture.
+    ///
+    /// Its producer redraws it without the tree knowing, so a content cache
+    /// holding it would freeze it: the renderer bypasses them all.
+    #[inline]
+    pub fn has_foreign_textures(&self) -> bool {
+        self.live_content.foreign_textures > 0
     }
 
     /// Returns true if any overlay still owes frames to its entry or exit
@@ -3608,6 +3603,7 @@ impl ViewTree {
             || state.state_changed()
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()
+            || self.has_foreign_textures()
             || self.has_active_presence(state)
             || self.content_changed_after_rebuild
     }
@@ -4480,17 +4476,46 @@ pub(super) fn populate_view_paths(
     }
 }
 
-/// Recursively counts views in the subtree that have a `ContinuousAnimation`.
+/// Counts of the views in a subtree whose pixels change from frame to frame
+/// without a rebuild — what content caches must not hold.
 ///
-/// Used by `ViewTree::new` and `set_root` for fresh initialization, and by
-/// `patch_subtree` for both old/new subtree counts (to apply a delta to the
-/// cached `continuous_animation_count`) and as a debug invariant check.
-fn count_continuous_animations(view: &View) -> usize {
-    let mut count = if view.animation.is_some() { 1 } else { 0 };
-    for child in &view.children {
-        count += count_continuous_animations(child);
+/// Taken by `ViewTree::new` and `set_root` for the whole tree, and by
+/// `patch_subtree` for the old and new subtree (to apply a delta to the
+/// cached counts) and as a debug invariant check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LiveContent {
+    /// Views running a [`ContinuousAnimation`](crate::api::ContinuousAnimation).
+    continuous_animations: usize,
+    /// Views showing a foreign texture.
+    foreign_textures: usize,
+}
+
+impl LiveContent {
+    /// Counts `view` and its descendants.
+    fn of(view: &View) -> Self {
+        let mut live = Self {
+            continuous_animations: usize::from(view.animation.is_some()),
+            foreign_textures: usize::from(view.foreign_texture_id.is_some()),
+        };
+        for child in &view.children {
+            let below = Self::of(child);
+            live.continuous_animations += below.continuous_animations;
+            live.foreign_textures += below.foreign_textures;
+        }
+        live
     }
-    count
+
+    /// These counts with a replaced subtree's `old` counts swapped for `new`.
+    fn patched(self, old: Self, new: Self) -> Self {
+        Self {
+            continuous_animations: self
+                .continuous_animations
+                .saturating_sub(old.continuous_animations)
+                + new.continuous_animations,
+            foreign_textures: self.foreign_textures.saturating_sub(old.foreign_textures)
+                + new.foreign_textures,
+        }
+    }
 }
 
 #[cfg(test)]

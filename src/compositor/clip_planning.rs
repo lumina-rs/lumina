@@ -300,13 +300,25 @@ pub(super) fn alpha_masks_match(
 /// the same key: the texels are unchanged, only the composite position moves. A
 /// sub-pixel move changes where the content falls within those texels, and so the
 /// key. The key changes exactly when the finished layer would.
+///
+/// A group that samples a foreign texture (`is_foreign`) has no key: its producer
+/// redraws it without changing any quad, so no fingerprint of the quads follows its
+/// texels, and a cached layer would freeze it.
 pub(super) fn layer_filter_cache_key(
     group: &crate::layout::ClippedQuadGroup,
     scale: f32,
+    is_foreign: impl Fn(crate::api::TextureId) -> bool,
 ) -> Option<u64> {
     use std::hash::{Hash, Hasher};
 
     let filter = group.filter.as_ref()?;
+    if group
+        .quads
+        .iter()
+        .any(|q| q.style.shows_texture() && is_foreign(q.style.texture))
+    {
+        return None;
+    }
     let mut hasher = crate::hash::FastHasher::default();
 
     let [_, _, ow, oh] = filter.bounds;
@@ -1044,10 +1056,40 @@ mod tests {
             quads: vec![crate::api::Quad::new().at(x, 10.0).size(40.0, 20.0)],
             ..Default::default()
         };
-        let key = |x: f32, opacity: f32| super::layer_filter_cache_key(&group(x, opacity), 2.0);
+        let key = |x: f32, opacity: f32| {
+            super::layer_filter_cache_key(&group(x, opacity), 2.0, |_| false)
+        };
         assert_eq!(key(10.25, 0.5), key(11.25, 0.5), "a two-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.75, 0.5), "a one-pixel move at 2×");
         assert_ne!(key(10.25, 0.5), key(10.5, 0.5), "a half-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.25, 0.9), "composite opacity");
+    }
+
+    /// A layer holding a foreign texture is never cached: its quads stay the same
+    /// while the texels under them change every frame the producer renders.
+    #[test]
+    fn a_layer_sampling_a_foreign_texture_has_no_cache_key() {
+        use crate::api::{ForeignTextureId, Quad, TextureId};
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        let foreign = ForeignTextureId(3);
+        let group = |quad: Quad| ClippedQuadGroup {
+            filter: Some(FilterRegion::fade([0.0, 0.0, 40.0, 20.0], 0.5)),
+            quads: vec![Quad::new().size(40.0, 20.0), quad],
+            ..Default::default()
+        };
+        let is_foreign = |id: TextureId| id == foreign.texture();
+
+        let showing = group(Quad::new().size(40.0, 20.0).foreign_texture(foreign));
+        assert_eq!(
+            super::layer_filter_cache_key(&showing, 1.0, is_foreign),
+            None
+        );
+
+        let image = group(Quad::new().size(40.0, 20.0).with_texture(TextureId(9), 1.0));
+        assert!(
+            super::layer_filter_cache_key(&image, 1.0, is_foreign).is_some(),
+            "an owned image keeps its key"
+        );
     }
 }

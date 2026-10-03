@@ -133,7 +133,6 @@ pub use api::{
     FontFeatures,
     FontStyle,
     FontWeight,
-    ForeignComposite,
     ForeignTextureError,
     ForeignTextureId,
     GesturePhase,
@@ -329,14 +328,13 @@ pub use engine::{
 pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
     DECELERATION_NORMAL, DEFAULT_RELEASE_THRESHOLD, DISMISS_THRESHOLD, FLING_DECISIVE,
-    FocusDirection, FocusState, ForeignViewport, INPUT_GRACE_PERIOD, InteractionContext,
-    InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
-    NodeTransform, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
-    RUBBER_BAND_COEFFICIENT, RasterImageRequest, Rect, RenderTransform,
-    SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
-    ScreenTransitionResolution, ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer,
-    TimerHandle, TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState,
-    ViewTree,
+    FocusDirection, FocusState, INPUT_GRACE_PERIOD, InteractionContext, InteractiveDismiss,
+    LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection, NodeTransform,
+    OverlayLayer, OverlayResolver, OverscrollMode, PositionedText, RUBBER_BAND_COEFFICIENT,
+    RasterImageRequest, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z,
+    ScreenRole, ScreenTransition, ScreenTransitionResolution, ScreenTransitionStyle, Scroller,
+    SvgImageRequest, TextMeasurer, TimerHandle, TransitionState, VELOCITY_THRESHOLD,
+    VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 
 // Ripple re-exports (always available)

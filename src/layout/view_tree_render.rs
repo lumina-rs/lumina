@@ -8,8 +8,7 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::{
-    ContinuousAnimation, ForeignTextureId, ImageFit, Quad, RasterImageSource, Style,
-    SvgImageSource, View, ViewId,
+    ContinuousAnimation, ImageFit, Quad, RasterImageSource, Style, SvgImageSource, View, ViewId,
 };
 
 use super::interaction_state::InteractionContext;
@@ -146,134 +145,6 @@ mod shake_tests {
         assert!(
             (a.translation[0] - b.translation[0]).abs() > 1e-3,
             "a half-turn phase offset must move siblings differently"
-        );
-    }
-}
-
-// ==========================================================================
-// Foreign Texture Viewport Collection
-// ==========================================================================
-
-/// Screen-space metadata for a View with a foreign texture.
-///
-/// Collected during layout traversal so the renderer can automatically
-/// set destination rects for foreign texture compositing.
-#[derive(Debug, Clone)]
-pub struct ForeignViewport {
-    /// The foreign texture to composite.
-    pub id: ForeignTextureId,
-    /// Destination rectangle [x, y, width, height] in logical pixels.
-    pub dest_rect: [f32; 4],
-    /// Compositing opacity (accumulated from ancestors).
-    pub opacity: f32,
-    /// Z-index for layering.
-    pub z_index: f32,
-}
-
-/// Collects screen-space viewports for all views with `foreign_texture_id` set.
-///
-/// Traverses the view tree using the computed layout positions. Returns
-/// one [`ForeignViewport`] per view that has a foreign texture associated.
-pub fn collect_foreign_viewports(tree: &ViewTree) -> Vec<ForeignViewport> {
-    let mut viewports = Vec::new();
-    if tree.has_root_node() {
-        collect_foreign_viewports_recursive(
-            tree,
-            tree.root(),
-            TraversalPosition {
-                parent_x: 0.0,
-                parent_y: 0.0,
-                parent_z: 0.0,
-                accumulated_scale: 1.0,
-                camera: None,
-            },
-            1.0,
-            &mut viewports,
-        );
-    }
-    viewports
-}
-
-fn collect_foreign_viewports_recursive(
-    tree: &ViewTree,
-    view: &View,
-    pos: TraversalPosition,
-    parent_opacity: f32,
-    viewports: &mut Vec<ForeignViewport>,
-) {
-    let TraversalPosition {
-        parent_x,
-        parent_y,
-        parent_z,
-        accumulated_scale,
-        ..
-    } = pos;
-    let Some(node) = tree.get_node_for_view(view.id()) else {
-        return;
-    };
-
-    let Ok(layout) = tree.get_layout(node) else {
-        return;
-    };
-
-    let x = parent_x + layout.location.x * accumulated_scale;
-    let y = parent_y + layout.location.y * accumulated_scale;
-    let width = layout.size.width * accumulated_scale;
-    let height = layout.size.height * accumulated_scale;
-
-    let effective_z = parent_z + view.style.z_index;
-
-    // Apply render transform if present
-    let (tx, ty, tw, th, opacity) = if let Some(transform) = tree.effective_render_transform() {
-        let bounds = tree
-            .cached_root_bounds()
-            .unwrap_or(Rect::new(0.0, 0.0, width, height));
-        let (sx, sy) = transform.apply_scale(x, y, &bounds);
-        (
-            sx,
-            sy,
-            width * transform.scale,
-            height * transform.scale,
-            parent_opacity * transform.opacity,
-        )
-    } else {
-        (x, y, width, height, parent_opacity)
-    };
-
-    if let Some(foreign_id) = view.foreign_texture_id {
-        viewports.push(ForeignViewport {
-            id: foreign_id,
-            dest_rect: [tx, ty, tw, th],
-            opacity,
-            z_index: effective_z,
-        });
-    }
-
-    // Apply scroll offset for children (scaled by accumulated_scale)
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) = tree
-        .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| {
-            (
-                x + scroll_x * accumulated_scale,
-                y + scroll_y * accumulated_scale,
-            )
-        })
-        .unwrap_or((x, y));
-
-    for child in &view.children {
-        collect_foreign_viewports_recursive(
-            tree,
-            child,
-            TraversalPosition {
-                parent_x: child_x,
-                parent_y: child_y,
-                parent_z: effective_z,
-                accumulated_scale: child_scale,
-                camera: None,
-            },
-            opacity,
-            viewports,
         );
     }
 }
