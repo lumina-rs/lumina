@@ -8559,14 +8559,14 @@ impl Compositor {
                     }
                     rendered_coalesced.insert(coalesced_idx);
 
-                    // Alpha mask blits composite onto existing content — do NOT
-                    // pre-clear the surface here. The masked blit's blend mode
-                    // handles transparency correctly: masked-out regions remain
-                    // untouched (preserving whatever was already drawn or the
-                    // initial transparent state). Pre-clearing to the clear color
-                    // would fill corners with that color instead of transparency.
-                    let first_blit = !surface_cleared;
-                    surface_cleared = true;
+                    // The masked blit blends over what the pass has drawn, so
+                    // the surface takes the pass's load op first: masked-out
+                    // corners show the frame's clear, as they would under a
+                    // group drawn after any other.
+                    if !surface_cleared {
+                        apply_load_op(encoder, target, load_op);
+                        surface_cleared = true;
+                    }
 
                     let coalesced = &coalesced_masks[coalesced_idx];
 
@@ -9005,7 +9005,7 @@ impl Compositor {
                                 viewport_size: [width as f32, height as f32],
                                 opacity: 1.0,
                                 corner_radii: [0.0; 4],
-                                clear: first_blit,
+                                clear: false,
                             },
                         );
                     }
