@@ -11,6 +11,9 @@ use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
 use lumina::math::calculate_gaussian_weights;
 
+/// Directory for inspection dumps of rendered output (gitignored build artifact).
+const DEBUG_DIR: &str = "target/golden-debug/headless";
+
 /// Test that blur weights are computed correctly
 #[test]
 fn blur_weights_conservation_of_energy() {
@@ -108,7 +111,7 @@ fn render_rounded_rect() {
     );
 
     // Save for visual inspection
-    save_png("tests/golden/rounded_rect_actual.png", &pixels, 400, 300);
+    save_png(&format!("{DEBUG_DIR}/rounded_rect.png"), &pixels, 400, 300);
 }
 
 /// Test rendering multiple overlapping quads
@@ -147,7 +150,12 @@ fn render_multiple_quads() {
     assert_eq!(pixels.len(), 400 * 300 * 4);
 
     // Save for visual inspection
-    save_png("tests/golden/multiple_quads_actual.png", &pixels, 400, 300);
+    save_png(
+        &format!("{DEBUG_DIR}/multiple_quads.png"),
+        &pixels,
+        400,
+        300,
+    );
 }
 
 /// Test animation frame dump produces sequentially named PNGs
