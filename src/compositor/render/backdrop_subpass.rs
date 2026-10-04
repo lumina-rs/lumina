@@ -58,25 +58,22 @@ use super::params::CompositeGeometry;
 /// and a screen-anchored `source_rect` makes the copy path read the wrong
 /// slice of the blur.
 ///
-/// `target_pixel = (screen_pixel - origin) * pool_scale`, drawn over a
-/// viewport of `target_dims`.
+/// `target_pixel = screen_pixel - origin`, drawn over a viewport of
+/// `target_dims`. Every offscreen target holds its content at the screen's
+/// resolution — never stretched — so the composite back copies it 1:1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RttCoordinateTransform {
     /// Screen position of the target's pixel `(0, 0)`, in physical pixels.
     pub origin: (f32, f32),
-    /// Target pixels per screen pixel on each axis: `(1, 1)` for an
-    /// exact-size target, above 1 where a power-of-two pool texture is
-    /// stretched over a smaller box.
-    pub pool_scale: (f32, f32),
     /// The target attachment's size — the composite pass's viewport.
     pub target_dims: (u32, u32),
 }
 
 impl RttCoordinateTransform {
     /// The alpha-mask pool texture for a mask box, in the pool's own
-    /// rounding: content renders stretched over the whole power-of-two
-    /// texture, its origin truncated to a whole pixel exactly as the
-    /// alpha-mask arm's `viewport_offset` is.
+    /// rounding: content renders at the screen's resolution into the
+    /// power-of-two texture's top-left corner, its origin truncated to a whole
+    /// pixel exactly as the alpha-mask arm's `viewport_offset` is.
     ///
     /// `mask_bounds` is the mask's `[x, y, w, h]` in logical pixels. The
     /// upfront uniform prep builds its transform here and the alpha-mask arm
@@ -95,12 +92,12 @@ impl RttCoordinateTransform {
     /// [`alpha_mask_pool`](Self::alpha_mask_pool) from the mask's whole-pixel
     /// origin and size — the values the alpha-mask arm already holds.
     pub fn alpha_mask_pool_px(mask_origin: (u32, u32), mask_dims: (u32, u32)) -> Self {
-        let (mask_w, mask_h) = (mask_dims.0.max(1), mask_dims.1.max(1));
-        let (tex_w, tex_h) = AlphaMaskTargetPool::texture_dims_for(mask_w, mask_h);
         Self {
             origin: (mask_origin.0 as f32, mask_origin.1 as f32),
-            pool_scale: (tex_w as f32 / mask_w as f32, tex_h as f32 / mask_h as f32),
-            target_dims: (tex_w, tex_h),
+            target_dims: AlphaMaskTargetPool::texture_dims_for(
+                mask_dims.0.max(1),
+                mask_dims.1.max(1),
+            ),
         }
     }
 
@@ -142,7 +139,6 @@ impl RttCoordinateTransform {
         let bottom = ((by + bh + pad_b) * scale).ceil();
         Self {
             origin: (left, top),
-            pool_scale: (1.0, 1.0),
             target_dims: (
                 ((right - left) as u32).max(1),
                 ((bottom - top) as u32).max(1),
@@ -153,46 +149,35 @@ impl RttCoordinateTransform {
     /// Maps a screen-space `[x, y, w, h]` into target pixels.
     pub fn rect_to_target(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         let (ox, oy) = self.origin;
-        let (sx, sy) = self.pool_scale;
-        [(x - ox) * sx, (y - oy) * sy, w * sx, h * sy]
+        [x - ox, y - oy, w, h]
     }
 
-    /// Maps a whole-pixel screen rect into target pixels, truncating the
-    /// origin and rounding the extent up — the rounding the alpha-mask arm
-    /// applies to its content scissors, so a composite and the quads it sits
-    /// under cover the same pixels.
+    /// Maps a whole-pixel screen rect into target pixels, its origin clamped
+    /// to the target's edge — the mapping the alpha-mask arm applies to its
+    /// content scissors, so a composite and the quads it sits under cover the
+    /// same pixels.
     pub fn pixel_rect_to_target(&self, rect: [u32; 4]) -> [u32; 4] {
         let (ox, oy) = self.origin;
-        let (sx, sy) = self.pool_scale;
         [
-            ((rect[0] as f32 - ox) * sx).max(0.0) as u32,
-            ((rect[1] as f32 - oy) * sy).max(0.0) as u32,
-            (rect[2] as f32 * sx).ceil() as u32,
-            (rect[3] as f32 * sy).ceil() as u32,
+            (rect[0] as f32 - ox).max(0.0) as u32,
+            (rect[1] as f32 - oy).max(0.0) as u32,
+            rect[2],
+            rect[3],
         ]
     }
 
-    /// Radius scale: the geometric mean of the two axes. The pool's
-    /// non-square stretch is slight, and this matches how the SDF content
-    /// itself stretches in the same texture.
-    pub fn radius_scale(&self) -> f32 {
-        let (sx, sy) = self.pool_scale;
-        (sx * sy).sqrt()
-    }
-
     /// Re-expresses screen-space composite geometry in target pixels. The draw
-    /// rects move and scale, the radii scale, and `source_rect` is re-anchored
-    /// on the target-space scissor over the target viewport so the copy path's
-    /// full-viewport UV map still lands the region on its slice of the blur.
+    /// rects move, and `source_rect` is re-anchored on the target-space scissor
+    /// over the target viewport so the copy path's full-viewport UV map still
+    /// lands the region on its slice of the blur.
     fn apply(&self, geometry: CompositeGeometry, placed: &PlacedRegion) -> CompositeGeometry {
         let (tw, th) = self.target_dims;
         let anchor = self.rect_to_target(geometry.scissor_rect.map(|v| v as f32));
-        let rs = self.radius_scale();
         CompositeGeometry {
             source_rect: placed.adjusted_source_rect_for_scissor(anchor, (tw as f32, th as f32)),
             scissor_rect: self.pixel_rect_to_target(geometry.scissor_rect),
             physical_rect: self.pixel_rect_to_target(geometry.physical_rect),
-            corner_radii: geometry.corner_radii.map(|r| r * rs),
+            ..geometry
         }
     }
 }
@@ -1036,7 +1021,6 @@ mod tests {
         let (screen, placed) = screen_geometry(&region, (400, 300));
         let xform = RttCoordinateTransform {
             origin: (60.0, 50.0),
-            pool_scale: (1.0, 1.0),
             target_dims: (160, 128),
         };
         let target = xform.apply(screen, &placed);
@@ -1089,17 +1073,16 @@ mod tests {
         );
     }
 
-    /// Pool targets stretch: a mask box maps onto the whole power-of-two
-    /// texture, with the pool's 64 px floor and a whole-pixel origin.
+    /// A mask box sits 1:1 in the corner of its power-of-two pool texture,
+    /// with the pool's 64 px floor and a whole-pixel origin.
     #[test]
     fn alpha_mask_pool_transform_matches_the_pool_rounding() {
         let xform = RttCoordinateTransform::alpha_mask_pool([10.5, 20.0, 40.0, 30.0], 1.0);
         assert_eq!(xform.origin, (10.0, 20.0));
         assert_eq!(xform.target_dims, (64, 64));
-        assert!(close(xform.pool_scale.0, 1.6) && close(xform.pool_scale.1, 64.0 / 30.0));
 
         let [x, y, w, h] = xform.rect_to_target([10.0, 20.0, 40.0, 30.0]);
-        assert!(close(x, 0.0) && close(y, 0.0) && close(w, 64.0) && close(h, 64.0));
+        assert!(close(x, 0.0) && close(y, 0.0) && close(w, 40.0) && close(h, 30.0));
 
         let hidpi = RttCoordinateTransform::alpha_mask_pool([10.0, 20.0, 40.0, 30.0], 2.0);
         assert_eq!(hidpi.origin, (20.0, 40.0));
@@ -1120,14 +1103,12 @@ mod tests {
             [24.0, 24.0, 32.0, 32.0],
         );
         let xform = RttCoordinateTransform::filter_layer(&filter, 2.0);
-        assert_eq!(xform.pool_scale, (1.0, 1.0));
         assert_eq!(
             xform.origin,
             (24.0, 24.0),
             "3σ = 12 logical px of padding at 2×"
         );
         assert_eq!(xform.target_dims, (112, 112));
-        assert_eq!(xform.radius_scale(), 1.0);
     }
 
     /// A layer at a fractional position gets a whole-pixel origin, grown so
@@ -1141,19 +1122,18 @@ mod tests {
         assert_eq!(xform.target_dims, (61, 81));
     }
 
-    /// Pixel rects truncate their origin and round their extent up, so a
-    /// composite covers at least the pixels its content stratum drew.
+    /// Pixel rects shift by the origin, so a composite covers the pixels its
+    /// content stratum drew.
     #[test]
-    fn pixel_rect_to_target_truncates_origin_and_rounds_extent_up() {
+    fn pixel_rect_to_target_shifts_by_the_origin() {
         let xform = RttCoordinateTransform {
             origin: (10.0, 10.0),
-            pool_scale: (1.5, 1.5),
             target_dims: (64, 64),
         };
-        assert_eq!(xform.pixel_rect_to_target([13, 13, 10, 10]), [4, 4, 15, 15]);
+        assert_eq!(xform.pixel_rect_to_target([13, 13, 10, 10]), [3, 3, 10, 10]);
         assert_eq!(
             xform.pixel_rect_to_target([2, 2, 10, 10]),
-            [0, 0, 15, 15],
+            [0, 0, 10, 10],
             "a rect starting left of the target clamps to its edge"
         );
     }

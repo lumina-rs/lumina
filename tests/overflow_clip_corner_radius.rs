@@ -567,3 +567,133 @@ fn number_input_buttons_visible_at_scale_2() {
         "value text inside the clipped input must render at scale 2.0: {glyphs} white pixels"
     );
 }
+
+// =============================================================================
+// A rounded clip copies its content 1:1
+// =============================================================================
+//
+// A rounded `overflow: hidden` renders its content offscreen and composites it
+// through the rounded mask. The offscreen copy must not resample: away from
+// the corners, the content shows exactly as a square clip shows it. One-pixel
+// stripes make any resampling plain — stretched over a larger texture and
+// sampled back, alternate pixels blend toward grey.
+
+const PANEL: [f32; 4] = [40.0, 20.0, 120.0, 100.0];
+const PANEL_RADIUS: f32 = 16.0;
+const STRIPED_W: u32 = 200;
+const STRIPED_H: u32 = 140;
+
+/// One-pixel white stripes on black filling a `PANEL`-sized clip: vertical
+/// ones in the top half, horizontal ones in the bottom.
+fn striped_panel(radius: f32) -> View {
+    let [_, _, w, h] = PANEL;
+    let stripe = |x: f32, y: f32, sw: f32, sh: f32| {
+        View::new().with_style(move |s| {
+            s.absolute()
+                .left(x)
+                .top(y)
+                .width(sw)
+                .height(sh)
+                .background(Color::WHITE)
+        })
+    };
+    let mut panel = View::new().with_style(move |s| {
+        s.width(w)
+            .height(h)
+            .background(Color::BLACK)
+            .corner_radius(Radius::Px(radius))
+            .overflow(Overflow::Hidden)
+    });
+    for column in (0..w as u32).step_by(2) {
+        panel = panel.child(stripe(column as f32, 0.0, 1.0, h / 2.0));
+    }
+    for row in (h as u32 / 2..h as u32).step_by(2) {
+        panel = panel.child(stripe(0.0, row as f32, w, 1.0));
+    }
+    panel
+}
+
+/// The striped panel at `PANEL`'s origin, inside a scroll container that
+/// caches its content in a layer of its own when `cached`.
+fn striped_scene(radius: f32, cached: bool) -> ViewTree {
+    let [x, y, w, h] = PANEL;
+    let scroller = View::new().key("scroller").with_style(move |s| {
+        s.absolute()
+            .left(x)
+            .top(y)
+            .width(w)
+            .height(h)
+            .overflow(Overflow::Scroll)
+            .cache_scroll_content(cached)
+    });
+    let root = View::new()
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+        .child(scroller.child(striped_panel(radius)));
+    let mut tree = ViewTree::new(root).expect("striped tree");
+    tree.compute_layout(STRIPED_W as f32, STRIPED_H as f32)
+        .expect("striped layout");
+    tree
+}
+
+fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
+    let physical = |logical: u32| (logical as f32 * scale) as u32;
+    let mut harness = pollster::block_on(lumina::testing::CompositorTestHarness::new_with_text(
+        physical(STRIPED_W),
+        physical(STRIPED_H),
+    ))
+    .expect("harness");
+    harness.compositor_mut().set_scale_factor(scale);
+    let mut tree = striped_scene(radius, cached);
+    let scene = tree.generate_clipped_scene_with_cache(
+        &lumina::layout::InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    harness
+        .render_clipped_groups_cached(&scene.quad_groups, BG, 1, &scene.scroll_containers, true)
+        .expect("render")
+}
+
+/// Asserts the rounded panel's interior — clear of the corners — matches the
+/// square one's pixel for pixel.
+fn assert_rounded_clip_copies_1_to_1(cached: bool, scale: f32) {
+    let rounded = render_striped(PANEL_RADIUS, cached, scale);
+    let square = render_striped(0.0, cached, scale);
+    let [x, y, w, h] = PANEL.map(|v| v * scale);
+    let inset = PANEL_RADIUS * scale;
+    let width = (STRIPED_W as f32 * scale) as usize;
+    let mut worst = (0u8, (0, 0));
+    for py in (y + inset) as usize..(y + h - inset) as usize {
+        for px in (x + inset) as usize..(x + w - inset) as usize {
+            let i = (py * width + px) * 4;
+            let diff = (0..3)
+                .map(|c| rounded[i + c].abs_diff(square[i + c]))
+                .max()
+                .unwrap_or(0);
+            if diff > worst.0 {
+                worst = (diff, (px, py));
+            }
+        }
+    }
+    assert!(
+        worst.0 <= 1,
+        "rounded clip resamples its content (cached: {cached}, scale {scale}): \
+         {} levels off the square clip at {:?}",
+        worst.0,
+        worst.1
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_rounded_clip_copies_its_content_1_to_1() {
+    assert_rounded_clip_copies_1_to_1(false, 1.0);
+    assert_rounded_clip_copies_1_to_1(false, 2.0);
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_rounded_clip_in_a_cached_layer_copies_its_content_1_to_1() {
+    assert_rounded_clip_copies_1_to_1(true, 1.0);
+    assert_rounded_clip_copies_1_to_1(true, 2.0);
+}

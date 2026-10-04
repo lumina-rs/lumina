@@ -77,9 +77,8 @@ fn golden_sdf_vs_alpha_mask_7px_radius() {
 
     let groups = vec![direct_sdf_group(), alpha_mask_group()];
 
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "sdf_vs_alpha_mask_aa/7px_radius",
+    let pixels = harness
+        .render_clipped_groups(
             &groups,
             wgpu::Color {
                 r: 0.12,
@@ -89,6 +88,32 @@ fn golden_sdf_vs_alpha_mask_7px_radius() {
             },
         )
         .expect("Render failed");
+
+    // The two pills sit 140 px apart; every pixel of the masked one must
+    // match its twin, corners included.
+    let channel = |x: u32, y: u32, c: u32| pixels[((y * W + x) * 4 + c) as usize];
+    let offset = 140;
+    let mut worst = (0u8, (0, 0));
+    for y in 0..H {
+        for x in 0..W - offset {
+            for c in 0..3 {
+                let diff = channel(x, y, c).abs_diff(channel(x + offset, y, c));
+                if diff > worst.0 {
+                    worst = (diff, (x + offset, y));
+                }
+            }
+        }
+    }
+    assert!(
+        worst.0 <= 1,
+        "the alpha-masked pill differs from the SDF pill by {} levels at {:?}",
+        worst.0,
+        worst.1
+    );
+
+    let result = harness
+        .compare_golden("sdf_vs_alpha_mask_aa/7px_radius", &pixels)
+        .expect("Golden comparison failed");
 
     assert!(
         result.matches,

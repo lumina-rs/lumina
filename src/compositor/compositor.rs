@@ -8281,13 +8281,14 @@ impl Compositor {
                     // rendering: each stratum gets its own render pass so the
                     // encoder can be released for backdrop sub-passes between
                     // strata. Otherwise the original single-pass fast path applies.
-                    let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
-                        [coalesced.mask_w as f32, coalesced.mask_h as f32],
-                        time,
-                    )
-                    .with_blend_space(self.blend_space())
-                    .with_debug_mode(self.state.debug_mode)
-                    .with_scale(self.state.scale_factor);
+                    // The uniforms' viewport is the whole pool texture, which
+                    // the pass covers, so content lands 1:1 in its top-left
+                    // corner rather than stretched over it.
+                    let mut rtt_uniforms =
+                        SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
+                            .with_blend_space(self.blend_space())
+                            .with_debug_mode(self.state.debug_mode)
+                            .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset =
                         [coalesced.mask_x as f32, coalesced.mask_y as f32];
                     let rtt_uniforms_offset = {
@@ -8363,22 +8364,15 @@ impl Compositor {
                                     rtt_pass
                                         .set_vertex_buffer(1, resources.background_buffer.slice());
 
-                                    // Apply clip_rect as scissor within the RTT viewport.
-                                    // Pool textures may be larger than mask dimensions (power-of-2
-                                    // rounding). The SDF shader maps NDC to the full attachment, so
-                                    // mask-space coordinates must be scaled by pool/mask ratio to get
-                                    // correct texture-space scissor positions.
+                                    // Apply clip_rect as scissor within the RTT, in its
+                                    // mask-local pixels.
                                     if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                        let scale_x = tex_w as f32 / coalesced.mask_w as f32;
-                                        let scale_y = tex_h as f32 / coalesced.mask_h as f32;
-                                        let sx = (((x * scale) - coalesced.mask_x as f32) * scale_x)
-                                            .max(0.0)
-                                            as u32;
-                                        let sy = (((y * scale) - coalesced.mask_y as f32) * scale_y)
-                                            .max(0.0)
-                                            as u32;
-                                        let sw = ((w * scale) * scale_x).ceil() as u32;
-                                        let sh = ((h * scale) * scale_y).ceil() as u32;
+                                        let sx =
+                                            ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
+                                        let sy =
+                                            ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
+                                        let sw = (w * scale).ceil() as u32;
+                                        let sh = (h * scale).ceil() as u32;
 
                                         if let Some((cx, cy, cw, ch)) =
                                             super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
@@ -8534,24 +8528,16 @@ impl Compositor {
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                        // Draw each group's content with its own scissor rect.
-                        // Note: pool textures may be larger than mask dimensions
-                        // (power-of-2 rounding). When no clip_rect is set, we must
-                        // NOT scissor to mask_w x mask_h — the SDF shader maps NDC
-                        // to the full attachment, so the shape fills the entire texture.
-                        // Scissoring to mask dimensions would clip the shape.
+                        // Draw each group's content with its own scissor rect,
+                        // in the RTT's mask-local pixels.
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
                             if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                let scale_x = tex_w as f32 / coalesced.mask_w as f32;
-                                let scale_y = tex_h as f32 / coalesced.mask_h as f32;
-                                let sx = (((x * scale) - coalesced.mask_x as f32) * scale_x)
-                                    .max(0.0) as u32;
-                                let sy = (((y * scale) - coalesced.mask_y as f32) * scale_y)
-                                    .max(0.0) as u32;
-                                let sw = ((w * scale) * scale_x).ceil() as u32;
-                                let sh = ((h * scale) * scale_y).ceil() as u32;
+                                let sx = ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
+                                let sy = ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
+                                let sw = (w * scale).ceil() as u32;
+                                let sh = (h * scale).ceil() as u32;
 
                                 if let Some((cx, cy, cw, ch)) =
                                     super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
@@ -8578,13 +8564,13 @@ impl Compositor {
                     }
 
                     // --- Pass 2: Render mask shape (once) ---
-                    let mask_uniforms = SdfFrameUniforms::without_cursor(
-                        [coalesced.mask_w as f32, coalesced.mask_h as f32],
-                        time,
-                    )
-                    .with_blend_space(self.blend_space())
-                    .with_debug_mode(self.state.debug_mode)
-                    .with_scale(self.state.scale_factor);
+                    // Over the whole texture too, so the mask's pixels line up
+                    // with the content's.
+                    let mask_uniforms =
+                        SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
+                            .with_blend_space(self.blend_space())
+                            .with_debug_mode(self.state.debug_mode)
+                            .with_scale(self.state.scale_factor);
                     let mask_uniforms_offset = {
                         let resources = self
                             .resources
@@ -8665,7 +8651,12 @@ impl Compositor {
                                 source: &rtt_view,
                                 mask: &mask_view,
                                 target,
-                                source_rect: [0.0, 0.0, 1.0, 1.0],
+                                source_rect: [
+                                    0.0,
+                                    0.0,
+                                    coalesced.mask_w as f32 / tex_w as f32,
+                                    coalesced.mask_h as f32 / tex_h as f32,
+                                ],
                                 dest_rect: [
                                     coalesced.mask_x as f32,
                                     coalesced.mask_y as f32,
@@ -11521,9 +11512,11 @@ impl Compositor {
                 // Pass 1: content into the pool RTT, in mask-local space,
                 // one pass per stratum with the backdrop sub-pass between
                 // strata. A backdrop-free group is a single stratum, so this
-                // is also the plain single-pass render.
+                // is also the plain single-pass render. The uniforms' viewport
+                // is the whole pool texture, which the pass covers, so content
+                // lands 1:1 in its top-left corner rather than stretched over it.
                 let mut mask_local_uniforms =
-                    SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                    SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
                         .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
@@ -11537,18 +11530,16 @@ impl Compositor {
                         .sdf_pipeline
                         .write_frame_uniforms(&queue, &mask_local_uniforms)
                 };
-                // Group clip as a scissor in pool-texture space (the pool
-                // texture may be power-of-2 larger than the mask). `None`
-                // means the clip lies entirely outside the texture: nothing
-                // to draw, exactly as the main target's mask arm skips it.
+                // Group clip as a scissor in the pool texture's mask-local
+                // pixels. `None` means the clip lies entirely outside the
+                // texture: nothing to draw, exactly as the main target's mask
+                // arm skips it.
                 let content_scissor = match gr.clip_rect {
                     Some([x, y, w, h]) => {
-                        let scale_x = tex_w as f32 / mask_w as f32;
-                        let scale_y = tex_h as f32 / mask_h as f32;
-                        let sx = (((x * scale) - mask_x as f32) * scale_x).max(0.0) as u32;
-                        let sy = (((y * scale) - mask_y as f32) * scale_y).max(0.0) as u32;
-                        let sw = ((w * scale) * scale_x).ceil() as u32;
-                        let sh = ((h * scale) * scale_y).ceil() as u32;
+                        let sx = ((x * scale) - mask_x as f32).max(0.0) as u32;
+                        let sy = ((y * scale) - mask_y as f32).max(0.0) as u32;
+                        let sw = (w * scale).ceil() as u32;
+                        let sh = (h * scale).ceil() as u32;
                         super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
                     }
                     None => Some((0, 0, tex_w, tex_h)),
@@ -11671,9 +11662,10 @@ impl Compositor {
                     clear_to_transparent(encoder, &rtt_view, "Scroll RTT Alpha Mask Clear");
                 }
 
-                // Pass 2: the mask shape into the pool's mask texture.
+                // Pass 2: the mask shape into the pool's mask texture, over the
+                // whole texture too so its pixels line up with the content's.
                 let mask_uniforms =
-                    SdfFrameUniforms::without_cursor([mask_w as f32, mask_h as f32], time)
+                    SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
                         .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
@@ -11751,7 +11743,12 @@ impl Compositor {
                             source: &rtt_view,
                             mask: &mask_view,
                             target: &target.view,
-                            source_rect: [0.0, 0.0, 1.0, 1.0],
+                            source_rect: [
+                                0.0,
+                                0.0,
+                                mask_w as f32 / tex_w as f32,
+                                mask_h as f32 / tex_h as f32,
+                            ],
                             dest_rect: [
                                 mask_x as f32 - origin[0],
                                 mask_y as f32 - origin[1],
