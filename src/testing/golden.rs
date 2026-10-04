@@ -407,12 +407,13 @@ impl GoldenTest {
     /// Writes the golden and, when the GPU is known, the provenance record.
     fn write_baseline(
         &self,
-        golden_path: &Path,
+        name: &str,
         rendered: &[u8],
         width: u32,
         height: u32,
     ) -> Result<ComparisonResult, GoldenTestError> {
-        self.save_image(golden_path, rendered, width, height)?;
+        self.save_image(&self.golden_path(name), rendered, width, height)?;
+        self.remove_failure_images(name)?;
         if let Some(adapter) = &self.adapter {
             adapter.save(&self.root)?;
         }
@@ -446,6 +447,12 @@ impl GoldenTest {
 
     /// Compares rendered pixels against the named golden image.
     ///
+    /// A mismatch leaves `{name}_actual.png` and `{name}_diff.png` beside the
+    /// golden for inspection. Every comparison that runs, and every rewrite of
+    /// the golden, first removes the pair an earlier one left, so a pair on
+    /// disk always describes the latest result. A comparison refused for
+    /// another GPU never ran and leaves it.
+    ///
     /// # Arguments
     /// * `name` - Name of the test (used to find `{name}.png`)
     /// * `rendered` - RGBA pixel data from rendering
@@ -462,12 +469,13 @@ impl GoldenTest {
 
         // UPDATE_GOLDEN mode writes (or creates) the baseline instead of comparing
         if self.create_if_missing {
-            return self.write_baseline(&golden_path, rendered, width, height);
+            return self.write_baseline(name, rendered, width, height);
         }
         if !golden_path.exists() {
             return Err(GoldenTestError::GoldenNotFound(golden_path));
         }
         self.check_provenance()?;
+        self.remove_failure_images(name)?;
 
         // Load golden image
         let golden_img = image::open(&golden_path)
@@ -633,8 +641,22 @@ impl GoldenTest {
         width: u32,
         height: u32,
     ) -> Result<(), GoldenTestError> {
-        let path = self.golden_path(name);
-        self.save_image(&path, pixels, width, height)
+        self.save_image(&self.golden_path(name), pixels, width, height)?;
+        self.remove_failure_images(name)
+    }
+
+    /// Removes the rendered and difference images a failed comparison left
+    /// beside the named golden; either may be absent.
+    fn remove_failure_images(&self, name: &str) -> Result<(), GoldenTestError> {
+        for path in [self.actual_path(name), self.diff_path(name)] {
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 

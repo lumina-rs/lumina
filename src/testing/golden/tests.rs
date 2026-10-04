@@ -371,3 +371,97 @@ fn update_is_requested_only_by_an_explicit_opt_in() {
     assert!(!update_requested_from(Some("false")));
     assert!(!update_requested_from(Some("yes")));
 }
+
+/// A golden root holding a `box` baseline of `gray(100)` rendered on GPU A,
+/// and the tester for it on the same GPU.
+fn baseline_on_gpu_a(test: &str) -> (PathBuf, GoldenTest) {
+    let root = scratch_root(test);
+    let golden = GoldenTest::new(&root).with_adapter(&info("GPU A", wgpu::Backend::Vulkan));
+    golden
+        .clone()
+        .with_create_if_missing(true)
+        .compare("box", &gray(100), 4, 4)
+        .expect("write");
+    (root, golden)
+}
+
+/// Whether the rendered and difference images of a failed `box` comparison are on disk.
+fn failure_images(root: &Path) -> [bool; 2] {
+    ["box_actual.png", "box_diff.png"].map(|name| root.join(name).exists())
+}
+
+#[test]
+fn a_passing_comparison_removes_what_an_earlier_failure_left() {
+    let (root, golden) = baseline_on_gpu_a("failure_images_pass");
+    assert!(
+        !golden
+            .compare("box", &gray(150), 4, 4)
+            .expect("compare")
+            .matches
+    );
+    assert_eq!(failure_images(&root), [true, true], "a failure leaves both");
+
+    assert!(
+        golden
+            .compare("box", &gray(100), 4, 4)
+            .expect("compare")
+            .matches
+    );
+    assert_eq!(failure_images(&root), [false, false]);
+}
+
+#[test]
+fn a_failing_comparison_replaces_the_earlier_failure_images() {
+    let (root, golden) = baseline_on_gpu_a("failure_images_replaced");
+    golden.compare("box", &gray(150), 4, 4).expect("compare");
+    golden.compare("box", &gray(200), 4, 4).expect("compare");
+    let rendered = image::open(root.join("box_actual.png"))
+        .expect("rendered")
+        .to_rgba8();
+    assert_eq!(
+        rendered.as_raw(),
+        &gray(200),
+        "the images show the latest render"
+    );
+}
+
+#[test]
+fn a_size_mismatch_removes_the_earlier_failure_images() {
+    let (root, golden) = baseline_on_gpu_a("failure_images_size");
+    golden.compare("box", &gray(150), 4, 4).expect("compare");
+    assert!(matches!(
+        golden.compare("box", &[100u8; 2 * 2 * 4], 2, 2),
+        Err(GoldenTestError::DimensionMismatch { .. })
+    ));
+    assert_eq!(failure_images(&root), [false, false]);
+}
+
+#[test]
+fn rewriting_the_golden_removes_the_earlier_failure_images() {
+    let (root, golden) = baseline_on_gpu_a("failure_images_rewrite");
+    golden.compare("box", &gray(150), 4, 4).expect("compare");
+    golden
+        .clone()
+        .with_create_if_missing(true)
+        .compare("box", &gray(150), 4, 4)
+        .expect("rewrite");
+    assert_eq!(failure_images(&root), [false, false], "UPDATE_GOLDEN");
+
+    golden.compare("box", &gray(200), 4, 4).expect("compare");
+    golden
+        .update_golden("box", &gray(200), 4, 4)
+        .expect("update");
+    assert_eq!(failure_images(&root), [false, false], "update_golden");
+}
+
+#[test]
+fn a_comparison_refused_for_another_gpu_keeps_the_earlier_failure_images() {
+    let (root, golden) = baseline_on_gpu_a("failure_images_other_gpu");
+    golden.compare("box", &gray(150), 4, 4).expect("compare");
+    let other = GoldenTest::new(&root).with_adapter(&info("GPU B", wgpu::Backend::Metal));
+    assert!(matches!(
+        other.compare("box", &gray(100), 4, 4),
+        Err(GoldenTestError::AdapterMismatch(_))
+    ));
+    assert_eq!(failure_images(&root), [true, true]);
+}
