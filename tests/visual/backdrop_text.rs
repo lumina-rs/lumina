@@ -365,7 +365,6 @@ fn golden_text_with_backdrop() {
                 texture: None,
                 textures: None,
                 cursor: None,
-                rtt_composites: None,
             },
         )
         .expect("Render failed");

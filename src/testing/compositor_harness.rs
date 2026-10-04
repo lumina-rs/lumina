@@ -604,7 +604,6 @@ impl CompositorTestHarness {
                 texture: None,
                 textures: None,
                 cursor: None,
-                rtt_composites: None,
             },
         )?;
 

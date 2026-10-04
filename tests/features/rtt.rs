@@ -292,7 +292,8 @@ fn golden_rtt_scaled_button() {
 /// Test: RTT with z-interleaving (main UI + scrim + modal).
 ///
 /// Verifies that RTT textures composite at the correct z-position,
-/// interleaved with regular quads.
+/// interleaved with regular quads: the main UI at z 0, the scrim over it at
+/// z 10, and the modal's image above both at the modal tree's z.
 #[test]
 #[ignore = "requires GPU backend"]
 fn golden_rtt_z_interleaving() {
@@ -351,6 +352,7 @@ fn golden_rtt_z_interleaving() {
             Style::new()
                 .width(TEST_WIDTH as f32)
                 .height(TEST_HEIGHT as f32)
+                .z_index(20.0)
                 .center(),
         )
         .child(modal);
@@ -372,6 +374,29 @@ fn golden_rtt_z_interleaving() {
         .render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK)
         .unwrap();
     let (width, height) = ctx.dimensions();
+
+    // The modal's image sits above the scrim, so its fill shows undimmed, while
+    // the main UI around it is dimmed. Sampled clear of both trees' text.
+    let pixel = |x: u32, y: u32| {
+        let i = ((y * width + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    // srgb(0.25, 0.25, 0.3) and srgb(0.15, 0.15, 0.2) as stored bytes.
+    let modal_fill: [u8; 3] = [64, 64, 77];
+    let inside_modal = pixel(200, 200);
+    assert!(
+        inside_modal
+            .iter()
+            .zip(modal_fill)
+            .all(|(got, want)| got.abs_diff(want) <= 2),
+        "the modal draws above the scrim: {inside_modal:?}, fill {modal_fill:?}"
+    );
+    let main_fill: [u8; 3] = [38, 38, 51];
+    let beside_modal = pixel(20, 20);
+    assert!(
+        beside_modal[2] + 10 < main_fill[2],
+        "the scrim dims the main UI: {beside_modal:?}, fill {main_fill:?}"
+    );
 
     let golden = create_golden_test(&ctx);
     let result = golden
@@ -670,4 +695,189 @@ fn golden_rtt_opacity_only() {
         result.differing_pixels,
         result.diff_percentage()
     );
+}
+
+// =============================================================================
+// An image of the tree is the tree
+// =============================================================================
+//
+// A transform that leaves size and opacity alone but forces the tree into one
+// image must draw exactly what the tree draws directly — on every render
+// path, at every display scale, in either blend space. Each rendering below
+// differs only in that.
+
+const IMAGE_WIDTH: f32 = 200.0;
+const IMAGE_HEIGHT: f32 = 100.0;
+
+/// Four solid quadrants, a rounded half-transparent white bar across them,
+/// and a label: opaque fills, translucent antialiased edges, and glyphs.
+fn image_fixture() -> ViewTree {
+    let cell = |color: Color| {
+        View::new().style(
+            Style::new()
+                .width(IMAGE_WIDTH / 2.0)
+                .height(IMAGE_HEIGHT / 2.0)
+                .background(color),
+        )
+    };
+    let row = |left: Color, right: Color| {
+        View::new()
+            .style(Style::new().row().gap(Space::Px(0.0)))
+            .child(cell(left))
+            .child(cell(right))
+    };
+    let root = View::new()
+        .style(
+            Style::new()
+                .column()
+                .width(IMAGE_WIDTH)
+                .height(IMAGE_HEIGHT)
+                .gap(Space::Px(0.0)),
+        )
+        .child(row(Color::RED, Color::GREEN))
+        .child(row(Color::BLUE, Color::WHITE))
+        .child(
+            View::new().style(
+                Style::new()
+                    .absolute()
+                    .left(20.0)
+                    .top(40.0)
+                    .width(160.0)
+                    .height(20.0)
+                    .corner_radius(Radius::Px(10.0))
+                    .background(Color::rgba(255, 255, 255, 128)),
+            ),
+        )
+        .child(
+            View::new().text("Image").style(
+                Style::new()
+                    .absolute()
+                    .left(120.0)
+                    .top(66.0)
+                    .text_color(Color::BLACK),
+            ),
+        );
+    let mut tree = ViewTree::new(root).expect("fixture tree");
+    tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
+        .expect("fixture layout");
+    tree
+}
+
+/// The fixture drawn as one image whose transform changes nothing else.
+fn image_of_fixture() -> ViewTree {
+    let mut tree = image_fixture();
+    tree.set_transform(RenderTransform {
+        force_rtt: true,
+        ..RenderTransform::new()
+    });
+    assert!(tree.needs_rtt());
+    tree
+}
+
+/// A context at `scale` whose logical size fits the fixture.
+fn context_at(scale: f32, format: Option<wgpu::TextureFormat>) -> HeadlessContext {
+    let physical = |logical: f32| (logical * scale).ceil() as u32;
+    let mut config = HeadlessConfig::new(physical(IMAGE_WIDTH), physical(IMAGE_HEIGHT)).with_text();
+    if let Some(format) = format {
+        config = config.format(format);
+    }
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+    ctx.compositor_mut().set_scale_factor(scale);
+    ctx
+}
+
+/// The largest per-channel difference between two renders, and where it is.
+fn largest_difference(a: &[u8], b: &[u8], width: u32) -> (u8, (u32, u32)) {
+    assert_eq!(a.len(), b.len(), "renders of one size");
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .map(|(i, (x, y))| (x.abs_diff(*y), i / 4))
+        .max_by_key(|(diff, _)| *diff)
+        .map(|(diff, pixel)| (diff, (pixel as u32 % width, pixel as u32 / width)))
+        .unwrap_or((0, (0, 0)))
+}
+
+fn assert_same_render(what: &str, direct: &[u8], image: &[u8], width: u32) {
+    let (diff, at) = largest_difference(direct, image, width);
+    assert!(
+        diff <= 2,
+        "{what}: the tree's image differs from the tree by {diff} levels at {at:?}"
+    );
+}
+
+const CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.2,
+    g: 0.2,
+    b: 0.25,
+    a: 1.0,
+};
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_trees_image_draws_the_tree_on_the_flat_path_at_every_scale() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut ctx = context_at(scale, None);
+        let width = ctx.dimensions().0;
+        let direct = ctx
+            .render_frame_api_path(&[&image_fixture()], &[], CLEAR)
+            .expect("direct");
+        let image = ctx
+            .render_frame_api_path(&[&image_of_fixture()], &[], CLEAR)
+            .expect("image");
+        assert_same_render(&format!("frame path at {scale}x"), &direct, &image, width);
+
+        let direct = ctx
+            .render_view_tree(&image_fixture(), CLEAR)
+            .expect("direct");
+        let image = ctx
+            .render_view_tree(&image_of_fixture(), CLEAR)
+            .expect("image");
+        assert_same_render(&format!("mixed path at {scale}x"), &direct, &image, width);
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
+    let backdrop = || {
+        let mut tree =
+            ViewTree::new(View::new().style(Style::new().width(IMAGE_WIDTH).height(IMAGE_HEIGHT)))
+                .expect("backdrop tree");
+        tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
+            .expect("backdrop layout");
+        tree
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        let mut ctx = context_at(scale, None);
+        let width = ctx.dimensions().0;
+        let direct = ctx
+            .render_clipped_frame(&backdrop(), &[&image_fixture()], CLEAR)
+            .expect("direct");
+        let image = ctx
+            .render_clipped_frame(&backdrop(), &[&image_of_fixture()], CLEAR)
+            .expect("image");
+        assert_same_render(
+            &format!("clipped frame at {scale}x"),
+            &direct,
+            &image,
+            width,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_trees_image_draws_the_tree_on_a_raw_target() {
+    for scale in [1.0, 2.0] {
+        let mut ctx = context_at(scale, Some(wgpu::TextureFormat::Rgba8Unorm));
+        let width = ctx.dimensions().0;
+        let direct = ctx
+            .render_frame_api_path(&[&image_fixture()], &[], CLEAR)
+            .expect("direct");
+        let image = ctx
+            .render_frame_api_path(&[&image_of_fixture()], &[], CLEAR)
+            .expect("image");
+        assert_same_render(&format!("raw target at {scale}x"), &direct, &image, width);
+    }
 }

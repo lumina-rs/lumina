@@ -307,6 +307,22 @@ pub struct ClippedQuadGroup {
     pub scroll_container_key: Option<String>,
 }
 
+impl ClippedQuadGroup {
+    /// A clipped frame's flat quads — those added beside its tree rather than
+    /// generated from it — as one unclipped group, z-sorted as the flat path
+    /// sorts them (stable, so equal z keeps call order). No quads, no group.
+    pub(crate) fn unclipped(mut quads: Vec<Quad>) -> Option<Self> {
+        if quads.is_empty() {
+            return None;
+        }
+        quads.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+        Some(Self {
+            quads,
+            ..Default::default()
+        })
+    }
+}
+
 /// A group that renders into its own offscreen layer, flattened, before
 /// joining the scene — the compositor's isolation primitive.
 ///
@@ -887,6 +903,31 @@ pub enum LayoutError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_quads_join_a_clipped_frame_as_one_unclipped_z_sorted_group() {
+        let flat = vec![
+            Quad::new().z(2.0).at(1.0, 0.0),
+            Quad::new().z(1.0),
+            Quad::new().z(2.0).at(2.0, 0.0),
+        ];
+
+        let joined = ClippedQuadGroup::unclipped(flat).expect("quads make a group");
+
+        assert_eq!(joined.clip_rect, None);
+        assert_eq!(joined.overlay_index, None);
+        let order: Vec<[f32; 3]> = joined.quads.iter().map(|q| q.position).collect();
+        assert_eq!(
+            order,
+            vec![[0.0, 0.0, 1.0], [1.0, 0.0, 2.0], [2.0, 0.0, 2.0]],
+            "z ascending, equal z in call order"
+        );
+    }
+
+    #[test]
+    fn no_flat_quads_make_no_group() {
+        assert!(ClippedQuadGroup::unclipped(Vec::new()).is_none());
+    }
 
     #[test]
     fn content_extents_include_shadow_reach() {

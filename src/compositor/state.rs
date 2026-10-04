@@ -219,46 +219,6 @@ pub enum RenderBatch {
     /// can sample the correct backdrop for luminance-adaptive coloring.
     #[cfg(feature = "text")]
     VibrantText(Vec<QueuedText>),
-    /// An offscreen-rendered ViewTree texture to composite.
-    ///
-    /// Used for render-to-texture ViewTrees that have non-identity transforms
-    /// (scale != 1.0 or opacity < 1.0). The ViewTree is rendered at 100% scale
-    /// to an offscreen texture, then composited here with the transform applied.
-    /// This avoids font atlas exhaustion during scale animations.
-    TextureQuad {
-        /// Index into ViewTreeTargetPool.active
-        target_index: usize,
-        /// Destination rect in logical pixels (x, y, width, height).
-        /// Computed from ViewTree bounds + RenderTransform.
-        dest_rect: [f32; 4],
-        /// Opacity from RenderTransform (0.0 to 1.0).
-        opacity: f32,
-        /// Corner radii for rounded clipping (logical pixels).
-        corner_radii: [f32; 4],
-        /// Z-index for batch ordering (typically the ViewTree's base z-index).
-        z_index: f32,
-        /// Content size [width, height] in logical pixels.
-        /// Used to calculate source UV rect since the texture may be larger (power-of-2).
-        content_size: [f32; 2],
-    },
-}
-
-impl RenderBatch {
-    /// Returns the minimum z-index for this batch.
-    ///
-    /// For `Quads` batches, this requires access to the sorted quad buffer
-    /// and is computed separately. Use `SortedRenderData::batch_min_z()` instead.
-    /// This method returns `f32::MAX` for `Quads` as a sentinel.
-    pub fn min_z(&self) -> f32 {
-        match self {
-            RenderBatch::Quads { .. } => f32::MAX, // Use batch_min_z for quads
-            #[cfg(feature = "text")]
-            RenderBatch::Text(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
-            #[cfg(feature = "text")]
-            RenderBatch::VibrantText(texts) => texts.first().map(|t| t.z_index).unwrap_or(f32::MAX),
-            RenderBatch::TextureQuad { z_index, .. } => *z_index,
-        }
-    }
 }
 
 /// Result of sorting render items by z-index.
@@ -583,89 +543,10 @@ impl SortedRenderData {
                 .get(*start as usize)
                 .map(|q| q.position[2])
                 .unwrap_or(f32::MAX),
-            other => other.min_z(),
-        }
-    }
-
-    /// Inserts a TextureQuad batch at the appropriate z-position.
-    ///
-    /// The batch is inserted to maintain z-sorted order among all batches.
-    /// Use this after `render_quads_and_text_to_texture()` to composite an
-    /// offscreen ViewTree at its proper z-position relative to other content.
-    ///
-    /// # Arguments
-    /// * `target_index` - Index from `render_quads_and_text_to_texture()`
-    /// * `dest_rect` - Destination in logical pixels [x, y, width, height]
-    /// * `opacity` - Opacity from RenderTransform (0.0 to 1.0)
-    /// * `corner_radii` - Corner radii for rounded clipping
-    /// * `z_index` - Z-index for batch ordering
-    /// * `content_size` - Content size in logical pixels for source UV calculation
-    pub fn insert_texture_quad(
-        &mut self,
-        target_index: usize,
-        dest_rect: [f32; 4],
-        opacity: f32,
-        corner_radii: [f32; 4],
-        z_index: f32,
-        content_size: [f32; 2],
-    ) {
-        let batch = RenderBatch::TextureQuad {
-            target_index,
-            dest_rect,
-            opacity,
-            corner_radii,
-            z_index,
-            content_size,
-        };
-        self.insert_composite_batch(batch, z_index);
-    }
-
-    /// Inserts a z-ordered composite batch, splitting a straddled quad batch.
-    ///
-    /// The batch lands after every batch wholly below `z_index`. When a
-    /// `Quads` batch's z-span straddles `z_index` (its first quad below, a
-    /// later quad above), that batch splits at the first quad above
-    /// `z_index` so the composite interleaves at its exact z-position —
-    /// placement must not depend on where other batch boundaries happen to
-    /// fall.
-    fn insert_composite_batch(&mut self, batch: RenderBatch, z_index: f32) {
-        let pos = self
-            .batches
-            .iter()
-            .enumerate()
-            .position(|(i, _)| self.batch_min_z(i) > z_index)
-            .unwrap_or(self.batches.len());
-
-        if pos > 0
-            && let RenderBatch::Quads { start, count } = self.batches[pos - 1]
-            && let Some(quads) = self
-                .sorted_quads
-                .get(start as usize..(start + count) as usize)
-        {
-            // Quads within a batch are z-sorted; find the first strictly
-            // above the insertion z. `split` is at least 1 here: if every
-            // quad were above z_index, this batch's min z would have placed
-            // the insertion point before it.
-            let split = quads.partition_point(|q| q.position[2] <= z_index) as u32;
-            if split < count {
-                self.batches[pos - 1] = RenderBatch::Quads {
-                    start,
-                    count: split,
-                };
-                self.batches.insert(
-                    pos,
-                    RenderBatch::Quads {
-                        start: start + split,
-                        count: count - split,
-                    },
-                );
+            #[cfg(feature = "text")]
+            RenderBatch::Text(texts) | RenderBatch::VibrantText(texts) => {
+                texts.first().map(|t| t.z_index).unwrap_or(f32::MAX)
             }
-        }
-
-        self.batches.insert(pos, batch);
-
-        if z_index > self.max_z {
-            self.max_z = z_index;
         }
     }
 
@@ -786,7 +667,7 @@ impl SortedRenderData {
                             batch_type: "VibrantText",
                         })?
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {
+                    RenderBatch::Quads { .. } => {
                         // Quad batches don't need text ranges - use default
                         text_ranges.get(&idx).cloned().unwrap_or_default()
                     }
@@ -1405,10 +1286,6 @@ pub struct CompositorState {
     /// Whether feedback textures need to be cleared (first frame or reset).
     pub feedback_needs_clear: bool,
 
-    /// Pending RTT composites to inject into SortedRenderData.
-    /// Set by render_with_auto_backdrop, consumed by render_simple.
-    pub pending_rtt_composites: Vec<crate::compositor::request::RttComposite>,
-
     /// Tracks which ping-pong buffer contains the blur result for each region.
     /// Key: pool region index, Value: true = result in buffer A, false = buffer B.
     /// Populated during blur execution (or from cache on cache hit).
@@ -1534,7 +1411,6 @@ impl CompositorState {
             feedback_config: None,
             feedback_buffer_index: 0,
             feedback_needs_clear: true,
-            pending_rtt_composites: Vec::new(),
             blur_results_in_a: HashMap::new(),
             blur_cache: HashMap::new(),
             region_indices: Vec::new(),
@@ -2895,62 +2771,6 @@ mod tests {
             fg_z > bg_z,
             "Foreground z ({fg_z}) should be above Background z ({bg_z})"
         );
-    }
-
-    /// A TextureQuad injected mid-batch splits the straddled quad batch so
-    /// the composite interleaves at its exact z-position — RTT composites
-    /// interleave with quads regardless of where batch boundaries fall.
-    #[test]
-    fn from_quads_texture_quad_injection_z_interleaves() {
-        let quads = vec![
-            QuadInstance::new()
-                .at(0.0, 0.0)
-                .size(10.0, 10.0)
-                .z(5.0)
-                .material(0),
-            QuadInstance::new()
-                .at(0.0, 0.0)
-                .size(10.0, 10.0)
-                .z(90.0)
-                .material(1),
-        ];
-        let mut result = SortedRenderData::from_quads(&quads);
-        assert_eq!(result.batches.len(), 1, "one z-sorted quad batch");
-
-        // Inject inside the batch's z-span: the batch must split around it.
-        result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
-
-        assert_eq!(result.batches.len(), 3);
-        assert!(
-            matches!(result.batches[0], RenderBatch::Quads { start: 0, count: 1 }),
-            "z=5 quad renders below the composite"
-        );
-        assert!(
-            matches!(result.batches[1], RenderBatch::TextureQuad { z_index, .. } if z_index == 50.0),
-            "TextureQuad should sort between the two quads"
-        );
-        assert!(
-            matches!(result.batches[2], RenderBatch::Quads { start: 1, count: 1 }),
-            "z=90 quad renders above the composite"
-        );
-    }
-
-    /// A composite whose z lies above a batch's entire span inserts after it
-    /// without splitting.
-    #[test]
-    fn texture_quad_above_batch_span_does_not_split() {
-        let quads = vec![
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(5.0),
-            QuadInstance::new().at(0.0, 0.0).size(10.0, 10.0).z(10.0),
-        ];
-        let mut result = SortedRenderData::from_quads(&quads);
-        result.insert_texture_quad(0, [0.0, 0.0, 10.0, 10.0], 1.0, [0.0; 4], 50.0, [10.0, 10.0]);
-        assert_eq!(result.batches.len(), 2);
-        assert!(matches!(
-            result.batches[0],
-            RenderBatch::Quads { start: 0, count: 2 }
-        ));
-        assert!(matches!(result.batches[1], RenderBatch::TextureQuad { .. }));
     }
 
     /// Proves from_quads produces identical output to from_items with empty text.

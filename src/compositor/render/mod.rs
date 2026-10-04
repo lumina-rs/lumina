@@ -513,14 +513,6 @@ impl Compositor {
         // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
         // via content hashing - identical materials return the same ID across frames.
 
-        // Store RTT composites for injection into SortedRenderData in render_simple
-        self.state.pending_rtt_composites.clear();
-        if let Some(composites) = request.rtt_composites {
-            self.state
-                .pending_rtt_composites
-                .extend_from_slice(composites);
-        }
-
         // Convert Quads to QuadInstances, auto-registering materials
         #[cfg(feature = "profiler")]
         let convert_start = web_time::Instant::now();
@@ -710,20 +702,7 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let mut render_data = SortedRenderData::from_items(&all_quads, all_text);
-
-            // Inject pending RTT composites as TextureQuad batches (from Frame API)
-            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
-            for composite in pending_composites {
-                render_data.insert_texture_quad(
-                    composite.target_index,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.corner_radii,
-                    composite.z_index,
-                    composite.content_size,
-                );
-            }
+            let render_data = SortedRenderData::from_items(&all_quads, all_text);
 
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
@@ -839,7 +818,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } => {}
                 }
             }
 
@@ -1001,24 +980,10 @@ impl Compositor {
         }
 
         // Non-text: the same sorted-batch executor path, minus the glyph
-        // passes — RTT composites z-interleave with quads
-        // identically in both configurations.
+        // passes.
         #[cfg(not(feature = "text"))]
         {
-            let mut render_data = SortedRenderData::from_quads(instances);
-
-            // Inject pending RTT composites as TextureQuad batches (from Frame API)
-            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
-            for composite in pending_composites {
-                render_data.insert_texture_quad(
-                    composite.target_index,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.corner_radii,
-                    composite.z_index,
-                    composite.content_size,
-                );
-            }
+            let render_data = SortedRenderData::from_quads(instances);
 
             // Upload ALL sorted quads to GPU buffer ONCE
             if !render_data.sorted_quads.is_empty() {
@@ -1180,20 +1145,7 @@ impl Compositor {
             };
 
             // Sort all items by z-index and group into batches
-            let mut render_data = SortedRenderData::from_items(&all_quads, all_text);
-
-            // Inject pending RTT composites as TextureQuad batches (from Frame API)
-            let pending_composites = std::mem::take(&mut self.state.pending_rtt_composites);
-            for composite in pending_composites {
-                render_data.insert_texture_quad(
-                    composite.target_index,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.corner_radii,
-                    composite.z_index,
-                    composite.content_size,
-                );
-            }
+            let render_data = SortedRenderData::from_items(&all_quads, all_text);
 
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
@@ -1307,7 +1259,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } => {}
                 }
             }
 
@@ -1416,20 +1368,7 @@ impl Compositor {
         // Non-text feature path
         #[cfg(not(feature = "text"))]
         let render_data = {
-            let mut render_data = SortedRenderData::from_quads(instances);
-
-            // Inject pending RTT composites at their z-positions, matching the
-            // text arm above.
-            for composite in std::mem::take(&mut self.state.pending_rtt_composites) {
-                render_data.insert_texture_quad(
-                    composite.target_index,
-                    composite.dest_rect,
-                    composite.opacity,
-                    composite.corner_radii,
-                    composite.z_index,
-                    composite.content_size,
-                );
-            }
+            let render_data = SortedRenderData::from_quads(instances);
 
             let resources = self
                 .resources
@@ -1720,7 +1659,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } => {}
                 }
             }
 
@@ -2337,7 +2276,7 @@ impl Compositor {
                             vibrant_batch_ranges.push((batch_idx, start, count, config));
                         }
                     }
-                    RenderBatch::Quads { .. } | RenderBatch::TextureQuad { .. } => {}
+                    RenderBatch::Quads { .. } => {}
                 }
             }
 

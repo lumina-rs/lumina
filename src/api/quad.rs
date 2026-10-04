@@ -608,6 +608,9 @@ impl Quad {
             if self.style.texture_is_template {
                 mat = mat.texture_template(true);
             }
+            if self.style.texture_is_render_target {
+                mat = mat.texture_render_target();
+            }
         }
 
         // Add backdrop blur if enabled

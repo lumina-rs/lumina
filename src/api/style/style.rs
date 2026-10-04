@@ -416,6 +416,11 @@ pub struct Style {
     /// In template mode, `output.rgb = fill_color.rgb` and `output.a = fill_color.a * texture.a`.
     /// This enables icon tinting: rasterize an SVG once in white, then tint to any color at render time.
     pub texture_is_template: bool,
+    /// The texture is one of Lumina's own render targets — the image of a
+    /// transformed tree — rather than an image. Its texels are premultiplied
+    /// in the frame's encoding, which the shader undoes. Only the compositor
+    /// binds such a texture, so only it sets this.
+    pub(crate) texture_is_render_target: bool,
     /// Controls how an image texture maps to the view's layout box.
     ///
     /// Only relevant when `texture_mix > 0.0` and `image_fit` is not the default.
@@ -670,6 +675,7 @@ impl Style {
             texture_scale: [1.0, 1.0],
             texture_layer: 0,
             texture_is_template: false,
+            texture_is_render_target: false,
             image_fit: ImageFit::Cover,
             // Distortion default
             distortion: 0.0,
@@ -3202,6 +3208,7 @@ impl Style {
         self.texture_scale[1].to_bits().hash(&mut hasher);
         self.texture_layer.hash(&mut hasher);
         self.texture_is_template.hash(&mut hasher);
+        self.texture_is_render_target.hash(&mut hasher);
         discriminant(&self.image_fit).hash(&mut hasher);
 
         // Distortion

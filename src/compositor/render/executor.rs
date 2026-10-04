@@ -915,59 +915,6 @@ impl Compositor {
                     }
                     *vibrant_range_idx += 1;
                 }
-                RenderBatch::TextureQuad {
-                    target_index,
-                    dest_rect,
-                    opacity,
-                    corner_radii,
-                    content_size,
-                    ..
-                } => {
-                    // Clear the background to the caller's clear color, then
-                    // composite the RTT content over it (Load). The blit's own
-                    // clear is transparent, so letting it clear would discard
-                    // clear_color and read back the background as alpha=0.
-                    if is_first {
-                        self.clear_target(encoder, target, ctx.clear_color)?;
-                    }
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let rtt_target = resources.view_tree_targets.get(*target_index);
-                    let source_rect = [
-                        0.0,
-                        0.0,
-                        content_size[0] / rtt_target.width as f32,
-                        content_size[1] / rtt_target.height as f32,
-                    ];
-                    resources.blit_pipeline.encode_positioned(
-                        encoder,
-                        device,
-                        &crate::backend::pipelines::BlitPositionedParams {
-                            source_premultiplied: false,
-                            source: &rtt_target.view,
-                            target,
-                            source_rect,
-                            dest_rect: [
-                                dest_rect[0] * scale,
-                                dest_rect[1] * scale,
-                                dest_rect[2] * scale,
-                                dest_rect[3] * scale,
-                            ],
-                            viewport_size: [width as f32, height as f32],
-                            opacity: *opacity,
-                            corner_radii: [
-                                corner_radii[0] * scale,
-                                corner_radii[1] * scale,
-                                corner_radii[2] * scale,
-                                corner_radii[3] * scale,
-                            ],
-                            clear: false,
-                        },
-                    );
-                    is_first = false;
-                }
             }
         }
 

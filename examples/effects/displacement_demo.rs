@@ -382,7 +382,6 @@ impl App {
                     texture: None,
                     textures: None,
                     cursor: None,
-                    rtt_composites: None,
                 },
             )
             .expect("render failed");

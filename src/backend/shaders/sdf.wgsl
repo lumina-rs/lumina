@@ -60,7 +60,7 @@ struct QuadMaterial {
     texture_id: u32,
     texture_is_template: u32,
     image_fit: u32,   // ImageFit::material_code: 0 fill, 1 cover, 2 contain, 3 scale-down
-    _pad5: f32,
+    texture_is_render_target: u32, // 1 = premultiplied texels in the frame's encoding
     texture_blend: f32,
     texture_scale_x: f32,
     texture_scale_y: f32,
@@ -2055,7 +2055,23 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         mat.image_fit
     );
     let tex_uv = fit_uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
-    let tex_color = textureSample(texture_atlas, texture_sampler, tex_uv);
+    let tex_texel = textureSample(texture_atlas, texture_sampler, tex_uv);
+    // One of Lumina's own render targets was drawn over a transparent clear,
+    // so its texels are premultiplied, and in the space the frame blends in:
+    // on a raw target that is gamma-encoded bytes, premultiplied before
+    // encoding was undone. Divide alpha out in that space, then decode, to
+    // get the straight linear colour every other texel arrives as.
+    let target_straight = tex_texel.rgb / max(tex_texel.a, 1e-6);
+    let target_linear = select(
+        target_straight,
+        srgb_to_linear(target_straight),
+        frame.blend_space == 1u
+    );
+    let tex_color = select(
+        tex_texel,
+        vec4<f32>(target_linear, tex_texel.a),
+        mat.texture_is_render_target != 0u
+    );
     // Contain and scale-down leave bars beside the image where the fill
     // shows through, as CSS object-fit paints background-color there.
     let tex_inside = image_fit_coverage(fit_uv);

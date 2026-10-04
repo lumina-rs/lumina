@@ -294,11 +294,6 @@ impl ViewTreeTargetPool {
         &self.active[index]
     }
 
-    /// Returns the number of active targets this frame.
-    pub fn active_count(&self) -> usize {
-        self.active.len()
-    }
-
     /// Returns the number of available (pooled) targets.
     ///
     /// Useful for diagnostics and testing pool behavior.
@@ -1675,7 +1670,6 @@ mod tests {
     #[test]
     fn pool_starts_empty() {
         let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
-        assert_eq!(pool.active_count(), 0);
         assert_eq!(pool.available_count(), 0);
     }
 

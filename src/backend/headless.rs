@@ -32,11 +32,11 @@ use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
 #[cfg(feature = "text")]
-use crate::compositor::RttComposite;
+use crate::compositor::transformed_tree::TransformedTree;
 use crate::compositor::{Compositor, CompositorBuilder};
 use crate::layout::InteractionContext;
 #[cfg(feature = "text")]
-use crate::layout::{Rect, ViewTree};
+use crate::layout::ViewTree;
 
 /// Which GPU a [`HeadlessContext`] renders on.
 ///
@@ -1058,31 +1058,21 @@ impl HeadlessContext {
                 label: Some("Headless ViewTree Render Encoder"),
             });
 
-        // Collect all quads and RTT composites
         let mut all_quads: Vec<QuadInstance> = Vec::new();
-        let mut rtt_composites: Vec<RttComposite> = Vec::new();
-
-        // Process background trees
         for tree in bg_trees {
-            self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
+            self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
         }
-
-        // Add explicit quads
         for quad in quads {
             all_quads.push(quad.to_instance(&mut self.compositor));
         }
-
-        // Process foreground trees
         for tree in fg_trees {
-            self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
+            self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
         }
 
-        // Render everything
-        if let Err(e) = self.compositor.render_to_view_with_rtt(
+        if let Err(e) = self.compositor.render_to_view(
             &mut encoder,
             &self.render_target.view,
             &all_quads,
-            &rtt_composites,
             clear,
             0.0,
             Some(&self.textures),
@@ -1090,88 +1080,55 @@ impl HeadlessContext {
             tracing::error!(error = %e, "Headless ViewTree render failed");
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        self.submit_frame(encoder);
         self.read_pixels()
     }
 
-    /// Internal helper to process a ViewTree for rendering.
-    ///
-    /// If the tree needs RTT, renders to texture and adds a composite.
-    /// Otherwise, extracts quads directly.
+    /// Adds a tree's quads to `quads` and queues its text — or, for a tree
+    /// whose transform draws it as one image, renders that image and adds the
+    /// quad that shows it, as the live renderer does.
     #[cfg(feature = "text")]
     fn process_tree_for_render(
         &mut self,
         tree: &ViewTree,
         encoder: &mut wgpu::CommandEncoder,
         quads: &mut Vec<QuadInstance>,
-        rtt_composites: &mut Vec<RttComposite>,
     ) {
-        // Get bounds - use cached bounds or default to viewport size
-        let bounds = tree
-            .cached_bounds()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, self.width as f32, self.height as f32));
-
-        if tree.needs_rtt() {
-            // Get transform (guaranteed to exist since needs_rtt() is true)
-            let Some(transform) = tree.transform() else {
-                // Fallback to direct rendering if transform is missing
-                let (direct_quads, text) = tree.generate_render_data();
-                for quad in direct_quads {
-                    quads.push(quad.to_instance(&mut self.compositor));
-                }
-                self.compositor.queue_positioned_text(text);
-                return;
-            };
-
-            // Render to texture, then composite
-            let (ut_quads, ut_text) = tree.generate_render_data_untransformed();
-
-            // Render to offscreen texture
-            match self.compositor.render_quads_and_text_to_texture(
-                &self.device,
-                &self.queue,
-                encoder,
-                &ut_quads,
-                &ut_text,
-                bounds,
-                Some(&self.textures),
-            ) {
-                Ok(target_index) => {
-                    // Calculate destination rect with transform applied
-                    let dest = transform.apply_to_bounds(bounds);
-
-                    // Get max z from the quads for proper layering
-                    let base_z = ut_quads
-                        .iter()
-                        .map(|q| q.position[2])
-                        .fold(0.0_f32, |a, b| a.max(b));
-
-                    rtt_composites.push(RttComposite {
-                        target_index,
-                        dest_rect: [dest.x, dest.y, dest.width, dest.height],
-                        opacity: transform.opacity,
-                        corner_radii: [0.0; 4], // No corner rounding for RTT
-                        z_index: base_z,
-                        content_size: [bounds.width, bounds.height],
-                    });
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "Failed to render ViewTree to texture");
-                    // Fallback: render directly
-                    let (direct_quads, _) = tree.generate_render_data();
-                    for quad in direct_quads {
-                        quads.push(quad.to_instance(&mut self.compositor));
-                    }
-                }
-            }
-        } else {
-            // Direct rendering - convert Quads to QuadInstances
-            let (tree_quads, text) = tree.generate_render_data();
-            self.compositor.queue_positioned_text(text);
-            for quad in tree_quads {
+        if let Some(transformed) = TransformedTree::capture(tree, None) {
+            if let Some(quad) = self.transformed_tree_quad(encoder, &transformed) {
                 quads.push(quad.to_instance(&mut self.compositor));
             }
+            return;
         }
+        let (tree_quads, text) = tree.generate_render_data();
+        self.compositor.queue_positioned_text(text);
+        for quad in tree_quads {
+            quads.push(quad.to_instance(&mut self.compositor));
+        }
+    }
+
+    /// Renders a transformed tree's image and returns the quad that shows it,
+    /// or `None`, logged, when it cannot be drawn — the live renderer leaves
+    /// such a tree out of its frame the same way.
+    #[cfg(feature = "text")]
+    fn transformed_tree_quad(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        tree: &TransformedTree,
+    ) -> Option<crate::api::Quad> {
+        self.compositor
+            .transformed_tree_quad(&self.device, &self.queue, encoder, &mut self.textures, tree)
+            .inspect_err(|error| tracing::warn!(%error, "transformed view tree not drawn"))
+            .ok()
+    }
+
+    /// Submits a frame's encoder, then returns its transformed trees' targets
+    /// to the pool and unbinds them, as `Frame::present` does.
+    #[cfg(feature = "text")]
+    fn submit_frame(&mut self, encoder: wgpu::CommandEncoder) {
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.compositor.reset_view_tree_targets();
+        self.textures.release_frame_targets();
     }
 
     /// Renders multiple ViewTrees using the same code path as Frame API.
@@ -1205,77 +1162,20 @@ impl HeadlessContext {
                 label: Some("Headless Frame API Path Encoder"),
             });
 
-        // Collect quads and RTT composites like Frame API does
+        // Each tree's quads accumulate in call order, a transformed tree's as
+        // the one quad showing its image — as `Frame::animated_view_tree` does.
         let mut all_quads: Vec<crate::api::Quad> = Vec::new();
-        let mut rtt_composites: Vec<RttComposite> = Vec::new();
-
-        // Process each tree like the accumulating animated_view_tree does
-        for tree in trees.iter() {
-            if tree.needs_rtt() {
-                // RTT path - matches Frame::animated_view_tree
-                let bounds = tree
-                    .cached_bounds()
-                    .unwrap_or_else(|| Rect::new(0.0, 0.0, self.width as f32, self.height as f32));
-                let transform = tree.transform().cloned().unwrap_or_default();
-
-                // Use animated version like Frame API with external interaction state
-                let (quads, text) =
-                    tree.generate_animated_render_data_untransformed(&self.interaction_state);
-
-                // Calculate base z-index
-                let base_z = quads
-                    .iter()
-                    .map(|q| q.position[2])
-                    .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                    .unwrap_or(0.0);
-
-                // Render to offscreen texture
-                match self.compositor.render_quads_and_text_to_texture(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    &quads,
-                    &text,
-                    bounds,
-                    Some(&self.textures),
-                ) {
-                    Ok(target_index) => {
-                        let dest = transform.apply_to_bounds(bounds);
-                        rtt_composites.push(RttComposite {
-                            target_index,
-                            dest_rect: [dest.x, dest.y, dest.width, dest.height],
-                            opacity: transform.opacity,
-                            corner_radii: [0.0; 4],
-                            z_index: base_z,
-                            content_size: [bounds.width, bounds.height],
-                        });
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "Failed to render ViewTree to texture");
-                        // Fallback: add quads directly
-                        let (direct_quads, text) =
-                            tree.generate_animated_render_data(&self.interaction_state);
-                        all_quads.extend(direct_quads);
-                        self.compositor.queue_positioned_text(text);
-                    }
-                }
+        for tree in trees {
+            if let Some(transformed) = TransformedTree::capture(tree, Some(&self.interaction_state))
+            {
+                all_quads.extend(self.transformed_tree_quad(&mut encoder, &transformed));
             } else {
-                // Direct rendering path - matches Frame API non-RTT path
                 let (quads, text) = tree.generate_animated_render_data(&self.interaction_state);
                 self.compositor.queue_positioned_text(text);
                 all_quads.extend(quads);
             }
         }
-
-        // Add extra quads (like scrim overlays)
         all_quads.extend_from_slice(extra_quads);
-
-        // Render using auto_backdrop like Frame::present does
-        let rtt_refs = if rtt_composites.is_empty() {
-            None
-        } else {
-            Some(rtt_composites.as_slice())
-        };
 
         if let Err(e) = self.compositor.render_with_auto_backdrop(
             &self.device,
@@ -1289,16 +1189,12 @@ impl HeadlessContext {
                 texture: None,
                 textures: Some(&self.textures),
                 cursor: None,
-                rtt_composites: rtt_refs,
             },
         ) {
             tracing::error!(error = %e, "Headless Frame API path render failed");
         }
 
-        // Reset RTT targets for next frame (like Frame::present does)
-        self.compositor.reset_view_tree_targets();
-
-        self.queue.submit(std::iter::once(encoder.finish()));
+        self.submit_frame(encoder);
         self.read_pixels()
     }
 
@@ -1376,6 +1272,24 @@ impl HeadlessContext {
     pub fn render_clipped_view_tree(
         &mut self,
         tree: &ViewTree,
+        clear_color: wgpu::Color,
+    ) -> Result<Vec<u8>, HeadlessError> {
+        self.render_clipped_frame(tree, &[], clear_color)
+    }
+
+    /// Renders a clipped frame: `tree` through the clipped pipeline as
+    /// [`render_clipped_view_tree`](Self::render_clipped_view_tree) does, with
+    /// `layered` trees added after it as `Frame::view_tree` adds them. Their
+    /// quads join as one unclipped group after the main tree's; a transformed
+    /// tree joins as the quad showing its image.
+    ///
+    /// # Returns
+    /// Rendered pixels as RGBA bytes.
+    #[cfg(feature = "text")]
+    pub fn render_clipped_frame(
+        &mut self,
+        tree: &ViewTree,
+        layered: &[&ViewTree],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HeadlessError> {
         use crate::Color;
@@ -1521,6 +1435,18 @@ impl HeadlessContext {
             self.compositor.queue_positioned_text(offset_text);
         }
 
+        let mut flat = Vec::new();
+        for layer in layered {
+            if let Some(transformed) = TransformedTree::capture(layer, None) {
+                flat.extend(self.transformed_tree_quad(&mut encoder, &transformed));
+            } else {
+                let (quads, text) = layer.generate_render_data();
+                self.compositor.queue_positioned_text(text);
+                flat.extend(quads);
+            }
+        }
+        groups.extend(ClippedQuadGroup::unclipped(flat));
+
         // 4. Fit the fade regions into the layer pool (surplus premultiplies),
         // then render all clipped groups.
         self.compositor.fit_fade_regions(&mut groups);
@@ -1537,7 +1463,7 @@ impl HeadlessContext {
             false, // headless: no content-layer caching, nothing may validate
         )?;
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        self.submit_frame(encoder);
         self.read_pixels()
     }
 
@@ -1576,10 +1502,9 @@ impl HeadlessContext {
             });
 
         let mut all_quads: Vec<QuadInstance> = Vec::new();
-        let mut rtt_composites: Vec<RttComposite> = Vec::new();
 
-        // Main tree (handles RTT + direct, queues main text).
-        self.process_tree_for_render(tree, &mut encoder, &mut all_quads, &mut rtt_composites);
+        // Main tree (a transformed one as its image's quad; queues main text).
+        self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
 
         // Screen transition: append both screens' composited render data.
         if let Some(st) = tree.screen_transition() {
@@ -1605,11 +1530,10 @@ impl HeadlessContext {
             }
         }
 
-        if let Err(e) = self.compositor.render_to_view_with_rtt(
+        if let Err(e) = self.compositor.render_to_view(
             &mut encoder,
             &self.render_target.view,
             &all_quads,
-            &rtt_composites,
             clear,
             0.0,
             Some(&self.textures),
@@ -1617,7 +1541,7 @@ impl HeadlessContext {
             tracing::error!(error = %e, "Headless screen-transition render failed");
         }
 
-        self.queue.submit(std::iter::once(encoder.finish()));
+        self.submit_frame(encoder);
         self.read_pixels()
     }
 }

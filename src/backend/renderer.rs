@@ -2480,7 +2480,7 @@ impl<'window> Renderer<'window> {
             accumulated_quads: None,
             #[cfg(feature = "text")]
             extra_text_instances: None,
-            rtt_trees: Vec::new(),
+            transformed_trees: Vec::new(),
             clipped_groups: None,
             scroll_containers: Vec::new(),
             screen_composites: Vec::new(),
@@ -2864,8 +2864,10 @@ pub struct Frame<'r, 'window> {
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
-    /// ViewTrees that need render-to-texture due to active RenderTransform.
-    rtt_trees: Vec<RttTree>,
+    /// Trees whose transform draws them as one image, rendered at `present()`
+    /// once the frame's encoder exists — each with how many flat quads came
+    /// before it, so its image keeps its call order among equal-z content.
+    transformed_trees: Vec<(usize, crate::compositor::transformed_tree::TransformedTree)>,
     /// Clipped quad groups for scissor-based overflow rendering.
     clipped_groups: Option<Vec<crate::layout::ClippedQuadGroup>>,
     /// Scroll containers detected during scene generation (includes cached
@@ -2889,38 +2891,6 @@ pub struct Frame<'r, 'window> {
     platform_ime: Option<crate::layout::FocusedIme>,
     /// Filtered quads after occlusion culling (allocated only when quads are culled).
     filtered_quads: Option<Vec<Quad>>,
-}
-
-/// Appends a clipped frame's flat quads to its groups as one unclipped group,
-/// z-sorted as the flat path sorts them (stable, so equal z keeps call
-/// order). No quads, no group.
-fn push_flat_quads(groups: &mut Vec<crate::layout::ClippedQuadGroup>, mut flat: Vec<Quad>) {
-    if flat.is_empty() {
-        return;
-    }
-    flat.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
-    groups.push(crate::layout::ClippedQuadGroup {
-        quads: flat,
-        ..Default::default()
-    });
-}
-
-/// Stores data for a ViewTree that needs render-to-texture.
-///
-/// When a ViewTree has an active `RenderTransform` (scale != 1.0 or opacity < 1.0),
-/// it's rendered to an offscreen texture first, then composited with the transform
-/// applied. This prevents font atlas exhaustion during scale animations.
-struct RttTree {
-    /// Untransformed quads to render to the offscreen texture
-    quads: Vec<Quad>,
-    /// Untransformed positioned text to render to the offscreen texture
-    text: Vec<crate::layout::PositionedText>,
-    /// Bounds of the ViewTree (x, y, width, height)
-    bounds: crate::layout::Rect,
-    /// The render transform to apply during compositing
-    transform: crate::layout::RenderTransform,
-    /// Base z-index for z-ordering with other content
-    base_z: f32,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -3172,28 +3142,15 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.interaction_state.set_time(self.time);
         }
 
-        if tree.needs_rtt() {
-            // Active RenderTransform: defer to an offscreen texture rendered
-            // at present() time, composited with the transform applied.
-            let bounds = tree.cached_bounds().unwrap_or_default();
-            let transform = tree.transform().cloned().unwrap_or_default();
-            let (quads, text) = if animated {
-                tree.generate_animated_render_data_untransformed(&self.renderer.interaction_state)
-            } else {
-                tree.generate_render_data_untransformed()
-            };
-            let base_z = quads
-                .iter()
-                .map(|q| q.position[2])
-                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap_or(0.0);
-            self.rtt_trees.push(RttTree {
-                quads,
-                text,
-                bounds,
-                transform,
-                base_z,
-            });
+        let interaction = animated.then_some(&self.renderer.interaction_state);
+        if let Some(transformed) =
+            crate::compositor::transformed_tree::TransformedTree::capture(tree, interaction)
+        {
+            let quads_before = self
+                .accumulated_quads
+                .as_ref()
+                .map_or_else(|| self.quads.map_or(0, <[Quad]>::len), Vec::len);
+            self.transformed_trees.push((quads_before, transformed));
         } else {
             let (mut quads, text) = if animated {
                 tree.generate_animated_render_data(&self.renderer.interaction_state)
@@ -3629,13 +3586,22 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// [`quads()`](Self::quads) set beforehand, so those keep their
     /// explicit-first position ahead of tree content.
     fn extend_quads(&mut self, quads: Vec<Quad>) {
-        if let Some(ref mut existing) = self.accumulated_quads {
-            existing.extend(quads);
-        } else {
-            let mut accumulated = self.quads.take().map(<[Quad]>::to_vec).unwrap_or_default();
-            accumulated.extend(quads);
-            self.accumulated_quads = Some(accumulated);
-        }
+        self.accumulated_quads_mut().extend(quads);
+    }
+
+    /// Inserts `quad` among the accumulated quads at `index`, or last when
+    /// fewer have accumulated.
+    fn insert_quad(&mut self, index: usize, quad: Quad) {
+        let accumulated = self.accumulated_quads_mut();
+        accumulated.insert(index.min(accumulated.len()), quad);
+    }
+
+    /// The owned accumulation, promoting a quads-only frame's borrowed slice
+    /// into it first.
+    fn accumulated_quads_mut(&mut self) -> &mut Vec<Quad> {
+        let quads = &mut self.quads;
+        self.accumulated_quads
+            .get_or_insert_with(|| quads.take().map(<[Quad]>::to_vec).unwrap_or_default())
     }
 
     /// Adds pre-rendered text instances to the frame.
@@ -3808,6 +3774,27 @@ impl<'r, 'window> Frame<'r, 'window> {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
         }
 
+        // Each transformed tree becomes one quad showing its rendered image,
+        // and joins the frame's quads where the tree was added, before either
+        // render path takes them. A tree that cannot be drawn (every pooled
+        // target taken) is left out rather than failing the whole frame.
+        let mut inserted = 0;
+        for (quads_before, tree) in std::mem::take(&mut self.transformed_trees) {
+            match self.renderer.compositor.transformed_tree_quad(
+                &self.renderer.device,
+                &self.renderer.queue,
+                &mut encoder,
+                &mut self.renderer.textures,
+                &tree,
+            ) {
+                Ok(quad) => {
+                    self.insert_quad(quads_before + inserted, quad);
+                    inserted += 1;
+                }
+                Err(error) => tracing::warn!(%error, "transformed view tree not drawn"),
+            }
+        }
+
         // Drain any pushed developer-tool overlay into this frame. Done
         // before the quad selection below so the overlay joins whichever
         // source that picks, and taken (not copied) so it applies to exactly
@@ -3815,14 +3802,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         #[cfg(feature = "devtools")]
         if let Some(overlay) = self.renderer.devtools_overlay.take() {
             if !overlay.quads.is_empty() {
-                // A quads-only frame borrows its slice, so there is nothing to
-                // extend: promote it to the owned accumulation first.
-                if self.accumulated_quads.is_none() {
-                    self.accumulated_quads = Some(self.quads.unwrap_or(&[]).to_vec());
-                }
-                if let Some(ref mut accumulated) = self.accumulated_quads {
-                    accumulated.extend(overlay.quads);
-                }
+                self.extend_quads(overlay.quads);
             }
             #[cfg(feature = "text")]
             if !overlay.text.is_empty() {
@@ -3840,7 +3820,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(accumulated) => accumulated,
                 None => self.quads.take().map(<[Quad]>::to_vec).unwrap_or_default(),
             };
-            push_flat_quads(groups, flat);
+            groups.extend(crate::layout::ClippedQuadGroup::unclipped(flat));
         }
 
         // Get effective quads: the accumulated scene if any tree/quads were
@@ -3944,44 +3924,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             None
         };
 
-        // =================================================================
-        // Render RTT trees to offscreen textures (Phase 5B)
-        // =================================================================
-        let rtt_composites: Vec<crate::compositor::RttComposite> = {
-            use crate::compositor::RttComposite;
-
-            let mut composites = Vec::with_capacity(self.rtt_trees.len());
-
-            for rtt in std::mem::take(&mut self.rtt_trees) {
-                // Render stored quads/text to offscreen texture
-                let target_index = self.renderer.compositor.render_quads_and_text_to_texture(
-                    &self.renderer.device,
-                    &self.renderer.queue,
-                    &mut encoder,
-                    &rtt.quads,
-                    &rtt.text,
-                    rtt.bounds,
-                    Some(&self.renderer.textures),
-                )?;
-
-                // Compute destination rect with transform applied
-                let dest_rect = rtt.transform.apply_to_bounds(rtt.bounds);
-
-                composites.push(RttComposite {
-                    target_index,
-                    dest_rect: [dest_rect.x, dest_rect.y, dest_rect.width, dest_rect.height],
-                    opacity: rtt.transform.opacity,
-                    corner_radii: [0.0; 4],
-                    z_index: rtt.base_z,
-                    // Content size is the original bounds dimensions (before transform)
-                    // Used for calculating source UV rect in the blit shader
-                    content_size: [rtt.bounds.width, rtt.bounds.height],
-                });
-            }
-
-            composites
-        };
-
         // Use internal cursor if none explicitly set (late-latching)
         let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
 
@@ -4040,11 +3982,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                     texture,
                     textures: Some(&self.renderer.textures),
                     cursor: Some(cursor),
-                    rtt_composites: if rtt_composites.is_empty() {
-                        None
-                    } else {
-                        Some(&rtt_composites)
-                    },
                 },
             )?;
         }
@@ -4133,8 +4070,10 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.profiler.end_frame(snapshot);
         }
 
-        // Reset RTT target pool for next frame
+        // The frame is submitted: transformed trees' targets go back to the
+        // pool, and the bindings that showed them go with them.
         self.renderer.compositor.reset_view_tree_targets();
+        self.renderer.textures.release_frame_targets();
 
         // Build platform output
         let cursor = self.platform_cursor;
@@ -4170,41 +4109,6 @@ impl<'r, 'window> Frame<'r, 'window> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn flat_quads_join_a_clipped_frame_as_one_unclipped_z_sorted_group() {
-        let tree_group = crate::layout::ClippedQuadGroup {
-            clip_rect: Some([0.0, 0.0, 10.0, 10.0]),
-            quads: vec![Quad::new().z(5.0)],
-            ..Default::default()
-        };
-        let mut groups = vec![tree_group];
-        let flat = vec![
-            Quad::new().z(2.0).at(1.0, 0.0),
-            Quad::new().z(1.0),
-            Quad::new().z(2.0).at(2.0, 0.0),
-        ];
-
-        push_flat_quads(&mut groups, flat);
-
-        assert_eq!(groups.len(), 2, "the tree's group stays first");
-        let joined = &groups[1];
-        assert_eq!(joined.clip_rect, None);
-        assert_eq!(joined.overlay_index, None);
-        let order: Vec<[f32; 3]> = joined.quads.iter().map(|q| q.position).collect();
-        assert_eq!(
-            order,
-            vec![[0.0, 0.0, 1.0], [1.0, 0.0, 2.0], [2.0, 0.0, 2.0]],
-            "z ascending, equal z in call order"
-        );
-    }
-
-    #[test]
-    fn no_flat_quads_add_no_group() {
-        let mut groups = Vec::new();
-        push_flat_quads(&mut groups, Vec::new());
-        assert!(groups.is_empty());
-    }
 
     #[test]
     fn presentation_mode_to_wgpu() {

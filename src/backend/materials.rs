@@ -519,8 +519,11 @@ pub struct QuadMaterial {
     /// [`ImageFit::material_code`](crate::api::ImageFit::material_code).
     /// 0 stretches the texture over the quad.
     pub image_fit: u32,
-    /// Padding for GPU alignment.
-    pub _pad5: f32,
+    /// 1 when the texture is one of Lumina's own render targets: its texels
+    /// are premultiplied, in the encoding the frame renders in (gamma-encoded
+    /// bytes on a raw target), and the shader converts them to straight
+    /// linear colour. 0 for an image.
+    pub texture_is_render_target: u32,
     /// Texture blend factor. 0 = pure color, 1 = pure texture.
     pub texture_blend: f32,
     /// Texture tiling scale [x, y].
@@ -947,7 +950,7 @@ impl QuadMaterial {
         texture_id: 0,
         texture_is_template: 0,
         image_fit: 0,
-        _pad5: 0.0,
+        texture_is_render_target: 0,
         texture_blend: 0.0,
         texture_scale: [1.0, 1.0],
         _pad6: 0.0,
@@ -1074,6 +1077,7 @@ impl QuadMaterial {
         self.texture_id.hash(&mut hasher);
         self.texture_is_template.hash(&mut hasher);
         self.image_fit.hash(&mut hasher);
+        self.texture_is_render_target.hash(&mut hasher);
         self.texture_blend.to_bits().hash(&mut hasher);
         for v in &self.texture_scale {
             v.to_bits().hash(&mut hasher);
@@ -1443,6 +1447,13 @@ impl Material {
     /// fill color: `output.rgb = fill_color.rgb`, `output.a = fill_color.a * texture.a`.
     pub fn texture_template(mut self, template: bool) -> Self {
         self.inner.texture_is_template = if template { 1 } else { 0 };
+        self
+    }
+
+    /// Marks the texture as one of Lumina's own render targets, whose
+    /// premultiplied texels the shader converts to straight linear colour.
+    pub(crate) fn texture_render_target(mut self) -> Self {
+        self.inner.texture_is_render_target = 1;
         self
     }
 
@@ -3073,11 +3084,11 @@ mod tests {
         assert_eq!(offset_of!(QuadMaterial, distortion), 120);
         assert_eq!(offset_of!(QuadMaterial, _pad4), 124);
 
-        // Row 8: texture_id + texture_is_template + image_fit + _pad5 (16 bytes)
+        // Row 8: texture_id + texture_is_template + image_fit + texture_is_render_target (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, texture_id), 128);
         assert_eq!(offset_of!(QuadMaterial, texture_is_template), 132);
         assert_eq!(offset_of!(QuadMaterial, image_fit), 136);
-        assert_eq!(offset_of!(QuadMaterial, _pad5), 140);
+        assert_eq!(offset_of!(QuadMaterial, texture_is_render_target), 140);
 
         // Row 9: texture_blend + texture_scale + _pad6 (16 bytes)
         assert_eq!(offset_of!(QuadMaterial, texture_blend), 144);

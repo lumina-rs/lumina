@@ -7,27 +7,6 @@ use crate::backend::textures::TextureManager;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::engine::DamageRegion;
 
-/// Data for compositing a pre-rendered ViewTree texture.
-///
-/// This is used internally by the Frame API when a ViewTree has an active
-/// `RenderTransform` (scale, opacity) that requires render-to-texture.
-#[derive(Debug, Clone, Copy)]
-pub struct RttComposite {
-    /// Index into the ViewTreeTargetPool's active targets.
-    pub target_index: usize,
-    /// Destination rectangle [x, y, width, height] in logical pixels.
-    pub dest_rect: [f32; 4],
-    /// Opacity (0.0 to 1.0) from the RenderTransform.
-    pub opacity: f32,
-    /// Corner radii for rounded clipping [top_left, top_right, bottom_right, bottom_left].
-    pub corner_radii: [f32; 4],
-    /// Z-index for batch ordering (typically the ViewTree's base z-index).
-    pub z_index: f32,
-    /// Content size [width, height] in logical pixels.
-    /// Used to calculate source UV rect since the texture may be larger (power-of-2).
-    pub content_size: [f32; 2],
-}
-
 /// One screen of an in-flight transition, to be rendered into a target of its
 /// own and composited from it.
 ///
@@ -143,13 +122,6 @@ pub struct AutoBackdropRequest<'a> {
     /// Materials with `dynamic_lighting(LightingMode::Cursor, strength)` will
     /// shift their specular highlights based on this position.
     pub cursor: Option<&'a CursorPosition>,
-
-    /// Optional pre-rendered ViewTree textures to composite.
-    ///
-    /// These are rendered by the Frame API when ViewTrees have active
-    /// `RenderTransform`s (scale, opacity). They are composited at their
-    /// z-index positions, interleaved with quads and text.
-    pub rtt_composites: Option<&'a [RttComposite]>,
 }
 
 /// Request for a single render pass.

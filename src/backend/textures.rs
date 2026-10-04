@@ -61,6 +61,7 @@ use super::raster_decode::{
 use crate::api::{ImageFit, TextureId};
 
 mod foreign;
+mod frame_targets;
 
 /// Texture loading and update errors.
 #[derive(Debug, thiserror::Error)]
@@ -248,6 +249,11 @@ pub struct TextureManager {
     /// Views of textures another renderer owns, by id (shared with
     /// `textures`). See [`register_foreign`](Self::register_foreign).
     foreign: HashMap<u32, Arc<wgpu::TextureView>>,
+    /// Ids reserved for render targets bound as images, in binding order;
+    /// the first `frame_targets_bound` are bound this frame. See
+    /// [`bind_frame_target`](Self::bind_frame_target).
+    frame_target_ids: Vec<u32>,
+    frame_targets_bound: usize,
 }
 
 /// A cached image texture with LRU bookkeeping.
@@ -352,6 +358,8 @@ impl TextureManager {
             raster_decoder: None,
             image_pass: 0,
             foreign: HashMap::new(),
+            frame_target_ids: Vec::new(),
+            frame_targets_bound: 0,
         }
     }
 
