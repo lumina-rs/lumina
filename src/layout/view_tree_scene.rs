@@ -26,15 +26,26 @@ use super::view_tree_render::{
     resolve_deferred_shape, scale_outline,
 };
 
+/// One quad the walk emits: its z, then the clip rect, clip shapes, alpha
+/// mask, filter and scroll container it draws under, then the quad.
+type RawQuad = (
+    f32,
+    Option<[f32; 4]>,
+    Vec<ClipRegion>,
+    Option<AlphaMaskRegion>,
+    Option<FilterRegion>,
+    Quad,
+    Option<String>,
+);
+
 /// Generates the complete scene (quads + text) from a single tree traversal.
 ///
 /// This is the primary render data generation path for clipped view trees.
-/// It combines what was previously two separate walks into one, halving
-/// tree traversals, layout lookups, and effective style computations.
 ///
-/// Scene fragment caching: keyed subtrees whose input state (style, interaction,
-/// layout, position, inherited state) hasn't changed since the previous frame
-/// reuse their cached output and skip subtree traversal entirely.
+/// Scene fragment caching: with `scene_cache`, keyed subtrees whose input
+/// state (style, interaction, layout, position, inherited state) hasn't
+/// changed since the previous frame reuse their cached output and skip
+/// subtree traversal entirely.
 ///
 /// `cached_scroll_keys` contains the keys of scroll containers with valid
 /// content layer caches. Subtrees of those containers are skipped entirely —
@@ -45,30 +56,104 @@ pub fn generate_clipped_scene(
     state: &InteractionContext,
     alpha: f32,
     cached_scroll_keys: &std::collections::HashSet<String>,
-    scene_cache: &mut super::scene_cache::SceneCache,
+    scene_cache: Option<&mut super::scene_cache::SceneCache>,
 ) -> SceneOutput {
-    let mut raw_quads: Vec<(
-        f32,
-        Option<[f32; 4]>,
-        Vec<ClipRegion>,
-        Option<AlphaMaskRegion>,
-        Option<FilterRegion>,
-        Quad,
-        Option<String>,
-    )> = Vec::new();
+    let walked = walk(
+        tree,
+        Some(state),
+        alpha,
+        tree.effective_render_transform().is_some(),
+        false,
+        cached_scroll_keys,
+        scene_cache,
+    );
+    let mut text_items = walked.text;
+
+    let mut groups = Vec::new();
+    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key) in walked.quads {
+        add_quad_to_group_with_scroll_key(
+            &mut groups,
+            clip,
+            clip_shapes,
+            alpha_mask,
+            filter,
+            quad,
+            scroll_key,
+        );
+    }
+
+    let quad_groups = premultiply_split_fades(merge_clip_groups(groups), &mut text_items);
+
+    SceneOutput {
+        quad_groups,
+        text: text_items,
+        scroll_containers: walked.scroll_containers,
+        rebuild_counter: tree.rebuild_counter(),
+    }
+}
+
+/// Generates the scene a flat frame draws: every quad in z order, and the
+/// text, from the walk the clipped scene takes — with nothing clipped,
+/// masked or filtered, and every fade premultiplied into what it fades.
+///
+/// With `state`, views draw with the hover, press and focus styles,
+/// continuous animations and ripples it holds; without, in their base
+/// style. `apply_transform` places the tree by its render transform.
+pub(crate) fn generate_flat_scene(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    apply_transform: bool,
+) -> (Vec<Quad>, Vec<PositionedText>) {
+    let walked = walk(
+        tree,
+        state,
+        1.0,
+        apply_transform,
+        true,
+        &std::collections::HashSet::new(),
+        None,
+    );
+    let quads = walked.quads.into_iter().map(|raw| raw.5).collect();
+    (quads, walked.text)
+}
+
+/// What one walk of a tree emits, quads sorted by z (stable, so equal z
+/// keeps paint order).
+struct Walked {
+    quads: Vec<RawQuad>,
+    text: Vec<PositionedText>,
+    scroll_containers: Vec<ScrollContainerInfo>,
+}
+
+/// Walks the tree from its root, then adds its exit ghosts.
+///
+/// `flat` walks for a frame that draws one z-sorted list: clips, clip
+/// shapes, alpha masks, filters and scroll content layers are not applied,
+/// and a fade folds into the opacity of what it fades instead of becoming
+/// a layer.
+fn walk(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    alpha: f32,
+    apply_transform: bool,
+    flat: bool,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    scene_cache: Option<&mut super::scene_cache::SceneCache>,
+) -> Walked {
+    let mut raw_quads: Vec<RawQuad> = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
 
-    let apply_transform = tree.effective_render_transform().is_some();
     // A whole-tree render transform only moves content off the settled grid
     // while it can animate (non-unit scale / partial opacity / RTT-locked). A
     // pure translation is resting positioning — `effective_render_transform`
     // snaps its offset to the device grid — so the subtree stays snappable;
     // gating on mere presence would leave everything inside an overlay
     // permanently un-snappable and fringe its 1px borders.
-    let transform_animating = tree
-        .effective_render_transform()
-        .is_some_and(|t| !t.is_pure_translation());
+    let transform_animating = apply_transform
+        && tree
+            .effective_render_transform()
+            .is_some_and(|t| !t.is_pure_translation());
 
     generate_clipped_scene_recursive(
         tree,
@@ -93,6 +178,7 @@ pub fn generate_clipped_scene(
             accumulated_opacity: 1.0,
             fade_capture: FadeCapture::None,
             dynamic: transform_animating,
+            flat,
         },
         cached_scroll_keys,
         &mut raw_quads,
@@ -115,10 +201,13 @@ pub fn generate_clipped_scene(
     // frozen content, at full alpha, is tagged with a fade region when every
     // frozen quad shares one clip, so a toast fades identically in and out.
     // Otherwise, and for an opaque (pure-slide) ghost, the fade premultiplies.
+    // A flat walk applies none of the frozen clip state and always
+    // premultiplies, as it does for live content.
     for ghost in &tree.presence_ghosts {
         let xform = ghost.layer_transform();
         let shared_clip = ghost.quads.first().map(|f| (f.clip, f.alpha_mask.clone()));
-        let flattenable = xform.opacity < FADE_OPACITY_MAX
+        let flattenable = !flat
+            && xform.opacity < FADE_OPACITY_MAX
             && !ghost.quads.is_empty()
             && ghost.quads.iter().all(|f| {
                 f.clip_shapes.is_empty()
@@ -141,15 +230,19 @@ pub fn generate_clipped_scene(
         for frozen in &ghost.quads {
             let mut quad = frozen.quad.clone();
             content_xform.apply_quad(&mut quad);
-            ghost_quads.push((
-                quad.position[2],
-                frozen.clip,
-                frozen.clip_shapes.clone(),
-                frozen.alpha_mask.clone(),
-                frozen.filter.clone(),
-                quad,
-                None,
-            ));
+            ghost_quads.push(if flat {
+                (quad.position[2], None, Vec::new(), None, None, quad, None)
+            } else {
+                (
+                    quad.position[2],
+                    frozen.clip,
+                    frozen.clip_shapes.clone(),
+                    frozen.alpha_mask.clone(),
+                    frozen.filter.clone(),
+                    quad,
+                    None,
+                )
+            });
         }
         let mut ghost_text = Vec::with_capacity(ghost.text.len());
         for frozen in &ghost.text {
@@ -166,6 +259,9 @@ pub fn generate_clipped_scene(
             // hit-test cache (a ghost is render-only, never hit).
             text.scroll_container_key = None;
             text.view_key = None;
+            if flat {
+                text.filter_layer = None;
+            }
             ghost_text.push(text);
         }
 
@@ -186,29 +282,11 @@ pub fn generate_clipped_scene(
         text_items.extend(ghost_text);
     }
 
-    // Sort by z-index and group into ClippedQuadGroups (same as quad-only path)
     raw_quads.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut groups = Vec::new();
-    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key) in raw_quads {
-        add_quad_to_group_with_scroll_key(
-            &mut groups,
-            clip,
-            clip_shapes,
-            alpha_mask,
-            filter,
-            quad,
-            scroll_key,
-        );
-    }
-
-    let quad_groups = premultiply_split_fades(merge_clip_groups(groups), &mut text_items);
-
-    SceneOutput {
-        quad_groups,
+    Walked {
+        quads: raw_quads,
         text: text_items,
         scroll_containers,
-        rebuild_counter: tree.rebuild_counter(),
     }
 }
 
@@ -288,29 +366,21 @@ pub(crate) fn premultiply_fade_groups(
 /// Trees read out of a parent as `&ViewTree` — overlay layers, and the two
 /// screens of a [`ScreenTransition`](super::ScreenTransition) — can't satisfy
 /// that, and as transient/secondary content they don't want persistent caching
-/// anyway. This runs the same single walk with a throwaway cache and no
+/// anyway. This runs the same single walk with no fragment cache and no
 /// cached-scroll-key skipping, so every producer of
 /// [`ClippedQuadGroup`](super::ClippedQuadGroup)s funnels through one traversal.
 ///
 /// These trees never join the main tree's scroll content-layer cache (it is
 /// keyed on persistent main-tree containers), so any `scroll_container_key` the
-/// walk tagged onto a quad group is stripped and the groups re-coalesced — the
-/// quad output then matches the legacy clipped-quad walk, which left those keys
-/// `None`. Text keeps its scroll key exactly as the standalone
-/// `generate_clipped_positioned_text` walk produced it.
+/// walk tagged onto a quad group is stripped and the groups re-coalesced. Text
+/// keeps its scroll key.
 pub fn generate_clipped_scene_uncached(
     tree: &ViewTree,
     state: &InteractionContext,
     alpha: f32,
 ) -> SceneOutput {
-    let mut scene_cache = super::scene_cache::SceneCache::new();
-    let mut scene = generate_clipped_scene(
-        tree,
-        state,
-        alpha,
-        &std::collections::HashSet::new(),
-        &mut scene_cache,
-    );
+    let mut scene =
+        generate_clipped_scene(tree, state, alpha, &std::collections::HashSet::new(), None);
     strip_scroll_container_keys(&mut scene);
     scene
 }
@@ -357,7 +427,7 @@ pub(super) fn generate_scoped_fragment(
 
     generate_clipped_scene_recursive(
         tree,
-        state,
+        Some(state),
         &tree.root,
         TraversalContext {
             pos: TraversalPosition {
@@ -378,12 +448,13 @@ pub(super) fn generate_scoped_fragment(
             accumulated_opacity: 1.0,
             fade_capture: FadeCapture::None,
             dynamic: transform_animating,
+            flat: false,
         },
         &std::collections::HashSet::new(),
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
-        scene_cache,
+        Some(scene_cache),
         Some(scope),
     );
 }
@@ -394,9 +465,7 @@ pub(super) fn generate_scoped_fragment(
 /// Overlay and screen-transition trees never join the main tree's scroll
 /// content-layer cache (it is keyed on persistent main-tree containers), so a
 /// `cache_scroll_content` container inside one must not split groups or get
-/// mis-routed — the quad output then matches the legacy clipped-quad walk,
-/// which left those keys `None`. Text scroll keys are left intact — the
-/// standalone text walk set them identically.
+/// mis-routed. Text scroll keys are left intact.
 pub(crate) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
     if scene
         .quad_groups
@@ -442,22 +511,14 @@ pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
 /// [`FadeCapture::Inside`](FadeCapture::Inside)).
 fn capture_fade_subtree(
     tree: &ViewTree,
-    state: &InteractionContext,
+    state: Option<&InteractionContext>,
     view: &View,
     ctx: TraversalContext,
     cached_scroll_keys: &std::collections::HashSet<String>,
-    quads: &mut Vec<(
-        f32,
-        Option<[f32; 4]>,
-        Vec<ClipRegion>,
-        Option<AlphaMaskRegion>,
-        Option<FilterRegion>,
-        Quad,
-        Option<String>,
-    )>,
+    quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
-    scene_cache: &mut super::scene_cache::SceneCache,
+    scene_cache: Option<&mut super::scene_cache::SceneCache>,
     opacity: f32,
     scope: Option<&ScopedTarget>,
 ) {
@@ -535,15 +596,7 @@ fn capture_fade_subtree(
 /// the window fading in asks for a window-sized target, not one past the
 /// device's texture limit.
 fn fade_region(
-    quads: &[(
-        f32,
-        Option<[f32; 4]>,
-        Vec<ClipRegion>,
-        Option<AlphaMaskRegion>,
-        Option<FilterRegion>,
-        Quad,
-        Option<String>,
-    )],
+    quads: &[RawQuad],
     text: &[PositionedText],
     clip: Option<[f32; 4]>,
     mask: Option<&AlphaMaskRegion>,
@@ -558,19 +611,7 @@ fn fade_region(
 }
 
 /// Tags every quad and text run with `region`, making them one layer.
-fn tag_fade_region(
-    region: &FilterRegion,
-    quads: &mut [(
-        f32,
-        Option<[f32; 4]>,
-        Vec<ClipRegion>,
-        Option<AlphaMaskRegion>,
-        Option<FilterRegion>,
-        Quad,
-        Option<String>,
-    )],
-    text: &mut [PositionedText],
-) {
+fn tag_fade_region(region: &FilterRegion, quads: &mut [RawQuad], text: &mut [PositionedText]) {
     for quad in quads {
         quad.4 = Some(region.clone());
     }
@@ -586,22 +627,14 @@ fn tag_fade_region(
 /// the cached quads/text are emitted directly and the entire subtree is skipped.
 fn generate_clipped_scene_recursive(
     tree: &ViewTree,
-    state: &InteractionContext,
+    state: Option<&InteractionContext>,
     view: &View,
     ctx: TraversalContext,
     cached_scroll_keys: &std::collections::HashSet<String>,
-    quads: &mut Vec<(
-        f32,
-        Option<[f32; 4]>,
-        Vec<ClipRegion>,
-        Option<AlphaMaskRegion>,
-        Option<FilterRegion>,
-        Quad,
-        Option<String>,
-    )>,
+    quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
-    scene_cache: &mut super::scene_cache::SceneCache,
+    mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
     mut scope: Option<&ScopedTarget>,
 ) {
     // Scoped generation (see [`generate_scoped_fragment`]): at the target the
@@ -657,8 +690,10 @@ fn generate_clipped_scene_recursive(
     // fade is applied when the flattened content is composited — CSS group
     // opacity, where overlapping translucent children fade as one surface.
     // Content that can't be flattened is premultiplied back inline, which is
-    // byte-identical to what the fold below would have produced.
-    if fade_capture == FadeCapture::None
+    // byte-identical to what the fold below would have produced — and the
+    // fold is all a flat walk, which has no layers, ever does.
+    if !ctx.flat
+        && fade_capture == FadeCapture::None
         && let Some(nt) = tree.render_node_transform(view)
         && nt.opacity < FADE_OPACITY_MAX
     {
@@ -714,6 +749,12 @@ fn generate_clipped_scene_recursive(
         } else {
             (base_x, base_y, accumulated_scale, incoming_opacity, false)
         };
+    // A clipped walk's capture leaves out a fade too faint to show
+    // (`fade_region`); a flat walk folds the fade in, so it leaves the
+    // subtree out here — a morph's hidden destination among it.
+    if ctx.flat && accumulated_opacity <= FADE_OPACITY_MIN {
+        return;
+    }
 
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
@@ -723,8 +764,9 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
     if let Some(ref key) = view.key
         && !scoped_ancestor
-        && !scene_cache.is_dirty(key)
-        && let Some(cached) = scene_cache.get(key)
+        && let Some(cache) = scene_cache.as_deref()
+        && !cache.is_dirty(key)
+        && let Some(cached) = cache.get(key)
     {
         // A cached fragment is a pure function of (view_tree, traversal_context).
         // Replay is safe iff every input matches its cached counterpart:
@@ -890,7 +932,7 @@ fn generate_clipped_scene_recursive(
     };
 
     // --- Effective style (ONCE, was 1-4x) ---
-    let mut effective_style = tree.compute_effective_style(view, state);
+    let mut effective_style = effective_style(tree, view, state);
 
     // Combine the whole-tree RenderTransform opacity with the accumulated
     // per-node NodeTransform opacity and this node's style-level subtree
@@ -901,7 +943,9 @@ fn generate_clipped_scene_recursive(
     let child_opacity = accumulated_opacity * effective_style.subtree_opacity;
     let opacity_mult = opacity_mult * child_opacity;
 
-    if let Some(ref animation) = view.animation {
+    if let Some(ref animation) = view.animation
+        && let Some(state) = state
+    {
         apply_continuous_animation(&mut effective_style, animation, state.time());
     }
 
@@ -970,8 +1014,9 @@ fn generate_clipped_scene_recursive(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
-    let effective_filter_owned: Option<FilterRegion> = (!effective_style.filter.is_empty())
-        .then(|| FilterRegion::new(effective_style.filter.clone(), [x, y, width, height]));
+    let effective_filter_owned: Option<FilterRegion> = (!ctx.flat
+        && !effective_style.filter.is_empty())
+    .then(|| FilterRegion::new(effective_style.filter.clone(), [x, y, width, height]));
     if effective_filter_owned.is_some() && current_filter.is_some() {
         // An element's own filter replaces the inherited tag, so this subtree
         // becomes its own isolation layer beside the ancestor's — the ancestor's
@@ -992,7 +1037,8 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
 
     // Interaction effects (ripple/reveal)
-    let has_interaction_effects = inject_interaction_effects(&mut effective_style, view, state);
+    let has_interaction_effects =
+        state.is_some_and(|state| inject_interaction_effects(&mut effective_style, view, state));
 
     let paints = effective_style.paints() || has_interaction_effects;
 
@@ -1228,22 +1274,20 @@ fn generate_clipped_scene_recursive(
     // Only opt-in (`cache_scroll_content`) scroll containers participate in the
     // RTT cache — otherwise scrolling works via hit-test/offset alone and we
     // skip the offscreen-texture bookkeeping entirely.
-    let cached_container_overscan_margins = (view.style.overflow == Overflow::Scroll
-        && view.style.cache_scroll_content
-        && view.key.is_some())
-    .then(|| {
-        cached_container_overscan(
-            tree,
-            view,
-            (layout.size.width, layout.size.height),
-            (width, height),
-            alpha,
-        )
-    });
+    let caches_scroll_content =
+        !ctx.flat && view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content;
+    let cached_container_overscan_margins =
+        (caches_scroll_content && view.key.is_some()).then(|| {
+            cached_container_overscan(
+                tree,
+                view,
+                (layout.size.width, layout.size.height),
+                (width, height),
+                alpha,
+            )
+        });
 
-    let child_scroll_key = if view.style.overflow == Overflow::Scroll
-        && view.style.cache_scroll_content
-    {
+    let child_scroll_key = if caches_scroll_content {
         if let Some(ref key) = view.key {
             let key_str = key.to_string();
             // Record this scroll container for the compositor
@@ -1319,7 +1363,7 @@ fn generate_clipped_scene_recursive(
     // destination instead (`ScrollContainerInfo::clip`).
     let child_clip = if let Some([l, t, r, b]) = cached_container_overscan_margins {
         Some([x - l, y - t, width + l + r, height + t + b])
-    } else if view.style.overflow.clips() {
+    } else if !ctx.flat && view.style.overflow.clips() {
         let view_bounds = [x, y, width, height];
         Some(intersect_clip_rects(current_clip, view_bounds))
     } else {
@@ -1328,7 +1372,7 @@ fn generate_clipped_scene_recursive(
 
     // Clip shape stack: explicit clip_shape goes through stencil;
     // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
-    let clip_shape_for_children = view.style.clip_shape;
+    let clip_shape_for_children = view.style.clip_shape.filter(|_| !ctx.flat);
 
     let child_clip_shapes: Vec<ClipRegion>;
     let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
@@ -1349,7 +1393,9 @@ fn generate_clipped_scene_recursive(
     // Alpha mask: explicit alpha_mask takes priority, then auto-promote
     // overflow:hidden + corner_radius for antialiased rounded clipping.
     let child_alpha_mask_owned: Option<AlphaMaskRegion>;
-    let child_alpha_mask = if let Some(ref mask_shape) = view.style.alpha_mask {
+    let child_alpha_mask = if ctx.flat {
+        current_alpha_mask
+    } else if let Some(ref mask_shape) = view.style.alpha_mask {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
             shape: *mask_shape,
             bounds: [x, y, width, height],
@@ -1432,12 +1478,13 @@ fn generate_clipped_scene_recursive(
                     FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,
                 },
                 dynamic: child_dynamic,
+                flat: ctx.flat,
             },
             cached_scroll_keys,
             quads,
             text_items,
             scroll_containers,
-            scene_cache,
+            scene_cache.as_deref_mut(),
             scope,
         );
     }
@@ -1447,6 +1494,8 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
     if let Some(ref key) = view.key
         && !scoped_ancestor
+        && let Some(cache) = scene_cache
+        && let Some(state) = state
     {
         let raw_quads: Vec<_> = quads[quads_start..]
             .iter()
@@ -1478,7 +1527,7 @@ fn generate_clipped_scene_recursive(
             ctx.pos.camera,
         );
 
-        scene_cache.insert(
+        cache.insert(
             key.clone(),
             super::scene_cache::CachedSceneFragment {
                 raw_quads,
@@ -1562,7 +1611,7 @@ fn cached_container_overscan(
 #[allow(clippy::too_many_arguments)]
 fn collect_descendant_scroll_containers(
     tree: &ViewTree,
-    state: &InteractionContext,
+    state: Option<&InteractionContext>,
     view: &View,
     parent_x: f32,
     parent_y: f32,
@@ -1610,7 +1659,7 @@ fn collect_descendant_scroll_containers(
         };
 
     let combined_scale = transform_scale * accumulated_scale;
-    let effective_style = tree.compute_effective_style(view, state);
+    let effective_style = effective_style(tree, view, state);
     let tx = effective_style.translation[0] * combined_scale;
     let ty = effective_style.translation[1] * combined_scale;
     let (x, y) = (x + tx, y + ty);
@@ -1711,6 +1760,19 @@ fn geometry_is_static(
         && style.translation == [0.0, 0.0]
 }
 
+/// `view`'s style as `state` animates it: hover, press and focus styles and
+/// scroll keyframes applied — or, with no state, the style as written.
+fn effective_style(
+    tree: &ViewTree,
+    view: &View,
+    state: Option<&InteractionContext>,
+) -> crate::api::Style {
+    state.map_or_else(
+        || view.style.clone(),
+        |state| tree.compute_effective_style(view, state),
+    )
+}
+
 fn compute_absolute_position(
     tree: &ViewTree,
     base_x: f32,
@@ -1760,3 +1822,7 @@ fn compute_absolute_position(
         (x, y)
     }
 }
+
+#[cfg(test)]
+#[path = "walk_parity_tests.rs"]
+mod walk_parity_tests;

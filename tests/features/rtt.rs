@@ -120,7 +120,7 @@ fn generate_untransformed_data() {
     assert!((scaled_quad.size[0] - 100.0).abs() < 0.001); // 200 * 0.5
 
     // Untransformed should be at 100% scale
-    let (quads_ut, _) = tree.generate_render_data_untransformed();
+    let (quads_ut, _) = tree.generate_render_data_untransformed(None);
     assert!(!quads_ut.is_empty());
     let ut_quad = &quads_ut[0];
     assert!((ut_quad.size[0] - 200.0).abs() < 0.001); // Full size

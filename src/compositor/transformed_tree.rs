@@ -37,10 +37,7 @@ impl TransformedTree {
         if !tree.needs_rtt() {
             return None;
         }
-        let (quads, text) = match interaction {
-            Some(state) => tree.generate_animated_render_data_untransformed(state),
-            None => tree.generate_render_data_untransformed(),
-        };
+        let (quads, text) = tree.generate_render_data_untransformed(interaction);
         Some(Self {
             quads,
             text,

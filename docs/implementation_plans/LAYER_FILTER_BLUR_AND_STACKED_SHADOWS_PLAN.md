@@ -680,8 +680,8 @@ boundary above. Two halves:
   `QueuedText` gain `filter_layer: Option<u64>`, set at the `generate_clipped_scene` emit point from
   the effective filter and carried through `queue_positioned_text`. It survives the scene-fragment
   cache for free — text replays wholesale and `hash_traversal_context` already folds the inherited
-  filter, so a stale tag can't replay under a changed ancestor filter. The standalone text walks
-  (`view_tree_text`, web bridge, inspector) tag `None`; the live arm is fed by `generate_clipped_scene`.
+  filter, so a stale tag can't replay under a changed ancestor filter. The other text walks
+  (web bridge, inspector) tag `None`; the live arm is fed by `generate_clipped_scene`.
 - **GPU — render into the RTT.** A new filtered-text phase in `render_clipped_quads` carves the
   tagged glyphs out of the normal phases, groups them by layer identity, matches the group, shifts
   positions into the layer's padded RTT-local space (so the existing accumulation scales them to

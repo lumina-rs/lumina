@@ -1,16 +1,11 @@
-//! Text generation functions for ViewTree.
+//! How a text run's widths are chosen: the width it is shaped against, the
+//! width its alignment centres, and the width it breaks at.
 //!
-//! This module contains free functions for generating positioned text from a ViewTree,
-//! extracted from view_tree.rs for maintainability. All functions take
-//! `&ViewTree` as a parameter and the public API remains on ViewTree itself.
+//! The scene walk ([`view_tree_scene`](super::view_tree_scene)) places text;
+//! these are the rules it and layout share. The tests here pin text
+//! placement as both frames see it.
 
-use crate::api::text_content::{TextAlign, TextContent, TextOverflow, TextValign};
-use crate::api::{Color, Overflow, View};
-
-use super::interaction_state::InteractionContext;
-use super::types::{PositionedText, Rect, TraversalContext, TraversalPosition};
-use super::view_tree::ViewTree;
-use super::view_tree_render;
+use crate::api::text_content::{TextContent, TextOverflow};
 
 /// The width a run is shaped against.
 ///
@@ -80,776 +75,17 @@ pub(super) fn breaking_width(
     Some((content_width - spacing + 0.5).max(0.0))
 }
 
-/// Resolves the effective text color for a view with inheritance.
-///
-/// Priority order:
-/// 1. Style override from hover/pressed/focused state (`hover_style().text_color()`)
-/// 2. Explicit `TextContent::color` set via `View::text_color()`
-/// 3. Inherited color from nearest ancestor (threaded through recursion)
-/// 4. `Color::BLACK` as final fallback
-fn resolve_text_color(
-    tree: &ViewTree,
-    view: &View,
-    tc: &TextContent,
-    state: Option<&InteractionContext>,
-    inherited: Option<Color>,
-) -> Color {
-    // 1. The view's own style. With interaction state this is the effective
-    //    style (base + hover/pressed/focused overrides); without it, the
-    //    static style directly — the same precedence either way, so a tree
-    //    renders identically through the animated and non-animated walks.
-    //    (The clipped scene walk always computes the effective style; this
-    //    stateless arm keeps the text-only walk in parity with it.)
-    if let Some(state) = state {
-        let effective_style = tree.compute_effective_style(view, state);
-        if let Some(color) = effective_style.text_color {
-            return color;
-        }
-    } else if let Some(color) = view.style.text_color {
-        return color;
-    }
-    // 2. Explicit color on this view's TextContent
-    if let Some(color) = tc.color {
-        return color;
-    }
-    // 3. Inherited from ancestor, or 4. BLACK fallback
-    inherited.unwrap_or_else(|| {
-        #[cfg(debug_assertions)]
-        tree.warn_black_text_fallback(view);
-        Color::BLACK
-    })
-}
-
-/// Resolves the text color that this view contributes to its descendants.
-///
-/// A view provides an inherited text color if it has a `text_color` on its
-/// `Style` (including hover/pressed overrides). Views without text content
-/// can still set `Style::text_color()` to provide color to descendants.
-fn resolve_inherited_text_color(
-    tree: &ViewTree,
-    view: &View,
-    state: Option<&InteractionContext>,
-    parent_inherited: Option<Color>,
-) -> Option<Color> {
-    // Check style override first (hover_style, pressed_style, etc.)
-    if let Some(state) = state {
-        let effective_style = tree.compute_effective_style(view, state);
-        if effective_style.text_color.is_some() {
-            return effective_style.text_color;
-        }
-    }
-    // Check static Style::text_color
-    if view.style.text_color.is_some() {
-        return view.style.text_color;
-    }
-    // Pass through parent's inherited color
-    parent_inherited
-}
-
-// ==========================================================================
-// Text Generation
-// ==========================================================================
-
-/// Generates positioned text data for all Views with text content.
-///
-/// When `state` is provided, text color overrides from `hover_style`,
-/// `pressed_style`, etc. are applied via the animation system.
-pub fn generate_positioned_text(
-    tree: &ViewTree,
-    state: Option<&InteractionContext>,
-    apply_transform: bool,
-) -> Vec<PositionedText> {
-    let mut text_items = Vec::new();
-    if tree.has_root_node() {
-        generate_text_recursive(
-            tree,
-            tree.root(),
-            TraversalPosition {
-                parent_x: 0.0,
-                parent_y: 0.0,
-                parent_z: 0.0,
-                accumulated_scale: 1.0,
-                camera: None,
-            },
-            None,
-            &mut text_items,
-            apply_transform,
-            state,
-        );
-    }
-    text_items
-}
-
-/// Recursively generates positioned text for views with text content.
-///
-/// The `pos.parent_z` field accumulates z-indices from ancestor views,
-/// ensuring text from high-z containers renders above lower layers.
-/// `inherited_text_color` propagates the nearest ancestor's text color
-/// to descendants that don't set an explicit color.
-///
-/// When `apply_transform` is false, the render transform is ignored,
-/// generating text at 100% scale for render-to-texture.
-fn generate_text_recursive(
-    tree: &ViewTree,
-    view: &View,
-    pos: TraversalPosition,
-    inherited_text_color: Option<Color>,
-    text_items: &mut Vec<PositionedText>,
-    apply_transform: bool,
-    state: Option<&InteractionContext>,
-) {
-    if super::view_tree_render::flat_walk_skips(tree, view) {
-        return;
-    }
-    let TraversalPosition {
-        parent_x,
-        parent_y,
-        parent_z,
-        accumulated_scale,
-        ..
-    } = pos;
-    let Some(node) = tree.get_node_for_view(view.id()) else {
-        return;
-    };
-
-    let Ok(layout) = tree.get_layout(node) else {
-        return;
-    };
-
-    // Base coordinates in layout space (scaled by accumulated subtree scale)
-    let base_x = parent_x + layout.location.x * accumulated_scale;
-    let base_y = parent_y + layout.location.y * accumulated_scale;
-    let view_width = layout.size.width * accumulated_scale;
-    let view_height = layout.size.height * accumulated_scale;
-
-    // Effective z is this view's z_index plus all ancestors' z_indices
-    let effective_z = parent_z + view.style.z_index;
-
-    // Compute per-view translation from effective style (matches quad pipeline)
-    let translation = if let Some(state) = state {
-        tree.compute_effective_style(view, state).translation
-    } else {
-        view.style.translation
-    };
-
-    // Get render transform scale for translation (matches quad pipeline: tx = translation * scale)
-    let rt_scale = if apply_transform {
-        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
-    } else {
-        1.0
-    };
-    let combined_scale = rt_scale * accumulated_scale;
-    let tx = translation[0] * combined_scale;
-    let ty = translation[1] * combined_scale;
-
-    if let Some(tc) = &view.text_content
-        && tc.is_laid_out()
-    {
-        // Text box insets in scaled space (for position computation)
-        let insets = tree.text_insets(view.id(), layout);
-        let insets_scaled = [
-            insets.top * accumulated_scale,
-            insets.right * accumulated_scale,
-            insets.bottom * accumulated_scale,
-            insets.left * accumulated_scale,
-        ];
-
-        // Text box in scaled space (for position / alignment)
-        let content_x = base_x + insets_scaled[3];
-        let content_y = base_y + insets_scaled[0];
-        let content_width = view_width - insets_scaled[1] - insets_scaled[3];
-        let content_height = view_height - insets_scaled[0] - insets_scaled[2];
-
-        // Text box at base (for cosmic-text shaping — must match font_size scale)
-        let content_width_base = layout.size.width - insets.right - insets.left;
-        let content_height_base = layout.size.height - insets.top - insets.bottom;
-
-        // Base text measurements (unscaled — matches base font_size for cosmic-text)
-        let (text_width_base, text_height_base) = tree
-            .get_text_measurement(view.id())
-            .unwrap_or((0.0, tc.line_height));
-        let intrinsic_width_base = tree
-            .get_intrinsic_text_measurement(view.id())
-            .map_or(text_width_base, |(w, _)| w);
-
-        // Scaled text measurements for position alignment
-        let text_width = aligned_width(
-            tc,
-            text_width_base,
-            intrinsic_width_base,
-            content_width_base,
-        ) * accumulated_scale;
-        let text_height = text_height_base * accumulated_scale;
-
-        // Compute text position in scaled space (for screen placement)
-        let layout_text_x = match tc.align {
-            TextAlign::Start => content_x,
-            TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-            TextAlign::End => content_x + content_width - text_width,
-        };
-
-        let layout_text_y = match tc.valign {
-            TextValign::Top => content_y,
-            TextValign::Center => content_y + (content_height - text_height) / 2.0,
-            TextValign::Bottom => content_y + content_height - text_height,
-        };
-
-        // Apply render transform and per-view translation (matches quad pipeline)
-        let (final_text_x, final_text_y, scale, opacity_mult) = if apply_transform {
-            if let Some(transform) = tree.render_transform() {
-                let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                    0.0,
-                    0.0,
-                    view_width,
-                    view_height,
-                ));
-                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                (rt_x + tx, rt_y + ty, transform.scale, transform.opacity)
-            } else {
-                (layout_text_x + tx, layout_text_y + ty, 1.0, 1.0)
-            }
-        } else {
-            (layout_text_x + tx, layout_text_y + ty, 1.0, 1.0)
-        };
-
-        // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = shaping_width(tc, intrinsic_width_base, content_width_base);
-
-        // Only set clip_bounds for text that actually needs clipping
-        let needs_clipping = matches!(
-            tc.overflow,
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-        );
-
-        // Transform clip bounds if requested (translation applied to match quad pipeline)
-        let clip_bounds = if needs_clipping {
-            if apply_transform {
-                if let Some(transform) = tree.render_transform() {
-                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                        0.0,
-                        0.0,
-                        view_width,
-                        view_height,
-                    ));
-                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                    Some([
-                        clip_x + tx,
-                        clip_y + ty,
-                        content_width * scale,
-                        content_height * scale,
-                    ])
-                } else {
-                    Some([
-                        content_x + tx,
-                        content_y + ty,
-                        content_width,
-                        content_height,
-                    ])
-                }
-            } else {
-                Some([
-                    content_x + tx,
-                    content_y + ty,
-                    content_width,
-                    content_height,
-                ])
-            }
-        } else {
-            None
-        };
-
-        // Resolve text color with inheritance from ancestors
-        let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);
-        let color = [
-            resolved_color.r,
-            resolved_color.g,
-            resolved_color.b,
-            resolved_color.a * opacity_mult,
-        ];
-
-        // Font size and shaping dimensions stay at base * rt_scale (no accumulated_scale).
-        // This keeps the glyph atlas stable during zoom. text_scale carries the
-        // accumulated_scale and is applied to glyph quad positions/sizes on the GPU.
-        text_items.push(PositionedText {
-            view_id: view.id(),
-            text: tc.text.clone(),
-            x: final_text_x,
-            y: final_text_y,
-            z_index: effective_z,
-            width: effective_width_base * scale,
-            height: text_height_base.min(content_height_base) * scale,
-            font_size: tc.font_size * scale,
-            line_height: tc.line_height * scale,
-            color,
-            overflow: tc.overflow,
-            clip_bounds,
-            shadow: tc.shadow,
-            outline: tc.outline,
-            vibrant: tc.vibrant,
-            font_family: tc.font_family.clone(),
-            letter_spacing: tc.letter_spacing,
-            font_weight: tc.weight.map(|w| w.to_value()),
-            font_style: tc.style,
-            font_features: tc.font_features.clone(),
-            render_layer: Default::default(),
-            text_scale: accumulated_scale,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: view.key.as_ref().map(|k| k.to_string()),
-            edit_info: tc.edit_info.clone(),
-            scalable: tc.scalable,
-        });
-    }
-
-    // Compute inherited text color for children
-    let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
-
-    // Apply scroll offset and per-view translation to children's coordinates
-    // Translation cascades to children (like CSS transform: translate), matching quad pipeline
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) =
-        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (
-                base_x + tx + scroll_x * accumulated_scale,
-                base_y + ty + scroll_y * accumulated_scale,
-            )
-        } else {
-            (base_x + tx, base_y + ty)
-        };
-
-    // Recurse with base coordinates for layout traversal
-    for child in &view.children {
-        generate_text_recursive(
-            tree,
-            child,
-            TraversalPosition {
-                parent_x: child_x,
-                parent_y: child_y,
-                parent_z: effective_z,
-                accumulated_scale: child_scale,
-                camera: None,
-            },
-            child_inherited,
-            text_items,
-            apply_transform,
-            state,
-        );
-    }
-}
-
-// ==========================================================================
-// Clipped Text Generation
-// ==========================================================================
-
-/// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
-///
-/// Unlike [`generate_positioned_text`], this version propagates clip bounds from
-/// parent containers with `Overflow::Hidden`, enabling proper text clipping in
-/// scroll containers and virtualized lists.
-///
-/// # Arguments
-///
-/// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
-///   Must match the alpha passed to quad generation to keep text and quads in sync.
-///
-/// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
-///
-/// When `state` is provided, text color overrides from interactive styles are applied.
-pub fn generate_clipped_positioned_text(
-    tree: &ViewTree,
-    state: Option<&InteractionContext>,
-    alpha: f32,
-) -> Vec<PositionedText> {
-    let mut text_items = Vec::new();
-    if tree.has_root_node() {
-        generate_clipped_text_recursive(
-            tree,
-            tree.root(),
-            TraversalContext {
-                pos: TraversalPosition {
-                    parent_x: 0.0,
-                    parent_y: 0.0,
-                    parent_z: 0.0,
-                    accumulated_scale: 1.0,
-                    camera: None,
-                },
-                clip: None,
-                clip_shapes: &[],
-                alpha_mask: None,
-                // The text-only walk is filter-agnostic (text-in-filter renders
-                // via the scene walk); it never reads this field.
-                filter: None,
-                inherited_text_color: None,
-                scroll_key: None,
-                apply_transform: true,
-                alpha,
-                accumulated_opacity: 1.0,
-                fade_capture: super::types::FadeCapture::None,
-                // Inert here: the text walk emits glyphs, not snapped quads.
-                // Marked non-snappable so no shared code ever grid-snaps text.
-                dynamic: true,
-            },
-            &mut text_items,
-            state,
-        );
-    }
-    text_items
-}
-
-/// Recursively generates positioned text with inherited clip bounds and text color.
-fn generate_clipped_text_recursive(
-    tree: &ViewTree,
-    view: &View,
-    ctx: TraversalContext,
-    text_items: &mut Vec<PositionedText>,
-    state: Option<&InteractionContext>,
-) {
-    let TraversalPosition {
-        parent_x,
-        parent_y,
-        parent_z,
-        accumulated_scale,
-        ..
-    } = ctx.pos;
-    let inherited_clip = ctx.clip;
-    let inherited_text_color = ctx.inherited_text_color;
-    let apply_transform = ctx.apply_transform;
-    let alpha = ctx.alpha;
-    let current_scroll_key = ctx.scroll_key;
-    let incoming_opacity = ctx.accumulated_opacity;
-    let Some(node) = tree.get_node_for_view(view.id()) else {
-        return;
-    };
-
-    let Ok(layout) = tree.get_layout(node) else {
-        return;
-    };
-
-    // Base coordinates in layout space (scaled by accumulated subtree scale)
-    let base_x = parent_x + layout.location.x * accumulated_scale;
-    let base_y = parent_y + layout.location.y * accumulated_scale;
-
-    // Per-node render transform — identical fold to the combined scene path
-    // (`generate_clipped_scene_recursive`) so text in a NodeTransform-animated
-    // subtree moves/scales/fades exactly as its quads do when the text-only walk
-    // is used (web bridge, sub-tree text extraction).
-    let (base_x, base_y, accumulated_scale, accumulated_opacity) =
-        if let Some(nt) = tree.render_node_transform(view) {
-            (
-                base_x + nt.offset.0 * accumulated_scale,
-                base_y + nt.offset.1 * accumulated_scale,
-                accumulated_scale * nt.scale,
-                incoming_opacity * nt.opacity,
-            )
-        } else {
-            (base_x, base_y, accumulated_scale, incoming_opacity)
-        };
-
-    let view_width = layout.size.width * accumulated_scale;
-    let view_height = layout.size.height * accumulated_scale;
-
-    // Effective z is this view's z_index plus all ancestors' z_indices
-    let effective_z = parent_z + view.style.z_index;
-
-    // Per-view translation and subtree opacity from the effective style
-    // (matches the quad pipeline).
-    let (translation, subtree_opacity) = if let Some(state) = state {
-        let effective = tree.compute_effective_style(view, state);
-        (effective.translation, effective.subtree_opacity)
-    } else {
-        (view.style.translation, view.style.subtree_opacity)
-    };
-
-    // Get render transform scale for translation (matches quad pipeline: tx = translation * scale)
-    let rt_scale = if apply_transform {
-        tree.render_transform().map(|t| t.scale).unwrap_or(1.0)
-    } else {
-        1.0
-    };
-    let combined_scale = rt_scale * accumulated_scale;
-    let tx = translation[0] * combined_scale;
-    let ty = translation[1] * combined_scale;
-
-    // Apply render transform and per-view translation (matches quad pipeline)
-    let (x, y, width, height, scale, opacity_mult) = if apply_transform {
-        if let Some(transform) = tree.render_transform() {
-            let bounds =
-                tree.cached_root_bounds()
-                    .unwrap_or(Rect::new(0.0, 0.0, view_width, view_height));
-            let (rt_x, rt_y) = transform.apply_scale(base_x, base_y, &bounds);
-            (
-                rt_x + tx,
-                rt_y + ty,
-                view_width * transform.scale,
-                view_height * transform.scale,
-                transform.scale,
-                transform.opacity,
-            )
-        } else {
-            (base_x + tx, base_y + ty, view_width, view_height, 1.0, 1.0)
-        }
-    } else {
-        (base_x + tx, base_y + ty, view_width, view_height, 1.0, 1.0)
-    };
-
-    // Combine whole-tree RenderTransform opacity with the accumulated per-node
-    // NodeTransform opacity and this node's subtree opacity (applied to text
-    // color below, cascaded to children).
-    let accumulated_opacity = accumulated_opacity * subtree_opacity;
-    let opacity_mult = opacity_mult * accumulated_opacity;
-
-    // Determine clip rect for children (in transformed space, includes translation)
-    let child_clip = if view.style.overflow.clips() {
-        let view_bounds = [x, y, width, height];
-        Some(view_tree_render::intersect_clip_rects(
-            inherited_clip,
-            view_bounds,
-        ))
-    } else {
-        inherited_clip
-    };
-
-    if let Some(tc) = &view.text_content
-        && tc.is_laid_out()
-    {
-        // Text box insets in scaled space (for position computation)
-        let insets = tree.text_insets(view.id(), layout);
-        let insets_scaled = [
-            insets.top * accumulated_scale,
-            insets.right * accumulated_scale,
-            insets.bottom * accumulated_scale,
-            insets.left * accumulated_scale,
-        ];
-
-        // Text box in scaled space (for position / alignment)
-        let content_x = base_x + insets_scaled[3];
-        let content_y = base_y + insets_scaled[0];
-        let content_width = view_width - insets_scaled[1] - insets_scaled[3];
-        let content_height = view_height - insets_scaled[0] - insets_scaled[2];
-
-        // Text box at base (for cosmic-text shaping — must match font_size scale)
-        let content_width_base = layout.size.width - insets.right - insets.left;
-        let content_height_base = layout.size.height - insets.top - insets.bottom;
-
-        // Base text measurements (unscaled — matches base font_size for cosmic-text)
-        let (text_width_base, text_height_base) = tree
-            .get_text_measurement(view.id())
-            .unwrap_or((0.0, tc.line_height));
-        let intrinsic_width_base = tree
-            .get_intrinsic_text_measurement(view.id())
-            .map_or(text_width_base, |(w, _)| w);
-
-        // Scaled text measurements for position alignment
-        let text_width = aligned_width(
-            tc,
-            text_width_base,
-            intrinsic_width_base,
-            content_width_base,
-        ) * accumulated_scale;
-        let text_height = text_height_base * accumulated_scale;
-
-        // Compute text position in scaled space (for screen placement)
-        let layout_text_x = match tc.align {
-            TextAlign::Start => content_x,
-            TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-            TextAlign::End => content_x + content_width - text_width,
-        };
-
-        let layout_text_y = match tc.valign {
-            TextValign::Top => content_y,
-            TextValign::Center => content_y + (content_height - text_height) / 2.0,
-            TextValign::Bottom => content_y + content_height - text_height,
-        };
-
-        // Apply render transform and per-view translation (matches quad pipeline)
-        let (final_text_x, final_text_y) = if apply_transform {
-            if let Some(transform) = tree.render_transform() {
-                let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                    0.0,
-                    0.0,
-                    view_width,
-                    view_height,
-                ));
-                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                (rt_x + tx, rt_y + ty)
-            } else {
-                (layout_text_x + tx, layout_text_y + ty)
-            }
-        } else {
-            (layout_text_x + tx, layout_text_y + ty)
-        };
-
-        // A single-line run is cut to its own content box, and an ancestor
-        // clip cuts it further.
-        let own_clip = matches!(
-            tc.overflow,
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-        )
-        .then(
-            || match tree.render_transform().filter(|_| apply_transform) {
-                Some(transform) => {
-                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                        0.0,
-                        0.0,
-                        view_width,
-                        view_height,
-                    ));
-                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                    [
-                        clip_x + tx,
-                        clip_y + ty,
-                        content_width * scale,
-                        content_height * scale,
-                    ]
-                }
-                None => [
-                    content_x + tx,
-                    content_y + ty,
-                    content_width,
-                    content_height,
-                ],
-            },
-        );
-        let clip_bounds = match own_clip {
-            Some(own) => Some(view_tree_render::intersect_clip_rects(inherited_clip, own)),
-            None => inherited_clip,
-        };
-
-        // Effective width at BASE (for cosmic-text wrapping — must match font_size scale)
-        let effective_width_base = shaping_width(tc, intrinsic_width_base, content_width_base);
-
-        // Resolve text color with inheritance from ancestors
-        let resolved_color = resolve_text_color(tree, view, tc, state, inherited_text_color);
-        let color = [
-            resolved_color.r,
-            resolved_color.g,
-            resolved_color.b,
-            resolved_color.a * opacity_mult,
-        ];
-
-        // Font size and shaping dimensions stay at base * rt_scale (no accumulated_scale).
-        text_items.push(PositionedText {
-            view_id: view.id(),
-            text: tc.text.clone(),
-            x: final_text_x,
-            y: final_text_y,
-            z_index: effective_z,
-            width: effective_width_base * scale,
-            height: text_height_base.min(content_height_base) * scale,
-            font_size: tc.font_size * scale,
-            line_height: tc.line_height * scale,
-            color,
-            overflow: tc.overflow,
-            clip_bounds,
-            shadow: tc.shadow,
-            outline: tc.outline,
-            vibrant: tc.vibrant,
-            font_family: tc.font_family.clone(),
-            letter_spacing: tc.letter_spacing,
-            font_weight: tc.weight.map(|w| w.to_value()),
-            font_style: tc.style,
-            font_features: tc.font_features.clone(),
-            render_layer: Default::default(),
-            text_scale: accumulated_scale,
-            scroll_container_key: current_scroll_key.map(String::from),
-            // This standalone clipped-text walk does not track `filter` (the live
-            // filter arm is fed by `generate_clipped_scene`); text routed here is
-            // never filtered. See [`PositionedText::filter_layer`].
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: view.key.as_ref().map(|k| k.to_string()),
-            edit_info: tc.edit_info.clone(),
-            scalable: tc.scalable,
-        });
-    }
-
-    // Compute inherited text color for children
-    let child_inherited = resolve_inherited_text_color(tree, view, state, inherited_text_color);
-
-    // Detect scroll containers: if this view has Overflow::Scroll and a key,
-    // its children belong to a cacheable scroll container (matches quad pipeline).
-    // Gated on `cache_scroll_content` to stay aligned with the quad pipeline —
-    // text scroll keys only make sense when the RTT cache is active.
-    let child_scroll_key =
-        if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
-            if let Some(ref key) = view.key {
-                Some(key.as_ref())
-            } else {
-                current_scroll_key
-            }
-        } else {
-            current_scroll_key
-        };
-
-    // Apply scroll offset and per-view translation to children's coordinates
-    // Translation cascades to children (like CSS transform: translate), matching quad pipeline
-    // Interpolate to match quad rendering and prevent text/quad desync
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) =
-        if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_interpolated(view.id(), alpha) {
-            (
-                base_x + tx + scroll_x * accumulated_scale,
-                base_y + ty + scroll_y * accumulated_scale,
-            )
-        } else {
-            (base_x + tx, base_y + ty)
-        };
-
-    // Recurse with updated clip bounds and inherited text color.
-    // Skip children whose layout bounds are entirely outside the clip rect.
-    for child in &view.children {
-        if super::view_tree_render::is_child_outside_clip(
-            tree,
-            child,
-            child_x,
-            child_y,
-            child_clip,
-            child_scale,
-        ) {
-            continue;
-        }
-        generate_clipped_text_recursive(
-            tree,
-            child,
-            TraversalContext {
-                pos: TraversalPosition {
-                    parent_x: child_x,
-                    parent_y: child_y,
-                    parent_z: effective_z,
-                    accumulated_scale: child_scale,
-                    camera: None,
-                },
-                clip: child_clip,
-                clip_shapes: &[],
-                alpha_mask: None,
-                filter: None,
-                inherited_text_color: child_inherited,
-                scroll_key: child_scroll_key,
-                apply_transform,
-                alpha,
-                accumulated_opacity,
-                fade_capture: super::types::FadeCapture::None,
-                // Inert here (see the text-walk root): text is never grid-snapped.
-                dynamic: true,
-            },
-            text_items,
-            state,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::StyleOverride;
     use crate::api::design::Space;
     use crate::api::text_content::VibrantTextConfig;
+    use crate::api::text_content::{TextAlign, TextValign};
+    use crate::api::{Color, Overflow};
     use crate::api::{Style, View};
-    use crate::layout::TextMeasurer;
     use crate::layout::view_tree::ViewTree;
+    use crate::layout::{InteractionContext, PositionedText, TextMeasurer};
 
     struct MockMeasurer;
 
@@ -868,6 +104,26 @@ mod tests {
         }
     }
 
+    /// The text a flat frame draws.
+    fn flat_text(
+        tree: &ViewTree,
+        state: Option<&InteractionContext>,
+        apply_transform: bool,
+    ) -> Vec<PositionedText> {
+        crate::layout::view_tree_scene::generate_flat_scene(tree, state, apply_transform).1
+    }
+
+    /// The text a clipped frame draws.
+    fn clipped_text(
+        tree: &ViewTree,
+        state: Option<&InteractionContext>,
+        alpha: f32,
+    ) -> Vec<PositionedText> {
+        let idle = InteractionContext::new();
+        tree.generate_clipped_scene_uncached(state.unwrap_or(&idle), alpha)
+            .text
+    }
+
     fn make_tree_with_text(root: View, viewport_w: f32, viewport_h: f32) -> ViewTree {
         let mut tree = ViewTree::new(root).expect("tree creation");
         let mut measurer = MockMeasurer;
@@ -883,7 +139,7 @@ mod tests {
         // A view with no text should produce no text items
         let root = View::new().style(Style::new().width(100.0).height(100.0));
         let tree = make_tree_with_text(root, 100.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert!(items.is_empty());
     }
 
@@ -895,7 +151,7 @@ mod tests {
             .text("Adaptive")
             .text_vibrant(config);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].vibrant, Some(config));
 
@@ -903,7 +159,7 @@ mod tests {
             .style(Style::new().width(200.0).height(50.0))
             .text("Plain");
         let tree = make_tree_with_text(plain, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items[0].vibrant, None);
     }
 
@@ -921,7 +177,7 @@ mod tests {
             .text("")
             .font_size(16.0);
         let tree = make_tree_with_text(root, 100.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert!(items.is_empty());
     }
 
@@ -944,7 +200,7 @@ mod tests {
                 selection: None,
             }));
         let tree = make_tree_with_text(root, 100.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "");
         assert!(items[0].edit_info.is_some());
@@ -958,7 +214,7 @@ mod tests {
             .font_size(16.0);
         let root_id = root.id();
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].view_id, root_id);
         assert_eq!(items[0].text, "Hello");
@@ -980,7 +236,7 @@ mod tests {
             .child(child1)
             .child(child2);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 2);
     }
 
@@ -994,7 +250,7 @@ mod tests {
             .font_size(16.0)
             .text_align(TextAlign::Start);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Start alignment: x = content_x = 0 (no padding)
         assert!((items[0].x - 0.0).abs() < 0.001);
@@ -1008,7 +264,7 @@ mod tests {
             .font_size(16.0)
             .text_align(TextAlign::Center);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // "Hi" = 2 chars * 16 * 0.6 = 19.2 width
         // Center: x = (200 - 19.2) / 2 = 90.4
@@ -1024,7 +280,7 @@ mod tests {
             .font_size(16.0)
             .text_align(TextAlign::End);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // End: x = 200 - 19.2 = 180.8
         let text_width = 2.0 * 16.0 * 0.6;
@@ -1043,7 +299,7 @@ mod tests {
             .line_height(20.0)
             .text_valign(TextValign::Top);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!((items[0].y - 0.0).abs() < 0.001);
     }
@@ -1057,7 +313,7 @@ mod tests {
             .line_height(20.0)
             .text_valign(TextValign::Center);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Center: y = (100 - 20) / 2 = 40
         assert!((items[0].y - 40.0).abs() < 0.1);
@@ -1072,7 +328,7 @@ mod tests {
             .line_height(20.0)
             .text_valign(TextValign::Bottom);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Bottom: y = 100 - 20 = 80
         assert!((items[0].y - 80.0).abs() < 0.1);
@@ -1090,7 +346,7 @@ mod tests {
             .style(Style::new().width(200.0).height(100.0).z_index(10.0))
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!((items[0].z_index - 10.0).abs() < 0.001);
     }
@@ -1108,7 +364,7 @@ mod tests {
             .style(Style::new().width(200.0).height(100.0).z_index(2.0))
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // 2.0 + 5.0 + 3.0 = 10.0
         assert!((items[0].z_index - 10.0).abs() < 0.001);
@@ -1124,7 +380,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Wrap { max_lines: None });
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(items[0].clip_bounds.is_none());
     }
@@ -1137,7 +393,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Clip);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(items[0].clip_bounds.is_some());
         let clip = items[0].clip_bounds.unwrap();
@@ -1154,7 +410,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Ellipsis);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(items[0].clip_bounds.is_some());
     }
@@ -1169,7 +425,7 @@ mod tests {
             .font_size(16.0)
             .text_color(Color::RED);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!((items[0].color[0] - Color::RED.r).abs() < 0.001);
     }
@@ -1181,7 +437,7 @@ mod tests {
             .text("Hi")
             .font_size(16.0);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // BLACK = r:0, g:0, b:0, a:1
         assert!((items[0].color[0] - 0.0).abs() < 0.001);
@@ -1205,7 +461,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!((items[0].color[1] - Color::GREEN.g).abs() < 0.001);
     }
@@ -1226,7 +482,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Child's explicit BLUE should win over parent's RED
         assert!((items[0].color[2] - Color::BLUE.b).abs() < 0.001);
@@ -1247,7 +503,7 @@ mod tests {
             .font_size(16.0)
             .text_valign(TextValign::Top);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // With 20px padding on all sides, content starts at (20, 20)
         assert!((items[0].x - 20.0).abs() < 0.1);
@@ -1267,7 +523,7 @@ mod tests {
             .font_size(16.0)
             .text_align(TextAlign::Center);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Content width = 200 - 40 = 160
         // text_width = 2 * 16 * 0.6 = 19.2
@@ -1286,7 +542,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Wrap { max_lines: None });
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // No overflow hidden parent → no inherited clip
         assert!(items[0].clip_bounds.is_none());
@@ -1308,7 +564,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Overflow::Hidden on parent → clip bounds set
         assert!(items[0].clip_bounds.is_some());
@@ -1346,7 +602,7 @@ mod tests {
             .child(label(20.0))
             .child(label(150.0));
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         let clips: Vec<_> = items.iter().map(|t| t.clip_bounds).collect();
         assert_eq!(
             clips,
@@ -1383,7 +639,7 @@ mod tests {
             )
             .child(field);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         assert!(items[0].edit_info.is_some());
         assert_eq!(items[0].x, 0.0);
@@ -1419,7 +675,7 @@ mod tests {
             ctx.update_animations(1.0 / 60.0);
         }
 
-        let items = generate_positioned_text(&tree, Some(&ctx), true);
+        let items = flat_text(&tree, Some(&ctx), true);
         assert_eq!(items.len(), 1);
         // Hovered text color should be close to RED
         assert!(
@@ -1442,7 +698,7 @@ mod tests {
             .font_size(16.0)
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 2);
     }
 
@@ -1456,7 +712,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Ellipsis);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0].overflow, TextOverflow::Ellipsis));
     }
@@ -1484,8 +740,8 @@ mod tests {
             let state = InteractionContext::new();
             let x = |items: Vec<PositionedText>| items.iter().map(|t| t.x).collect::<Vec<_>>();
             [
-                x(generate_positioned_text(&tree, None, true)),
-                x(generate_clipped_positioned_text(&tree, None, 0.0)),
+                x(flat_text(&tree, None, true)),
+                x(clipped_text(&tree, None, 0.0)),
                 x(tree.generate_clipped_scene(&state, 0.0).text),
             ]
         };
@@ -1520,7 +776,7 @@ mod tests {
             .font_size(16.0)
             .text_valign(TextValign::Top);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Translation should offset text by (30, 20) from the layout position
         assert!(
@@ -1551,7 +807,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Child text should be offset by parent's translation
         assert!(
@@ -1587,7 +843,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Parent translation (20, 15) cascades to child, plus child's own (10, 5)
         assert!(
@@ -1616,7 +872,7 @@ mod tests {
             .font_size(16.0)
             .text_valign(TextValign::Top);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // content_x = 0 + 10 (padding), then translation adds 25 → 35
         // content_y = 0 + 10 (padding), then translation adds 15 → 25
@@ -1645,7 +901,7 @@ mod tests {
             .font_size(16.0)
             .text_overflow(TextOverflow::Clip);
         let tree = make_tree_with_text(root, 200.0, 50.0);
-        let items = generate_positioned_text(&tree, None, true);
+        let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         let clip = items[0].clip_bounds.expect("should have clip bounds");
         // Clip bounds should be offset by translation
@@ -1673,8 +929,8 @@ mod tests {
             .font_size(16.0);
         let tree_without = make_tree_with_text(without, 200.0, 50.0);
         let tree_with = make_tree_with_text(with_zero, 200.0, 50.0);
-        let items_without = generate_positioned_text(&tree_without, None, true);
-        let items_with = generate_positioned_text(&tree_with, None, true);
+        let items_without = flat_text(&tree_without, None, true);
+        let items_with = flat_text(&tree_with, None, true);
         assert!((items_without[0].x - items_with[0].x).abs() < 0.001);
         assert!((items_without[0].y - items_with[0].y).abs() < 0.001);
     }
@@ -1698,7 +954,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Child text should be offset by parent's translation
         assert!(
@@ -1730,7 +986,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 200.0, 100.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Clip bounds should include translation offset
         let clip = items[0]
@@ -1760,7 +1016,7 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0).subtree_scale(2.0))
             .child(child);
         let tree = make_tree_with_text(root, 400.0, 300.0);
-        let items = generate_positioned_text(&tree, None, false);
+        let items = flat_text(&tree, None, false);
         assert_eq!(items.len(), 1);
         // font_size stays at base (16.0) — glyph atlas stability
         assert!(
@@ -1793,7 +1049,7 @@ mod tests {
             )
             .child(child);
         let tree = make_tree_with_text(root, 400.0, 300.0);
-        let items = generate_positioned_text(&tree, None, false);
+        let items = flat_text(&tree, None, false);
         assert_eq!(items.len(), 1);
         // Child at layout offset (10,10) under scale(2.0) → text position offset (20,20)
         assert!(
@@ -1824,14 +1080,14 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(make_child());
         let tree1 = make_tree_with_text(root_no_scale, 400.0, 300.0);
-        let items1 = generate_positioned_text(&tree1, None, false);
+        let items1 = flat_text(&tree1, None, false);
 
         // With scale 3x
         let root_scaled = View::new()
             .style(Style::new().width(400.0).height(300.0).subtree_scale(3.0))
             .child(make_child());
         let tree2 = make_tree_with_text(root_scaled, 400.0, 300.0);
-        let items2 = generate_positioned_text(&tree2, None, false);
+        let items2 = flat_text(&tree2, None, false);
 
         assert_eq!(items1.len(), 1);
         assert_eq!(items2.len(), 1);
@@ -1860,7 +1116,7 @@ mod tests {
             .style(Style::new().width(400.0).height(300.0))
             .child(child);
         let tree = make_tree_with_text(root, 400.0, 300.0);
-        let items = generate_positioned_text(&tree, None, false);
+        let items = flat_text(&tree, None, false);
         assert_eq!(items.len(), 1);
         assert!(
             (items[0].text_scale - 1.0).abs() < 0.001,
@@ -1893,7 +1149,7 @@ mod tests {
             .style(Style::new().width(400.0).height(400.0))
             .child(scroller);
         let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0].scroll_container_key.as_deref(),
@@ -1930,7 +1186,7 @@ mod tests {
             .child(header)
             .child(scroller);
         let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 2);
         let header_text = items.iter().find(|t| t.text == "Header").unwrap();
         let scrolled_text = items.iter().find(|t| t.text == "Scrolled").unwrap();
@@ -1965,7 +1221,7 @@ mod tests {
             .style(Style::new().width(400.0).height(400.0))
             .child(container);
         let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         assert!(
             items[0].clip_bounds.is_some(),
@@ -2013,7 +1269,7 @@ mod tests {
             .style(Style::new().width(400.0).height(400.0))
             .child(outer);
         let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0].scroll_container_key.as_deref(),
@@ -2055,7 +1311,7 @@ mod tests {
             .style(Style::new().width(400.0).height(400.0))
             .child(outer);
         let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = generate_clipped_positioned_text(&tree, None, 1.0);
+        let items = clipped_text(&tree, None, 1.0);
         assert_eq!(items.len(), 1);
         // Inner scroll container gets auto-key "__0/0" (path: root→outer→inner)
         // and text is assigned to that container, not the outer one.

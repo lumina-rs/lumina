@@ -27,8 +27,6 @@ use super::types::{
     ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
 };
 use super::view_tree_hit_test;
-use super::view_tree_render;
-use super::view_tree_text;
 use crate::api::events::{Modifiers, ScrollPhase};
 use crate::api::{MotionPreference, Overflow, Quad, Style, View, ViewId};
 
@@ -209,7 +207,7 @@ pub struct ViewTree {
     #[cfg(debug_assertions)]
     pub(super) reported_layout_findings: HashSet<(Vec<usize>, super::layout_lint::Finding)>,
     /// Text views already warned about for falling back to black, keyed by
-    /// node path; the text walks run on `&self`, hence the cell.
+    /// node path; the scene walk runs on `&self`, hence the cell.
     #[cfg(debug_assertions)]
     pub(super) reported_black_text: std::cell::RefCell<HashSet<Vec<usize>>>,
     /// Root node ID
@@ -2427,16 +2425,7 @@ impl ViewTree {
     /// a high-z container render above lower layers without requiring explicit
     /// z_index on each nested element.
     pub fn generate_quads(&self) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, None, true)
-    }
-
-    /// Generates quads ignoring any render transform.
-    ///
-    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
-    /// to an offscreen texture, then the transform is applied during compositing.
-    /// This avoids font atlas exhaustion during scale animations.
-    pub fn generate_quads_untransformed(&self) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, None, false)
+        self.generate_render_data().0
     }
 
     /// Generates Quads grouped by clip rect for scissor clipping.
@@ -2455,29 +2444,6 @@ impl ViewTree {
     }
 
     // ==========================================================================
-    // Animated Clipped Quad Generation
-    // ==========================================================================
-
-    /// Generates positioned text with clip bounds from `Overflow::Hidden` ancestors.
-    ///
-    /// Unlike [`generate_positioned_text`](Self::generate_positioned_text), this version
-    /// propagates clip bounds from parent containers with `Overflow::Hidden`, enabling
-    /// proper text clipping in scroll containers and virtualized lists.
-    ///
-    /// # Arguments
-    ///
-    /// * `alpha` - Interpolation factor (0.0-1.0) for scroll offset interpolation.
-    ///   Must match the alpha passed to [`generate_clipped_scene`](Self::generate_clipped_scene)
-    ///   to keep text and quads in sync.
-    pub fn generate_clipped_positioned_text(
-        &self,
-        state: Option<&super::InteractionContext>,
-        alpha: f32,
-    ) -> Vec<PositionedText> {
-        view_tree_text::generate_clipped_positioned_text(self, state, alpha)
-    }
-
-    // ==========================================================================
     // Text Generation
     // ==========================================================================
 
@@ -2489,50 +2455,37 @@ impl ViewTree {
         &self,
         state: Option<&super::InteractionContext>,
     ) -> Vec<PositionedText> {
-        view_tree_text::generate_positioned_text(self, state, true)
+        super::view_tree_scene::generate_flat_scene(self, state, true).1
     }
 
-    /// Generates positioned text ignoring any render transform.
-    pub fn generate_positioned_text_untransformed(
+    /// The quads and text a flat frame draws for this tree: everything in z
+    /// order, with nothing clipped — the clipped scene's walk, flattened.
+    pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
+        super::view_tree_scene::generate_flat_scene(self, None, true)
+    }
+
+    /// Generates render data as [`generate_render_data`](Self::generate_render_data)
+    /// does — with the interaction styles and animations of `state`, if given —
+    /// ignoring the tree's render transform.
+    ///
+    /// Used for render-to-texture where the ViewTree is rendered at 100% scale
+    /// to an offscreen texture, then the transform is applied during compositing.
+    /// This avoids font atlas exhaustion during scale animations.
+    pub fn generate_render_data_untransformed(
         &self,
         state: Option<&super::InteractionContext>,
-    ) -> Vec<PositionedText> {
-        view_tree_text::generate_positioned_text(self, state, false)
+    ) -> (Vec<Quad>, Vec<PositionedText>) {
+        super::view_tree_scene::generate_flat_scene(self, state, false)
     }
 
-    /// Convenience method to generate both quads and positioned text.
-    pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (self.generate_quads(), self.generate_positioned_text(None))
-    }
-
-    /// Generates quads and text ignoring any render transform.
-    pub fn generate_render_data_untransformed(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        (
-            self.generate_quads_untransformed(),
-            self.generate_positioned_text_untransformed(None),
-        )
-    }
-
-    /// Generates animated quads and text using external interaction state.
+    /// Generates render data as [`generate_render_data`](Self::generate_render_data)
+    /// does, with the hover, press and focus styles, continuous animations and
+    /// ripples held in `state`.
     pub fn generate_animated_render_data(
         &self,
         state: &super::InteractionContext,
     ) -> (Vec<Quad>, Vec<PositionedText>) {
-        (
-            self.generate_animated_quads(state),
-            self.generate_positioned_text(Some(state)),
-        )
-    }
-
-    /// Generates animated render data with external state, ignoring render transform.
-    pub fn generate_animated_render_data_untransformed(
-        &self,
-        state: &super::InteractionContext,
-    ) -> (Vec<Quad>, Vec<PositionedText>) {
-        (
-            self.generate_animated_quads_untransformed(state),
-            self.generate_positioned_text_untransformed(Some(state)),
-        )
+        super::view_tree_scene::generate_flat_scene(self, Some(state), true)
     }
 
     /// Merges render data from multiple trees into a single batch.
@@ -3264,15 +3217,7 @@ impl ViewTree {
     /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
     pub fn generate_animated_quads(&self, state: &super::InteractionContext) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, Some(state), true)
-    }
-
-    /// Generates animated quads with external state, ignoring render transform.
-    pub fn generate_animated_quads_untransformed(
-        &self,
-        state: &super::InteractionContext,
-    ) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, Some(state), false)
+        self.generate_animated_render_data(state).0
     }
 
     /// Generates the complete scene (quads + text) for a tree borrowed
@@ -3390,7 +3335,7 @@ impl ViewTree {
             state,
             alpha,
             cached_scroll_keys,
-            &mut scene_cache,
+            Some(&mut scene_cache),
         );
 
         // Dirty keys have been consumed — clear for the next frame

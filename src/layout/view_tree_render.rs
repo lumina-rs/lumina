@@ -12,9 +12,7 @@ use crate::api::{
 };
 
 use super::interaction_state::InteractionContext;
-use super::types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, Rect, TraversalPosition,
-};
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion};
 use super::view_tree::ViewTree;
 
 // ==========================================================================
@@ -414,214 +412,8 @@ fn apply_image_textures_recursive(
 }
 
 // ==========================================================================
-// Quad Generation
-// ==========================================================================
-
-/// Generates the flat path's quads for the view tree, z-sorted (stable, so
-/// equal z keeps tree order).
-///
-/// With `state`, views draw with the hover, press and focus styles,
-/// continuous animations and ripples it holds; without, in their base style.
-/// `apply_transform` places the tree by its render transform.
-pub fn generate_quads(
-    tree: &ViewTree,
-    state: Option<&InteractionContext>,
-    apply_transform: bool,
-) -> Vec<Quad> {
-    let _span = tracing::trace_span!("ViewTree::generate_quads").entered();
-    let mut quads_with_z: Vec<(f32, Quad)> = Vec::new();
-    if tree.has_root_node() {
-        generate_quads_recursive(
-            tree,
-            state,
-            tree.root(),
-            TraversalPosition {
-                parent_x: 0.0,
-                parent_y: 0.0,
-                parent_z: 0.0,
-                accumulated_scale: 1.0,
-                camera: None,
-            },
-            &mut quads_with_z,
-            apply_transform,
-        );
-    }
-    quads_with_z.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    quads_with_z.into_iter().map(|(_, quad)| quad).collect()
-}
-
-/// Generates the quads of `view` and its subtree, each with its z.
-///
-/// `parent_z` accumulates ancestors' z-indices, so children of a high-z
-/// container draw above lower layers.
-fn generate_quads_recursive(
-    tree: &ViewTree,
-    state: Option<&InteractionContext>,
-    view: &View,
-    pos: TraversalPosition,
-    quads: &mut Vec<(f32, Quad)>,
-    apply_transform: bool,
-) {
-    if flat_walk_skips(tree, view) {
-        return;
-    }
-    let TraversalPosition {
-        parent_x,
-        parent_y,
-        parent_z,
-        accumulated_scale,
-        ..
-    } = pos;
-    let Some(node) = tree.get_node_for_view(view.id()) else {
-        return;
-    };
-
-    let Ok(layout) = tree.get_layout(node) else {
-        return;
-    };
-
-    // Base coordinates in layout space (scaled by accumulated subtree scale)
-    let base_x = parent_x + layout.location.x * accumulated_scale;
-    let base_y = parent_y + layout.location.y * accumulated_scale;
-    let base_width = layout.size.width * accumulated_scale;
-    let base_height = layout.size.height * accumulated_scale;
-
-    // Apply render transform if present AND requested
-    let (x, y, width, height, opacity_mult, scale) = if apply_transform {
-        if let Some(transform) = tree.effective_render_transform() {
-            let bounds =
-                tree.cached_root_bounds()
-                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (
-                tx,
-                ty,
-                base_width * transform.scale,
-                base_height * transform.scale,
-                transform.opacity,
-                transform.scale,
-            )
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0, 1.0)
-        }
-    } else {
-        (base_x, base_y, base_width, base_height, 1.0, 1.0)
-    };
-
-    // Interaction styles and continuous animations (rotation, pulse, etc.)
-    // apply before shape resolution.
-    let mut effective_style = match state {
-        Some(state) => {
-            let mut style = tree.compute_effective_style(view, state);
-            if let Some(animation) = &view.animation {
-                apply_continuous_animation(&mut style, animation, state.time());
-            }
-            style
-        }
-        None => view.style.clone(),
-    };
-
-    // Resolve deferred shape now that layout dimensions are known
-    resolve_deferred_shape(&mut effective_style, width, height);
-
-    // Combined scale for dimensional properties
-    let combined_scale = scale * accumulated_scale;
-
-    // Apply post-layout translation offset (scaled by combined scale)
-    let tx = effective_style.translation[0] * combined_scale;
-    let ty = effective_style.translation[1] * combined_scale;
-    let x = x + tx;
-    let y = y + ty;
-
-    // Perspective: this view's own quads take the inherited camera; its
-    // children inherit the view's own declaration, if any (nearest wins).
-    let camera = pos.camera;
-    let child_camera = pos.child_camera(&effective_style, x, y, width, height, combined_scale);
-
-    // Apply render transform to style
-    effective_style.opacity *= opacity_mult;
-    scale_outline(&mut effective_style, combined_scale);
-    effective_style.scale_corner_radii(combined_scale);
-
-    // Effective z is this view's z_index plus all ancestors' z_indices
-    let effective_z = parent_z + effective_style.z_index;
-
-    // Inject ripple/reveal data into the material if active
-    let has_interaction_effects =
-        state.is_some_and(|state| inject_interaction_effects(&mut effective_style, view, state));
-
-    let paints = effective_style.paints() || has_interaction_effects;
-
-    let mut main_quad = Quad {
-        position: [x, y, effective_z],
-        size: [width, height],
-        style: effective_style,
-        render_layer: Default::default(),
-        camera,
-    };
-    // Before the outline clone, which would otherwise carry the edges too.
-    let edge_quads = main_quad.take_edge_borders(accumulated_scale);
-    // Emitted whether or not the element paints: an outline on an invisible
-    // element is legal, as in CSS, and how hit areas get debugged.
-    let outline_quad = main_quad.outline_clone();
-
-    if let Some(outline_quad) = outline_quad {
-        quads.push((outline_quad.position[2], outline_quad));
-    }
-
-    if paints {
-        quads.push((effective_z, main_quad));
-
-        for quad in edge_quads {
-            quads.push((quad.position[2], quad));
-        }
-    }
-
-    // Apply scroll offset to children's coordinates (if this view is a scroll container)
-    // Translation cascades to children (like CSS transform: translate)
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    let (child_x, child_y) = tree
-        .get_scroll_offset_current(view.id())
-        .map(|(scroll_x, scroll_y)| {
-            (
-                base_x + tx + scroll_x * accumulated_scale,
-                base_y + ty + scroll_y * accumulated_scale,
-            )
-        })
-        .unwrap_or((base_x + tx, base_y + ty));
-
-    // Recurse into children with accumulated z (using base coordinates for layout)
-    for child in &view.children {
-        generate_quads_recursive(
-            tree,
-            state,
-            child,
-            TraversalPosition {
-                parent_x: child_x,
-                parent_y: child_y,
-                parent_z: effective_z,
-                accumulated_scale: child_scale,
-                camera: child_camera,
-            },
-            quads,
-            apply_transform,
-        );
-    }
-}
-
-// ==========================================================================
 // Utility Functions
 // ==========================================================================
-
-/// Whether a flat walk leaves `view`'s subtree out. The flat path does not
-/// fold the NodeTransform substrate (offset / scale / partial opacity live on
-/// the clipped path), but a subtree parked at opacity 0 — a shared-element
-/// morph hiding its live destination — is skipped outright rather than
-/// painted at alpha 0.
-pub(super) fn flat_walk_skips(tree: &ViewTree, view: &View) -> bool {
-    tree.render_node_transform(view)
-        .is_some_and(|transform| transform.opacity == 0.0)
-}
 
 /// Returns true if what a child paints lies completely outside the clip rect.
 ///
@@ -937,6 +729,7 @@ mod tests {
     use crate::api::design::{Radius, Space};
     use crate::api::{Color, Style, View};
     use crate::layout::InteractionContext;
+    use crate::layout::view_tree_scene::generate_flat_scene;
 
     /// With no interaction to apply, the static and animated flat walks draw
     /// the same quads — a view's translation, and its children's, included.
@@ -1966,7 +1759,7 @@ mod tests {
         let mut tree = super::ViewTree::new(view).expect("tree");
         tree.compute_layout(200.0, 100.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
 
         // The quad should have a resolved polygon shape, not the default RoundedRect
@@ -1992,7 +1785,7 @@ mod tests {
         tree.compute_layout(150.0, 80.0).unwrap();
         let state = InteractionContext::new();
 
-        let quads = generate_quads(&tree, Some(&state), false);
+        let quads = generate_flat_scene(&tree, Some(&state), false).0;
         assert_eq!(quads.len(), 1);
 
         let quad = &quads[0];
@@ -2015,7 +1808,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         // Child 100x50 under scale(2.0) → 200x100
         assert!(
@@ -2046,7 +1839,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         // Child at layout offset (10,10) under scale(2.0) → position (20,20)
         assert!(
@@ -2075,7 +1868,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         // parent 2.0 * child 0.5 = effective 1.0 for grandchild
         // Grandchild is 100x50 with effective scale 1.0
@@ -2106,7 +1899,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         // corner_radius(8) under scale(3.0) → 24.0
         for r in &quads[0].style.corner_radii_px() {
@@ -2129,7 +1922,7 @@ mod tests {
 
         let mut tree1 = ViewTree::new(parent_no_scale).expect("tree");
         tree1.compute_layout(400.0, 300.0).unwrap();
-        let quads1 = generate_quads(&tree1, None, false);
+        let quads1 = generate_flat_scene(&tree1, None, false).0;
 
         // With subtree_scale(1.0)
         let child2 = View::new().with_style(|s| {
@@ -2144,7 +1937,7 @@ mod tests {
 
         let mut tree2 = ViewTree::new(parent_scale_one).expect("tree");
         tree2.compute_layout(400.0, 300.0).unwrap();
-        let quads2 = generate_quads(&tree2, None, false);
+        let quads2 = generate_flat_scene(&tree2, None, false).0;
 
         assert_eq!(quads1.len(), quads2.len());
         assert_eq!(quads1[0].size, quads2[0].size);
@@ -2169,7 +1962,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("child quad should carry the camera");
         assert_eq!(cam.distance, 800.0);
@@ -2193,7 +1986,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 2);
         // Quads are z-sorted; parent (BLUE) first at equal z via tree order.
         assert!(quads[0].camera.is_none(), "container must not self-project");
@@ -2214,7 +2007,7 @@ mod tests {
         let mut tree = ViewTree::new(outer).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("grandchild should carry a camera");
         assert_eq!(cam.distance, 500.0, "the nearer ancestor's camera must win");
@@ -2236,7 +2029,7 @@ mod tests {
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("child should carry a camera");
         assert_eq!(cam.distance, 1600.0);
@@ -2257,7 +2050,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         let cam = quads[0].camera.expect("child should carry a camera");
         // Top-center of the container's rect.
         assert_eq!(cam.vanishing_point, [200.0, 0.0]);
@@ -2273,7 +2066,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_quads(&tree, None, false);
+        let quads = generate_flat_scene(&tree, None, false).0;
         assert!(quads[0].camera.is_none());
     }
 
@@ -2290,7 +2083,7 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
 
         let state = InteractionContext::new();
-        let quads = generate_quads(&tree, Some(&state), false);
+        let quads = generate_flat_scene(&tree, Some(&state), false).0;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("animated walk must cascade too");
         assert_eq!(cam.distance, 800.0);

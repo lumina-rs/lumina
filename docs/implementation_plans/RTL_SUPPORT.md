@@ -194,7 +194,7 @@ For explicit direction control:
 
 **File:** `src/layout/view_tree_render.rs`
 
-**No rendering changes needed.** Taffy computes physical `(x, y)` positions after resolving direction. By the time `generate_quads_recursive()` reads `layout.location.x`, the direction has already been applied. A view with `margin_inline_start: 16` in an RTL context will have Taffy output a physical `location.x` that accounts for the right-to-left offset.
+**No rendering changes needed.** Taffy computes physical `(x, y)` positions after resolving direction. By the time the scene walk (`generate_clipped_scene_recursive()`) reads `layout.location.x`, the direction has already been applied. A view with `margin_inline_start: 16` in an RTL context will have Taffy output a physical `location.x` that accounts for the right-to-left offset.
 
 The SDF shader, quad instance format, and compositing pipeline are direction-agnostic — they operate on physical screen coordinates.
 

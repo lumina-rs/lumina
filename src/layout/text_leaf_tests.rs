@@ -176,7 +176,6 @@ fn a_view_draws_its_text_where_it_would_without_absolute_children() {
         let state = InteractionContext::new();
         (
             text(tree.generate_positioned_text(None)),
-            text(tree.generate_clipped_positioned_text(None, 0.0)),
             text(tree.generate_clipped_scene(&state, 0.0).text),
         )
     };

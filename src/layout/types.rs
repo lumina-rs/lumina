@@ -1430,6 +1430,10 @@ pub struct TraversalContext<'a> {
     /// snapping it can't quantise in-flight motion into judder. Animated and
     /// scrolled subtrees stay sub-pixel-smooth.
     pub dynamic: bool,
+    /// Whether the walk is for a frame drawn as one z-sorted list, which has
+    /// no clips, masks, filters or layers: none are applied, and a fade
+    /// folds into the opacity of what it fades.
+    pub flat: bool,
 }
 
 /// Traversal state for group-opacity capture (see [`FilterRegion::fade`]).

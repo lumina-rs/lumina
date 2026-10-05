@@ -774,14 +774,16 @@ fn view_tree_generate_render_data() {
 
 #[test]
 fn view_tree_intersect_clip_rects_none() {
-    let result = super::view_tree_render::intersect_clip_rects(None, [10.0, 10.0, 100.0, 100.0]);
+    let result =
+        crate::layout::view_tree_render::intersect_clip_rects(None, [10.0, 10.0, 100.0, 100.0]);
     assert_eq!(result, [10.0, 10.0, 100.0, 100.0]);
 }
 
 #[test]
 fn view_tree_intersect_clip_rects_overlap() {
     let current = Some([0.0, 0.0, 100.0, 100.0]);
-    let result = super::view_tree_render::intersect_clip_rects(current, [50.0, 50.0, 100.0, 100.0]);
+    let result =
+        crate::layout::view_tree_render::intersect_clip_rects(current, [50.0, 50.0, 100.0, 100.0]);
     // Intersection should be [50, 50, 50, 50]
     assert_eq!(result[0], 50.0); // left
     assert_eq!(result[1], 50.0); // top
@@ -792,7 +794,8 @@ fn view_tree_intersect_clip_rects_overlap() {
 #[test]
 fn view_tree_intersect_clip_rects_no_overlap() {
     let current = Some([0.0, 0.0, 50.0, 50.0]);
-    let result = super::view_tree_render::intersect_clip_rects(current, [100.0, 100.0, 50.0, 50.0]);
+    let result =
+        crate::layout::view_tree_render::intersect_clip_rects(current, [100.0, 100.0, 50.0, 50.0]);
     // No overlap, should result in zero-size rect
     assert_eq!(result[2], 0.0); // width
     assert_eq!(result[3], 0.0); // height
@@ -2208,7 +2211,7 @@ fn view_tree_needs_rtt_releases_at_identity() {
 }
 
 #[test]
-fn view_tree_generate_quads_untransformed_ignores_scale() {
+fn untransformed_render_data_ignores_the_render_transform_scale() {
     let view = View::new()
         .style(Style::new().width(100.0).height(50.0))
         .background(Color::RED);
@@ -2224,26 +2227,9 @@ fn view_tree_generate_quads_untransformed_ignores_scale() {
     assert_eq!(transformed[0].size, [50.0, 25.0]); // 100*0.5, 50*0.5
 
     // Untransformed quads should have original size
-    let untransformed = tree.generate_quads_untransformed();
+    let (untransformed, _text) = tree.generate_render_data_untransformed(None);
     assert_eq!(untransformed.len(), 1);
     assert_eq!(untransformed[0].size, [100.0, 50.0]); // Original size
-}
-
-#[test]
-fn view_tree_generate_render_data_untransformed() {
-    let view = View::new()
-        .style(Style::new().width(100.0).height(50.0))
-        .background(Color::RED);
-    let mut tree = ViewTree::new(view).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-
-    // Apply a scale transform
-    tree.set_transform(RenderTransform::new().scale(0.5));
-
-    // Untransformed should have original size
-    let (quads, _text) = tree.generate_render_data_untransformed();
-    assert_eq!(quads.len(), 1);
-    assert_eq!(quads[0].size, [100.0, 50.0]);
 }
 
 // =============================================================================
@@ -7318,90 +7304,6 @@ fn scroll_culling_no_clip_renders_all() {
     assert_eq!(total_quads, 20, "Without clip, all children should render");
 }
 
-// === Merged Scene Generation Tests ===
-
-#[test]
-fn scene_walk_text_matches_standalone_text_walk() {
-    // Build a tree with backgrounds and text to exercise both paths
-    let root = View::new()
-        .style(Style::new().width(400.0).height(300.0).column())
-        .child(
-            View::new().key("header").text("Header").style(
-                Style::new()
-                    .width(400.0)
-                    .height(50.0)
-                    .background(Color::srgb(0.2, 0.3, 0.4)),
-            ),
-        )
-        .child(
-            View::new()
-                .key("scroller")
-                .style(
-                    Style::new()
-                        .width(400.0)
-                        .height(200.0)
-                        .column()
-                        .overflow(Overflow::Hidden),
-                )
-                .children({
-                    let items: Vec<View> = (0..20)
-                        .map(|i| {
-                            View::new()
-                                .key(format!("item-{i}"))
-                                .text(format!("Item {i}"))
-                                .style(
-                                    Style::new()
-                                        .width(400.0)
-                                        .height(40.0)
-                                        .background(Color::srgb(0.1 * i as f32, 0.5, 0.5)),
-                                )
-                        })
-                        .collect();
-                    items
-                }),
-        );
-
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(400.0, 300.0).unwrap();
-
-    let state = InteractionContext::new();
-
-    // The scene walk (view_tree_scene) and the standalone text walk
-    // (view_tree_text) are two independent producers of positioned text and must
-    // agree. The scene walk is the production path; the standalone walk survives
-    // for text-only callers and as this cross-check.
-    let standalone_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
-    let scene = tree.generate_clipped_scene(&state, 0.0);
-
-    assert!(
-        !scene.quad_groups.is_empty(),
-        "scene walk produced no quad groups for a non-empty tree"
-    );
-
-    assert_eq!(
-        scene.text.len(),
-        standalone_text.len(),
-        "text count mismatch: scene={}, standalone={}",
-        scene.text.len(),
-        standalone_text.len()
-    );
-
-    for (i, (scene_t, standalone_t)) in scene.text.iter().zip(standalone_text.iter()).enumerate() {
-        assert_eq!(
-            scene_t.text, standalone_t.text,
-            "text content mismatch at index {i}"
-        );
-        assert!(
-            (scene_t.x - standalone_t.x).abs() < 0.1 && (scene_t.y - standalone_t.y).abs() < 0.1,
-            "text position mismatch at index {i}: scene=({}, {}), standalone=({}, {})",
-            scene_t.x,
-            scene_t.y,
-            standalone_t.x,
-            standalone_t.y
-        );
-    }
-}
-
 // =============================================================================
 // Auto-Key Node Cleanup Tests
 // =============================================================================
@@ -9793,10 +9695,9 @@ fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
     // The cached scene walk tags a `cache_scroll_content` container's quads with
     // its scroll key, so the compositor can route them through content-layer
     // caching. The uncached walk — used for transient/secondary trees (overlays,
-    // screen-transition screens, the headless mirror) — strips those quad scroll
-    // keys, because such trees never join the main tree's scroll cache. This
-    // matches the legacy clipped-quad walk, which left the keys `None`. Text
-    // scroll keys are kept identically by both walks.
+    // screen-transition screens, headless frames) — strips those quad scroll
+    // keys, because such trees never join the main tree's scroll cache. Text
+    // scroll keys are kept by both walks.
     let child = View::new().key("item").text("inside").style(
         Style::new()
             .width(200.0)
@@ -9842,7 +9743,7 @@ fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
         "uncached scene must strip quad scroll keys (transient trees don't scroll-cache)"
     );
 
-    // Text scroll keys are preserved (identical to the standalone text walk).
+    // Text scroll keys are preserved.
     assert!(
         uncached
             .text
@@ -10141,63 +10042,6 @@ fn scene_cache_replay_preserves_text_scroll_key() {
             key.as_deref(),
             Some("cached-scroller"),
             "text[{i}] scroll_container_key should survive cache replay"
-        );
-    }
-}
-
-#[test]
-fn scene_and_separate_text_scroll_keys_match() {
-    // The merged scene generator and the standalone text generator should
-    // produce identical scroll_container_key values.
-    let children: Vec<View> = (0..5)
-        .map(|i| {
-            View::new()
-                .key(format!("item-{i}"))
-                .text(format!("Item {i}"))
-                .style(
-                    Style::new()
-                        .width(200.0)
-                        .height(40.0)
-                        .background(Color::srgb(0.1 * i as f32, 0.5, 0.5)),
-                )
-        })
-        .collect();
-
-    let scroller = View::new()
-        .key("scroller")
-        .style(
-            Style::new()
-                .width(200.0)
-                .height(200.0)
-                .column()
-                .overflow(Overflow::Scroll)
-                .cache_scroll_content(true),
-        )
-        .children(children);
-
-    let root = View::new()
-        .style(Style::new().width(400.0).height(400.0))
-        .child(scroller);
-
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(400.0, 400.0).unwrap();
-
-    let state = InteractionContext::new();
-
-    let separate_text = tree.generate_clipped_positioned_text(Some(&state), 0.0);
-    let scene = tree.generate_clipped_scene(&state, 0.0);
-
-    assert_eq!(
-        scene.text.len(),
-        separate_text.len(),
-        "text count should match between scene and separate paths"
-    );
-
-    for (i, (scene_t, sep_t)) in scene.text.iter().zip(separate_text.iter()).enumerate() {
-        assert_eq!(
-            scene_t.scroll_container_key, sep_t.scroll_container_key,
-            "scroll_container_key mismatch at index {i}: scene={:?}, separate={:?}",
-            scene_t.scroll_container_key, sep_t.scroll_container_key
         );
     }
 }
