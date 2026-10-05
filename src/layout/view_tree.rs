@@ -2427,7 +2427,7 @@ impl ViewTree {
     /// a high-z container render above lower layers without requiring explicit
     /// z_index on each nested element.
     pub fn generate_quads(&self) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, true)
+        view_tree_render::generate_quads(self, None, true)
     }
 
     /// Generates quads ignoring any render transform.
@@ -2436,7 +2436,7 @@ impl ViewTree {
     /// to an offscreen texture, then the transform is applied during compositing.
     /// This avoids font atlas exhaustion during scale animations.
     pub fn generate_quads_untransformed(&self) -> Vec<Quad> {
-        view_tree_render::generate_quads(self, false)
+        view_tree_render::generate_quads(self, None, false)
     }
 
     /// Generates Quads grouped by clip rect for scissor clipping.
@@ -3250,11 +3250,9 @@ impl ViewTree {
     // Animated Quad Generation
     // ==========================================================================
 
-    /// Generates animated quads using external interaction state.
-    ///
-    /// This is the external-state variant of [`generate_animated_quads`]. It uses
-    /// the provided [`InteractionContext`] for animation state lookup instead of
-    /// ViewTree's internal state.
+    /// Generates quads as [`generate_quads`](Self::generate_quads) does, with
+    /// the hover, press and focus styles, continuous animations and ripples
+    /// held in `state`.
     ///
     /// # Example
     ///
@@ -3266,7 +3264,7 @@ impl ViewTree {
     /// let quads = view_tree.generate_animated_quads(&state);
     /// ```
     pub fn generate_animated_quads(&self, state: &super::InteractionContext) -> Vec<Quad> {
-        view_tree_render::generate_animated_quads(self, state, true)
+        view_tree_render::generate_quads(self, Some(state), true)
     }
 
     /// Generates animated quads with external state, ignoring render transform.
@@ -3274,7 +3272,7 @@ impl ViewTree {
         &self,
         state: &super::InteractionContext,
     ) -> Vec<Quad> {
-        view_tree_render::generate_animated_quads(self, state, false)
+        view_tree_render::generate_quads(self, Some(state), false)
     }
 
     /// Generates the complete scene (quads + text) for a tree borrowed
