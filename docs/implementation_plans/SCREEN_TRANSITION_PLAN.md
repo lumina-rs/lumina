@@ -41,8 +41,8 @@ shipped and where reality diverged from the original plan.
 | `LayerTransform` (the per-element transform helper — the plan's `push_transformed_*`); the three overlay render sites refactored onto it | `src/layout/layer_transform.rs` |
 | `ViewTree` slot + `begin_screen_transition` / `screen_transition` / `update_screen_transition` / `clear_screen_transition` | `src/layout/view_tree.rs` |
 | `OverlayResolver::resolve_screen_transition` (default `Clear`) + `ScreenTransitionResolution`, wired into `compute_layout_with_text` | `src/layout/overlay.rs`, `view_tree.rs` |
-| Flat-path compositing + headless mirror | `renderer.rs::render_overlays`, `headless.rs::render_view_tree_with_screen_transition` |
-| Clipped-path compositing (see delta below) | `renderer.rs::render_overlay_groups`, `headless.rs::render_clipped_view_tree`, `compositor.rs::render_clipped_quads` |
+| Flat-path compositing (window and headless alike) | `frame_scene.rs::FrameScene::add_tree` |
+| Clipped-path compositing (see delta below) | `frame_scene.rs::FrameScene::clipped_tree`, `compositor.rs::render_clipped_quads` |
 
 Verification: 30 unit tests (geometry, `role_progress`, draw-order/z-band, spring
 lifecycle, ViewTree slot, resolver Begin/Keep/Clear) + 11 GPU goldens across both

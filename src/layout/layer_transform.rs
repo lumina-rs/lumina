@@ -4,15 +4,12 @@
 //! Overlays ([`OverlayLayer`](super::OverlayLayer)) and screen transitions
 //! ([`ScreenTransition`](super::ScreenTransition)) both render a *separate*
 //! `ViewTree` on top of the main tree, transformed by a single
-//! scale-around-anchor + translate + opacity-multiply + depth-offset. That math
-//! used to be hand-inlined at every overlay render site (the flat renderer path,
-//! the clipped renderer path, and the headless mirror), so the three copies
-//! could drift. [`LayerTransform`] is the one place it lives: every site builds
-//! a `LayerTransform` from the interpolated transition values and calls
+//! scale-around-anchor + translate + opacity-multiply + depth-offset.
+//! [`LayerTransform`] is that transform: a frame builds one from the
+//! interpolated transition values and places each element of the layer with
 //! [`apply_quad`](LayerTransform::apply_quad) /
 //! [`apply_text`](LayerTransform::apply_text) /
-//! [`apply_clip`](LayerTransform::apply_clip). Renderer and headless stay in
-//! lockstep because they run the same code.
+//! [`apply_clip`](LayerTransform::apply_clip).
 //!
 //! The transform order matches [`RenderTransform`](super::RenderTransform):
 //! scale around the anchor first, then translate, then multiply opacity. The

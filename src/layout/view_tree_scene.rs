@@ -410,11 +410,10 @@ pub(crate) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
     }
 }
 
-/// Strips scroll-container keys from quads *and* text, for a renderer with no
-/// content-layer cache at all: the headless path. Keyed text is drawn only
-/// inside its container's content layer, so without this a
-/// `cache_scroll_content` container's text would never reach the pixels.
-#[cfg(feature = "text")]
+/// Strips scroll-container keys from quads *and* text, for a scene drawn with
+/// no content layers at all. Keyed text is drawn only inside its container's
+/// content layer, so without this a `cache_scroll_content` container's text
+/// would never reach the pixels.
 pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
     strip_scroll_container_keys(scene);
     for text in &mut scene.text {

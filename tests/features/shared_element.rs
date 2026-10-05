@@ -176,7 +176,9 @@ fn flight_start_shows_old_geometry_and_hides_destination() {
         let pixels = if clipped {
             ctx.render_clipped_view_tree(&tree, BG).expect("render")
         } else {
-            ctx.render_view_tree_with_screen_transition(&tree, BG)
+            ctx.frame(BG)
+                .animated_view_tree(&tree)
+                .render()
                 .expect("render")
         };
         let path = if clipped { "clipped" } else { "flat" };
@@ -235,9 +237,13 @@ fn settled_morph_matches_plain_destination_tree() {
             )
         } else {
             (
-                ctx.render_view_tree_with_screen_transition(&tree, BG)
+                ctx.frame(BG)
+                    .animated_view_tree(&tree)
+                    .render()
                     .expect("render"),
-                ctx.render_view_tree_with_screen_transition(&plain, BG)
+                ctx.frame(BG)
+                    .animated_view_tree(&plain)
+                    .render()
                     .expect("render"),
             )
         };
@@ -334,7 +340,9 @@ fn hero_rides_above_both_screens_of_a_push() {
         let pixels = if clipped {
             ctx.render_clipped_view_tree(&main, BG).expect("render")
         } else {
-            ctx.render_view_tree_with_screen_transition(&main, BG)
+            ctx.frame(BG)
+                .animated_view_tree(&main)
+                .render()
                 .expect("render")
         };
         let path = if clipped { "clipped" } else { "flat" };
@@ -542,12 +550,16 @@ fn flat_path_crossfade_still_sags_at_the_midpoint() {
     let mut plain = ViewTree::new(probe_route()).expect("plain tree");
     layout(&mut ctx, &mut plain);
     let reference = ctx
-        .render_view_tree_with_screen_transition(&plain, BG)
+        .frame(BG)
+        .animated_view_tree(&plain)
+        .render()
         .expect("render");
 
     tree.set_shared_transition_progress(0.5);
     let mid = ctx
-        .render_view_tree_with_screen_transition(&tree, BG)
+        .frame(BG)
+        .animated_view_tree(&tree)
+        .render()
         .expect("render");
 
     // A documented divergence, pinned so it cannot drift silently: the flat

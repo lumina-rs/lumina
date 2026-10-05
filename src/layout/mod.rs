@@ -108,7 +108,6 @@ pub use types::{
 pub use view_tree::ViewTree;
 pub use view_tree_render::{RasterImageRequest, SvgImageRequest};
 pub(crate) use view_tree_scene::premultiply_fade_groups;
-#[cfg(feature = "text")]
 pub(crate) use view_tree_scene::strip_all_scroll_keys;
 pub use view_tree_winit::{EventResponse, FocusedIme};
 

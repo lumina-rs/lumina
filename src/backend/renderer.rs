@@ -74,10 +74,10 @@ use crate::backend::screenshot::{Screenshot, ScreenshotError};
 use crate::backend::textures::TextureManager;
 #[cfg(feature = "text")]
 use crate::compositor::TextBuilder as CompositorTextBuilder;
-use crate::compositor::{
-    Compositor, CompositorBuilder, CompositorError, FeedbackConfig, OpaqueRegion,
-};
-use crate::layout::{InteractionContext, Rect};
+use crate::compositor::{Compositor, CompositorBuilder, CompositorError, FeedbackConfig};
+use crate::layout::InteractionContext;
+
+use super::frame_scene::{ClippedTree, FrameScene, SceneTarget, release_frame_targets};
 
 /// Reason a surface texture acquisition failed.
 ///
@@ -2473,22 +2473,12 @@ impl<'window> Renderer<'window> {
             clear_color,
             time,
             dt,
-            quads: None,
+            scene: FrameScene::default(),
             cursor: None, // None means use renderer's internal cursor
             texture: None,
             texture_id: None,
-            accumulated_quads: None,
             #[cfg(feature = "text")]
             extra_text_instances: None,
-            transformed_trees: Vec::new(),
-            clipped_groups: None,
-            scroll_containers: Vec::new(),
-            screen_composites: Vec::new(),
-            rebuild_counter: 0,
-            content_quiescent: false,
-            platform_cursor: None,
-            platform_ime: None,
-            filtered_quads: None,
         })
     }
 
@@ -2852,45 +2842,16 @@ pub struct Frame<'r, 'window> {
     /// Seconds since the previous frame; the size springs of a tree this
     /// frame lays out advance by it.
     dt: f32,
-    quads: Option<&'r [Quad]>,
+    /// What the frame draws, gathered from its verbs.
+    scene: FrameScene<'r>,
     cursor: Option<&'r CursorPosition>,
     /// Texture bind group for quads that use textures
     texture: Option<&'r wgpu::BindGroup>,
     /// Texture ID for deferred bind group lookup (avoids borrow conflicts)
     texture_id: Option<crate::api::TextureId>,
-    /// Quads accumulated from ViewTrees and `quads()` calls, z-sorted at
-    /// `present()`. `None` until the first tree (or post-tree quads) arrives.
-    accumulated_quads: Option<Vec<Quad>>,
     /// Additional text instances (e.g., from IME preedit rendering)
     #[cfg(feature = "text")]
     extra_text_instances: Option<&'r [crate::TextInstance]>,
-    /// Trees whose transform draws them as one image, rendered at `present()`
-    /// once the frame's encoder exists — each with how many flat quads came
-    /// before it, so its image keeps its call order among equal-z content.
-    transformed_trees: Vec<(usize, crate::compositor::transformed_tree::TransformedTree)>,
-    /// Clipped quad groups for scissor-based overflow rendering.
-    clipped_groups: Option<Vec<crate::layout::ClippedQuadGroup>>,
-    /// Scroll containers detected during scene generation (includes cached
-    /// containers whose subtrees were skipped).
-    scroll_containers: Vec<crate::layout::ScrollContainerInfo>,
-    /// Each screen of an in-flight transition, and where its rendered image
-    /// lands this frame. Filled alongside the screens' untransformed groups.
-    screen_composites: Vec<crate::compositor::ScreenComposite>,
-    /// ViewTree rebuild counter for content layer cache validity.
-    rebuild_counter: u64,
-    /// True if no content-cache bypass condition was active when the scene
-    /// was generated (`!ViewTree::should_bypass_content_caches`). Content
-    /// layer RTTs rendered this frame hold settled values and may be reused;
-    /// defaults to `false` so paths that never compute it can't validate
-    /// in-motion snapshots.
-    content_quiescent: bool,
-    /// Cursor from the last ViewTree processed (for PlatformOutput).
-    platform_cursor: Option<crate::api::CursorStyle>,
-    /// Text-input state of the focused view (for PlatformOutput);
-    /// `Some` means the focused view wants IME input.
-    platform_ime: Option<crate::layout::FocusedIme>,
-    /// Filtered quads after occlusion culling (allocated only when quads are culled).
-    filtered_quads: Option<Vec<Quad>>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -2916,11 +2877,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// above everything on either path.
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
-        if self.accumulated_quads.is_some() {
-            self.extend_quads(quads.to_vec());
-        } else {
-            self.quads = Some(quads);
-        }
+        self.scene.quads(quads);
         self
     }
 
@@ -2955,7 +2912,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// ```
     #[inline]
     pub fn clipped_groups(mut self, groups: Vec<crate::layout::ClippedQuadGroup>) -> Self {
-        self.clipped_groups = Some(groups);
+        self.scene.clipped_groups(groups);
         self
     }
 
@@ -3029,27 +2986,6 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Gets the cursor the pointer shows over `tree`'s hovered views.
-    fn cursor_for_hovered_view(&self, tree: &crate::layout::ViewTree) -> crate::api::CursorStyle {
-        tree.hovered_cursor(&self.renderer.interaction_state)
-    }
-
-    /// Captures both cursor and IME state from the ViewTree for PlatformOutput.
-    fn capture_platform_state(&mut self, tree: &crate::layout::ViewTree) {
-        self.platform_cursor = Some(self.cursor_for_hovered_view(tree));
-        self.platform_ime = tree.focused_ime(&self.renderer.interaction_state);
-    }
-
-    /// Queues a scene's positioned text for rasterization — or, without the
-    /// `text` feature, skips it with a one-time debug line (scenes generate
-    /// text regardless of features; only the glyph pipeline is missing).
-    fn queue_scene_text(&mut self, text: Vec<crate::layout::PositionedText>) {
-        #[cfg(feature = "text")]
-        self.renderer.compositor.queue_positioned_text(text);
-        #[cfg(not(feature = "text"))]
-        crate::compositor::note_dropped_text(text.len());
-    }
-
     /// Renders a ViewTree, including both quads and positioned text.
     ///
     /// Automatically re-layouts the tree before rendering. Accumulates: call
@@ -3105,8 +3041,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Accumulates one ViewTree into the frame: layout → platform state →
-    /// RTT-or-direct rendering (with per-tree overlays) → a11y (animated only).
+    /// Accumulates one ViewTree into the frame: layout, then (animated only)
+    /// accessibility and the frame's time, then the tree's content.
     ///
     /// Every tree verb funnels through here, so a lone tree and the Nth
     /// layered tree take the same path with the same capabilities.
@@ -3124,49 +3060,16 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         if animated {
             self.sync_accessibility(tree);
-        }
-
-        // Platform state accumulates across trees: the last tree with a
-        // non-default cursor wins, and any tree with a focused IME view
-        // enables IME. For a single tree this matches capturing directly.
-        let cursor = self.cursor_for_hovered_view(tree);
-        if cursor != crate::api::CursorStyle::Default || self.platform_cursor.is_none() {
-            self.platform_cursor = Some(cursor);
-        }
-        if let Some(ime) = tree.focused_ime(&self.renderer.interaction_state) {
-            self.platform_ime = Some(ime);
-        }
-
-        // Set frame time for ContinuousAnimation evaluation
-        if animated {
+            // Continuous animations evaluate at the frame's time.
             self.renderer.interaction_state.set_time(self.time);
         }
 
-        let interaction = animated.then_some(&self.renderer.interaction_state);
-        if let Some(transformed) =
-            crate::compositor::transformed_tree::TransformedTree::capture(tree, interaction)
-        {
-            let quads_before = self
-                .accumulated_quads
-                .as_ref()
-                .map_or_else(|| self.quads.map_or(0, <[Quad]>::len), Vec::len);
-            self.transformed_trees.push((quads_before, transformed));
-        } else {
-            let (mut quads, text) = if animated {
-                tree.generate_animated_render_data(&self.renderer.interaction_state)
-            } else {
-                tree.generate_render_data()
-            };
-            self.queue_scene_text(text);
-
-            // Render overlays into this tree's batch before it is appended,
-            // so each tree carries its own overlays at its own z (use logical
-            // size to match main tree coordinates).
-            let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
-            self.render_overlays(tree, &mut quads, viewport_w, viewport_h, animated);
-
-            self.extend_quads(quads);
-        }
+        self.scene.add_tree(
+            &mut self.renderer.compositor,
+            &self.renderer.interaction_state,
+            tree,
+            animated,
+        );
     }
 
     /// Performs what assistive technology asked for since the last frame, then
@@ -3257,351 +3160,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         alpha: f32,
     ) -> Self {
         self.sync_accessibility(tree);
-
-        // Capture cursor and IME state for platform output
-        self.capture_platform_state(tree);
-
-        // Set frame time for ContinuousAnimation evaluation
+        // Continuous animations evaluate at the frame's time.
         self.renderer.interaction_state.set_time(self.time);
-
-        // Query which scroll containers have valid content layer caches.
-        // Their subtrees will be skipped during scene generation — the compositor
-        // blits the cached RTT texture instead of re-rendering.
-        //
-        // `should_bypass_content_caches` bundles the whole-frame update
-        // signals (springs, instant state flips, ripples/reveals, continuous
-        // and presence animations); when any is active, fresh groups are
-        // generated and Phase 0b re-renders the RTTs. Scroll motion is *not*
-        // a whole-frame signal: validity is per container — an offset within
-        // the recorded coverage keeps serving the cached texture, past it the
-        // container (alone) re-renders at a new canonical offset.
-        let rebuild = tree.rebuild_counter();
-        let quiescent = !tree.should_bypass_content_caches(&self.renderer.interaction_state);
-        self.content_quiescent = quiescent;
-        let cached_keys = if quiescent {
-            self.renderer
-                .compositor
-                .valid_content_layer_keys_for_frame(tree, alpha, rebuild)
-        } else {
-            std::collections::HashSet::new()
-        };
-
-        // Generate scene (quads + text) in a single tree walk, skipping cached containers
-        let scene = tree.generate_clipped_scene_with_cache(
-            &self.renderer.interaction_state,
-            alpha,
-            &cached_keys,
+        self.scene.clipped_tree(
+            &mut self.renderer.compositor,
+            &mut self.renderer.interaction_state,
+            ClippedTree::Cached { tree, alpha },
         );
-        // The scene now reflects any interaction flip; acknowledge the edge so
-        // steady-state frames can serve the cache again.
-        self.renderer.interaction_state.clear_state_changed();
-        self.queue_scene_text(scene.text);
-
-        self.clipped_groups = Some(scene.quad_groups);
-        self.scroll_containers = scene.scroll_containers;
-        self.rebuild_counter = rebuild;
-
-        // Render overlays as separate per-overlay clipped groups.
-        // Each overlay gets its own group with overlay_index set, so that
-        // render_clipped_quads can interleave overlay quads and text correctly
-        // (overlay backgrounds must occlude main-tree text).
-        let (viewport_w, viewport_h) = self.renderer.compositor.logical_size();
-        self.render_overlay_groups(tree, viewport_w, viewport_h);
-
         self
-    }
-
-    /// Renders overlay layers on top of the main tree.
-    ///
-    /// For each overlay:
-    /// 1. If backdrop exists, render backdrop quad (dim/blur)
-    /// 2. Render overlay's ViewTree content (with entry/exit transition transforms)
-    ///
-    /// Z-ordering: Each overlay gets a z-offset of 1000 * (index + 1) to ensure
-    /// proper layering above main content.
-    ///
-    /// Transitions: Applies opacity, scale, and offset transforms based on the
-    /// overlay's animation progress.
-    fn render_overlays(
-        &mut self,
-        tree: &crate::layout::ViewTree,
-        quads: &mut Vec<Quad>,
-        viewport_w: f32,
-        viewport_h: f32,
-        animated: bool,
-    ) {
-        use crate::api::Style;
-
-        // Z-offset between overlay layers (1000 provides room for complex UIs)
-        const OVERLAY_Z_OFFSET: f32 = 1000.0;
-
-        // Screen transition: two whole screens cross-animating in a band above
-        // the main content and below the overlays. The non-clipped path
-        // interleaves quads and text by z-index, so the per-screen z-banding
-        // (back screen below front screen) yields correct occlusion for free.
-        if let Some(st) = tree.screen_transition() {
-            let (st_quads, st_text) = crate::layout::collect_screen_transition_render_data(
-                st,
-                &self.renderer.interaction_state,
-                (viewport_w, viewport_h),
-                animated,
-            );
-            quads.extend(st_quads);
-            self.queue_scene_text(st_text);
-        }
-
-        // Shared-element morphs: flying heroes in the band above both screens
-        // and below overlays. Frozen content, so the flat path's z-sort
-        // interleaves them correctly with everything else.
-        if let Some(se) = tree.shared_transition() {
-            let (se_quads, se_text) = crate::layout::collect_shared_element_render_data(se);
-            quads.extend(se_quads);
-            self.queue_scene_text(se_text);
-        }
-
-        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
-        for (i, overlay) in tree.overlays().enumerate() {
-            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-            let xform = poses[i];
-            let opacity = xform.opacity;
-
-            // Skip rendering if fully transparent
-            if opacity < 0.001 {
-                continue;
-            }
-
-            // 1. Render backdrop if present (with transition opacity)
-            if let Some(backdrop) = &overlay.backdrop {
-                let mut backdrop_style = Style::new();
-
-                // Set dim color if present (apply transition opacity)
-                if let Some(mut color) = backdrop.color {
-                    color.a *= opacity;
-                    backdrop_style = backdrop_style.background(color);
-                }
-
-                // Set blur if present (scale blur with opacity for smooth fade)
-                if backdrop.blur_radius > 0.0 {
-                    let blur = backdrop.blur_radius * opacity;
-                    backdrop_style = backdrop_style.backdrop(blur);
-                }
-
-                // Only add quad if there's something to render
-                if backdrop.color.is_some() || backdrop.blur_radius > 0.0 {
-                    let backdrop_quad = Quad::new()
-                        .at(0.0, 0.0)
-                        .z(base_z)
-                        .size(viewport_w, viewport_h)
-                        .with_style(backdrop_style);
-                    quads.push(backdrop_quad);
-                }
-            }
-
-            // 2. Render overlay tree content (with transition transforms)
-            // Use external interaction state for overlays as well
-            let (overlay_quads, overlay_text) = if animated {
-                overlay
-                    .tree
-                    .generate_animated_render_data(&self.renderer.interaction_state)
-            } else {
-                overlay.tree.generate_render_data()
-            };
-
-            // Apply transforms to quads
-            for mut quad in overlay_quads {
-                xform.apply_quad(&mut quad);
-                quads.push(quad);
-            }
-
-            // Apply transforms to text
-            let offset_text: Vec<_> = overlay_text
-                .into_iter()
-                .map(|mut t| {
-                    xform.apply_text(&mut t);
-                    t
-                })
-                .collect();
-            self.queue_scene_text(offset_text);
-
-            // Capture cursor from overlay tree (overlays are on top, so they take priority)
-            let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
-            if overlay_cursor != crate::api::CursorStyle::Default {
-                self.platform_cursor = Some(overlay_cursor);
-            }
-        }
-    }
-
-    /// Renders overlay layers as separate [`ClippedQuadGroup`]s for the clipped path.
-    ///
-    /// Unlike [`render_overlays`] which appends to a flat `Vec<Quad>`, this method
-    /// generates clipped quad groups per overlay using [`ViewTree::generate_clipped_scene`],
-    /// preserving `Overflow::Hidden` clipping within overlay trees. Each group gets
-    /// `overlay_index` set so [`render_clipped_quads`] can interleave overlay quads
-    /// and text in per-overlay phases, ensuring overlay backgrounds occlude main-tree text.
-    fn render_overlay_groups(
-        &mut self,
-        tree: &mut crate::layout::ViewTree,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) {
-        use crate::api::Style;
-
-        const OVERLAY_Z_OFFSET: f32 = 1000.0;
-
-        // Screen transition: each screen's clipped groups, untransformed and
-        // tagged with `screen_layer`, plus where that screen's rendered image
-        // goes. The compositor renders each screen into a target of its own and
-        // composites it between the main content and the overlays — correct
-        // two-screen occlusion without a depth buffer, and an isolated layer
-        // per screen.
-        if let Some(st) = tree.screen_transition() {
-            for layer in crate::layout::collect_screen_transition_layers(
-                st,
-                &self.renderer.interaction_state,
-                (viewport_w, viewport_h),
-            ) {
-                let bounds = [
-                    layer.bounds.x,
-                    layer.bounds.y,
-                    layer.bounds.width,
-                    layer.bounds.height,
-                ];
-                self.screen_composites
-                    .push(crate::compositor::ScreenComposite {
-                        layer: layer.layer,
-                        content_key: (st.id(), st.content_generation()),
-                        cacheable: layer.content_is_static,
-                        bounds,
-                        dest_rect: layer.transform.apply_rect(bounds),
-                        opacity: layer.transform.opacity,
-                    });
-                if let Some(ref mut groups) = self.clipped_groups {
-                    groups.extend(layer.groups);
-                }
-                self.queue_scene_text(layer.text);
-            }
-        }
-
-        // Shared-element morphs: one group per flying hero, clipped to its
-        // interpolated rounded rect and tagged `shared_element` so the
-        // compositor renders the shared phase between the screen phases and
-        // the overlays.
-        if let Some(se) = tree.shared_transition() {
-            let (se_groups, se_text) = crate::layout::collect_shared_element_clipped(se);
-            if let Some(ref mut groups) = self.clipped_groups {
-                groups.extend(se_groups);
-            }
-            self.queue_scene_text(se_text);
-        }
-
-        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
-        for (i, overlay) in tree.overlays_mut().enumerate() {
-            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-            let xform = poses[i];
-            let opacity = xform.opacity;
-
-            if opacity < 0.001 {
-                continue;
-            }
-
-            // 1. Backdrop quad (dim/blur) — own unclipped group
-            if let Some(backdrop) = &overlay.backdrop {
-                let mut backdrop_style = Style::new();
-
-                if let Some(mut color) = backdrop.color {
-                    color.a *= opacity;
-                    backdrop_style = backdrop_style.background(color);
-                }
-
-                if backdrop.blur_radius > 0.0 {
-                    let blur = backdrop.blur_radius * opacity;
-                    backdrop_style = backdrop_style.backdrop(blur);
-                }
-
-                if (backdrop.color.is_some() || backdrop.blur_radius > 0.0)
-                    && let Some(ref mut groups) = self.clipped_groups
-                {
-                    let backdrop_quad = Quad::new()
-                        .at(0.0, 0.0)
-                        .z(base_z)
-                        .size(viewport_w, viewport_h)
-                        .with_style(backdrop_style);
-                    groups.push(crate::layout::ClippedQuadGroup {
-                        clip_rect: None,
-                        clip_shapes: Vec::new(),
-                        alpha_mask: None,
-                        filter: None,
-                        quads: vec![backdrop_quad],
-                        overlay_index: Some(i),
-                        screen_layer: None,
-                        shared_element: false,
-                        isolated_layer: None,
-                        scroll_container_key: None,
-                    });
-                }
-            }
-
-            // 2. Generate the overlay tree's clipped quads + text in one walk,
-            //    through the tree's own persistent scene cache. Warm fragments
-            //    are what exit-ghost capture freezes when a rebuild removes a
-            //    presence-managed child (a dismissed toast), whether the
-            //    rebuild is a `set_root` on a persistent overlay tree or a
-            //    resolver's whole-tree swap through `set_overlay`.
-            let scene = overlay
-                .tree
-                .generate_clipped_scene_for_overlay(&self.renderer.interaction_state, 1.0);
-            let content_groups = scene.quad_groups;
-            let content_text = scene.text;
-
-            // 3. Push each clipped group with overlay transforms applied
-            if let Some(ref mut groups) = self.clipped_groups {
-                for mut group in content_groups {
-                    xform.apply_group(&mut group);
-                    group.overlay_index = Some(i);
-                    groups.push(group);
-                }
-            }
-
-            // 4. Queue overlay text with transforms applied
-            let offset_text: Vec<_> = content_text
-                .into_iter()
-                .map(|mut t| {
-                    xform.apply_text(&mut t);
-                    t
-                })
-                .collect();
-            self.queue_scene_text(offset_text);
-
-            // Capture cursor
-            let overlay_cursor = self.cursor_for_hovered_view(&overlay.tree);
-            if overlay_cursor != crate::api::CursorStyle::Default {
-                self.platform_cursor = Some(overlay_cursor);
-            }
-        }
-    }
-
-    /// Extends accumulated quads with a new batch.
-    ///
-    /// The first accumulation seeds the accumulator with any explicit
-    /// [`quads()`](Self::quads) set beforehand, so those keep their
-    /// explicit-first position ahead of tree content.
-    fn extend_quads(&mut self, quads: Vec<Quad>) {
-        self.accumulated_quads_mut().extend(quads);
-    }
-
-    /// Inserts `quad` among the accumulated quads at `index`, or last when
-    /// fewer have accumulated.
-    fn insert_quad(&mut self, index: usize, quad: Quad) {
-        let accumulated = self.accumulated_quads_mut();
-        accumulated.insert(index.min(accumulated.len()), quad);
-    }
-
-    /// The owned accumulation, promoting a quads-only frame's borrowed slice
-    /// into it first.
-    fn accumulated_quads_mut(&mut self) -> &mut Vec<Quad> {
-        let quads = &mut self.quads;
-        self.accumulated_quads
-            .get_or_insert_with(|| quads.take().map(<[Quad]>::to_vec).unwrap_or_default())
     }
 
     /// Adds pre-rendered text instances to the frame.
@@ -3706,8 +3272,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         quads: Vec<Quad>,
         text: Vec<crate::layout::PositionedText>,
     ) -> Self {
-        self.queue_scene_text(text);
-        self.extend_quads(quads);
+        self.scene
+            .add_render_data(&mut self.renderer.compositor, quads, text);
         self
     }
 
@@ -3734,7 +3300,6 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// Returns an error if rendering fails.
     pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
         let _span = tracing::trace_span!("Frame::present").entered();
-        use crate::compositor::AutoBackdropRequest;
 
         // Load fallback fonts that finished fetching since the last frame,
         // before any shaping — this frame renders with the new coverage.
@@ -3747,9 +3312,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             let frame_number = self.renderer.compositor.frame_number;
             self.renderer.compositor.profiler.begin_frame(frame_number);
         }
-
-        #[cfg(feature = "profiler")]
-        let prepare_start = web_time::Instant::now();
 
         // =================================================================
         // Invoke pre-render callbacks (foreign renderers encode GPU commands)
@@ -3774,35 +3336,13 @@ impl<'r, 'window> Frame<'r, 'window> {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
         }
 
-        // Each transformed tree becomes one quad showing its rendered image,
-        // and joins the frame's quads where the tree was added, before either
-        // render path takes them. A tree that cannot be drawn (every pooled
-        // target taken) is left out rather than failing the whole frame.
-        let mut inserted = 0;
-        for (quads_before, tree) in std::mem::take(&mut self.transformed_trees) {
-            match self.renderer.compositor.transformed_tree_quad(
-                &self.renderer.device,
-                &self.renderer.queue,
-                &mut encoder,
-                &mut self.renderer.textures,
-                &tree,
-            ) {
-                Ok(quad) => {
-                    self.insert_quad(quads_before + inserted, quad);
-                    inserted += 1;
-                }
-                Err(error) => tracing::warn!(%error, "transformed view tree not drawn"),
-            }
-        }
-
-        // Drain any pushed developer-tool overlay into this frame. Done
-        // before the quad selection below so the overlay joins whichever
-        // source that picks, and taken (not copied) so it applies to exactly
-        // one frame — a tool that stops pushing stops being drawn.
+        // Drain any pushed developer-tool overlay into this frame, taken (not
+        // copied) so it applies to exactly one frame — a tool that stops
+        // pushing stops being drawn.
         #[cfg(feature = "devtools")]
         if let Some(overlay) = self.renderer.devtools_overlay.take() {
             if !overlay.quads.is_empty() {
-                self.extend_quads(overlay.quads);
+                self.scene.extend(overlay.quads);
             }
             #[cfg(feature = "text")]
             if !overlay.text.is_empty() {
@@ -3810,192 +3350,49 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
         }
 
-        // A clipped frame draws only its groups, so its flat quads — from
-        // `quads()`, `add_render_data()` and the overlay above — join them as
-        // one unclipped group after the tree's content. Overlay-layer quads
-        // among them still draw above everything: the compositor lifts them
-        // into a phase of their own.
-        if let Some(groups) = self.clipped_groups.as_mut() {
-            let flat = match self.accumulated_quads.take() {
-                Some(accumulated) => accumulated,
-                None => self.quads.take().map(<[Quad]>::to_vec).unwrap_or_default(),
-            };
-            groups.extend(crate::layout::ClippedQuadGroup::unclipped(flat));
-        }
+        let mut scene = std::mem::take(&mut self.scene);
+        let platform_cursor = scene.cursor();
+        let ime = scene.take_ime();
 
-        // Get effective quads: the accumulated scene if any tree/quads were
-        // added, otherwise explicit quads from a quads-only frame.
-        // Accumulated quads from multiple sources must be sorted by z-index
-        let quads = if let Some(ref mut accumulated) = self.accumulated_quads {
-            // Sort by z-index (stable sort preserves tree order for equal z values)
-            accumulated.sort_by(|a, b| {
-                a.position[2]
-                    .partial_cmp(&b.position[2])
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            accumulated.as_slice()
-        } else {
-            self.quads.unwrap_or(&[])
-        };
-
-        // =================================================================
-        // Automatic occlusion culling
-        // =================================================================
-        // Build opaque regions from quads and filter out fully occluded quads.
-        // This is automatic - users don't need to manually track opaque regions.
-        let quads: &[Quad] = if self.renderer.compositor.occlusion_culling_enabled() {
-            // Clear tracker for this frame
-            self.renderer.compositor.clear_occlusion();
-
-            // Collect opaque quads and add them as opaque regions (front-to-back order)
-            // We iterate in reverse since quads are sorted by z ascending (back-to-front)
-            // but occlusion works front-to-back (high z occludes low z)
-            if let Some(tracker) = self.renderer.compositor.occlusion_tracker_mut() {
-                for quad in quads.iter().rev() {
-                    if quad.is_opaque() {
-                        let max_radius = quad.style.max_corner_radius();
-                        if let Some(region) = OpaqueRegion::from_quad_bounds(
-                            quad.position[0],
-                            quad.position[1],
-                            quad.size[0],
-                            quad.size[1],
-                            max_radius,
-                            quad.position[2] as i32,
-                        ) {
-                            tracker.add_opaque(region);
-                        }
-                    }
-                }
-            }
-
-            // Filter out fully occluded quads
-            // Only allocate if we actually cull something
-            let mut culled_any = false;
-            for quad in quads.iter() {
-                let bounds = Rect::new(
-                    quad.position[0],
-                    quad.position[1],
-                    quad.size[0],
-                    quad.size[1],
-                );
-                if !self
-                    .renderer
-                    .compositor
-                    .is_layer_visible(&bounds, quad.position[2] as i32)
-                {
-                    culled_any = true;
-                    break;
-                }
-            }
-
-            if culled_any {
-                // Allocate filtered list
-                let filtered: Vec<Quad> = quads
-                    .iter()
-                    .filter(|quad| {
-                        let bounds = Rect::new(
-                            quad.position[0],
-                            quad.position[1],
-                            quad.size[0],
-                            quad.size[1],
-                        );
-                        self.renderer
-                            .compositor
-                            .is_layer_visible(&bounds, quad.position[2] as i32)
-                    })
-                    .cloned()
-                    .collect();
-                self.filtered_quads = Some(filtered);
-                self.filtered_quads.as_deref().unwrap_or(&[])
-            } else {
-                quads
-            }
-        } else {
-            quads
-        };
-
-        // Resolve texture - prefer direct bind group, fall back to ID lookup
-        // Note: Avoid closure to prevent borrow conflict with compositor
-        let texture = if let Some(t) = self.texture {
-            Some(t)
-        } else if let Some(id) = self.texture_id {
-            self.renderer.textures.bind_group(id)
-        } else {
-            None
-        };
-
-        // Use internal cursor if none explicitly set (late-latching)
-        let cursor = self.cursor.unwrap_or(&self.renderer.cursor);
-
-        // Determine output target: HDR intermediate (when hdr enabled) or swapchain view.
-        // When HDR is enabled, all compositor rendering goes to the Rgba16Float intermediate,
-        // then a final blit copies to the sRGB swapchain surface.
+        // With HDR, the frame renders into the Rgba16Float intermediate,
+        // which a final pass resolves to the swapchain surface.
         #[cfg(feature = "hdr")]
         let output_view = &self.renderer.hdr_intermediate.view;
         #[cfg(not(feature = "hdr"))]
         let output_view = &self.view;
 
-        // Record prepare phase (quad sorting, occlusion culling, RTT rendering)
-        #[cfg(feature = "profiler")]
-        self.renderer
-            .compositor
-            .profiler
-            .record_phase("prepare", prepare_start.elapsed());
-        #[cfg(feature = "profiler")]
-        let render_start = web_time::Instant::now();
-
-        // Check if we're using clipped rendering (for Overflow::Hidden support)
-        if let Some(ref mut groups) = self.clipped_groups {
-            self.renderer.compositor.fit_fade_regions(groups);
-
-            // Use scissor-based clipped rendering
-            let clear = crate::api::Color {
-                r: self.clear_color.r as f32,
-                g: self.clear_color.g as f32,
-                b: self.clear_color.b as f32,
-                a: self.clear_color.a as f32,
-            };
-            self.renderer.compositor.render_clipped_quads(
-                &mut encoder,
-                output_view,
-                groups,
-                Some(clear),
-                self.time,
-                Some(&self.renderer.textures),
-                self.rebuild_counter,
-                &self.scroll_containers,
-                &self.screen_composites,
-                self.content_quiescent,
-            )?;
-        } else {
-            // Use auto-backdrop rendering which automatically detects materials
-            // with backdrop blur and handles them correctly
-            self.renderer.compositor.render_with_auto_backdrop(
-                &self.renderer.device,
-                &self.renderer.queue,
-                AutoBackdropRequest {
-                    encoder: &mut encoder,
-                    output: output_view,
-                    quads,
-                    clear_color: self.clear_color,
-                    time: self.time,
-                    texture,
-                    textures: Some(&self.renderer.textures),
-                    cursor: Some(cursor),
-                },
-            )?;
+        let drawn = scene.draw(SceneTarget {
+            device: &self.renderer.device,
+            queue: &self.renderer.queue,
+            compositor: &mut self.renderer.compositor,
+            textures: &mut self.renderer.textures,
+            encoder: &mut encoder,
+            output: output_view,
+            clear_color: self.clear_color,
+            time: self.time,
+            texture: self.texture,
+            texture_id: self.texture_id,
+            // An explicit cursor overrides the renderer's late-latched one.
+            cursor: Some(self.cursor.unwrap_or(&self.renderer.cursor)),
+        });
+        if let Err(error) = drawn {
+            release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
+            return Err(error.into());
         }
 
         // Render extra text instances (e.g., IME preedit text)
         #[cfg(feature = "text")]
-        if let Some(instances) = self.extra_text_instances {
-            self.renderer.compositor.render_extra_text(
+        if let Some(instances) = self.extra_text_instances
+            && let Err(error) = self.renderer.compositor.render_extra_text(
                 &mut encoder,
                 &self.renderer.device,
                 &self.renderer.queue,
                 output_view,
                 instances,
-            )?;
+            )
+        {
+            release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
+            return Err(error.into());
         }
 
         // HDR: bloom, then tone-map the Rgba16Float intermediate to the
@@ -4008,12 +3405,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             &self.view,
         );
 
-        // Record render phase (compositor render calls)
-        #[cfg(feature = "profiler")]
-        self.renderer
-            .compositor
-            .profiler
-            .record_phase("render", render_start.elapsed());
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
 
@@ -4070,19 +3461,12 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.profiler.end_frame(snapshot);
         }
 
-        // The frame is submitted: transformed trees' targets go back to the
-        // pool, and the bindings that showed them go with them.
-        self.renderer.compositor.reset_view_tree_targets();
-        self.renderer.textures.release_frame_targets();
+        release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
 
-        // Build platform output
-        let cursor = self.platform_cursor;
         // Shaping ran during this frame's render; codepoints that hit
         // `.notdef` are now recorded — turn them into slice fetches.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
         self.renderer.request_missing_font_coverage();
-
-        let ime = self.platform_ime.take();
 
         let ime_allowed = ime.is_some();
 
@@ -4095,7 +3479,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         };
 
         Ok(crate::api::PlatformOutput {
-            cursor,
+            cursor: platform_cursor,
             ime_allowed,
             ime_cursor_rect,
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),

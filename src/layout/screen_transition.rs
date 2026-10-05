@@ -634,8 +634,7 @@ impl std::fmt::Debug for ScreenTransitionResolution {
 /// Generates each screen's quads and text, applies that screen's
 /// [`LayerTransform`](super::LayerTransform) (derived from the away-state and
 /// role progress), and returns the combined, depth-banded data in back-to-front
-/// order. Both the live renderer and the headless mirror call this one function,
-/// so they composite transitions identically.
+/// order.
 ///
 /// `animated` selects animated vs static render data for the screen trees,
 /// mirroring the overlay paths' `animated` flag.
@@ -763,8 +762,7 @@ impl ScreenLayerRenderData {
 /// a screen) and tags each group with its
 /// [`screen_layer`](super::ClippedQuadGroup::screen_layer) (back = 0, front = 1)
 /// so the compositor renders the two screens in dedicated phases between the
-/// main phase and the overlays. Both the renderer and the headless mirror call
-/// this, keeping the clipped paths in lockstep.
+/// main phase and the overlays.
 ///
 /// Layers come back in back-to-front order. A screen whose interpolated opacity
 /// has reached zero contributes nothing and is omitted entirely.

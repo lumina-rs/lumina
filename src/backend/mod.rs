@@ -70,6 +70,7 @@ pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
+mod frame_scene;
 pub mod gradients;
 #[cfg(feature = "hdr")]
 pub mod hdr_resolve;
@@ -104,7 +105,9 @@ pub use gradients::{
 };
 #[cfg(feature = "hdr")]
 pub use hdr_resolve::HdrResolve;
-pub use headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
+pub use headless::{
+    HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
+};
 pub use materials::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialBuffer, MaterialCache,
     MaterialError, QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,

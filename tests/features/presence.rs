@@ -636,7 +636,10 @@ fn two_transformed_text_trees_composite_independently() {
     });
 
     let pixels = ctx
-        .render_frame_api_path(&[&red_tree, &blue_tree], &[], bg)
+        .frame(bg)
+        .animated_view_tree(&red_tree)
+        .animated_view_tree(&blue_tree)
+        .render()
         .expect("render");
 
     let count_in_band = |y0: u32, y1: u32, is_match: &dyn Fn(u8, u8, u8) -> bool| {

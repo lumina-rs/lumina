@@ -1668,8 +1668,7 @@ fn next_layer_id(counter: &mut u64) -> u64 {
 /// groups, all tagged
 /// [`shared_element`](super::types::ClippedQuadGroup::shared_element) so the
 /// compositor renders them in the shared-element phase between the
-/// screen-transition phases and the overlays. Both the renderer and the
-/// headless mirror call this, keeping the clipped paths in lockstep.
+/// screen-transition phases and the overlays.
 ///
 /// Each morph emits its interpolated container as one unclipped group, then
 /// one [`IsolatedLayer`] group per visible endpoint fragment. The layers sum

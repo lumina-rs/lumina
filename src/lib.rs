@@ -255,7 +255,7 @@ pub use backend::image_dimensions;
 #[cfg(feature = "svg")]
 pub use backend::rasterize_svg_to_straight_alpha;
 pub use backend::{
-    Frame, HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, Mipmaps,
+    Frame, HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame, Mipmaps,
     PresentationMode, RedrawWaker, Renderer, RendererConfig, Screenshot, ScreenshotError,
     TextureError, TextureInfo, TextureManager, TextureOptions,
 };

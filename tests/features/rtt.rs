@@ -371,7 +371,11 @@ fn golden_rtt_z_interleaving() {
 
     // Render all three layers
     let pixels = ctx
-        .render_mixed(&[&main_tree], &[scrim], &[&modal_tree], wgpu::Color::BLACK)
+        .frame(wgpu::Color::BLACK)
+        .view_tree(&main_tree)
+        .quads(&[scrim])
+        .view_tree(&modal_tree)
+        .render()
         .unwrap();
     let (width, height) = ctx.dimensions();
 
@@ -494,7 +498,10 @@ fn golden_rtt_mixed_trees() {
 
     // Render both trees
     let pixels = ctx
-        .render_view_trees(&[&tree1, &tree2], wgpu::Color::BLACK)
+        .frame(wgpu::Color::BLACK)
+        .view_tree(&tree1)
+        .view_tree(&tree2)
+        .render()
         .unwrap();
     let (width, height) = ctx.dimensions();
 
@@ -820,10 +827,14 @@ fn a_trees_image_draws_the_tree_on_the_flat_path_at_every_scale() {
         let mut ctx = context_at(scale, None);
         let width = ctx.dimensions().0;
         let direct = ctx
-            .render_frame_api_path(&[&image_fixture()], &[], CLEAR)
+            .frame(CLEAR)
+            .animated_view_tree(&image_fixture())
+            .render()
             .expect("direct");
         let image = ctx
-            .render_frame_api_path(&[&image_of_fixture()], &[], CLEAR)
+            .frame(CLEAR)
+            .animated_view_tree(&image_of_fixture())
+            .render()
             .expect("image");
         assert_same_render(&format!("frame path at {scale}x"), &direct, &image, width);
 
@@ -852,10 +863,16 @@ fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
         let mut ctx = context_at(scale, None);
         let width = ctx.dimensions().0;
         let direct = ctx
-            .render_clipped_frame(&backdrop(), &[&image_fixture()], CLEAR)
+            .frame(CLEAR)
+            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .view_tree(&image_fixture())
+            .render()
             .expect("direct");
         let image = ctx
-            .render_clipped_frame(&backdrop(), &[&image_of_fixture()], CLEAR)
+            .frame(CLEAR)
+            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .view_tree(&image_of_fixture())
+            .render()
             .expect("image");
         assert_same_render(
             &format!("clipped frame at {scale}x"),
@@ -873,10 +890,14 @@ fn a_trees_image_draws_the_tree_on_a_raw_target() {
         let mut ctx = context_at(scale, Some(wgpu::TextureFormat::Rgba8Unorm));
         let width = ctx.dimensions().0;
         let direct = ctx
-            .render_frame_api_path(&[&image_fixture()], &[], CLEAR)
+            .frame(CLEAR)
+            .animated_view_tree(&image_fixture())
+            .render()
             .expect("direct");
         let image = ctx
-            .render_frame_api_path(&[&image_of_fixture()], &[], CLEAR)
+            .frame(CLEAR)
+            .animated_view_tree(&image_of_fixture())
+            .render()
             .expect("image");
         assert_same_render(&format!("raw target at {scale}x"), &direct, &image, width);
     }

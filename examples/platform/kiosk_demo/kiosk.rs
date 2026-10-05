@@ -206,7 +206,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         last_frame = now;
         gpu.interaction_state_mut().update_animations(dt);
 
-        let rgba = gpu.render_frame_api_path(&[&tree], &[], clear)?;
+        let rgba = gpu.frame(clear).animated_view_tree(&tree).render()?;
         // Blocks until the previous flip lands, pacing the loop to the display.
         presenter.present_rgba(&rgba)?;
     }

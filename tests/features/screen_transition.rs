@@ -5,7 +5,7 @@
 //! (including its text) where they overlap, each screen sits at the
 //! direction-derived offset, and the endpoints (`progress` 0 and 1) show exactly
 //! one screen. These exercise the live render path
-//! ([`HeadlessContext::render_view_tree_with_screen_transition`]) and the shared
+//! ([`lumina::HeadlessFrame::animated_view_tree`]) and the shared
 //! `collect_screen_transition_render_data` the renderer also uses.
 
 use lumina::api::{Color, View};
@@ -148,7 +148,9 @@ fn push_midpoint_composites_both_screens() {
     main.begin_screen_transition(st);
 
     let pixels = ctx
-        .render_view_tree_with_screen_transition(&main, BG)
+        .frame(BG)
+        .animated_view_tree(&main)
+        .render()
         .expect("render");
 
     // Left region: only the outgoing (red) screen.
@@ -193,7 +195,9 @@ fn push_incoming_occludes_outgoing_text() {
     main.begin_screen_transition(st);
 
     let pixels = ctx
-        .render_view_tree_with_screen_transition(&main, BG)
+        .frame(BG)
+        .animated_view_tree(&main)
+        .render()
         .expect("render");
 
     // Where incoming covers the outgoing screen (x≥200), no white text from the
@@ -234,7 +238,9 @@ fn push_endpoints_show_single_screen() {
         st.progress = 0.0;
         main.begin_screen_transition(st);
         let pixels = ctx
-            .render_view_tree_with_screen_transition(&main, BG)
+            .frame(BG)
+            .animated_view_tree(&main)
+            .render()
             .expect("render");
         let (r, g, b) = px(&pixels, 200, 150);
         assert!(
@@ -259,7 +265,9 @@ fn push_endpoints_show_single_screen() {
         st.progress = 1.0;
         main.begin_screen_transition(st);
         let pixels = ctx
-            .render_view_tree_with_screen_transition(&main, BG)
+            .frame(BG)
+            .animated_view_tree(&main)
+            .render()
             .expect("render");
         let (r, g, b) = px(&pixels, 200, 150);
         assert!(
@@ -295,7 +303,9 @@ fn pop_midpoint_outgoing_on_top() {
     main.begin_screen_transition(st);
 
     let pixels = ctx
-        .render_view_tree_with_screen_transition(&main, BG)
+        .frame(BG)
+        .animated_view_tree(&main)
+        .render()
         .expect("render");
 
     // Left: incoming only (green).
@@ -477,7 +487,9 @@ fn high_z_back_text_stays_in_layer_both_paths() {
         let pixels = if clipped {
             ctx.render_clipped_view_tree(&main, BG).expect("render")
         } else {
-            ctx.render_view_tree_with_screen_transition(&main, BG)
+            ctx.frame(BG)
+                .animated_view_tree(&main)
+                .render()
                 .expect("render")
         };
         assert_no_back_text_bleed(&pixels);

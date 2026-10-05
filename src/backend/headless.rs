@@ -27,16 +27,14 @@
 
 use std::path::{Path, PathBuf};
 
+use super::frame_scene::{ClippedTree, FrameScene, SceneTarget, release_frame_targets};
+use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
-#[cfg(feature = "text")]
-use crate::compositor::transformed_tree::TransformedTree;
 use crate::compositor::{Compositor, CompositorBuilder};
-use crate::layout::InteractionContext;
-#[cfg(feature = "text")]
-use crate::layout::ViewTree;
+use crate::layout::{InteractionContext, PositionedText, ViewTree};
 
 /// Which GPU a [`HeadlessContext`] renders on.
 ///
@@ -696,8 +694,8 @@ impl HeadlessContext {
     /// Renders a ViewTree animation sequence, advancing interaction state each frame.
     ///
     /// Each frame advances the internal `InteractionContext` by `1/fps` seconds,
-    /// which ticks spring animations, hover transitions, etc. The ViewTree is rendered
-    /// using the Frame API path for full fidelity.
+    /// which ticks spring animations, hover transitions, etc. Each frame renders
+    /// as [`HeadlessFrame::animated_view_tree`] does.
     ///
     /// # Arguments
     /// * `output_dir` - Directory to save frames in (created if it doesn't exist)
@@ -723,7 +721,6 @@ impl HeadlessContext {
     ///     wgpu::Color::WHITE,
     /// )?;
     /// ```
-    #[cfg(feature = "text")]
     pub fn save_view_tree_animation(
         &mut self,
         output_dir: impl AsRef<Path>,
@@ -743,8 +740,7 @@ impl HeadlessContext {
             // Advance animation state
             self.interaction_state.update_animations(dt);
 
-            // Render using the Frame API path for full fidelity
-            let pixels = self.render_frame_api_path(&[tree], &[], clear_color)?;
+            let pixels = self.frame(clear_color).animated_view_tree(tree).render()?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
             image::save_buffer(
@@ -992,557 +988,185 @@ impl HeadlessContext {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
-    // =========================================================================
-    // ViewTree rendering methods (for RTT testing)
-    // =========================================================================
+    /// Starts a frame drawn into this context's target: the headless twin of
+    /// [`Renderer::frame`](crate::Renderer::frame), whose verbs it shares and
+    /// whose drawing code it runs. See [`HeadlessFrame`] for where the two
+    /// differ.
+    pub fn frame(&mut self, clear_color: wgpu::Color) -> HeadlessFrame<'_> {
+        HeadlessFrame {
+            ctx: self,
+            scene: FrameScene::default(),
+            clear_color,
+        }
+    }
 
-    /// Renders a single ViewTree with automatic RTT handling.
+    /// Renders one laid-out tree as
+    /// [`HeadlessFrame::view_tree`] does, and returns the pixels as RGBA
+    /// bytes.
     ///
-    /// If the tree has a RenderTransform with non-identity scale or opacity,
-    /// it will be rendered to an offscreen texture first, then composited.
+    /// # Errors
     ///
-    /// Returns the rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
+    /// [`HeadlessError`] if the frame could not be drawn or read back.
     pub fn render_view_tree(
         &mut self,
         tree: &ViewTree,
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HeadlessError> {
-        self.render_view_trees(&[tree], clear_color)
+        self.frame(clear_color).view_tree(tree).render()
     }
 
-    /// Renders multiple ViewTrees with automatic RTT handling.
+    /// Renders one laid-out tree on the clipped path, as
+    /// [`HeadlessFrame::animated_clipped_view_tree`] does at alpha 0, and
+    /// returns the pixels as RGBA bytes.
     ///
-    /// Trees are rendered in order, with RTT applied to any tree that has
-    /// a non-identity RenderTransform.
+    /// # Errors
     ///
-    /// Returns the rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
-    pub fn render_view_trees(
-        &mut self,
-        trees: &[&ViewTree],
-        clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        self.render_mixed(trees, &[], &[], clear_color)
-    }
-
-    /// Renders ViewTrees and Quads with proper z-ordering.
-    ///
-    /// - `bg_trees`: ViewTrees to render first (background)
-    /// - `quads`: Individual quads (e.g., scrims)
-    /// - `fg_trees`: ViewTrees to render last (foreground, e.g., modals)
-    ///
-    /// RTT is automatically applied to trees with non-identity transforms.
-    ///
-    /// Returns the rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
-    pub fn render_mixed(
-        &mut self,
-        bg_trees: &[&ViewTree],
-        quads: &[crate::api::Quad],
-        fg_trees: &[&ViewTree],
-        clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        use crate::Color;
-
-        let clear = Some(Color::linear(
-            clear_color.r as f32,
-            clear_color.g as f32,
-            clear_color.b as f32,
-            clear_color.a as f32,
-        ));
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Headless ViewTree Render Encoder"),
-            });
-
-        let mut all_quads: Vec<QuadInstance> = Vec::new();
-        for tree in bg_trees {
-            self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
-        }
-        for quad in quads {
-            all_quads.push(quad.to_instance(&mut self.compositor));
-        }
-        for tree in fg_trees {
-            self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
-        }
-
-        if let Err(e) = self.compositor.render_to_view(
-            &mut encoder,
-            &self.render_target.view,
-            &all_quads,
-            clear,
-            0.0,
-            Some(&self.textures),
-        ) {
-            tracing::error!(error = %e, "Headless ViewTree render failed");
-        }
-
-        self.submit_frame(encoder);
-        self.read_pixels()
-    }
-
-    /// Adds a tree's quads to `quads` and queues its text — or, for a tree
-    /// whose transform draws it as one image, renders that image and adds the
-    /// quad that shows it, as the live renderer does.
-    #[cfg(feature = "text")]
-    fn process_tree_for_render(
-        &mut self,
-        tree: &ViewTree,
-        encoder: &mut wgpu::CommandEncoder,
-        quads: &mut Vec<QuadInstance>,
-    ) {
-        if let Some(transformed) = TransformedTree::capture(tree, None) {
-            if let Some(quad) = self.transformed_tree_quad(encoder, &transformed) {
-                quads.push(quad.to_instance(&mut self.compositor));
-            }
-            return;
-        }
-        let (tree_quads, text) = tree.generate_render_data();
-        self.compositor.queue_positioned_text(text);
-        for quad in tree_quads {
-            quads.push(quad.to_instance(&mut self.compositor));
-        }
-    }
-
-    /// Renders a transformed tree's image and returns the quad that shows it,
-    /// or `None`, logged, when it cannot be drawn — the live renderer leaves
-    /// such a tree out of its frame the same way.
-    #[cfg(feature = "text")]
-    fn transformed_tree_quad(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        tree: &TransformedTree,
-    ) -> Option<crate::api::Quad> {
-        self.compositor
-            .transformed_tree_quad(&self.device, &self.queue, encoder, &mut self.textures, tree)
-            .inspect_err(|error| tracing::warn!(%error, "transformed view tree not drawn"))
-            .ok()
-    }
-
-    /// Submits a frame's encoder, then returns its transformed trees' targets
-    /// to the pool and unbinds them, as `Frame::present` does.
-    #[cfg(feature = "text")]
-    fn submit_frame(&mut self, encoder: wgpu::CommandEncoder) {
-        self.queue.submit(std::iter::once(encoder.finish()));
-        self.compositor.reset_view_tree_targets();
-        self.textures.release_frame_targets();
-    }
-
-    /// Renders multiple ViewTrees using the same code path as Frame API.
-    ///
-    /// This method mimics the accumulating `frame().animated_view_tree().present()`
-    /// path from the Renderer, which uses:
-    /// - `generate_animated_render_data_untransformed()` for RTT trees
-    /// - `render_with_auto_backdrop()` for final compositing
-    ///
-    /// Use this for testing the Frame API rendering path in a headless context.
-    ///
-    /// # Arguments
-    /// * `trees` - ViewTrees to render in order (z-order determined by tree order for equal z)
-    /// * `extra_quads` - Additional quads to render (e.g., scrim overlays)
-    /// * `clear_color` - Background color
-    ///
-    /// # Returns
-    /// Rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
-    pub fn render_frame_api_path(
-        &mut self,
-        trees: &[&ViewTree],
-        extra_quads: &[crate::api::Quad],
-        clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        use crate::compositor::AutoBackdropRequest;
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Headless Frame API Path Encoder"),
-            });
-
-        // Each tree's quads accumulate in call order, a transformed tree's as
-        // the one quad showing its image — as `Frame::animated_view_tree` does.
-        let mut all_quads: Vec<crate::api::Quad> = Vec::new();
-        for tree in trees {
-            if let Some(transformed) = TransformedTree::capture(tree, Some(&self.interaction_state))
-            {
-                all_quads.extend(self.transformed_tree_quad(&mut encoder, &transformed));
-            } else {
-                let (quads, text) = tree.generate_animated_render_data(&self.interaction_state);
-                self.compositor.queue_positioned_text(text);
-                all_quads.extend(quads);
-            }
-        }
-        all_quads.extend_from_slice(extra_quads);
-
-        if let Err(e) = self.compositor.render_with_auto_backdrop(
-            &self.device,
-            &self.queue,
-            AutoBackdropRequest {
-                encoder: &mut encoder,
-                output: &self.render_target.view,
-                quads: &all_quads,
-                clear_color,
-                time: 0.0,
-                texture: None,
-                textures: Some(&self.textures),
-                cursor: None,
-            },
-        ) {
-            tracing::error!(error = %e, "Headless Frame API path render failed");
-        }
-
-        self.submit_frame(encoder);
-        self.read_pixels()
-    }
-
-    /// Renders a ViewTree using the clipped rendering path.
-    ///
-    /// Unlike [`render_view_tree`](Self::render_view_tree) which uses the flat
-    /// `render_to_view_with_rtt` / `render_with_auto_backdrop` path, this method
-    /// uses [`Compositor::render_clipped_quads`] which processes
-    /// Renders pre-built [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s
-    /// through the clipped rendering pipeline.
-    ///
-    /// Unlike [`render`](Self::render) which uses the simple z-sorted path,
-    /// this exercises the phased quad → text → edit-decoration pipeline used
-    /// by lumina-ui. Text must be queued via `compositor_mut().queue_positioned_text()`
-    /// before calling this.
-    ///
-    /// Returns rendered pixels as RGBA bytes.
-    pub fn render_clipped_groups(
-        &mut self,
-        groups: &[crate::layout::ClippedQuadGroup],
-        clear_color: wgpu::Color,
-    ) -> Vec<u8> {
-        let clear = crate::api::Color::linear(
-            clear_color.r as f32,
-            clear_color.g as f32,
-            clear_color.b as f32,
-            clear_color.a as f32,
-        );
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Headless Clipped Groups Render Encoder"),
-            });
-
-        if let Err(e) = self.compositor.render_clipped_quads(
-            &mut encoder,
-            &self.render_target.view,
-            groups,
-            Some(clear),
-            0.0,
-            None,
-            0,
-            &[],
-            &[],   // this entry point takes raw groups, never a screen transition
-            false, // headless: no content-layer caching, nothing may validate
-        ) {
-            tracing::error!(error = %e, "Headless clipped groups render failed");
-        }
-
-        self.queue.submit(std::iter::once(encoder.finish()));
-        self.read_pixels().unwrap_or_default()
-    }
-
-    /// Renders a [`ViewTree`](crate::layout::ViewTree) through the clipped
-    /// rendering pipeline, generating
-    /// [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s with per-group
-    /// scissor rects and stencil clipping.
-    ///
-    /// Overlay layers are handled by generating a separate `ClippedQuadGroup` per
-    /// overlay (with `overlay_index` set), matching the pattern used by
-    /// `Renderer::Frame::render_overlay_groups`. This ensures overlay backgrounds
-    /// occlude main-tree text in the phased rendering pipeline.
-    ///
-    /// Use this method in golden tests that need to verify overlay z-ordering
-    /// through the clipped code path.
-    ///
-    /// # Arguments
-    /// * `tree` - The ViewTree to render (may contain overlay layers)
-    /// * `clear_color` - Background clear color
-    ///
-    /// # Returns
-    /// Rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
+    /// [`HeadlessError`] if the frame could not be drawn or read back.
     pub fn render_clipped_view_tree(
         &mut self,
         tree: &ViewTree,
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HeadlessError> {
-        self.render_clipped_frame(tree, &[], clear_color)
+        self.frame(clear_color)
+            .animated_clipped_view_tree(tree, 0.0)
+            .render()
     }
 
-    /// Renders a clipped frame: `tree` through the clipped pipeline as
-    /// [`render_clipped_view_tree`](Self::render_clipped_view_tree) does, with
-    /// `layered` trees added after it as `Frame::view_tree` adds them. Their
-    /// quads join as one unclipped group after the main tree's; a transformed
-    /// tree joins as the quad showing its image.
-    ///
-    /// # Returns
-    /// Rendered pixels as RGBA bytes.
-    #[cfg(feature = "text")]
-    pub fn render_clipped_frame(
+    /// Renders pre-built [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s
+    /// as [`HeadlessFrame::clipped_groups`] does, and returns the pixels as
+    /// RGBA bytes — empty, with the error logged, when the frame could not be
+    /// drawn. Text must be queued via `compositor_mut().queue_positioned_text()`
+    /// first.
+    pub fn render_clipped_groups(
         &mut self,
-        tree: &ViewTree,
-        layered: &[&ViewTree],
+        groups: &[crate::layout::ClippedQuadGroup],
         clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        use crate::Color;
-        use crate::api::{Quad, Style};
-        use crate::layout::ClippedQuadGroup;
+    ) -> Vec<u8> {
+        self.frame(clear_color)
+            .clipped_groups(groups.to_vec())
+            .render()
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "headless clipped groups render failed");
+                Vec::new()
+            })
+    }
+}
 
-        const OVERLAY_Z_OFFSET: f32 = 1000.0;
+/// A frame being built for a [`HeadlessContext`]: [`Frame`](crate::Frame)'s
+/// verbs, assembled and drawn by the code a window's frame runs.
+///
+/// It differs from a window's frame in three ways: it does not lay trees out
+/// (lay them out first, with [`HeadlessContext::layout_view_tree`]), it
+/// renders at time zero, and it walks a clipped tree in full rather than
+/// through the tree's caches, which need the tree mutably — so scroll content
+/// draws inline, not from a content layer.
+#[must_use = "a frame draws nothing until it is rendered"]
+pub struct HeadlessFrame<'c> {
+    ctx: &'c mut HeadlessContext,
+    scene: FrameScene<'c>,
+    clear_color: wgpu::Color,
+}
 
-        let clear = Some(Color::linear(
-            clear_color.r as f32,
-            clear_color.g as f32,
-            clear_color.b as f32,
-            clear_color.a as f32,
-        ));
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Headless Clipped ViewTree Render Encoder"),
-            });
-
-        // 1. Generate the main tree's clipped quad groups + text in one walk.
-        //    Headless has no scroll content-layer cache, so a
-        //    `cache_scroll_content` container's quads render inline like any
-        //    other clipped group rather than waiting for a blit that never
-        //    comes — the same routing overlay trees get.
-        let mut scene = tree.generate_clipped_scene_uncached(&self.interaction_state, 0.0);
-        crate::layout::strip_all_scroll_keys(&mut scene);
-        let mut groups = scene.quad_groups;
-        self.compositor.queue_positioned_text(scene.text);
-
-        // 3. Handle overlay layers with clipped scene generation
-        //    (same approach as render_overlay_groups in renderer.rs)
-        let viewport_w = self.width as f32;
-        let viewport_h = self.height as f32;
-
-        // Screen transition (clipped path): untransformed groups tagged with
-        // `screen_layer`, plus where each screen's rendered image lands —
-        // mirrors render_overlay_groups in renderer.rs, so goldens composite
-        // transitions exactly as the windowed renderer does.
-        let mut screen_composites: Vec<crate::compositor::ScreenComposite> = Vec::new();
-        if let Some(st) = tree.screen_transition() {
-            for layer in crate::layout::collect_screen_transition_layers(
-                st,
-                &self.interaction_state,
-                (viewport_w, viewport_h),
-            ) {
-                let bounds = [
-                    layer.bounds.x,
-                    layer.bounds.y,
-                    layer.bounds.width,
-                    layer.bounds.height,
-                ];
-                screen_composites.push(crate::compositor::ScreenComposite {
-                    layer: layer.layer,
-                    content_key: (st.id(), st.content_generation()),
-                    cacheable: layer.content_is_static,
-                    bounds,
-                    dest_rect: layer.transform.apply_rect(bounds),
-                    opacity: layer.transform.opacity,
-                });
-                groups.extend(layer.groups);
-                self.compositor.queue_positioned_text(layer.text);
-            }
-        }
-
-        // Shared-element morphs (clipped path) — mirrors render_overlay_groups
-        // in renderer.rs.
-        if let Some(se) = tree.shared_transition() {
-            let (se_groups, se_text) = crate::layout::collect_shared_element_clipped(se);
-            groups.extend(se_groups);
-            self.compositor.queue_positioned_text(se_text);
-        }
-
-        let poses = crate::layout::overlay_poses(tree, (viewport_w, viewport_h), OVERLAY_Z_OFFSET);
-        for (i, overlay) in tree.overlays().enumerate() {
-            let base_z = OVERLAY_Z_OFFSET * (i + 1) as f32;
-            let xform = poses[i];
-            let opacity = xform.opacity;
-
-            if opacity < 0.001 {
-                continue;
-            }
-
-            // 3a. Backdrop quad (dim/blur) — own unclipped group
-            if let Some(backdrop) = &overlay.backdrop {
-                let mut backdrop_style = Style::new();
-
-                if let Some(mut color) = backdrop.color {
-                    color.a *= opacity;
-                    backdrop_style = backdrop_style.background(color);
-                }
-
-                if backdrop.blur_radius > 0.0 {
-                    let blur = backdrop.blur_radius * opacity;
-                    backdrop_style = backdrop_style.backdrop(blur);
-                }
-
-                if backdrop.color.is_some() || backdrop.blur_radius > 0.0 {
-                    let backdrop_quad = Quad::new()
-                        .at(0.0, 0.0)
-                        .z(base_z)
-                        .size(viewport_w, viewport_h)
-                        .with_style(backdrop_style);
-                    groups.push(ClippedQuadGroup {
-                        clip_rect: None,
-                        clip_shapes: Vec::new(),
-                        alpha_mask: None,
-                        filter: None,
-                        quads: vec![backdrop_quad],
-                        overlay_index: Some(i),
-                        screen_layer: None,
-                        shared_element: false,
-                        isolated_layer: None,
-                        scroll_container_key: None,
-                    });
-                }
-            }
-
-            // 3b. Generate the overlay tree's clipped quads + text in one walk.
-            let mut scene = overlay
-                .tree
-                .generate_clipped_scene_uncached(&self.interaction_state, 1.0);
-            crate::layout::strip_all_scroll_keys(&mut scene);
-            let content_groups = scene.quad_groups;
-            let content_text = scene.text;
-
-            // 3c. Push each clipped group with overlay transforms applied
-            for mut group in content_groups {
-                xform.apply_group(&mut group);
-                group.overlay_index = Some(i);
-                groups.push(group);
-            }
-
-            // 3d. Queue overlay text with transforms applied
-            let offset_text: Vec<_> = content_text
-                .into_iter()
-                .map(|mut t| {
-                    xform.apply_text(&mut t);
-                    t
-                })
-                .collect();
-            self.compositor.queue_positioned_text(offset_text);
-        }
-
-        let mut flat = Vec::new();
-        for layer in layered {
-            if let Some(transformed) = TransformedTree::capture(layer, None) {
-                flat.extend(self.transformed_tree_quad(&mut encoder, &transformed));
-            } else {
-                let (quads, text) = layer.generate_render_data();
-                self.compositor.queue_positioned_text(text);
-                flat.extend(quads);
-            }
-        }
-        groups.extend(ClippedQuadGroup::unclipped(flat));
-
-        // 4. Fit the fade regions into the layer pool (surplus premultiplies),
-        // then render all clipped groups.
-        self.compositor.fit_fade_regions(&mut groups);
-        self.compositor.render_clipped_quads(
-            &mut encoder,
-            &self.render_target.view,
-            &groups,
-            clear,
-            0.0,
-            Some(&self.textures),
-            0,   // headless: no caching (rebuild_counter always 0 = always miss)
-            &[], // headless: no scroll container caching
-            &screen_composites,
-            false, // headless: no content-layer caching, nothing may validate
-        )?;
-
-        self.submit_frame(encoder);
-        self.read_pixels()
+impl<'c> HeadlessFrame<'c> {
+    /// Adds a laid-out tree, as [`Frame::view_tree`](crate::Frame::view_tree)
+    /// does: its content, then its screen transition, shared-element morphs
+    /// and overlays above it — or, when its transform draws it as one image,
+    /// that image. Trees accumulate, later calls drawing above earlier ones
+    /// at equal z.
+    pub fn view_tree(mut self, tree: &ViewTree) -> Self {
+        self.scene.add_tree(
+            &mut self.ctx.compositor,
+            &self.ctx.interaction_state,
+            tree,
+            false,
+        );
+        self
     }
 
-    /// Renders a [`ViewTree`](crate::layout::ViewTree) plus its in-flight screen
-    /// transition through the non-clipped, z-interleaving pipeline.
-    ///
-    /// Mirrors the renderer's flat path
-    /// ([`Frame::animated_view_tree`](crate::backend::Renderer)): the main tree
-    /// renders directly, then both screens of the transition are composited via
-    /// the shared
-    /// [`collect_screen_transition_render_data`](crate::layout::collect_screen_transition_render_data)
-    /// — the same function the live renderer uses, so the two stay in lockstep.
-    /// The per-screen z-banding makes the non-clipped path occlude the screens
-    /// correctly without explicit phasing.
-    ///
-    /// Use this in golden tests that verify a mid-transition frame.
-    #[cfg(feature = "text")]
-    pub fn render_view_tree_with_screen_transition(
-        &mut self,
-        tree: &ViewTree,
-        clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        use crate::Color;
+    /// Adds a laid-out tree as [`view_tree`](Self::view_tree) does, with the
+    /// hover, press and focus styles of the context's interaction state — as
+    /// [`Frame::animated_view_tree`](crate::Frame::animated_view_tree) does.
+    pub fn animated_view_tree(mut self, tree: &ViewTree) -> Self {
+        self.scene.add_tree(
+            &mut self.ctx.compositor,
+            &self.ctx.interaction_state,
+            tree,
+            true,
+        );
+        self
+    }
 
-        let clear = Some(Color::linear(
-            clear_color.r as f32,
-            clear_color.g as f32,
-            clear_color.b as f32,
-            clear_color.a as f32,
-        ));
+    /// Makes a laid-out tree the frame's clipped content, as
+    /// [`Frame::animated_clipped_view_tree`](crate::Frame::animated_clipped_view_tree)
+    /// does: `Overflow::Hidden` clipping, with its screen transition,
+    /// shared-element morphs and overlays drawn in phases above it. `alpha`
+    /// places scroll offsets between engine ticks.
+    pub fn animated_clipped_view_tree(mut self, tree: &ViewTree, alpha: f32) -> Self {
+        self.scene.clipped_tree(
+            &mut self.ctx.compositor,
+            &mut self.ctx.interaction_state,
+            ClippedTree::Uncached { tree, alpha },
+        );
+        self
+    }
 
-        let mut encoder = self
+    /// Adds quads, as [`Frame::quads`](crate::Frame::quads) does.
+    pub fn quads(mut self, quads: &'c [Quad]) -> Self {
+        self.scene.quads(quads);
+        self
+    }
+
+    /// Adds quads and text that come from no tree, as
+    /// [`Frame::add_render_data`](crate::Frame::add_render_data) does.
+    pub fn add_render_data(mut self, quads: Vec<Quad>, text: Vec<PositionedText>) -> Self {
+        self.scene
+            .add_render_data(&mut self.ctx.compositor, quads, text);
+        self
+    }
+
+    /// Makes `groups` the frame's clipped content, as
+    /// [`Frame::clipped_groups`](crate::Frame::clipped_groups) does.
+    pub fn clipped_groups(mut self, groups: Vec<crate::layout::ClippedQuadGroup>) -> Self {
+        self.scene.clipped_groups(groups);
+        self
+    }
+
+    /// Draws the frame into the context's target and reads it back as RGBA
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`HeadlessError`] if the frame could not be drawn or read back.
+    pub fn render(self) -> Result<Vec<u8>, HeadlessError> {
+        let Self {
+            ctx,
+            scene,
+            clear_color,
+        } = self;
+        let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Headless ScreenTransition Render Encoder"),
+                label: Some("Headless Frame Encoder"),
             });
-
-        let mut all_quads: Vec<QuadInstance> = Vec::new();
-
-        // Main tree (a transformed one as its image's quad; queues main text).
-        self.process_tree_for_render(tree, &mut encoder, &mut all_quads);
-
-        // Screen transition: append both screens' composited render data.
-        if let Some(st) = tree.screen_transition() {
-            let (st_quads, st_text) = crate::layout::collect_screen_transition_render_data(
-                st,
-                &self.interaction_state,
-                (self.width as f32, self.height as f32),
-                true,
-            );
-            self.compositor.queue_positioned_text(st_text);
-            for quad in &st_quads {
-                all_quads.push(quad.to_instance(&mut self.compositor));
-            }
+        let drawn = scene.draw(SceneTarget {
+            device: &ctx.device,
+            queue: &ctx.queue,
+            compositor: &mut ctx.compositor,
+            textures: &mut ctx.textures,
+            encoder: &mut encoder,
+            output: &ctx.render_target.view,
+            clear_color,
+            time: 0.0,
+            texture: None,
+            texture_id: None,
+            cursor: None,
+        });
+        if drawn.is_ok() {
+            ctx.queue.submit(std::iter::once(encoder.finish()));
         }
-
-        // Shared-element morphs: flying heroes above both screens (flat path
-        // z-sorts them into place).
-        if let Some(se) = tree.shared_transition() {
-            let (se_quads, se_text) = crate::layout::collect_shared_element_render_data(se);
-            self.compositor.queue_positioned_text(se_text);
-            for quad in &se_quads {
-                all_quads.push(quad.to_instance(&mut self.compositor));
-            }
-        }
-
-        if let Err(e) = self.compositor.render_to_view(
-            &mut encoder,
-            &self.render_target.view,
-            &all_quads,
-            clear,
-            0.0,
-            Some(&self.textures),
-        ) {
-            tracing::error!(error = %e, "Headless screen-transition render failed");
-        }
-
-        self.submit_frame(encoder);
-        self.read_pixels()
+        release_frame_targets(&mut ctx.compositor, &mut ctx.textures);
+        drawn?;
+        ctx.read_pixels()
     }
 }
 
