@@ -13,6 +13,57 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::materials::Material;
 use lumina::testing::{ComparisonResult, GoldenTest};
 
+/// Asserts two renders of one `(width, height)` frame agree to within
+/// `tolerance` levels on every channel. When they do not, both are saved under
+/// `debug_dir` as `{name}_{left}.png` and `{name}_{right}.png`, and the panic
+/// names how many pixels differ, by how much, and where.
+pub fn assert_renders_agree(
+    name: &str,
+    (left_name, left): (&str, &[u8]),
+    (right_name, right): (&str, &[u8]),
+    (width, height): (u32, u32),
+    tolerance: u8,
+    debug_dir: &str,
+) {
+    assert_eq!(left.len(), right.len(), "{name}: renders of one size");
+    let differing: Vec<u32> = left
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(right.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > tolerance))
+        .map(|(pixel, _)| pixel as u32)
+        .collect();
+    if differing.is_empty() {
+        return;
+    }
+
+    let largest = left
+        .iter()
+        .zip(right)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let (min_x, min_y, max_x, max_y) =
+        differing
+            .iter()
+            .fold((u32::MAX, u32::MAX, 0, 0), |(x0, y0, x1, y1), pixel| {
+                let (x, y) = (pixel % width, pixel / width);
+                (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+            });
+    let _ = std::fs::create_dir_all(debug_dir);
+    for (side, pixels) in [(left_name, left), (right_name, right)] {
+        let path = format!("{debug_dir}/{name}_{side}.png");
+        let _ = image::save_buffer(path, pixels, width, height, image::ColorType::Rgba8);
+    }
+    panic!(
+        "{name}: {} pixels differ by more than {tolerance} levels, by up to {largest}, within \
+         ({min_x}, {min_y})–({max_x}, {max_y}); renders saved under {debug_dir}",
+        differing.len()
+    );
+}
+
 /// Returns the RGBA values of a single pixel from an RGBA pixel buffer.
 ///
 /// Returns `None` if (x, y) is out of bounds for the given width and buffer length.

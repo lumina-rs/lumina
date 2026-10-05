@@ -169,8 +169,7 @@ fn laid_out(scale: f32, root: View) -> (HeadlessContext, ViewTree) {
     (ctx, tree)
 }
 
-/// Renders `tree` on both paths and asserts every pixel agrees, saving both
-/// renders under `DEBUG_DIR` when they do not.
+/// Renders `tree` on both paths and asserts every pixel agrees.
 fn assert_paths_agree(name: &str, ctx: &mut HeadlessContext, tree: &ViewTree) {
     let flat = ctx
         .frame(CLEAR)
@@ -182,44 +181,13 @@ fn assert_paths_agree(name: &str, ctx: &mut HeadlessContext, tree: &ViewTree) {
         .animated_clipped_view_tree(tree, 1.0)
         .render()
         .expect("clipped render");
-
-    let (width, height) = ctx.dimensions();
-    let differing: Vec<u32> = flat
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(clipped.as_chunks::<4>().0)
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .map(|(pixel, _)| pixel as u32)
-        .collect();
-    if differing.is_empty() {
-        return;
-    }
-
-    let largest = flat
-        .iter()
-        .zip(&clipped)
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap_or(0);
-    let (min_x, min_y, max_x, max_y) =
-        differing
-            .iter()
-            .fold((u32::MAX, u32::MAX, 0, 0), |(x0, y0, x1, y1), pixel| {
-                let (x, y) = (pixel % width, pixel / width);
-                (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
-            });
-    let save = |path: &str, pixels: &[u8]| {
-        let _ = std::fs::create_dir_all(DEBUG_DIR);
-        let _ = image::save_buffer(path, pixels, width, height, image::ColorType::Rgba8);
-    };
-    save(&format!("{DEBUG_DIR}/{name}_flat.png"), &flat);
-    save(&format!("{DEBUG_DIR}/{name}_clipped.png"), &clipped);
-    panic!(
-        "{name}: {} pixels differ, by up to {largest} levels, within \
-         ({min_x}, {min_y})–({max_x}, {max_y}); renders saved under {DEBUG_DIR}",
-        differing.len()
+    crate::common::assert_renders_agree(
+        name,
+        ("flat", &flat),
+        ("clipped", &clipped),
+        ctx.dimensions(),
+        0,
+        DEBUG_DIR,
     );
 }
 

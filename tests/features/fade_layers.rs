@@ -11,6 +11,9 @@
 //! Each fading view paints something over its own surface, which a
 //! per-primitive fade blends twice: the claim then also fails if the view
 //! took the fallback, and each test states which route it expects.
+//!
+//! Every scene runs at 1×, 1.5× and 2×: the layer converts between logical
+//! and device pixels on its way in and out, which scale 1 cannot catch.
 
 use lumina::Space;
 use lumina::api::{Color, Position, Style, View};
@@ -21,7 +24,9 @@ use lumina::{ColorScheme, GlassVariant, Overflow, Radius, TextOverflow};
 
 const WIDTH: u32 = 400;
 const HEIGHT: u32 = 300;
+const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 const FADE: f32 = 0.5;
+const DEBUG_DIR: &str = "target/golden-debug/fade_layers";
 /// The key of the view under test in every scene.
 const KEY: &str = "fading";
 
@@ -50,70 +55,41 @@ enum Route {
     PerPrimitive,
 }
 
-/// Renders `scene(true)` with [`KEY`] opaque and faded to [`FADE`], both at
-/// `offset`, and `scene(false)` — the same scene without that view — then
-/// asserts the fade took `route` and is the group blend of the other two at
-/// every pixel.
-fn assert_fades_as_one_layer(
-    text: bool,
-    scene: impl Fn(bool) -> View,
-    offset: (f32, f32),
-    route: Route,
-) {
-    let config = HeadlessConfig::new(WIDTH, HEIGHT);
+/// A context for the `WIDTH`×`HEIGHT` logical window at `scale`.
+fn context_at(scale: f32, text: bool) -> HeadlessContext {
+    let physical = |logical: u32| (logical as f32 * scale).ceil() as u32;
+    let config = HeadlessConfig::new(physical(WIDTH), physical(HEIGHT));
     let config = if text { config.with_text() } else { config };
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-    let mut build = |root: View| {
-        let mut tree = ViewTree::new(root).expect("tree");
-        match ctx.compositor_mut().text_renderer_mut() {
-            Some(measurer) => tree.compute_layout_with_text(WIDTH as f32, HEIGHT as f32, measurer),
-            None => tree.compute_layout(WIDTH as f32, HEIGHT as f32),
-        }
-        .expect("layout");
-        tree
-    };
-    let without_tree = build(scene(false));
-    let mut tree = build(scene(true));
+    ctx.compositor_mut().set_scale_factor(scale);
+    ctx
+}
 
-    let without = ctx
-        .render_clipped_view_tree(&without_tree, BG)
-        .expect("render");
-    let mut frame = |opacity: f32| {
-        assert!(tree.set_node_transform_by_key(
-            KEY,
-            NodeTransform {
-                offset,
-                opacity,
-                ..Default::default()
-            },
-        ));
-        ctx.render_clipped_view_tree(&tree, BG).expect("render")
-    };
-    let with = frame(1.0);
-    let faded = frame(FADE);
-    assert_ne!(with, without, "the view under test must paint something");
+/// `root` laid out in `ctx`'s logical window at `scale`.
+fn laid_out(ctx: &mut HeadlessContext, scale: f32, root: View) -> ViewTree {
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.set_scale_factor(scale);
+    match ctx.compositor_mut().text_renderer_mut() {
+        Some(measurer) => tree.compute_layout_with_text(WIDTH as f32, HEIGHT as f32, measurer),
+        None => tree.compute_layout(WIDTH as f32, HEIGHT as f32),
+    }
+    .expect("layout");
+    tree
+}
 
-    let layered = tree
-        .generate_clipped_scene(&InteractionContext::new(), 0.0)
-        .quad_groups
-        .iter()
-        .filter_map(|g| g.filter.as_ref())
-        .any(|f| f.is_fade() && f.opacity == FADE);
-    let taken = if layered {
-        Route::Layer
-    } else {
-        Route::PerPrimitive
-    };
-    assert_eq!(taken, route, "the fade took the wrong route");
-
+/// Asserts `faded` is the group blend `p·with + (1−p)·without` at every pixel,
+/// in linear light. When it is not, the three frames are saved under
+/// [`DEBUG_DIR`], named after `what`.
+fn assert_group_blend(what: &str, (width, height): (u32, u32), frames: [&[u8]; 3], p: f32) {
+    let [with, without, faded] = frames;
     let mut worst = (0.0f32, 0, 0, 0);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let i = ((y * WIDTH + x) * 4) as usize;
+    for y in 0..height {
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
             for ch in 0..3 {
-                let expected = FADE * srgb_to_linear(with[i + ch])
-                    + (1.0 - FADE) * srgb_to_linear(without[i + ch]);
+                let expected =
+                    p * srgb_to_linear(with[i + ch]) + (1.0 - p) * srgb_to_linear(without[i + ch]);
                 let error = (srgb_to_linear(faded[i + ch]) - expected).abs();
                 if error > worst.0 {
                     worst = (error, x, y, ch);
@@ -122,11 +98,87 @@ fn assert_fades_as_one_layer(
         }
     }
     let (error, x, y, ch) = worst;
-    assert!(
-        error < 0.015,
-        "the view does not fade as one layer: pixel ({x}, {y}) channel {ch} is off by {error} \
-         in linear light"
+    if error < 0.015 {
+        return;
+    }
+    let _ = std::fs::create_dir_all(DEBUG_DIR);
+    let stem = what.replace(' ', "_");
+    for (frame, pixels) in [("with", with), ("without", without), ("faded", faded)] {
+        let path = format!("{DEBUG_DIR}/{stem}_{frame}.png");
+        let _ = image::save_buffer(path, pixels, width, height, image::ColorType::Rgba8);
+    }
+    panic!(
+        "{what} does not fade as one layer: pixel ({x}, {y}) channel {ch} is off by {error} \
+         in linear light; frames saved under {DEBUG_DIR}"
     );
+}
+
+/// Renders `scene(true)` with [`KEY`] opaque and faded to [`FADE`], both at
+/// `offset`, and `scene(false)` — the same scene without that view — then
+/// asserts the fade took `route` and is the group blend of the other two at
+/// every pixel, at every scale.
+fn assert_fades_as_one_layer(
+    what: &str,
+    text: bool,
+    scene: impl Fn(bool) -> View,
+    offset: (f32, f32),
+    route: Route,
+) {
+    assert_fades_as_one_layer_at(&SCALES, what, text, scene, offset, route);
+}
+
+/// [`assert_fades_as_one_layer`] at `scales`.
+fn assert_fades_as_one_layer_at(
+    scales: &[f32],
+    what: &str,
+    text: bool,
+    scene: impl Fn(bool) -> View,
+    offset: (f32, f32),
+    route: Route,
+) {
+    for &scale in scales {
+        let mut ctx = context_at(scale, text);
+        let without_tree = laid_out(&mut ctx, scale, scene(false));
+        let mut tree = laid_out(&mut ctx, scale, scene(true));
+
+        let without = ctx
+            .render_clipped_view_tree(&without_tree, BG)
+            .expect("render");
+        let mut frame = |opacity: f32| {
+            assert!(tree.set_node_transform_by_key(
+                KEY,
+                NodeTransform {
+                    offset,
+                    opacity,
+                    ..Default::default()
+                },
+            ));
+            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+        };
+        let with = frame(1.0);
+        let faded = frame(FADE);
+        assert_ne!(with, without, "the view under test must paint something");
+
+        let layered = tree
+            .generate_clipped_scene(&InteractionContext::new(), 0.0)
+            .quad_groups
+            .iter()
+            .filter_map(|g| g.filter.as_ref())
+            .any(|f| f.is_fade() && f.opacity == FADE);
+        let taken = if layered {
+            Route::Layer
+        } else {
+            Route::PerPrimitive
+        };
+        assert_eq!(taken, route, "the fade took the wrong route at {scale}x");
+
+        assert_group_blend(
+            &format!("{what} at {scale}x"),
+            ctx.dimensions(),
+            [&with, &without, &faded],
+            FADE,
+        );
+    }
 }
 
 /// A window-sized root that clips, as every app's scroll viewport does.
@@ -208,6 +260,7 @@ fn overlapping_translucency_fades_as_one_layer_under_a_clip() {
             .children([child(0.0), child(80.0)])
     };
     assert_fades_as_one_layer(
+        "the translucent pair",
         false,
         |with| clipping_root().children(scene_children(with, vec![], pair(), vec![])),
         (0.0, 0.0),
@@ -232,6 +285,7 @@ fn a_fade_layer_stays_beneath_what_paints_after_it() {
         )
     };
     assert_fades_as_one_layer(
+        "the covered card",
         false,
         |with| clipping_root().children(scene_children(with, vec![], card(), vec![cover()])),
         (0.0, 0.0),
@@ -279,6 +333,7 @@ fn fading_glass_keeps_its_frost() {
             .child(inset())
     };
     assert_fades_as_one_layer(
+        "the glass card",
         false,
         |with| clipping_root().children(scene_children(with, stripes(), glass(), vec![])),
         (0.0, 0.0),
@@ -307,6 +362,7 @@ fn a_fade_layer_crossing_its_clip_is_cut_by_it() {
     // The card's box is at (140, 90); the offset puts its right half past
     // the panel's right edge.
     assert_fades_as_one_layer(
+        "the sliding card",
         false,
         |with| clipping_root().child(panel(with)),
         (80.0, 0.0),
@@ -316,6 +372,15 @@ fn a_fade_layer_crossing_its_clip_is_cut_by_it() {
 
 /// A clip whose edges fall between pixels: the layer's composite keeps
 /// exactly the pixels the quad shader keeps for the same clip.
+///
+/// At 1× only. Scaled, the shifted panel starts the layer on an odd device
+/// pixel, and the card's inset puts a corner a fraction of a pixel inside
+/// it. The shader anti-aliases a corner by the derivative of its distance
+/// field, taken over 2×2 pixel blocks; a target starting on an odd pixel
+/// groups pixels differently from the window, so that corner pixel lands
+/// up to a dozen levels from the same corner drawn directly. Starting layers
+/// on even pixels removes it, but equal layers on odd and even pixels then
+/// stop sharing a cached render.
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_fractional_clip_edge_cuts_the_layer_where_it_cuts_the_content() {
@@ -336,7 +401,9 @@ fn a_fractional_clip_edge_cuts_the_layer_where_it_cuts_the_content() {
                 )
                 .children(scene_children(with, vec![], card(), vec![]))
         };
-        assert_fades_as_one_layer(
+        assert_fades_as_one_layer_at(
+            &[1.0],
+            &format!("the view shifted by {shift}"),
             false,
             |with| clipping_root().child(panel(with)),
             (-60.0, -50.0),
@@ -377,6 +444,7 @@ fn a_fade_layer_taller_than_the_device_limit_is_cut_to_the_window() {
             )
     };
     assert_fades_as_one_layer(
+        "the tall page",
         false,
         |with| clipping_root().children(scene_children(with, vec![], page(), vec![])),
         (0.0, 0.0),
@@ -413,6 +481,7 @@ fn a_truncated_label_fades_in_its_box() {
                 .child(label)
         };
         assert_fades_as_one_layer(
+            &format!("the {mode:?} label"),
             true,
             |with| clipping_root().children(scene_children(with, vec![], row(), vec![])),
             (0.0, 0.0),
@@ -450,6 +519,7 @@ fn a_filtered_child_fades_with_its_parent() {
             )
     };
     assert_fades_as_one_layer(
+        "the blurred host",
         false,
         |with| clipping_root().children(scene_children(with, vec![], host(), vec![])),
         (0.0, 0.0),
@@ -471,90 +541,75 @@ fn a_fade_layer_in_a_sliding_fading_overlay() {
     const PROGRESS: f32 = 0.5;
     let overlay_opacity = OVERLAY_START_OPACITY + (1.0 - OVERLAY_START_OPACITY) * PROGRESS;
 
-    let config = HeadlessConfig::new(WIDTH, HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-    // The main tree under a toast overlay starting at `start_opacity`,
-    // `PROGRESS` of the way through a slide in from the right.
-    let mut frame = |start_opacity: f32, toast_opacity: Option<f32>| {
-        let toast = View::new()
-            .key(KEY)
-            .style(
-                Style::new()
-                    .position(Position::Absolute)
-                    .left(60.0)
-                    .top(60.0)
-                    .width(220.0)
-                    .height(60.0)
-                    .padding_left(Space::Px(16.0))
-                    .background(Color::srgb(0.20, 0.20, 0.25)),
-            )
-            .child(
-                View::new()
-                    .text("Saved")
-                    .font_size(24.0)
-                    .text_color(Color::WHITE),
-            );
-        let overlay_root = View::new()
-            .style(Style::new().width(WIDTH as f32).height(HEIGHT as f32))
-            .children(toast_opacity.map(|_| toast));
-        let mut layer = OverlayLayer::new("toasts", ViewTree::new(overlay_root).expect("tree"))
-            .entry(ViewTransition {
-                opacity: start_opacity,
-                offset: [40.0, 0.0],
-                ..Default::default()
-            });
-        layer.animation_progress = PROGRESS;
-
-        let main = clipping_root().child(
-            View::new().style(
-                Style::new()
-                    .width(WIDTH as f32)
-                    .height(HEIGHT as f32)
-                    .background(Color::srgb(0.30, 0.50, 0.30)),
-            ),
-        );
-        let mut tree = ViewTree::new(main).expect("tree");
-        tree.set_overlay(layer);
-        let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
-        tree.compute_layout_with_text(WIDTH as f32, HEIGHT as f32, measurer)
-            .expect("layout");
-        if let Some(opacity) = toast_opacity {
-            let overlay = tree.overlay_mut("toasts").expect("the overlay");
-            assert!(overlay.set_node_transform_by_key(
-                KEY,
-                NodeTransform {
-                    opacity,
+    for scale in SCALES {
+        let mut ctx = context_at(scale, true);
+        // The main tree under a toast overlay starting at `start_opacity`,
+        // `PROGRESS` of the way through a slide in from the right.
+        let mut frame = |start_opacity: f32, toast_opacity: Option<f32>| {
+            let toast = View::new()
+                .key(KEY)
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(60.0)
+                        .top(60.0)
+                        .width(220.0)
+                        .height(60.0)
+                        .padding_left(Space::Px(16.0))
+                        .background(Color::srgb(0.20, 0.20, 0.25)),
+                )
+                .child(
+                    View::new()
+                        .text("Saved")
+                        .font_size(24.0)
+                        .text_color(Color::WHITE),
+                );
+            let overlay_root = View::new()
+                .style(Style::new().width(WIDTH as f32).height(HEIGHT as f32))
+                .children(toast_opacity.map(|_| toast));
+            let mut layer = OverlayLayer::new("toasts", ViewTree::new(overlay_root).expect("tree"))
+                .entry(ViewTransition {
+                    opacity: start_opacity,
+                    offset: [40.0, 0.0],
                     ..Default::default()
-                },
-            ));
-        }
-        ctx.render_clipped_view_tree(&tree, BG).expect("render")
-    };
+                });
+            layer.animation_progress = PROGRESS;
 
-    let with = frame(1.0, Some(1.0));
-    let without = frame(OVERLAY_START_OPACITY, None);
-    let faded = frame(OVERLAY_START_OPACITY, Some(FADE));
-    let p = FADE * overlay_opacity;
-
-    let mut worst = (0.0f32, 0, 0, 0);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let i = ((y * WIDTH + x) * 4) as usize;
-            for ch in 0..3 {
-                let expected =
-                    p * srgb_to_linear(with[i + ch]) + (1.0 - p) * srgb_to_linear(without[i + ch]);
-                let error = (srgb_to_linear(faded[i + ch]) - expected).abs();
-                if error > worst.0 {
-                    worst = (error, x, y, ch);
-                }
+            let main = clipping_root().child(
+                View::new().style(
+                    Style::new()
+                        .width(WIDTH as f32)
+                        .height(HEIGHT as f32)
+                        .background(Color::srgb(0.30, 0.50, 0.30)),
+                ),
+            );
+            let mut tree = ViewTree::new(main).expect("tree");
+            tree.set_scale_factor(scale);
+            tree.set_overlay(layer);
+            let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+            tree.compute_layout_with_text(WIDTH as f32, HEIGHT as f32, measurer)
+                .expect("layout");
+            if let Some(opacity) = toast_opacity {
+                let overlay = tree.overlay_mut("toasts").expect("the overlay");
+                assert!(overlay.set_node_transform_by_key(
+                    KEY,
+                    NodeTransform {
+                        opacity,
+                        ..Default::default()
+                    },
+                ));
             }
-        }
+            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+        };
+
+        let with = frame(1.0, Some(1.0));
+        let without = frame(OVERLAY_START_OPACITY, None);
+        let faded = frame(OVERLAY_START_OPACITY, Some(FADE));
+        assert_group_blend(
+            &format!("the toast at {scale}x"),
+            ctx.dimensions(),
+            [&with, &without, &faded],
+            FADE * overlay_opacity,
+        );
     }
-    let (error, x, y, ch) = worst;
-    assert!(
-        error < 0.015,
-        "the toast does not fade as one layer: pixel ({x}, {y}) channel {ch} is off by {error} \
-         in linear light"
-    );
 }
