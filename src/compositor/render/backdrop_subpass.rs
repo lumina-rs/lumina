@@ -119,7 +119,7 @@ impl RttCoordinateTransform {
         }
     }
 
-    /// A filter layer's exact-size RTT: the element box grown by the chain's
+    /// A filter layer's exact-size RTT: the layer box grown by the chain's
     /// spatial padding, at 1:1 with the screen. The filter arm renders the
     /// subtree with this origin as its `viewport_offset`, so a backdrop
     /// composited through this transform lands under the layer's own quads.

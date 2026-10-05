@@ -296,11 +296,13 @@ impl LayerTransform {
         // a filtered subtree inside a transformed layer (e.g. a screen
         // transition) would render its layer at the pre-transform position.
         if let Some(ref mut filter) = group.filter {
-            if has_scale {
-                self.scale_rect(&mut filter.bounds);
+            for rect in [&mut filter.bounds, &mut filter.element] {
+                if has_scale {
+                    self.scale_rect(rect);
+                }
+                rect[0] += self.offset[0];
+                rect[1] += self.offset[1];
             }
-            filter.bounds[0] += self.offset[0];
-            filter.bounds[1] += self.offset[1];
         }
     }
 }

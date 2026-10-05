@@ -298,6 +298,99 @@ fn filter_makes_group_non_mergeable() {
     );
 }
 
+/// A filter layer holds everything its element paints — a shadow, a child
+/// overflowing the box — while the element's own box, which a progressive
+/// blur's ramp is measured in, stays the box. A filtered child keeps its own
+/// layer, and the text of the layer follows it to its grown identity.
+#[test]
+fn a_filter_layer_grows_to_all_its_element_paints() {
+    use crate::api::{Filter, Position};
+
+    let root = View::new()
+        .style(Style::new().width(300.0).height(300.0))
+        .child(
+            View::new()
+                .key("filtered")
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(50.0)
+                        .top(50.0)
+                        .width(100.0)
+                        .height(60.0)
+                        .background(Color::BLUE)
+                        .shadow(10.0, Color::BLACK, [0.0, 4.0])
+                        .filter(Filter::Brightness(1.2)),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .position(Position::Absolute)
+                            .left(90.0)
+                            .top(0.0)
+                            .width(40.0)
+                            .height(20.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(20.0)
+                            .height(20.0)
+                            .background(Color::RED)
+                            .filter(Filter::Grayscale(1.0)),
+                    ),
+                )
+                .child(View::new().text("Label")),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout_with_text(300.0, 300.0, &mut MockMeasurer)
+        .expect("layout");
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+    let groups = scene.quad_groups;
+
+    let brightness = crate::api::FilterChain::from(Filter::Brightness(1.2));
+    let outer = groups
+        .iter()
+        .filter_map(|g| g.filter.as_ref())
+        .find(|f| f.chain == brightness)
+        .expect("the brightness layer");
+    assert_eq!(
+        outer.element,
+        [50.0, 50.0, 100.0, 60.0],
+        "the element's box"
+    );
+    // The shadow reaches |offset| + 1.5·blur = 19 past the box on every side,
+    // the child 30 past its right edge.
+    assert_eq!(
+        outer.bounds,
+        [31.0, 31.0, 149.0, 98.0],
+        "box, shadow and child"
+    );
+
+    let inner = groups
+        .iter()
+        .filter_map(|g| g.filter.as_ref())
+        .find(|f| f.chain != brightness)
+        .expect("the grayscale layer");
+    assert_eq!(
+        inner.bounds, inner.element,
+        "a child layer keeps its own box"
+    );
+
+    let label = scene
+        .text
+        .iter()
+        .find(|text| text.text == "Label")
+        .expect("the label");
+    assert_eq!(
+        label.filter_layer,
+        Some(outer.identity()),
+        "the label is routed to the grown layer"
+    );
+}
+
 #[test]
 fn nested_filter_splits_into_independent_sibling_layers() {
     use crate::api::{Filter, FilterChain};

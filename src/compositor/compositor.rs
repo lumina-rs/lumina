@@ -7293,7 +7293,7 @@ impl Compositor {
                 let chain = &filter_region.chain;
                 let segments = chain.segments();
 
-                // Padded layer bounds in PHYSICAL px: the element box grown by the
+                // Padded layer bounds in PHYSICAL px: the layer box grown by the
                 // chain's spatial halo (≥3σ) so the blur fades to nothing well inside
                 // the RTT — nothing is clipped by the layer's own edge.
                 let layer = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(
@@ -7695,7 +7695,7 @@ impl Compositor {
                                     source,
                                     chain.filter_space,
                                 );
-                                let [bx, by, bw, bh] = filter_region.bounds;
+                                let [bx, by, bw, bh] = filter_region.element;
                                 pyramid.encode_resolve(
                                     encoder,
                                     &device,

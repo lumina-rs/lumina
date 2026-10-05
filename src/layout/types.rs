@@ -57,9 +57,10 @@ pub struct AlphaMaskRegion {
 /// all descendants' — carries the same `FilterRegion`, which is what groups them
 /// into one non-mergeable layer (see `filters_match` / `add_quad_to_group`).
 ///
-/// `bounds` is the filtered element's box in the same logical-pixel space as
-/// [`AlphaMaskRegion::bounds`]; the compositor scales it to physical pixels and
-/// expands by the chain's spatial padding to size the layer RTT.
+/// `bounds` covers everything the filtered element paints — its box, and any
+/// shadow, outline or child reaching past it — in the same logical-pixel space
+/// as [`AlphaMaskRegion::bounds`]; the compositor scales it to physical pixels
+/// and expands by the chain's spatial padding to size the layer RTT.
 ///
 /// All quads in a subtree share a byte-identical clone of this region, so exact
 /// equality (the derived `PartialEq`) is the correct grouping test — no float
@@ -68,10 +69,14 @@ pub struct AlphaMaskRegion {
 pub struct FilterRegion {
     /// The filter chain (colour ops + spatial `blur`/`drop-shadow`).
     pub chain: FilterChain,
-    /// The layer's box `[x, y, width, height]` in logical pixels: the filtered
-    /// element's box, or for a [fade region](Self::fade) the extents of the
-    /// fading content.
+    /// The layer's box `[x, y, width, height]` in logical pixels: for a filter,
+    /// the filtered element's box grown to all it paints; for a
+    /// [fade region](Self::fade), the extents of the fading content.
     pub bounds: [f32; 4],
+    /// The filtered element's own box, in the same space as `bounds`: what a
+    /// parameter authored against the element — a progressive blur's ramp —
+    /// is measured in. A fade region's is its `bounds`.
+    pub element: [f32; 4],
     /// Opacity the finished layer composites with, after the chain — CSS
     /// applies `opacity` after `filter`. `1.0` for a plain filter.
     pub opacity: f32,
@@ -80,19 +85,27 @@ pub struct FilterRegion {
 }
 
 impl FilterRegion {
-    /// A filter layer: `chain` over the element box `bounds`, composited opaque.
-    pub fn new(chain: FilterChain, bounds: [f32; 4]) -> Self {
-        Self::with_opacity(chain, bounds, 1.0)
+    /// A filter layer: `chain` over the element box `element`, composited
+    /// opaque. The layer starts as the box; the scene walk grows it to
+    /// everything the element paints ([`grown_to`](Self::grown_to)).
+    pub fn new(chain: FilterChain, element: [f32; 4]) -> Self {
+        Self::build(chain, element, element, 1.0)
     }
 
     /// A fade region: a layer with no chain, composited at `opacity`, so the
     /// subtree fades as one surface (group opacity) rather than primitive by
     /// primitive.
     pub fn fade(bounds: [f32; 4], opacity: f32) -> Self {
-        Self::with_opacity(FilterChain::default(), bounds, opacity)
+        Self::build(FilterChain::default(), bounds, bounds, opacity)
     }
 
-    fn with_opacity(chain: FilterChain, bounds: [f32; 4], opacity: f32) -> Self {
+    /// This layer, holding `bounds` — the same element and chain, under a
+    /// new identity.
+    pub(crate) fn grown_to(&self, bounds: [f32; 4]) -> Self {
+        Self::build(self.chain.clone(), bounds, self.element, self.opacity)
+    }
+
+    fn build(chain: FilterChain, bounds: [f32; 4], element: [f32; 4], opacity: f32) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
         chain.hash_params(&mut hasher);
@@ -103,6 +116,7 @@ impl FilterRegion {
         Self {
             chain,
             bounds,
+            element,
             opacity,
             id: hasher.finish(),
         }

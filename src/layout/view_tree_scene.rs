@@ -585,6 +585,48 @@ fn capture_fade_subtree(
     }
 }
 
+/// Grows the filter layer `region` — tagged on its element's box while the
+/// subtree was walked — to everything that subtree paints, and retags its
+/// quads and text with the grown region.
+///
+/// A filter applies to all of its element's painting: a box-shadow, an
+/// outline, children overflowing the box. The layer keeps the box too, so a
+/// chain that paints where nothing is drawn still covers the element. A
+/// filtered descendant is its own layer and keeps its own tag.
+fn grow_filter_layer(region: &FilterRegion, quads: &mut [RawQuad], text: &mut [PositionedText]) {
+    let id = region.identity();
+    let ink = content_extents(
+        quads
+            .iter()
+            .filter(|raw| raw.4.as_ref() == Some(region))
+            .map(|raw| &raw.5),
+        text.iter().filter(|item| item.filter_layer == Some(id)),
+    );
+    let [x, y, width, height] = region.bounds;
+    let Some([ink_x, ink_y, ink_width, ink_height]) = ink else {
+        return;
+    };
+    let left = x.min(ink_x);
+    let top = y.min(ink_y);
+    let right = (x + width).max(ink_x + ink_width);
+    let bottom = (y + height).max(ink_y + ink_height);
+    let bounds = [left, top, right - left, bottom - top];
+    if bounds == region.bounds {
+        return;
+    }
+
+    let grown = region.grown_to(bounds);
+    for raw in quads
+        .iter_mut()
+        .filter(|raw| raw.4.as_ref() == Some(region))
+    {
+        raw.4 = Some(grown.clone());
+    }
+    for item in text.iter_mut().filter(|item| item.filter_layer == Some(id)) {
+        item.filter_layer = Some(grown.identity());
+    }
+}
+
 /// The fade region for content clipped by `clip` and `mask`: a layer over the
 /// content's extents within them, composited at `opacity`. `None` when
 /// nothing would show — nothing paints inside the clip, or the fade is at
@@ -1486,6 +1528,14 @@ fn generate_clipped_scene_recursive(
             scroll_containers,
             scene_cache.as_deref_mut(),
             scope,
+        );
+    }
+
+    if let Some(region) = &effective_filter_owned {
+        grow_filter_layer(
+            region,
+            &mut quads[quads_start..],
+            &mut text_items[text_start..],
         );
     }
 

@@ -75,3 +75,6 @@ mod foreign_texture;
 
 #[path = "features/flat_clipped_parity.rs"]
 mod flat_clipped_parity;
+
+#[path = "features/filter_identity.rs"]
+mod filter_identity;
