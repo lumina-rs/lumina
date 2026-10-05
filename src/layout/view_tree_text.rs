@@ -198,14 +198,7 @@ fn generate_text_recursive(
     apply_transform: bool,
     state: Option<&InteractionContext>,
 ) {
-    // Mirror of the quad walk's skip: a subtree parked at opacity 0 (a
-    // shared-element morph hiding its live destination) emits nothing on the
-    // flat path even though the rest of the NodeTransform substrate is
-    // clipped-path-only.
-    if tree
-        .render_node_transform(view)
-        .is_some_and(|nt| nt.opacity == 0.0)
-    {
+    if super::view_tree_render::flat_walk_skips(tree, view) {
         return;
     }
     let TraversalPosition {

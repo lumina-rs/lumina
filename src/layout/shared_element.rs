@@ -2162,6 +2162,31 @@ mod tests {
         let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
     }
 
+    /// Both flat walks leave out a destination its morph hides: the static
+    /// one and the animated one that `Frame::animated_view_tree` draws.
+    #[test]
+    fn flat_walks_leave_out_a_hidden_destination() {
+        let mut tree =
+            super::super::view_tree::ViewTree::new(tree_with_hero(0.0, (100.0, 50.0), 0.0, RED))
+                .expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+        let state = InteractionContext::new();
+        let paints_hero =
+            |quads: &[crate::api::Quad]| quads.iter().any(|quad| quad.style.background == RED);
+        assert!(paints_hero(&tree.generate_render_data().0));
+        assert!(paints_hero(&tree.generate_animated_render_data(&state).0));
+
+        tree.hide_for_morph("hero");
+        assert!(
+            !paints_hero(&tree.generate_render_data().0),
+            "the static walk paints the hidden destination"
+        );
+        assert!(
+            !paints_hero(&tree.generate_animated_render_data(&state).0),
+            "the animated walk paints the hidden destination"
+        );
+    }
+
     #[test]
     fn armed_rebuild_resolves_a_running_morph() {
         let mut tree =

@@ -454,14 +454,7 @@ fn generate_quads_recursive(
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
 ) {
-    // The flat path does not fold the NodeTransform substrate (offset / scale
-    // / partial opacity live on the clipped path), but a subtree parked at
-    // opacity 0 — a shared-element morph hiding its live destination — is
-    // skipped outright rather than painted at alpha 0.
-    if tree
-        .render_node_transform(view)
-        .is_some_and(|nt| nt.opacity == 0.0)
-    {
+    if flat_walk_skips(tree, view) {
         return;
     }
     let TraversalPosition {
@@ -632,6 +625,9 @@ fn generate_animated_quads_recursive(
     quads: &mut Vec<(f32, Quad)>,
     apply_transform: bool,
 ) {
+    if flat_walk_skips(tree, view) {
+        return;
+    }
     let TraversalPosition {
         parent_x,
         parent_y,
@@ -773,6 +769,16 @@ fn generate_animated_quads_recursive(
 // ==========================================================================
 // Utility Functions
 // ==========================================================================
+
+/// Whether a flat walk leaves `view`'s subtree out. The flat path does not
+/// fold the NodeTransform substrate (offset / scale / partial opacity live on
+/// the clipped path), but a subtree parked at opacity 0 — a shared-element
+/// morph hiding its live destination — is skipped outright rather than
+/// painted at alpha 0.
+pub(super) fn flat_walk_skips(tree: &ViewTree, view: &View) -> bool {
+    tree.render_node_transform(view)
+        .is_some_and(|transform| transform.opacity == 0.0)
+}
 
 /// Returns true if what a child paints lies completely outside the clip rect.
 ///
