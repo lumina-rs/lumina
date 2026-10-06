@@ -1840,6 +1840,31 @@ fn gradient_color_space_changes_visual_hash() {
     assert_ne!(base.visual_hash(), srgb.visual_hash());
 }
 
+/// What places a view changes its visual hash and leaves its paint hash;
+/// what it looks like changes both.
+#[test]
+fn paint_hash_leaves_out_what_only_places_a_view() {
+    let base = Style::new()
+        .background(Color::WHITE)
+        .corner_radius(Radius::Px(4.0));
+    for placed in [
+        base.clone().left(120.0),
+        base.clone().width(80.0).margin_top(6.0),
+        base.clone().padding_left(Space::Px(12.0)),
+        base.clone().translation(3.0, 5.0),
+    ] {
+        assert_ne!(base.visual_hash(), placed.visual_hash());
+        assert_eq!(base.paint_hash(), placed.paint_hash());
+    }
+    for painted in [
+        base.clone().background(Color::BLACK),
+        base.clone().rotate(0.5),
+        base.clone().opacity(0.5),
+    ] {
+        assert_ne!(base.paint_hash(), painted.paint_hash());
+    }
+}
+
 #[test]
 fn default_gradient_space_follows_gamma_compositing() {
     use crate::backend::BlendSpace;

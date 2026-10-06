@@ -15,6 +15,7 @@ use crate::compositor::config::BackdropConfig;
 use crate::compositor::layer_overlay::{
     OverlayPhases, is_layer_overlay_text, kept_quads, lifted_quads,
 };
+use crate::compositor::render::backdrop_subpass::RttCoordinateTransform;
 
 /// First overlay z-band: quads and text with z at or above this render in the
 /// dedicated per-overlay phases instead of the main phase.
@@ -37,12 +38,7 @@ pub(super) struct ClippedGroupRange {
     /// inherited ancestor clip (`clip_rect`/`alpha_mask`) *at* the composite
     /// ("filter first, ancestor clip second"). A filtered group is never
     /// coalesced into the alpha-mask arm or batched into a plain pass.
-    pub(super) filter: Option<crate::layout::FilterRegion>,
-    /// Content-fingerprint key for the layer-filter cache (see
-    /// [`layer_filter_cache_key`]). `None` when this group has no filter. A stable
-    /// key across frames lets the arm composite the cached blur instead of
-    /// re-rendering and re-blurring the subtree.
-    pub(super) filter_cache_key: Option<u64>,
+    pub(super) filter: Option<FilterLayer>,
     pub(super) stencil_start: u32,
     pub(super) stencil_count: u32,
     /// Strata for multi-pass backdrop interleaving. A group with no backdrop
@@ -288,30 +284,95 @@ pub(super) fn alpha_masks_match(
         && std::mem::discriminant(&a.shape) == std::mem::discriminant(&b.shape)
 }
 
+/// A filtered group's layer, decided once while planning so the filter arm,
+/// the layer's text and backdrops, and the layer cache agree on it.
+#[derive(Clone, Debug)]
+pub(super) struct FilterLayer {
+    /// The filter, or fade, the layer applies.
+    pub(super) region: crate::layout::FilterRegion,
+    /// Where the layer's target sits on the scene, and its size.
+    pub(super) target: RttCoordinateTransform,
+    /// The finished layer's key in the
+    /// [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache):
+    /// stable while its texels are, so the arm composites the cached render
+    /// instead of drawing the subtree again. `None` for a layer that must
+    /// render every frame (see [`layer_filter_cache_key`]).
+    pub(super) cache_key: Option<u64>,
+}
+
+impl FilterLayer {
+    /// The layer for `group`'s filter, drawn on a `viewport`-sized target by
+    /// a device whose textures hold `max_dim` pixels a side; `None` when the
+    /// group has no filter.
+    pub(super) fn plan(
+        group: &crate::layout::ClippedQuadGroup,
+        scale: f32,
+        viewport: (u32, u32),
+        max_dim: u32,
+        is_foreign: impl Fn(crate::api::TextureId) -> bool,
+    ) -> Option<Self> {
+        let region = group.filter.clone()?;
+        let visible = visible_px(group.clip_rect, group.alpha_mask.as_ref(), scale, viewport);
+        let target = RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim);
+        let cache_key = layer_filter_cache_key(group, &region, target, scale, is_foreign);
+        Some(Self {
+            region,
+            target,
+            cache_key,
+        })
+    }
+}
+
+/// What of a group can show, in physical pixels: its `viewport`-sized
+/// target, cut by the group's clip and alpha mask.
+fn visible_px(
+    clip_rect: Option<[f32; 4]>,
+    alpha_mask: Option<&crate::layout::AlphaMaskRegion>,
+    scale: f32,
+    (width, height): (u32, u32),
+) -> [f32; 4] {
+    clip_rect
+        .into_iter()
+        .chain(alpha_mask.map(|m| m.bounds))
+        .fold(
+            [0.0, 0.0, width as f32, height as f32],
+            |visible, [x, y, w, h]| {
+                crate::layout::intersect_clip_rects(
+                    Some(visible),
+                    [x * scale, y * scale, w * scale, h * scale],
+                )
+            },
+        )
+}
+
 /// The [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache) validity key
-/// for a filtered group, or `None` if the group carries no filter.
+/// for `group`'s layer, which applies `filter` on `target`.
 ///
 /// A filtered group holds every quad of its isolated subtree, so this hash is a
 /// complete fingerprint of the blurred result: it folds in the filter chain's
-/// parameters, the layer's logical size and the render scale (which set the physical
-/// raster and the blur kernel), and each quad's appearance ([`Style::visual_hash`])
-/// and size. Quad positions are hashed **relative to the layer's origin** — the whole
-/// physical pixel its target starts at — so a static layer moved by whole pixels keeps
-/// the same key: the texels are unchanged, only the composite position moves. A
-/// sub-pixel move changes where the content falls within those texels, and so the
-/// key. The key changes exactly when the finished layer would.
+/// parameters, the layer's logical size, its target's size and the render scale
+/// (which set the physical raster and the blur kernel), and each quad's appearance
+/// ([`Style::paint_hash`], which leaves out what only places a view) and size. Quad
+/// positions are hashed **relative to the target's origin** — the whole physical
+/// pixel it starts at — so a static layer moved by whole pixels keeps the same key,
+/// and copies of one layer share it wherever they are laid out: the texels are
+/// unchanged, only the composite position moves. A sub-pixel move changes where the content falls
+/// within those texels, and so the key. A layer cut to what shows moves its cut
+/// as it scrolls, and with it the key. The key changes exactly when the finished
+/// layer would.
 ///
 /// A group that samples a foreign texture (`is_foreign`) has no key: its producer
 /// redraws it without changing any quad, so no fingerprint of the quads follows its
 /// texels, and a cached layer would freeze it.
 pub(super) fn layer_filter_cache_key(
     group: &crate::layout::ClippedQuadGroup,
+    filter: &crate::layout::FilterRegion,
+    target: RttCoordinateTransform,
     scale: f32,
     is_foreign: impl Fn(crate::api::TextureId) -> bool,
 ) -> Option<u64> {
     use std::hash::{Hash, Hasher};
 
-    let filter = group.filter.as_ref()?;
     if group
         .quads
         .iter()
@@ -325,17 +386,13 @@ pub(super) fn layer_filter_cache_key(
     // Size + scale set the physical raster and the σ×scale blur kernel.
     ow.to_bits().hash(&mut hasher);
     oh.to_bits().hash(&mut hasher);
+    target.target_dims.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
     filter.chain.hash_params(&mut hasher);
 
     // Subtree content: appearance + size of every quad, position relative to the
-    // layer's origin so a whole-pixel translation does not invalidate.
-    let (ox, oy) = {
-        let (x, y) =
-            super::render::backdrop_subpass::RttCoordinateTransform::filter_layer(filter, scale)
-                .origin;
-        (x / scale, y / scale)
-    };
+    // target's origin so a whole-pixel translation does not invalidate.
+    let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
     group.quads.len().hash(&mut hasher);
     for q in &group.quads {
         (q.position[0] - ox).to_bits().hash(&mut hasher);
@@ -343,7 +400,7 @@ pub(super) fn layer_filter_cache_key(
         q.position[2].to_bits().hash(&mut hasher);
         q.size[0].to_bits().hash(&mut hasher);
         q.size[1].to_bits().hash(&mut hasher);
-        q.style.visual_hash().hash(&mut hasher);
+        q.style.paint_hash().hash(&mut hasher);
     }
 
     Some(hasher.finish())
@@ -1057,12 +1114,42 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32, opacity: f32| {
-            super::layer_filter_cache_key(&group(x, opacity), 2.0, |_| false)
+            super::FilterLayer::plan(&group(x, opacity), 2.0, (400, 300), 8192, |_| false)
+                .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.25, 0.5), key(11.25, 0.5), "a two-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.75, 0.5), "a one-pixel move at 2×");
         assert_ne!(key(10.25, 0.5), key(10.5, 0.5), "a half-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.25, 0.9), "composite opacity");
+    }
+
+    /// Copies of one layer laid out at different places share its key: the
+    /// inset that placed each copy draws nothing.
+    #[test]
+    fn layer_cache_key_ignores_what_only_places_a_copy() {
+        use crate::api::Style;
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        let copy = |x: f32| ClippedQuadGroup {
+            filter: Some(FilterRegion::fade([x, 10.0, 40.0, 20.0], 0.5)),
+            quads: vec![
+                crate::api::Quad::new()
+                    .at(x, 10.0)
+                    .size(40.0, 20.0)
+                    .with_style(
+                        Style::new()
+                            .left(x)
+                            .width(40.0)
+                            .background(crate::api::Color::WHITE),
+                    ),
+            ],
+            ..Default::default()
+        };
+        let key = |x: f32| {
+            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, |_| false)
+                .and_then(|layer| layer.cache_key)
+        };
+        assert_eq!(key(10.0), key(110.0));
     }
 
     /// A layer holding a foreign texture is never cached: its quads stay the same
@@ -1079,17 +1166,15 @@ mod tests {
             ..Default::default()
         };
         let is_foreign = |id: TextureId| id == foreign.texture();
+        let key = |group: &ClippedQuadGroup| {
+            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, is_foreign)
+                .and_then(|layer| layer.cache_key)
+        };
 
         let showing = group(Quad::new().size(40.0, 20.0).foreign_texture(foreign));
-        assert_eq!(
-            super::layer_filter_cache_key(&showing, 1.0, is_foreign),
-            None
-        );
+        assert_eq!(key(&showing), None);
 
         let image = group(Quad::new().size(40.0, 20.0).with_texture(TextureId(9), 1.0));
-        assert!(
-            super::layer_filter_cache_key(&image, 1.0, is_foreign).is_some(),
-            "an owned image keeps its key"
-        );
+        assert!(key(&image).is_some(), "an owned image keeps its key");
     }
 }

@@ -159,17 +159,15 @@ fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
     );
 }
 
-/// Fading views the layer pool holds a frame for (lumina's
-/// `LAYER_POOL_TARGETS`): a fade painted after this many takes the
-/// per-primitive fallback.
-const LAYER_POOL_FADES: usize = 12;
+/// Fading views painted before the one under test, each a layer of its own.
+const OTHER_FADES: usize = 16;
 
-/// [`LAYER_POOL_FADES`] small views keyed `filler-N`, positioned out of the
-/// sampled areas. Paint them before a view under test and fade them with
-/// [`fade_pool_fillers`] to fill the layer pool.
-fn pool_fillers() -> impl Iterator<Item = View> {
-    (0..LAYER_POOL_FADES).map(|i| {
-        View::new().key(format!("filler-{i}")).style(
+/// [`OTHER_FADES`] small views keyed `other-N`, positioned out of the sampled
+/// areas. Paint them before a view under test and fade them with
+/// [`fade_others`].
+fn other_fades() -> impl Iterator<Item = View> {
+    (0..OTHER_FADES).map(|i| {
+        View::new().key(format!("other-{i}")).style(
             Style::new()
                 .position(lumina::api::Position::Absolute)
                 .left(i as f32 * 8.0)
@@ -181,10 +179,10 @@ fn pool_fillers() -> impl Iterator<Item = View> {
     })
 }
 
-fn fade_pool_fillers(tree: &mut ViewTree) {
-    for i in 0..LAYER_POOL_FADES {
+fn fade_others(tree: &mut ViewTree) {
+    for i in 0..OTHER_FADES {
         assert!(tree.set_node_transform_by_key(
-            &format!("filler-{i}"),
+            &format!("other-{i}"),
             lumina::layout::NodeTransform {
                 opacity: 0.5,
                 ..Default::default()
@@ -206,16 +204,16 @@ fn overlap_tree(root: View) -> ViewTree {
     tree
 }
 
-/// The overlap scene's root, optionally with [`pool_fillers`] painted
-/// before the card.
-fn overlap_root(with_card: bool, with_fillers: bool) -> View {
+/// The overlap scene's root, optionally with [`other_fades`] painted before
+/// the card.
+fn overlap_root(with_card: bool, with_others: bool) -> View {
     let mut root = View::new().style(
         Style::new()
             .width(TEST_WIDTH as f32)
             .height(TEST_HEIGHT as f32),
     );
-    if with_fillers {
-        root = root.children(pool_fillers());
+    if with_others {
+        root = root.children(other_fades());
     }
     if with_card {
         let child = |dx: f32| {
@@ -308,9 +306,11 @@ fn presence_fade_flattens_overlapping_translucency() {
     );
 }
 
+/// However many views fade in a frame, each flattens into a layer of its
+/// own: the card painted after a crowd of fades is still the group blend.
 #[test]
 #[ignore = "requires GPU backend"]
-fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
+fn presence_fade_flattens_behind_a_crowd_of_fades() {
     const FADE: f32 = 0.5;
     let bg = wgpu::Color {
         r: 0.15,
@@ -329,9 +329,7 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
     let mut tree = overlap_tree(overlap_root(true, true));
     let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
 
-    // Fill the pool: the card, painted after the fillers, must fall back to
-    // premultiply.
-    fade_pool_fillers(&mut tree);
+    fade_others(&mut tree);
     tree.set_node_transform_by_key(
         "card",
         lumina::layout::NodeTransform {
@@ -343,49 +341,61 @@ fn presence_fade_falls_back_to_premultiply_past_pool_cap() {
 
     let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
     for ch in 0..3 {
+        let group = FADE * lin(content_px, ch) + (1.0 - FADE) * lin(bg_px, ch);
         let premultiply = premultiply_prediction(lin(content_px, ch), lin(bg_px, ch), FADE);
         let actual = lin(faded_px, ch);
         assert!(
-            (actual - premultiply).abs() < 0.015,
-            "channel {ch}: expected premultiply fallback {premultiply}, got {actual}"
+            (actual - group).abs() < 0.015,
+            "channel {ch}: expected group blend {group}, got {actual} (premultiply would be {premultiply})"
         );
     }
 }
 
 /// A card whose only border is its left edge — the edges disagree, so it is
 /// drawn as a rectangle of its own rather than the SDF annulus — inside a
-/// clipping root, the shape every app has. With `pool_full`, the layer pool's
-/// worth of fading views paints before it.
-fn edge_border_scene(pool_full: bool) -> ViewTree {
-    let mut root = View::new().style(
+/// clipping root, the shape every app has. With `clips_inside`, the card
+/// clips a child of its own, away from the sampled pixels: a subtree holding
+/// two clips cannot flatten into one layer, so its fade premultiplies.
+fn edge_border_scene(clips_inside: bool) -> ViewTree {
+    let card = View::new().key("card").style(
         Style::new()
-            .width(TEST_WIDTH as f32)
-            .height(TEST_HEIGHT as f32)
+            .width(160.0)
+            .height(120.0)
+            .background(Color::linear(0.10, 0.10, 0.10, 1.0))
+            .border_left(16.0, Color::WHITE)
             .overflow(lumina::Overflow::Hidden),
     );
-    if pool_full {
-        root = root.children(pool_fillers());
-    }
-    let root = root.child(
-        View::new().key("card").style(
+    let card = if clips_inside {
+        card.child(
+            View::new().style(
+                Style::new()
+                    .position(lumina::api::Position::Absolute)
+                    .left(140.0)
+                    .top(100.0)
+                    .width(40.0)
+                    .height(40.0)
+                    .background(Color::WHITE),
+            ),
+        )
+    } else {
+        card
+    };
+    let root = View::new()
+        .style(
             Style::new()
-                .width(160.0)
-                .height(120.0)
-                .background(Color::linear(0.10, 0.10, 0.10, 1.0))
-                .border_left(16.0, Color::WHITE),
-        ),
-    );
+                .width(TEST_WIDTH as f32)
+                .height(TEST_HEIGHT as f32)
+                .overflow(lumina::Overflow::Hidden),
+        )
+        .child(card);
     let mut tree = ViewTree::new(root).expect("Failed to create tree");
     tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .expect("Layout failed");
-    if pool_full {
-        fade_pool_fillers(&mut tree);
-    }
     tree
 }
 
 /// A fading box's per-edge border fades with it on both routes: as one layer,
-/// and premultiplied past the layer pool.
+/// and premultiplied when the box clips a child.
 ///
 /// In the layer, border and fill are one opaque surface, so the border pixel
 /// is `F·border + (1−F)·bg`. Premultiplied, the border draws over the faded
@@ -410,12 +420,12 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
     const BORDER_X: u32 = 8;
     const FILL_X: u32 = 80;
 
-    for pool_full in [false, true] {
+    for clips_inside in [false, true] {
         let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
         let mut ctx = pollster::block_on(HeadlessContext::new(config))
             .expect("Failed to create HeadlessContext");
 
-        let mut tree = edge_border_scene(pool_full);
+        let mut tree = edge_border_scene(clips_inside);
         let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
         let border_px = sample(&opaque, BORDER_X);
         let fill_px = sample(&opaque, FILL_X);
@@ -437,7 +447,7 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
         let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
         for ch in 0..3 {
             let border = srgb_to_linear(border_px[ch]);
-            let beneath = if pool_full {
+            let beneath = if clips_inside {
                 FADE * srgb_to_linear(fill_px[ch]) + (1.0 - FADE) * bg_lin[ch]
             } else {
                 bg_lin[ch]
@@ -446,7 +456,7 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
             let actual = srgb_to_linear(faded_px[ch]);
             assert!(
                 (actual - expected).abs() < 0.015,
-                "pool_full={pool_full}, channel {ch}: expected {expected}, got {actual}"
+                "clips_inside={clips_inside}, channel {ch}: expected {expected}, got {actual}"
             );
         }
     }

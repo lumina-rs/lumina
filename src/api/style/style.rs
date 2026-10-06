@@ -3057,195 +3057,221 @@ impl Style {
     /// Excludes behavior-only fields that don't affect rendering:
     /// `cursor`, `pointer_events`, `inert`, `contain_scroll`.
     pub fn visual_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        use std::mem::discriminant;
+        use std::hash::Hasher;
 
         let mut hasher = crate::hash::FastHasher::default();
+        self.hash_placement(&mut hasher);
+        self.hash_paint(&mut hasher);
+        hasher.finish()
+    }
 
-        // Layout fields (same as layout_hash — affect quad position/size)
-        self.width.layout_hash(&mut hasher);
-        self.height.layout_hash(&mut hasher);
-        self.min_width.layout_hash(&mut hasher);
-        self.min_height.layout_hash(&mut hasher);
-        self.max_width.layout_hash(&mut hasher);
-        self.max_height.layout_hash(&mut hasher);
-        discriminant(&self.flex_direction).hash(&mut hasher);
-        discriminant(&self.justify_content).hash(&mut hasher);
-        discriminant(&self.align_items).hash(&mut hasher);
-        self.flex_grow.to_bits().hash(&mut hasher);
-        self.flex_shrink.to_bits().hash(&mut hasher);
-        self.flex_basis.layout_hash(&mut hasher);
-        self.row_gap_px().to_bits().hash(&mut hasher);
-        self.column_gap_px().to_bits().hash(&mut hasher);
-        discriminant(&self.display).hash(&mut hasher);
-        hash_grid_tracks(&self.grid_template_columns, &mut hasher);
-        hash_grid_tracks(&self.grid_template_rows, &mut hasher);
-        hash_grid_tracks(&self.grid_auto_rows, &mut hasher);
-        hash_grid_tracks(&self.grid_auto_columns, &mut hasher);
-        discriminant(&self.grid_auto_flow).hash(&mut hasher);
-        self.grid_column.layout_hash(&mut hasher);
-        self.grid_row.layout_hash(&mut hasher);
+    /// Computes a hash of the fields that decide how this style's quads look,
+    /// leaving out those that only decide where they land.
+    ///
+    /// Two views painted alike hash alike wherever layout places them. The
+    /// filter-layer cache keys a subtree on it beside each quad's own size and
+    /// position, so copies of one layer at different places share a render.
+    pub(crate) fn paint_hash(&self) -> u64 {
+        use std::hash::Hasher;
+
+        let mut hasher = crate::hash::FastHasher::default();
+        self.hash_paint(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Hashes the fields that place this style's quads: layout, and the
+    /// translation the scene walk adds to their positions.
+    fn hash_placement(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        use std::mem::discriminant;
+
+        self.width.layout_hash(hasher);
+        self.height.layout_hash(hasher);
+        self.min_width.layout_hash(hasher);
+        self.min_height.layout_hash(hasher);
+        self.max_width.layout_hash(hasher);
+        self.max_height.layout_hash(hasher);
+        discriminant(&self.flex_direction).hash(hasher);
+        discriminant(&self.justify_content).hash(hasher);
+        discriminant(&self.align_items).hash(hasher);
+        self.flex_grow.to_bits().hash(hasher);
+        self.flex_shrink.to_bits().hash(hasher);
+        self.flex_basis.layout_hash(hasher);
+        self.row_gap_px().to_bits().hash(hasher);
+        self.column_gap_px().to_bits().hash(hasher);
+        discriminant(&self.display).hash(hasher);
+        hash_grid_tracks(&self.grid_template_columns, hasher);
+        hash_grid_tracks(&self.grid_template_rows, hasher);
+        hash_grid_tracks(&self.grid_auto_rows, hasher);
+        hash_grid_tracks(&self.grid_auto_columns, hasher);
+        discriminant(&self.grid_auto_flow).hash(hasher);
+        self.grid_column.layout_hash(hasher);
+        self.grid_row.layout_hash(hasher);
         for &m in &self.margin {
-            m.to_bits().hash(&mut hasher);
+            m.to_bits().hash(hasher);
         }
         for p in self.padding_px() {
-            p.to_bits().hash(&mut hasher);
+            p.to_bits().hash(hasher);
         }
-        discriminant(&self.position).hash(&mut hasher);
-        self.inset_top.layout_hash(&mut hasher);
-        self.inset_right.layout_hash(&mut hasher);
-        self.inset_bottom.layout_hash(&mut hasher);
-        self.inset_left.layout_hash(&mut hasher);
-        discriminant(&self.overflow).hash(&mut hasher);
+        discriminant(&self.position).hash(hasher);
+        self.inset_top.layout_hash(hasher);
+        self.inset_right.layout_hash(hasher);
+        self.inset_bottom.layout_hash(hasher);
+        self.inset_left.layout_hash(hasher);
+        discriminant(&self.overflow).hash(hasher);
+        self.translation[0].to_bits().hash(hasher);
+        self.translation[1].to_bits().hash(hasher);
+    }
+
+    /// Hashes the fields that decide how this style's quads look.
+    fn hash_paint(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        use std::mem::discriminant;
+
         match &self.deferred_shape {
             Some(DeferredShape::Callout(config)) => {
-                1u8.hash(&mut hasher);
-                discriminant(&config.edge).hash(&mut hasher);
-                config.pointer_height.to_bits().hash(&mut hasher);
+                1u8.hash(hasher);
+                discriminant(&config.edge).hash(hasher);
+                config.pointer_height.to_bits().hash(hasher);
             }
             None => {
-                0u8.hash(&mut hasher);
+                0u8.hash(hasher);
             }
         }
 
-        // Visual fields — affect quad appearance
-        hash_shape(&self.shape, &mut hasher);
-        self.stroke_pattern.dash.to_bits().hash(&mut hasher);
-        self.stroke_pattern.gap.to_bits().hash(&mut hasher);
-        self.stroke_pattern.offset.to_bits().hash(&mut hasher);
-        hash_color(&self.background, &mut hasher);
+        hash_shape(&self.shape, hasher);
+        self.stroke_pattern.dash.to_bits().hash(hasher);
+        self.stroke_pattern.gap.to_bits().hash(hasher);
+        self.stroke_pattern.offset.to_bits().hash(hasher);
+        hash_color(&self.background, hasher);
         for r in self.corner_radii_px() {
-            r.to_bits().hash(&mut hasher);
+            r.to_bits().hash(hasher);
         }
-        hash_opt_border(&self.border_top, &mut hasher);
-        hash_opt_border(&self.border_right, &mut hasher);
-        hash_opt_border(&self.border_bottom, &mut hasher);
-        hash_opt_border(&self.border_left, &mut hasher);
-        self.box_shadows.len().hash(&mut hasher);
+        hash_opt_border(&self.border_top, hasher);
+        hash_opt_border(&self.border_right, hasher);
+        hash_opt_border(&self.border_bottom, hasher);
+        hash_opt_border(&self.border_left, hasher);
+        self.box_shadows.len().hash(hasher);
         for s in &self.box_shadows {
-            hash_shadow(s, &mut hasher);
+            hash_shadow(s, hasher);
         }
-        self.filter.filters().len().hash(&mut hasher);
+        self.filter.filters().len().hash(hasher);
         for f in self.filter.filters() {
-            hash_filter(f, &mut hasher);
+            hash_filter(f, hasher);
         }
-        (self.filter.filter_space as u32).hash(&mut hasher);
-        self.opacity.to_bits().hash(&mut hasher);
-        self.backdrop.hash(&mut hasher);
-        self.backdrop_blur.to_bits().hash(&mut hasher);
+        (self.filter.filter_space as u32).hash(hasher);
+        self.opacity.to_bits().hash(hasher);
+        self.backdrop.hash(hasher);
+        self.backdrop_blur.to_bits().hash(hasher);
         if let Some(ramp) = &self.backdrop_ramp {
-            ramp.hash_params(&mut hasher);
+            ramp.hash_params(hasher);
         }
 
         // Transform fields
-        self.z_index.to_bits().hash(&mut hasher);
-        self.skew_x.to_bits().hash(&mut hasher);
-        self.rotation.to_bits().hash(&mut hasher);
-        self.transform_origin[0].to_bits().hash(&mut hasher);
-        self.transform_origin[1].to_bits().hash(&mut hasher);
-        self.translation[0].to_bits().hash(&mut hasher);
-        self.translation[1].to_bits().hash(&mut hasher);
-        self.subtree_scale.to_bits().hash(&mut hasher);
-        self.subtree_opacity.to_bits().hash(&mut hasher);
+        self.z_index.to_bits().hash(hasher);
+        self.skew_x.to_bits().hash(hasher);
+        self.rotation.to_bits().hash(hasher);
+        self.transform_origin[0].to_bits().hash(hasher);
+        self.transform_origin[1].to_bits().hash(hasher);
+        self.subtree_scale.to_bits().hash(hasher);
+        self.subtree_opacity.to_bits().hash(hasher);
 
         // Text color
         match &self.text_color {
             Some(c) => {
-                1u8.hash(&mut hasher);
-                hash_color(c, &mut hasher);
+                1u8.hash(hasher);
+                hash_color(c, hasher);
             }
             None => {
-                0u8.hash(&mut hasher);
+                0u8.hash(hasher);
             }
         }
 
         // 3D transforms
-        hash_rotation3d(&self.rotation_3d, &mut hasher);
+        hash_rotation3d(&self.rotation_3d, hasher);
         for &s in &self.scale_3d {
-            s.to_bits().hash(&mut hasher);
+            s.to_bits().hash(hasher);
         }
-        self.transform_origin_z.to_bits().hash(&mut hasher);
+        self.transform_origin_z.to_bits().hash(hasher);
         match self.perspective {
             Some(d) => {
-                1u8.hash(&mut hasher);
-                d.to_bits().hash(&mut hasher);
+                1u8.hash(hasher);
+                d.to_bits().hash(hasher);
             }
-            None => 0u8.hash(&mut hasher),
+            None => 0u8.hash(hasher),
         }
-        self.perspective_origin[0].to_bits().hash(&mut hasher);
-        self.perspective_origin[1].to_bits().hash(&mut hasher);
+        self.perspective_origin[0].to_bits().hash(hasher);
+        self.perspective_origin[1].to_bits().hash(hasher);
 
         // Materials
-        self.material_id.hash(&mut hasher);
-        self.inline_material.is_some().hash(&mut hasher);
+        self.material_id.hash(hasher);
+        self.inline_material.is_some().hash(hasher);
         // Inline material identity: hash debug repr as a stable fingerprint.
         // Material doesn't implement Hash, but any field change alters Debug output.
         if let Some(ref mat) = self.inline_material {
-            format!("{mat:?}").hash(&mut hasher);
+            format!("{mat:?}").hash(hasher);
         }
 
         // Gradients
-        hash_color(&self.gradient_start, &mut hasher);
-        hash_color(&self.gradient_end, &mut hasher);
-        self.gradient_angle.to_bits().hash(&mut hasher);
-        self.gradient_enabled.hash(&mut hasher);
-        self.gradient_conic.hash(&mut hasher);
-        (self.gradient_color_space as u32).hash(&mut hasher);
-        self.advanced_gradient_id.hash(&mut hasher);
-        self.inline_gradient.is_some().hash(&mut hasher);
+        hash_color(&self.gradient_start, hasher);
+        hash_color(&self.gradient_end, hasher);
+        self.gradient_angle.to_bits().hash(hasher);
+        self.gradient_enabled.hash(hasher);
+        self.gradient_conic.hash(hasher);
+        (self.gradient_color_space as u32).hash(hasher);
+        self.advanced_gradient_id.hash(hasher);
+        self.inline_gradient.is_some().hash(hasher);
         if let Some(ref grad) = self.inline_gradient {
-            format!("{grad:?}").hash(&mut hasher);
+            format!("{grad:?}").hash(hasher);
         }
-        self.border_gradient.is_some().hash(&mut hasher);
+        self.border_gradient.is_some().hash(hasher);
         if let Some(ref grad) = self.border_gradient {
-            format!("{grad:?}").hash(&mut hasher);
+            format!("{grad:?}").hash(hasher);
         }
 
         // Texture
-        self.texture.0.hash(&mut hasher);
-        self.texture_mix.to_bits().hash(&mut hasher);
-        self.texture_scale[0].to_bits().hash(&mut hasher);
-        self.texture_scale[1].to_bits().hash(&mut hasher);
-        self.texture_layer.hash(&mut hasher);
-        self.texture_is_template.hash(&mut hasher);
-        self.texture_is_render_target.hash(&mut hasher);
-        discriminant(&self.image_fit).hash(&mut hasher);
+        self.texture.0.hash(hasher);
+        self.texture_mix.to_bits().hash(hasher);
+        self.texture_scale[0].to_bits().hash(hasher);
+        self.texture_scale[1].to_bits().hash(hasher);
+        self.texture_layer.hash(hasher);
+        self.texture_is_template.hash(hasher);
+        self.texture_is_render_target.hash(hasher);
+        discriminant(&self.image_fit).hash(hasher);
 
         // Distortion
-        self.distortion.to_bits().hash(&mut hasher);
+        self.distortion.to_bits().hash(hasher);
 
         // Ripple/reveal (colors affect quad generation via inject_interaction_effects)
-        self.ripple_color.is_some().hash(&mut hasher);
+        self.ripple_color.is_some().hash(hasher);
         if let Some(ref c) = self.ripple_color {
-            hash_color(c, &mut hasher);
+            hash_color(c, hasher);
         }
-        self.reveal_color.is_some().hash(&mut hasher);
+        self.reveal_color.is_some().hash(hasher);
         if let Some(ref c) = self.reveal_color {
-            hash_color(c, &mut hasher);
+            hash_color(c, hasher);
         }
 
         // Outline
-        self.outline_width.to_bits().hash(&mut hasher);
-        hash_color(&self.outline_color, &mut hasher);
-        self.outline_offset.to_bits().hash(&mut hasher);
-        self.outline_only.hash(&mut hasher);
+        self.outline_width.to_bits().hash(hasher);
+        hash_color(&self.outline_color, hasher);
+        self.outline_offset.to_bits().hash(hasher);
+        self.outline_only.hash(hasher);
 
         // Clip properties
-        self.clip_shape.is_some().hash(&mut hasher);
+        self.clip_shape.is_some().hash(hasher);
         if let Some(ref s) = self.clip_shape {
-            hash_shape(s, &mut hasher);
+            hash_shape(s, hasher);
         }
-        self.alpha_mask.is_some().hash(&mut hasher);
+        self.alpha_mask.is_some().hash(hasher);
         if let Some(ref s) = self.alpha_mask {
-            hash_shape(s, &mut hasher);
+            hash_shape(s, hasher);
         }
-        self.alpha_mask_feather.to_bits().hash(&mut hasher);
+        self.alpha_mask_feather.to_bits().hash(hasher);
 
         // HDR
-        self.hdr_content.hash(&mut hasher);
-        self.exposure.to_bits().hash(&mut hasher);
-
-        hasher.finish()
+        self.hdr_content.hash(hasher);
+        self.exposure.to_bits().hash(hasher);
     }
 
     /// Computes a hash of only the layout-affecting fields.
