@@ -356,6 +356,9 @@ pub struct SdfPipeline {
     /// Frame data bind group layout (Group 2), kept for building the
     /// scene-capture variant beside the compositor's Scene target
     frame_data_bind_group_layout: wgpu::BindGroupLayout,
+    /// The 1x1 transparent scene capture the dummy-scene frame data bind
+    /// groups bind
+    dummy_scene_view: wgpu::TextureView,
     /// Sampler for the scene capture binding (clamp, bilinear)
     scene_capture_sampler: wgpu::Sampler,
     /// Byte stride between frame-uniform slots (struct size rounded up to
@@ -818,6 +821,7 @@ impl SdfPipeline {
             frame_uniforms_buffer,
             frame_uniforms_bind_group,
             frame_data_bind_group_layout: frame_uniforms_bind_group_layout,
+            dummy_scene_view,
             scene_capture_sampler,
             frame_uniforms_stride,
             frame_uniforms_slot: Cell::new(0),
@@ -941,6 +945,46 @@ impl SdfPipeline {
     #[inline]
     pub fn frame_uniforms_bind_group(&self) -> &wgpu::BindGroup {
         &self.frame_uniforms_bind_group
+    }
+
+    /// A group-2 frame data bind group of its own: `uniforms` in a buffer of
+    /// their own, with the dummy scene capture. Bind it at dynamic offset `0`
+    /// in place of [`frame_uniforms_bind_group`](Self::frame_uniforms_bind_group).
+    ///
+    /// For a pass whose number per frame has no bound — each filter layer's
+    /// content — which must not take one of the
+    /// [`write_frame_uniforms`](Self::write_frame_uniforms) slots: there is a
+    /// fixed number a frame, and a slot written twice changes what the pass
+    /// that bound it first reads.
+    pub fn isolated_frame_bind_group(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &SdfFrameUniforms,
+    ) -> wgpu::BindGroup {
+        use wgpu::util::DeviceExt;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("SDF Isolated Frame Uniforms"),
+            contents: uniforms.as_bytes(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("SDF Isolated Frame Data Bind Group"),
+            layout: &self.frame_data_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
+                },
+            ],
+        })
     }
 
     /// Creates the group-2 frame data bind group with a real scene capture

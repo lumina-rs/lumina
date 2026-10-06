@@ -297,7 +297,6 @@ fn clipped_scene_renders_with_a_fade_region() {
         quads: vec![fade_quad],
         ..Default::default()
     });
-    harness.compositor_mut().fit_fade_regions(&mut groups);
 
     let device = harness.context().device_arc();
     let queue = harness.context().queue_arc();

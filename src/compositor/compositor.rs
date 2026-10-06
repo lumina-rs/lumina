@@ -87,14 +87,15 @@ fn apply_load_op(
     });
 }
 
-/// Targets the layer-filter pool holds a frame. A filter layer takes
-/// [`TARGETS_PER_FILTER`]; a fade region, which only composites, takes one —
-/// so four filters, or twelve fades, fit a frame.
-const LAYER_POOL_TARGETS: usize = 12;
-
 /// Targets a filter layer takes: its subtree RTT and two ping-pongs for the
-/// chain.
+/// chain. A fade region, which only composites, takes one. They are scratch:
+/// nothing reads them once the layer's composite is recorded, so the next
+/// layer draws into the same targets and a frame holds any number of layers.
 const TARGETS_PER_FILTER: usize = 3;
+
+/// Released layer targets kept for reuse: four filter layers' scratch, so a
+/// frame alternating between a few layer sizes does not reallocate for each.
+const LAYER_POOL_IDLE_TARGETS: usize = 12;
 
 /// The compositor orchestrates rendering passes.
 ///
@@ -3966,7 +3967,6 @@ impl Compositor {
         // Check if any group uses shape clipping or alpha masks
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
         let needs_alpha_mask = groups.iter().any(|g| g.alpha_mask.is_some());
-        let needs_filter = groups.iter().any(|g| g.filter.is_some());
 
         // Overlay and screen-transition phase counts, from group metadata.
         // Groups with no content produce no `ClippedGroupRange` (they are
@@ -4053,11 +4053,17 @@ impl Compositor {
             bool,
             Vec<crate::backend::buffers::QuadInstance>,
             Option<String>,
-            Option<crate::layout::FilterRegion>,
-            Option<u64>,
+            Option<FilterLayer>,
             Option<crate::layout::IsolatedLayer>,
         )> = Vec::with_capacity(groups.len());
         let is_foreign = |id| textures.is_some_and(|t| t.is_foreign(id));
+        let max_texture_dim = self
+            .state
+            .stored_device
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .limits()
+            .max_texture_dimension_2d;
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
 
@@ -4087,6 +4093,13 @@ impl Compositor {
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;
             }
+            let filter = FilterLayer::plan(
+                group,
+                scale,
+                self.state.physical_size,
+                max_texture_dim,
+                is_foreign,
+            );
 
             // Overlay-layer quads leave a group that draws straight into the
             // scene, as a piece of their own in the layer-overlay phase that
@@ -4153,8 +4166,7 @@ impl Compositor {
                             shared_element,
                             band_instances,
                             group.scroll_container_key.clone(),
-                            group.filter.clone(),
-                            layer_filter_cache_key(group, scale, is_foreign),
+                            filter.clone(),
                             group.isolated_layer.clone(),
                         ));
                     }
@@ -4168,8 +4180,7 @@ impl Compositor {
                         shared_element,
                         instances,
                         group.scroll_container_key.clone(),
-                        group.filter.clone(),
-                        layer_filter_cache_key(group, scale, is_foreign),
+                        filter.clone(),
                         group.isolated_layer.clone(),
                     ));
                 }
@@ -4332,7 +4343,7 @@ impl Compositor {
         // text into max_z the same way (`SortedRenderData::from_items`).
         let max_z = converted_groups
             .iter()
-            .flat_map(|(_, _, _, _, _, _, instances, _, _, _, _)| {
+            .flat_map(|(_, _, _, _, _, _, instances, _, _, _)| {
                 instances.iter().map(|q| q.position[2])
             })
             .fold(1.0_f32, |acc, z| acc.max(z));
@@ -4370,7 +4381,6 @@ impl Compositor {
             instances,
             scroll_key,
             filter,
-            filter_cache_key,
             isolated_layer,
         ) in converted_groups
         {
@@ -4499,7 +4509,10 @@ impl Compositor {
             // a hit would replay a stale backdrop. Such layers re-render every
             // frame, like every other backdrop surface.
             let has_backdrop = strata.iter().any(|s| !s.backdrop_regions.is_empty());
-            let filter_cache_key = if has_backdrop { None } else { filter_cache_key };
+            let filter = filter.map(|layer| FilterLayer {
+                cache_key: layer.cache_key.filter(|_| !has_backdrop),
+                ..layer
+            });
 
             group_ranges.push(ClippedGroupRange {
                 clip_rect,
@@ -4507,7 +4520,6 @@ impl Compositor {
                 has_alpha_mask: alpha_mask.is_some(),
                 alpha_mask,
                 filter,
-                filter_cache_key,
                 stencil_start,
                 stencil_count,
                 strata,
@@ -4900,9 +4912,7 @@ impl Compositor {
                             // texture is placed in the subtree's space,
                             // exactly as its masked blit is.
                             let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
-                                (Some(filter), _, None) => Some(
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(filter, scale),
-                                ),
+                                (Some(filter), _, None) => Some(filter.target),
                                 (Some(_), _, Some(_)) => None,
                                 (None, Some(mask), None) => Some(
                                     crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale),
@@ -5813,13 +5823,14 @@ impl Compositor {
             pool.reset();
         }
 
-        // Return this frame's filter-layer targets (subtree RTT + blur ping-pongs)
-        // to the pool for reuse next frame, mirroring the alpha-mask cleanup above.
-        if needs_filter
-            && let Some(resources) = self.resources.as_mut()
+        // Each layer returned its scratch as the next one began; the last
+        // layer's goes back here. Every frame, filtered or not: idle targets
+        // age by frames, so a frame without filters still lets go of the
+        // scratch a finished filter animation left behind.
+        if let Some(resources) = self.resources.as_mut()
             && let Some(pool) = resources.layer_filter_pool.as_mut()
         {
-            pool.reset();
+            pool.end_frame();
         }
 
         // The same for this frame's isolation targets (each sum's scratch and
@@ -5830,7 +5841,7 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut()
             && let Some(pool) = resources.isolation_pool.as_mut()
         {
-            pool.reset();
+            pool.end_frame();
         }
 
         // Retire filter-layer cache entries unused for a few frames into the cache's
@@ -6218,7 +6229,7 @@ impl Compositor {
                 // rather than mis-route it — it has no layer to blur into.
                 let Some(gi) = group_ranges
                     .iter()
-                    .position(|gr| gr.filter.as_ref().map(|f| f.identity()) == Some(id))
+                    .position(|gr| gr.filter.as_ref().map(|f| f.region.identity()) == Some(id))
                 else {
                     continue;
                 };
@@ -6231,14 +6242,7 @@ impl Compositor {
                 let Some(f) = group_ranges[gi].filter.as_ref() else {
                     continue;
                 };
-                let (origin_x, origin_y) = {
-                    let (x, y) =
-                        crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(
-                            f, scale,
-                        )
-                        .origin;
-                    (x / scale, y / scale)
-                };
+                let (origin_x, origin_y) = (f.target.origin.0 / scale, f.target.origin.1 / scale);
                 let ancestor_clip = group_ranges[gi].clip_rect;
                 let shifted: Vec<_> = items
                     .into_iter()
@@ -6268,14 +6272,16 @@ impl Compositor {
                 )?;
                 // Extend the layer's cache key with its text so an edit re-blurs —
                 // the quad-only fingerprint can't see the glyphs.
-                if let Some(base) = group_ranges[gi].filter_cache_key {
+                if let Some(layer) = group_ranges[gi].filter.as_mut()
+                    && let Some(base) = layer.cache_key
+                {
                     use std::hash::{Hash, Hasher};
                     let mut h = crate::hash::FastHasher::default();
                     base.hash(&mut h);
                     for t in &shifted {
                         hash_filtered_text(t, &mut h);
                     }
-                    group_ranges[gi].filter_cache_key = Some(h.finish());
+                    layer.cache_key = Some(h.finish());
                 }
                 group_ranges[gi].filter_text_plain = pg;
                 group_ranges[gi].filter_text_styled = sg;
@@ -6928,11 +6934,6 @@ impl Compositor {
                     .stored_device
                     .clone()
                     .ok_or(CompositorError::NotInitialized)?;
-                let queue = self
-                    .state
-                    .stored_queue
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
 
                 // Layer extent in physical px. The origin keeps its fractional
                 // part: the quad pass shifts by it through `viewport_offset`
@@ -7027,14 +7028,14 @@ impl Compositor {
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
                 layer_uniforms.viewport_offset = [origin_x, origin_y];
-                let layer_uniforms_offset = {
+                let layer_frame_bind_group = {
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
                     resources
                         .sdf_pipeline
-                        .write_frame_uniforms(&queue, &layer_uniforms)
+                        .isolated_frame_bind_group(&device, &layer_uniforms)
                 };
                 {
                     let resources = self
@@ -7059,11 +7060,7 @@ impl Compositor {
                     });
                     layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    layer_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[layer_uniforms_offset],
-                    );
+                    layer_pass.set_bind_group(2, &layer_frame_bind_group, &[0]);
                     layer_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     layer_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -7093,7 +7090,6 @@ impl Compositor {
                     render_text_ranges_to_rtt(
                         resources,
                         &device,
-                        &queue,
                         encoder,
                         &scratch_view,
                         &gr.layer_text_plain,
@@ -7250,7 +7246,12 @@ impl Compositor {
                 }
 
                 gi += 1;
-            } else if let Some(filter_region) = gr.filter.clone() {
+            } else if let Some(FilterLayer {
+                region: filter_region,
+                target: layer,
+                cache_key,
+            }) = gr.filter.clone()
+            {
                 // --- Layer-filter group: subtree → RTT → filter chain → composite ---
                 //
                 // A filtered element isolates its subtree into one offscreen layer,
@@ -7275,10 +7276,6 @@ impl Compositor {
                     continue;
                 }
 
-                // The pool counts targets (see `LAYER_POOL_TARGETS`). A filtered
-                // group past it is skipped with a warning rather than rendered
-                // wrong; a fade region never gets here without a target, because
-                // `fit_fade_regions` premultiplied the ones that would not fit.
                 let device = self
                     .state
                     .stored_device
@@ -7293,13 +7290,6 @@ impl Compositor {
                 let chain = &filter_region.chain;
                 let segments = chain.segments();
 
-                // Padded layer bounds in PHYSICAL px: the layer box grown by the
-                // chain's spatial halo (≥3σ) so the blur fades to nothing well inside
-                // the RTT — nothing is clipped by the layer's own edge.
-                let layer = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::filter_layer(
-                    &filter_region,
-                    scale,
-                );
                 let (origin_x, origin_y) = layer.origin;
                 let (rtt_w, rtt_h) = layer.target_dims;
 
@@ -7318,8 +7308,9 @@ impl Compositor {
                         resources.layer_filter_pool = Some(
                             crate::compositor::resources::ViewTreeTargetPool::with_capacity(
                                 render_format,
-                                LAYER_POOL_TARGETS,
-                            ),
+                                TARGETS_PER_FILTER,
+                            )
+                            .with_max_idle(LAYER_POOL_IDLE_TARGETS),
                         );
                     }
                     if resources.blur_pipeline.is_none() {
@@ -7368,7 +7359,6 @@ impl Compositor {
                     1
                 };
 
-                let cache_key = gr.filter_cache_key;
                 let frame_number = self.frame_number;
 
                 // The finished (blurred) layer to composite. A cache hit reuses the
@@ -7390,7 +7380,7 @@ impl Compositor {
                     } else {
                         TARGETS_PER_FILTER
                     };
-                    let acquired: Option<Vec<usize>> = {
+                    let target_indices: Vec<usize> = {
                         let resources = self
                             .resources
                             .as_mut()
@@ -7400,18 +7390,17 @@ impl Compositor {
                                 "layer filter pool not initialized".into(),
                             )
                         })?;
+                        // The previous layer's composite is recorded, and passes
+                        // run in recording order: its scratch is this layer's.
+                        pool.release_active();
                         (0..target_count)
                             .map(|_| pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels))
-                            .collect()
-                    };
-                    let Some(target_indices) = acquired else {
-                        tracing::warn!(
-                            rtt_size = ?(rtt_w, rtt_h),
-                            pool_targets = LAYER_POOL_TARGETS,
-                            "layer filter pool exhausted; skipping filtered group"
-                        );
-                        gi += 1;
-                        continue;
+                            .collect::<Option<_>>()
+                            .ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "layer filter pool holds fewer targets than one layer".into(),
+                                )
+                            })?
                     };
 
                     // Clone the views so the resources borrow drops before the passes.
@@ -7448,14 +7437,14 @@ impl Compositor {
                             .with_debug_mode(self.state.debug_mode)
                             .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset = [origin_x, origin_y];
-                    let rtt_uniforms_offset = {
+                    let rtt_frame_bind_group = {
                         let resources = self
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
                         resources
                             .sdf_pipeline
-                            .write_frame_uniforms(&queue, &rtt_uniforms)
+                            .isolated_frame_bind_group(&device, &rtt_uniforms)
                     };
                     let mut rtt_cleared = false;
                     for stratum in &gr.strata {
@@ -7492,11 +7481,7 @@ impl Compositor {
                                 &resources.materials_gradients_bind_group,
                                 &[],
                             );
-                            rtt_pass.set_bind_group(
-                                2,
-                                resources.sdf_pipeline.frame_uniforms_bind_group(),
-                                &[rtt_uniforms_offset],
-                            );
+                            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[0]);
                             rtt_pass.set_vertex_buffer(
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
@@ -7575,7 +7560,6 @@ impl Compositor {
                         render_text_ranges_to_rtt(
                             resources,
                             &device,
-                            &queue,
                             encoder,
                             &rtt_view,
                             &gr.filter_text_plain,
@@ -10177,59 +10161,6 @@ impl Compositor {
         }
     }
 
-    /// Fits this frame's fade regions into the layer pool, premultiplying the
-    /// ones that don't fit.
-    ///
-    /// Filters are counted first, at [`TARGETS_PER_FILTER`] each: past the
-    /// pool a filtered group is skipped, where a fade has a fallback. Each fade
-    /// region then takes one target in paint order, and a region past the pool
-    /// is untagged — its quads and queued text premultiplied, the
-    /// per-primitive fade — so mass simultaneous fades degrade to the cheap
-    /// approximation instead of dropping content. The count is conservative: a
-    /// filter whose cached layer hits takes no target, but is counted.
-    ///
-    /// Call after queueing the frame's text and before
-    /// [`render_clipped_quads`](Self::render_clipped_quads).
-    pub fn fit_fade_regions(&mut self, groups: &mut [crate::layout::ClippedQuadGroup]) {
-        let mut seen = std::collections::HashSet::new();
-        let regions: Vec<&crate::layout::FilterRegion> = groups
-            .iter()
-            .filter_map(|g| g.filter.as_ref())
-            .filter(|f| seen.insert(f.identity()))
-            .collect();
-        let filters = regions.iter().filter(|f| !f.is_fade()).count();
-        let mut free = LAYER_POOL_TARGETS.saturating_sub(filters * TARGETS_PER_FILTER);
-        let mut surplus = std::collections::HashMap::new();
-        for fade in regions.iter().filter(|f| f.is_fade()) {
-            if free > 0 {
-                free -= 1;
-            } else {
-                surplus.insert(fade.identity(), fade.opacity);
-            }
-        }
-        if surplus.is_empty() {
-            return;
-        }
-        tracing::debug!(
-            surplus = surplus.len(),
-            pool_targets = LAYER_POOL_TARGETS,
-            "layer pool full; surplus fade regions premultiply"
-        );
-        crate::layout::premultiply_fade_groups(groups, &surplus);
-        #[cfg(feature = "text")]
-        for text in &mut self.state.queued_text {
-            if let Some(&opacity) = text.filter_layer.and_then(|id| surplus.get(&id)) {
-                text.filter_layer = None;
-                text.color.a *= opacity;
-                if let Some(style) = &mut text.style {
-                    style.fill[3] *= opacity;
-                    style.outline_color[3] *= opacity;
-                    style.shadow_color[3] *= opacity;
-                }
-            }
-        }
-    }
-
     /// Renders quads and text directly to an offscreen texture.
     ///
     /// Takes a transformed tree's untransformed quads and text, renders them
@@ -11904,7 +11835,7 @@ impl Compositor {
     /// the next frame.
     pub fn reset_view_tree_targets(&mut self) {
         if let Some(resources) = self.resources.as_mut() {
-            resources.view_tree_targets.reset();
+            resources.view_tree_targets.end_frame();
         }
     }
 }
@@ -12202,10 +12133,9 @@ fn clear_to_transparent(
 /// with `LoadOp::Load`, so it composites over content already in the target (the
 /// layer's quad pass).
 ///
-/// Each pass writes its own dynamic-offset uniform slot (`write_uniforms`):
-/// an RTT viewport differs from the main pass's, and buffer writes are
-/// immediate while passes are deferred, so sharing one write would let the
-/// last pass's viewport win for both.
+/// Each pass binds uniforms of its own (`isolated_uniform_bind_group`): a
+/// layer's viewport differs from the main pass's, and a frame has no bound on
+/// its layers, so they cannot take the pipelines' fixed per-frame slots.
 ///
 /// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
 /// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
@@ -12215,7 +12145,6 @@ fn clear_to_transparent(
 fn render_text_ranges_to_rtt(
     resources: &CompositorResources,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
@@ -12247,7 +12176,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
+        let uniform_bind_group = text_pipeline.isolated_uniform_bind_group(device, &uniforms);
 
         let atlas_bind_group_key =
             text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -12272,11 +12201,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                text_pipeline.uniform_bind_group(),
-                &[text_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -12307,7 +12232,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &uniforms);
+        let uniform_bind_group = styled_pipeline.isolated_uniform_bind_group(device, &uniforms);
 
         let atlas_bind_group_key =
             styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -12332,11 +12257,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                styled_pipeline.uniform_bind_group(),
-                &[text_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -12377,7 +12298,8 @@ fn render_text_ranges_to_rtt(
         .with_blend_space(crate::backend::BlendSpace::of_format(
             resources.sdf_pipeline.surface_format(),
         ));
-        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
+        let uniform_bind_group =
+            sdf_text_pipeline.isolated_uniform_bind_group(device, &sdf_uniforms);
 
         let atlas_bind_group_key =
             sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
@@ -12402,11 +12324,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                sdf_text_pipeline.uniform_bind_group(),
-                &[sdf_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));

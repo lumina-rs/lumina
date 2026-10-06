@@ -613,3 +613,73 @@ fn a_fade_layer_in_a_sliding_fading_overlay() {
         );
     }
 }
+
+/// Thirteen translucent pairs fading at once, more than a frame once had
+/// layer targets for: every one composites as a layer of its own, so the
+/// frame is still the group blend where each pair's children overlap. Every
+/// pair starts on an even device pixel at each scale, clear of the odd-origin
+/// corners [`a_fractional_clip_edge_cuts_the_layer_where_it_cuts_the_content`]
+/// describes.
+#[test]
+#[ignore = "requires GPU backend"]
+fn thirteen_simultaneous_fades_each_fade_as_one_layer() {
+    const PAIRS: usize = 13;
+    const COLUMNS: usize = 4;
+    let key = |i: usize| format!("{KEY}-{i}");
+    let pair = |i: usize| {
+        let child = |left: f32| {
+            View::new().style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(left)
+                    .top(0.0)
+                    .width(40.0)
+                    .height(30.0)
+                    .background(Color::linear(0.85, 0.10, 0.10, 0.5)),
+            )
+        };
+        View::new()
+            .key(key(i))
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(20.0 + (i % COLUMNS) as f32 * 96.0)
+                    .top(20.0 + (i / COLUMNS) as f32 * 72.0)
+                    .width(70.0)
+                    .height(30.0),
+            )
+            .children([child(0.0), child(30.0)])
+    };
+    for scale in SCALES {
+        let mut ctx = context_at(scale, false);
+        let without_tree = laid_out(&mut ctx, scale, clipping_root());
+        let without = ctx
+            .render_clipped_view_tree(&without_tree, BG)
+            .expect("render");
+        let mut tree = laid_out(
+            &mut ctx,
+            scale,
+            clipping_root().children((0..PAIRS).map(pair).collect::<Vec<_>>()),
+        );
+        let mut frame = |opacity: f32| {
+            for i in 0..PAIRS {
+                assert!(tree.set_node_transform_by_key(
+                    &key(i),
+                    NodeTransform {
+                        opacity,
+                        ..Default::default()
+                    },
+                ));
+            }
+            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+        };
+        let with = frame(1.0);
+        let faded = frame(FADE);
+        assert_group_blend(
+            &format!("thirteen pairs at {scale}x"),
+            ctx.dimensions(),
+            [&with, &without, &faded],
+            FADE,
+        );
+    }
+}

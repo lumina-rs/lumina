@@ -88,6 +88,9 @@ pub struct TextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Layout of the uniform bind group, kept to build
+    /// [isolated](Self::isolated_uniform_bind_group) ones.
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Alignment of one uniform slot (device minimum, ≥ struct size).
     uniform_alignment: u32,
     /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
@@ -259,6 +262,7 @@ impl TextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            uniform_bind_group_layout,
             uniform_alignment,
             uniform_slot: Cell::new(0),
             uniform_writes: Cell::new(0),
@@ -376,6 +380,26 @@ impl TextPipeline {
         &self.uniform_bind_group
     }
 
+    /// A uniform bind group of its own holding `uniforms`, bound at dynamic
+    /// offset `0` in place of [`uniform_bind_group`](Self::uniform_bind_group).
+    ///
+    /// For a pass whose number per frame has no bound — one per filter
+    /// layer — which must not take one of the shared buffer's slots: there
+    /// is a fixed number a frame, and a slot written twice changes what the
+    /// pass that bound it first reads.
+    pub fn isolated_uniform_bind_group(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &TextUniforms,
+    ) -> wgpu::BindGroup {
+        super::isolated_uniform_bind_group(
+            device,
+            &self.uniform_bind_group_layout,
+            "Isolated TextUniforms",
+            bytemuck::bytes_of(uniforms),
+        )
+    }
+
     /// Maximum uniform slots per submission.
     ///
     /// Each render pass that draws with this pipeline consumes one slot —
@@ -441,6 +465,9 @@ pub struct StyledTextPipeline {
     vertex_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// Layout of the uniform bind group, kept to build
+    /// [isolated](Self::isolated_uniform_bind_group) ones.
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Alignment of one uniform slot (device minimum, ≥ struct size).
     uniform_alignment: u32,
     /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
@@ -613,6 +640,7 @@ impl StyledTextPipeline {
             vertex_buffer,
             uniform_buffer,
             uniform_bind_group,
+            uniform_bind_group_layout,
             uniform_alignment,
             uniform_slot: Cell::new(0),
             uniform_writes: Cell::new(0),
@@ -728,6 +756,26 @@ impl StyledTextPipeline {
     #[inline]
     pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
         &self.uniform_bind_group
+    }
+
+    /// A uniform bind group of its own holding `uniforms`, bound at dynamic
+    /// offset `0` in place of [`uniform_bind_group`](Self::uniform_bind_group).
+    ///
+    /// For a pass whose number per frame has no bound — one per filter
+    /// layer — which must not take one of the shared buffer's slots: there
+    /// is a fixed number a frame, and a slot written twice changes what the
+    /// pass that bound it first reads.
+    pub fn isolated_uniform_bind_group(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &TextUniforms,
+    ) -> wgpu::BindGroup {
+        super::isolated_uniform_bind_group(
+            device,
+            &self.uniform_bind_group_layout,
+            "Isolated TextUniforms",
+            bytemuck::bytes_of(uniforms),
+        )
     }
 
     /// Maximum uniform slots per submission.

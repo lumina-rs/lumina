@@ -128,22 +128,37 @@ impl ViewTreeTarget {
 ///
 /// # Memory Budget
 ///
-/// Each target: width × height × 4 bytes (RGBA8).
-/// Pool caps active targets at MAX_ACTIVE_TARGETS to bound memory usage.
+/// Each target: width × height × 4 bytes (RGBA8). At most `max_active`
+/// targets are out at once, and at most `max_idle` wait between uses — the
+/// most recently released, each for at most [`MAX_IDLE_FRAMES`] frames — so
+/// a size seen once does not hold its texture for the pool's lifetime.
 pub struct ViewTreeTargetPool {
-    /// Available targets returned from previous frames.
-    available: Vec<ViewTreeTarget>,
-    /// Targets acquired this frame (indices into internal storage).
+    /// Targets waiting for reuse, least recently released first.
+    idle: Vec<IdleTarget>,
+    /// Targets acquired since the last release, indexed by acquisition.
     active: Vec<ViewTreeTarget>,
     /// Target format (matches swapchain).
     format: wgpu::TextureFormat,
-    /// Maximum number of active RTT targets per frame.
+    /// Maximum number of targets out at once.
     max_active: usize,
+    /// Maximum number of idle targets kept for reuse.
+    max_idle: usize,
+    /// Frames ended since the pool was created: the clock idle targets age by.
+    frame: u64,
+}
+
+/// A released target and the frame it was released in.
+struct IdleTarget {
+    target: ViewTreeTarget,
+    released: u64,
 }
 
 /// Default maximum number of active RTT targets per frame.
 /// 4 targets × ~2MB each = ~8MB max for typical modals.
 pub const DEFAULT_MAX_ACTIVE_TARGETS: usize = 4;
+
+/// Frames an idle target is kept unused before its texture is dropped.
+pub const MAX_IDLE_FRAMES: u64 = 4;
 
 impl ViewTreeTargetPool {
     /// Creates a new empty pool with the default capacity.
@@ -151,18 +166,27 @@ impl ViewTreeTargetPool {
         Self::with_capacity(format, DEFAULT_MAX_ACTIVE_TARGETS)
     }
 
-    /// Creates a new empty pool with the specified maximum active targets.
+    /// Creates a new empty pool with the specified maximum active targets,
+    /// keeping as many idle.
     ///
     /// # Arguments
     /// * `format` - Texture format for render targets
-    /// * `max_active` - Maximum number of concurrent RTT targets per frame
+    /// * `max_active` - Maximum number of targets out at once
     pub fn with_capacity(format: wgpu::TextureFormat, max_active: usize) -> Self {
         Self {
-            available: Vec::new(),
+            idle: Vec::new(),
             active: Vec::new(),
             format,
             max_active,
+            max_idle: max_active,
+            frame: 0,
         }
+    }
+
+    /// This pool, keeping up to `max_idle` released targets for reuse.
+    pub fn with_max_idle(mut self, max_idle: usize) -> Self {
+        self.max_idle = max_idle;
+        self
     }
 
     /// Returns the maximum number of active targets allowed.
@@ -211,21 +235,13 @@ impl ViewTreeTargetPool {
             return None;
         }
 
-        // Round up to power of 2 for reuse
         let target_width = Self::next_power_of_2(width);
         let target_height = Self::next_power_of_2(height);
-
-        // Try to find a suitable target in the available pool
-        let target = if let Some(idx) = self
-            .available
-            .iter()
-            .position(|t| t.fits(target_width, target_height))
-        {
-            self.available.swap_remove(idx)
-        } else {
-            // Create a new target
-            ViewTreeTarget::new(device, self.format, target_width, target_height)
-        };
+        let target = self
+            .take_idle(|t| t.fits(target_width, target_height))
+            .unwrap_or_else(|| {
+                ViewTreeTarget::new(device, self.format, target_width, target_height)
+            });
 
         let index = self.active.len();
         self.active.push(target);
@@ -259,34 +275,56 @@ impl ViewTreeTargetPool {
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        // Try to find an exact match in the available pool
-        let target = if let Some(idx) = self
-            .available
-            .iter()
-            .position(|t| t.width == width && t.height == height && t.mip_levels == mip_levels)
-        {
-            self.available.swap_remove(idx)
-        } else {
-            ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)
-        };
+        let target = self
+            .take_idle(|t| t.width == width && t.height == height && t.mip_levels == mip_levels)
+            .unwrap_or_else(|| {
+                ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)
+            });
 
         let index = self.active.len();
         self.active.push(target);
         Some(index)
     }
 
-    /// Returns all active targets to the available pool.
+    /// The most recently released idle target that `suits`, taken out of
+    /// the idle list.
+    fn take_idle(&mut self, suits: impl Fn(&ViewTreeTarget) -> bool) -> Option<ViewTreeTarget> {
+        let index = self.idle.iter().rposition(|idle| suits(&idle.target))?;
+        Some(self.idle.remove(index).target)
+    }
+
+    /// Returns every active target to the idle list, keeping the
+    /// `max_idle` most recently released. Indices from earlier acquisitions
+    /// become invalid.
     ///
-    /// Call this at the end of each frame to reset for the next frame.
-    pub fn reset(&mut self) {
-        self.available.append(&mut self.active);
+    /// Call once nothing recorded later reads the targets: passes execute
+    /// in recording order, so a pass recorded after this may draw into a
+    /// target an earlier pass sampled.
+    pub fn release_active(&mut self) {
+        let frame = self.frame;
+        self.idle
+            .extend(self.active.drain(..).map(|target| IdleTarget {
+                target,
+                released: frame,
+            }));
+        let surplus = self.idle.len().saturating_sub(self.max_idle);
+        self.idle.drain(..surplus);
+    }
+
+    /// Ends the frame: releases every active target, and drops idle targets
+    /// unused for [`MAX_IDLE_FRAMES`] frames.
+    pub fn end_frame(&mut self) {
+        self.release_active();
+        let frame = self.frame;
+        self.idle
+            .retain(|idle| frame.saturating_sub(idle.released) < MAX_IDLE_FRAMES);
+        self.frame += 1;
     }
 
     /// Gets the full target info for an active target.
     ///
-    /// Only valid for frame-local indices returned by [`acquire`](Self::acquire)
-    /// or [`acquire_exact`](Self::acquire_exact) in the current frame. Indices
-    /// become invalid after [`reset()`](Self::reset).
+    /// Only valid for indices returned by [`acquire`](Self::acquire) or
+    /// [`acquire_exact`](Self::acquire_exact) since the last release.
     ///
     /// For cross-frame caching, use `Arc<ViewTreeTarget>` directly instead of
     /// pool indices — see [`ContentLayerEntry`](super::content_layer::ContentLayerEntry).
@@ -294,12 +332,12 @@ impl ViewTreeTargetPool {
         &self.active[index]
     }
 
-    /// Returns the number of available (pooled) targets.
+    /// Returns the number of idle targets waiting for reuse.
     ///
     /// Useful for diagnostics and testing pool behavior.
     #[allow(dead_code)]
-    pub fn available_count(&self) -> usize {
-        self.available.len()
+    pub fn idle_count(&self) -> usize {
+        self.idle.len()
     }
 
     /// Clears all targets from the pool.
@@ -308,7 +346,7 @@ impl ViewTreeTargetPool {
     /// or when you want to explicitly release GPU memory.
     #[allow(dead_code)]
     pub fn clear(&mut self) {
-        self.available.clear();
+        self.idle.clear();
         self.active.clear();
     }
 }
@@ -1670,13 +1708,80 @@ mod tests {
     #[test]
     fn pool_starts_empty() {
         let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
-        assert_eq!(pool.available_count(), 0);
+        assert_eq!(pool.idle_count(), 0);
     }
 
     #[test]
     fn max_active_targets_constant() {
         // Verify constant for documentation
         assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
+    }
+
+    /// Acquires one exact `size` target and releases it.
+    fn cycle(pool: &mut ViewTreeTargetPool, device: &wgpu::Device, size: u32) {
+        pool.acquire_exact(device, size, size, 1).expect("a target");
+        pool.release_active();
+    }
+
+    #[test]
+    fn released_targets_serve_the_next_acquisition() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut pool =
+            ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 3).with_max_idle(12);
+        for _ in 0..3 {
+            pool.acquire_exact(device, 100, 50, 1).expect("a target");
+        }
+        assert!(pool.acquire_exact(device, 100, 50, 1).is_none());
+        pool.release_active();
+        assert_eq!(pool.idle_count(), 3);
+
+        for _ in 0..3 {
+            pool.acquire_exact(device, 100, 50, 1)
+                .expect("a released target");
+        }
+        assert_eq!(pool.idle_count(), 0, "the released targets were reused");
+        pool.release_active();
+        assert_eq!(pool.idle_count(), 3, "and none were created beside them");
+    }
+
+    #[test]
+    fn the_idle_list_keeps_the_most_recently_released() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut pool =
+            ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1).with_max_idle(2);
+        for size in [10, 20, 30] {
+            cycle(&mut pool, device, size);
+        }
+        assert_eq!(pool.idle_count(), 2);
+
+        pool.acquire_exact(device, 20, 20, 1).expect("a target");
+        assert_eq!(pool.idle_count(), 1, "the 20 px target was kept");
+        pool.release_active();
+        pool.acquire_exact(device, 10, 10, 1).expect("a target");
+        assert_eq!(pool.idle_count(), 2, "the 10 px target was dropped");
+    }
+
+    #[test]
+    fn idle_targets_expire_after_unused_frames() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
+        pool.acquire_exact(device, 10, 10, 1).expect("a target");
+        for _ in 0..MAX_IDLE_FRAMES {
+            pool.end_frame();
+        }
+        assert_eq!(pool.idle_count(), 1);
+
+        // Reuse restarts its age.
+        cycle(&mut pool, device, 10);
+        for _ in 0..MAX_IDLE_FRAMES {
+            pool.end_frame();
+        }
+        assert_eq!(pool.idle_count(), 1);
+        pool.end_frame();
+        assert_eq!(pool.idle_count(), 0);
     }
 
     // =========================================================================

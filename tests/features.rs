@@ -78,3 +78,6 @@ mod flat_clipped_parity;
 
 #[path = "features/filter_identity.rs"]
 mod filter_identity;
+
+#[path = "features/layer_pool.rs"]
+mod layer_pool;

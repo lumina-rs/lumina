@@ -130,13 +130,41 @@ impl RttCoordinateTransform {
     /// composite copies them 1:1. A fractional origin — a layer sliding in —
     /// would put every screen pixel between four texels and soften each edge
     /// by resampling.
-    pub fn filter_layer(filter: &FilterRegion, scale: f32) -> Self {
+    ///
+    /// A layer longer than `max_dim` on a side cannot be a texture. It is cut
+    /// to `visible` — what of it can show, in physical pixels — grown by how
+    /// far the chain samples: a pixel's output depends on content up to the
+    /// opposite side's padding away, so the cut holds every pixel that shows
+    /// and everything they sample. A cut still too long (a window near the
+    /// limit, plus the halo) keeps `max_dim` pixels around `visible`'s middle.
+    pub fn filter_layer(
+        filter: &FilterRegion,
+        scale: f32,
+        visible: [f32; 4],
+        max_dim: u32,
+    ) -> Self {
         let [bx, by, bw, bh] = filter.bounds;
         let [pad_l, pad_t, pad_r, pad_b] = filter.chain.spatial_padding();
-        let left = ((bx - pad_l) * scale).floor();
-        let top = ((by - pad_t) * scale).floor();
-        let right = ((bx + bw + pad_r) * scale).ceil();
-        let bottom = ((by + bh + pad_b) * scale).ceil();
+        let [vx, vy, vw, vh] = visible;
+        let max = max_dim as f32;
+        let (left, right) = fit_span(
+            (
+                ((bx - pad_l) * scale).floor(),
+                ((bx + bw + pad_r) * scale).ceil(),
+            ),
+            (vx, vx + vw),
+            (pad_r * scale, pad_l * scale),
+            max,
+        );
+        let (top, bottom) = fit_span(
+            (
+                ((by - pad_t) * scale).floor(),
+                ((by + bh + pad_b) * scale).ceil(),
+            ),
+            (vy, vy + vh),
+            (pad_b * scale, pad_t * scale),
+            max,
+        );
         Self {
             origin: (left, top),
             target_dims: (
@@ -180,6 +208,32 @@ impl RttCoordinateTransform {
             ..geometry
         }
     }
+}
+
+/// A layer's whole-pixel span `lo..hi` on one axis, fitted to `max` pixels.
+/// A span that fits is kept. One that does not is cut to `shows` — the part
+/// of the axis that can show — widened by `reach`, how far before and after
+/// a shown pixel the chain samples; and if that is still too long, to `max`
+/// pixels centred on `shows`.
+fn fit_span(
+    (lo, hi): (f32, f32),
+    (shows_lo, shows_hi): (f32, f32),
+    (before, after): (f32, f32),
+    max: f32,
+) -> (f32, f32) {
+    if hi - lo <= max {
+        return (lo, hi);
+    }
+    let lo = lo.max((shows_lo - before).floor());
+    let hi = hi.min((shows_hi + after).ceil()).max(lo);
+    if hi - lo <= max {
+        return (lo, hi);
+    }
+    let lo = ((shows_lo + shows_hi - max) / 2.0)
+        .floor()
+        .max(lo)
+        .min(hi - max);
+    (lo, lo + max)
 }
 
 /// This frame's slot placement: the pool's slot size and the display scale.
@@ -1094,6 +1148,12 @@ mod tests {
         );
     }
 
+    /// [`RttCoordinateTransform::filter_layer`] on a large window and a
+    /// device that holds it whole.
+    fn uncut_layer(filter: &FilterRegion, scale: f32) -> RttCoordinateTransform {
+        RttCoordinateTransform::filter_layer(filter, scale, [0.0, 0.0, 4096.0, 4096.0], 8192)
+    }
+
     /// A filter layer's target is the padded element box at 1:1, at the
     /// origin the filter arm shifts its subtree by.
     #[test]
@@ -1102,7 +1162,7 @@ mod tests {
             FilterChain::new(Filter::Blur(4.0)),
             [24.0, 24.0, 32.0, 32.0],
         );
-        let xform = RttCoordinateTransform::filter_layer(&filter, 2.0);
+        let xform = uncut_layer(&filter, 2.0);
         assert_eq!(
             xform.origin,
             (24.0, 24.0),
@@ -1116,10 +1176,72 @@ mod tests {
     #[test]
     fn filter_layer_origin_snaps_to_whole_pixels() {
         let fade = FilterRegion::fade([10.3, 20.7, 30.0, 40.0], 0.5);
-        let xform = RttCoordinateTransform::filter_layer(&fade, 2.0);
+        let xform = uncut_layer(&fade, 2.0);
         // Box at 2×: x 20.6..80.6, y 41.4..121.4.
         assert_eq!(xform.origin, (20.0, 41.0));
         assert_eq!(xform.target_dims, (61, 81));
+    }
+
+    /// A layer that fits the device is never cut, however much of it is off
+    /// screen: its key and its cached render stay put while it scrolls.
+    #[test]
+    fn a_layer_that_fits_is_not_cut_to_what_shows() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(4.0)),
+            [-500.0, 20.0, 2000.0, 40.0],
+        );
+        let xform =
+            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 400.0, 300.0], 4096);
+        assert_eq!(xform.origin, (-512.0, 8.0));
+        assert_eq!(xform.target_dims, (2024, 64));
+    }
+
+    /// A layer past the device limit is cut to what shows, grown by the
+    /// blur's reach on both sides; the axis that fits keeps its extent.
+    #[test]
+    fn a_layer_past_the_device_limit_is_cut_to_what_shows() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(4.0)),
+            [20.0, -500.0, 300.0, 40_000.0],
+        );
+        let xform =
+            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 400.0, 300.0], 32_768);
+        assert_eq!(xform.origin, (8.0, -12.0), "3σ = 12 px beyond what shows");
+        assert_eq!(xform.target_dims, (324, 324));
+    }
+
+    /// A drop shadow reaches one way: a pixel shows the shadow of content
+    /// `offset` before it. The cut keeps that content, and only the blur's
+    /// reach after.
+    #[test]
+    fn a_cut_follows_a_drop_shadows_offset() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::DropShadow {
+                offset: [0.0, 10.0],
+                blur: 4.0,
+                color: crate::api::Color::BLACK,
+            }),
+            [0.0, -1000.0, 100.0, 10_000.0],
+        );
+        // σ = 2, so 6 px of blur reach; the shadow moves 10 px down.
+        let xform =
+            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 100.0, 400.0, 200.0], 4096);
+        assert_eq!(xform.origin.1, 84.0, "16 px above what shows");
+        assert_eq!(xform.target_dims.1, 222, "and 6 px below it");
+    }
+
+    /// A window near the limit plus the halo is still too long: the target
+    /// keeps the limit's worth of pixels, centred on what shows.
+    #[test]
+    fn a_cut_past_the_limit_keeps_the_middle_of_what_shows() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(10.0)),
+            [-5000.0, 0.0, 10_000.0, 10.0],
+        );
+        let xform =
+            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 990.0, 10.0], 1000);
+        assert_eq!(xform.origin.0, -5.0);
+        assert_eq!(xform.target_dims.0, 1000);
     }
 
     /// Pixel rects shift by the origin, so a composite covers the pixels its

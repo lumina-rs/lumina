@@ -119,6 +119,31 @@ fn slot_stride(size: u32, alignment: u32) -> u32 {
     size.max(1).next_multiple_of(alignment.max(1))
 }
 
+/// A bind group over a uniform buffer of its own holding `bytes`, for a
+/// `layout` whose one binding is a dynamic-offset uniform buffer: bind it at
+/// offset `0`.
+pub(crate) fn isolated_uniform_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    bytes: &[u8],
+) -> wgpu::BindGroup {
+    use wgpu::util::DeviceExt;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytes,
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
+
 #[cfg(test)]
 mod uniform_slot_tests {
     use super::slot_stride;

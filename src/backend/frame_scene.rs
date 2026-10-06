@@ -398,7 +398,6 @@ impl<'r> FrameScene<'r> {
                 None => self.quads.map(<[Quad]>::to_vec).unwrap_or_default(),
             };
             clipped.groups.extend(ClippedQuadGroup::unclipped(flat));
-            compositor.fit_fade_regions(&mut clipped.groups);
             #[cfg(feature = "profiler")]
             let render_start = record_prepare(compositor, prepare_start);
 

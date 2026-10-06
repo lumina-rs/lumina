@@ -337,7 +337,7 @@ fn premultiply_split_fades(
 /// groups with the fade premultiplied into each quad — the per-primitive fade
 /// for a region that can't be a layer. The regions' text is the caller's to
 /// untag and premultiply the same way.
-pub(crate) fn premultiply_fade_groups(
+fn premultiply_fade_groups(
     groups: &mut [ClippedQuadGroup],
     opacities: &std::collections::HashMap<u64, f32>,
 ) {
