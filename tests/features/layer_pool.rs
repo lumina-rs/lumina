@@ -127,6 +127,36 @@ fn eight_filter_layers_all_draw_on_the_first_frame() {
     assert!(missing.is_empty(), "layers {missing:?} did not draw");
 }
 
+/// Eight copies of one blurred box, each placed by its own inset: the first
+/// renders the layer, the other seven composite that render.
+#[test]
+#[ignore = "requires GPU backend"]
+fn copies_of_one_layer_share_its_render() {
+    const RED: [u8; 3] = [230, 26, 26];
+    let size = (900, 120);
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(size.0, size.1)))
+        .expect("context");
+    let (boxes, samples): (Vec<View>, Vec<Sample>) = (0..8)
+        .map(|i| {
+            let left = 10.0 + i as f32 * 100.0;
+            (
+                blurred_box((left, 30.0), (50.0, 40.0), RED, 2.0, None),
+                ((left as u32 + 25, 50), RED),
+            )
+        })
+        .unzip();
+    let tree = laid_out(&mut ctx, size, boxes);
+
+    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    assert_eq!(
+        ctx.compositor_mut().take_layer_filter_cache_stats(),
+        (7, 1),
+        "(hits, misses) on the first frame"
+    );
+    let missing = undrawn(&pixels, size.0, samples.into_iter());
+    assert!(missing.is_empty(), "copies {missing:?} did not draw");
+}
+
 /// The never-draws case: a chain that changes every frame misses the layer
 /// cache every frame, so every layer renders every frame.
 #[test]

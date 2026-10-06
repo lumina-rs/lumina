@@ -1,8 +1,55 @@
 # Layer pool overflow: filter layers past the per-frame cap vanish
 
-**Status:** not started. Found and measured 2026-10-05; nothing below is
-implemented. This is a handover: the facts are verified as marked, the design
-is a recommendation, not a decision.
+**Status:** COMPLETE on `layer-pool-overflow` (2026-10-05). A landed as
+recommended; B landed as a cut to what shows rather than a degrade; the cache
+key fix landed with them. See *Outcome* for what was built and what the
+handover below did not foresee.
+
+## Outcome
+
+- **A.** A filter layer releases the previous layer's scratch before it
+  acquires its own (`ViewTreeTargetPool::release_active`), so the pool bounds
+  one layer's three targets and a frame holds any number of layers. The idle
+  list, which kept one target per size ever seen, keeps the twelve most
+  recently released and drops any unused for `MAX_IDLE_FRAMES` (four) frames
+  (`end_frame`, for every `ViewTreeTargetPool`). `fit_fade_regions` and its
+  premultiply-past-the-pool fallback are deleted: no fade misses the pool.
+- **What A needed that the handover did not list.** Each layer did get its own
+  frame-uniform slot, but the SDF and text pipelines hold 64 slots a frame in
+  a ring, and the cap had kept the layers inside them; a frame of more would
+  wrap and change what earlier passes read. A layer's quad and text passes now
+  bind uniforms of their own (`SdfPipeline::isolated_frame_bind_group`,
+  `isolated_uniform_bind_group` on the text pipelines), as its chain passes
+  already did.
+- **B, as a cut.** Once A landed, the only layer without a target was one past
+  the device's `max_texture_dimension_2d` — and that was never a skip but a
+  wgpu validation panic (a blurred view 40000 px tall under a window clip).
+  Rather than drawing it unfiltered, `RttCoordinateTransform::filter_layer`
+  cuts such a layer to what shows, grown by how far its chain samples, and
+  keeps it within the limit around what shows; the filter is kept. Layers that
+  fit are not cut, so their cache keys hold while they scroll. The geometry is
+  planned once per group (`FilterLayer`, beside the filter and its cache key)
+  and read by the arm, the layer's text and backdrops, and the key. Chosen
+  with the project lead, 2026-10-05.
+- **The cache key** hashes `Style::paint_hash`: `visual_hash` without the
+  layout fields and `translation`, which only place a quad. Eight copies of
+  one blurred box render once.
+
+Tests: `tests/features/layer_pool.rs` (tests 1 and 2 below, eighty labelled
+layers in one frame, a view taller than any texture, copies sharing a render)
+and `fade_layers::thirteen_simultaneous_fades_each_fade_as_one_layer` (test 3).
+The presence tests that pinned the fallback now hold a fade to one layer behind
+sixteen others. lumina's goldens are unchanged. Two of lumina-ui's had recorded
+the bug: `aqua_buttons` lacked the highlights of its hovered and focused
+buttons and of Delete — the five layers main skipped there, logged by a probe
+— and `aqua_button_truncated` those of its primary buttons. Both were
+regenerated with the highlights drawn.
+
+Still open, in the open-gaps ledger: the alpha-mask arm's pool failure (below)
+and the odd-origin layer corners (*Interactions*), whose fix now costs only
+render time.
+
+The handover as written follows.
 
 ## The symptom (verified)
 
@@ -74,7 +121,9 @@ highlight layers (`highlight_view` in `src/widgets/button.rs`). The
 `aqua_buttons` golden renders a single frame on main without the warning; its
 highlight layers have identical styles and sizes on every button, which is
 consistent with them sharing one cached render within the frame (not verified
-directly). The same golden lost its shine when an unrelated change gave equal
+directly). (2026-10-05: wrong. The warning has no subscriber in lumina-ui's
+harness; a probe on main showed the scene renders eighteen layers and skips
+five, so its baseline lacked those buttons' highlights. See *Outcome*.) The same golden lost its shine when an unrelated change gave equal
 layers different cache keys (see "Interactions").
 
 ## How it happens (read in code)
@@ -142,6 +191,9 @@ Rejected.
 **Recommendation: A, then B.** A removes the cap for every real scene; B is
 the floor for the cases A cannot cover.
 
+> 2026-10-05: B was built as a cut, not a degrade — the layer past the texture
+> limit keeps its filter, cut to what shows. See *Outcome*.
+
 ## Related, found on the way (verified)
 
 - **The layer cache key changes with layout fields that do not change the
@@ -151,7 +203,8 @@ the floor for the cases A cannot cover.
   margins and insets (`inset_left` and friends). The probe's eight identical
   boxes, placed by different `left` values, have eight different keys and
   never share a render. A key built from the drawn appearance only would let
-  translated copies share. Independent of A; worth doing with it.
+  translated copies share. Independent of A; worth doing with it. (2026-10-05:
+  done — the key hashes `Style::paint_hash`.)
 - **The alpha-mask arm fails the whole frame when its pool runs out:**
   `alpha mask target pool exhausted` is returned as `CompositorError`, twice
   (scene arm and layer-target arm). Its cap is 64
@@ -159,7 +212,9 @@ the floor for the cases A cannot cover.
   opposite of B.
 - **The isolation pool** (shared-element sums, `POOL_CAPACITY` 24) skips a
   morph fragment when exhausted — the same hold-to-frame-end shape as the
-  layer pool.
+  layer pool. (2026-10-05: its capacity follows a bound upstream — two
+  targets for each of the ten concurrent morphs the shared-element band
+  allows, plus slack — so it has no open-ended cliff; left as is.)
 
 ## Interactions
 

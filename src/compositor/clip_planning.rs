@@ -352,10 +352,11 @@ fn visible_px(
 /// complete fingerprint of the blurred result: it folds in the filter chain's
 /// parameters, the layer's logical size, its target's size and the render scale
 /// (which set the physical raster and the blur kernel), and each quad's appearance
-/// ([`Style::visual_hash`]) and size. Quad positions are hashed **relative to the
-/// target's origin** — the whole physical pixel it starts at — so a static layer
-/// moved by whole pixels keeps the same key: the texels are unchanged, only the
-/// composite position moves. A sub-pixel move changes where the content falls
+/// ([`Style::paint_hash`], which leaves out what only places a view) and size. Quad
+/// positions are hashed **relative to the target's origin** — the whole physical
+/// pixel it starts at — so a static layer moved by whole pixels keeps the same key,
+/// and copies of one layer share it wherever they are laid out: the texels are
+/// unchanged, only the composite position moves. A sub-pixel move changes where the content falls
 /// within those texels, and so the key. A layer cut to what shows moves its cut
 /// as it scrolls, and with it the key. The key changes exactly when the finished
 /// layer would.
@@ -399,7 +400,7 @@ pub(super) fn layer_filter_cache_key(
         q.position[2].to_bits().hash(&mut hasher);
         q.size[0].to_bits().hash(&mut hasher);
         q.size[1].to_bits().hash(&mut hasher);
-        q.style.visual_hash().hash(&mut hasher);
+        q.style.paint_hash().hash(&mut hasher);
     }
 
     Some(hasher.finish())
@@ -1120,6 +1121,35 @@ mod tests {
         assert_eq!(key(10.25, 0.5), key(10.75, 0.5), "a one-pixel move at 2×");
         assert_ne!(key(10.25, 0.5), key(10.5, 0.5), "a half-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.25, 0.9), "composite opacity");
+    }
+
+    /// Copies of one layer laid out at different places share its key: the
+    /// inset that placed each copy draws nothing.
+    #[test]
+    fn layer_cache_key_ignores_what_only_places_a_copy() {
+        use crate::api::Style;
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        let copy = |x: f32| ClippedQuadGroup {
+            filter: Some(FilterRegion::fade([x, 10.0, 40.0, 20.0], 0.5)),
+            quads: vec![
+                crate::api::Quad::new()
+                    .at(x, 10.0)
+                    .size(40.0, 20.0)
+                    .with_style(
+                        Style::new()
+                            .left(x)
+                            .width(40.0)
+                            .background(crate::api::Color::WHITE),
+                    ),
+            ],
+            ..Default::default()
+        };
+        let key = |x: f32| {
+            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, |_| false)
+                .and_then(|layer| layer.cache_key)
+        };
+        assert_eq!(key(10.0), key(110.0));
     }
 
     /// A layer holding a foreign texture is never cached: its quads stay the same
