@@ -215,6 +215,10 @@ the floor for the cases A cannot cover.
   layer pool. (2026-10-05: its capacity follows a bound upstream — two
   targets for each of the ten concurrent morphs the shared-element band
   allows, plus slack — so it has no open-ended cliff; left as is.)
+  (2026-10-08: wrong. The band does not bound morphs: `morph_z_base` clamps
+  the index, and morphs past the tenth share the last sub-band and still
+  render. Past twelve two-layer sums in a frame the pool skips fragments.
+  See `docs/analyses/LIMITS_AUDIT_2026-10-08.md`, L5.)
 
 ## Interactions
 
