@@ -6,7 +6,12 @@
 //! many layers a frame holds. Each scene here asks for more layers than some
 //! fixed budget would allow — on the first frame, when nothing is cached, and
 //! on every frame, when the chain changes and nothing can be — and samples
-//! every layer. The last asks for one layer larger than any texture.
+//! every layer. One asks for a layer larger than any texture.
+//!
+//! The layer cache is bounded by texels — four screens of them — not by how
+//! many layers it holds: a static scene of many small layers is served from
+//! it whole, and a scene past the budget keeps what fits cached instead of
+//! evicting layers the frame is about to draw.
 
 use lumina::api::{Color, Filter, Position, Style, View};
 use lumina::layout::ViewTree;
@@ -53,7 +58,7 @@ fn blurred_box(
     }
 }
 
-/// A distinct sRGB colour per index below 100, so no two layers share a
+/// A distinct sRGB colour per index up to 195, so no two layers share a
 /// cached render.
 fn color_of(i: usize) -> [u8; 3] {
     let i = i as u8;
@@ -238,6 +243,134 @@ fn a_blurred_view_taller_than_any_texture_draws_blurred() {
         "the page's middle is its colour"
     );
     // The left edge, blurred: half the colour over black.
+    let edge = pixels[((150 * size.0 + 20) * 4) as usize];
+    assert!(
+        (60..200).contains(&edge),
+        "the page's edge is soft, not cut or missing: red {edge}"
+    );
+}
+
+/// Screens of texels the layer cache holds.
+const CACHED_LAYER_SCREENS: u64 = 4;
+
+/// The `(hits, misses)` of `frames` renders of `tree`, each checked to draw
+/// every one of `samples`.
+fn render_frames(
+    ctx: &mut HeadlessContext,
+    tree: &ViewTree,
+    width: u32,
+    samples: &[Sample],
+    frames: usize,
+) -> Vec<(u32, u32)> {
+    (0..frames)
+        .map(|frame| {
+            let pixels = ctx.render_clipped_view_tree(tree, CLEAR).expect("render");
+            let missing = undrawn(&pixels, width, samples.iter().copied());
+            assert!(
+                missing.is_empty(),
+                "frame {frame}: layers {missing:?} did not draw"
+            );
+            ctx.compositor_mut().take_layer_filter_cache_stats()
+        })
+        .collect()
+}
+
+/// Eighty highlights that never change cover a quarter of the window, well
+/// within the budget: after the first frame every one is a cache hit.
+#[test]
+#[ignore = "requires GPU backend"]
+fn eighty_static_layers_are_all_served_from_the_cache() {
+    const LAYERS: usize = 80;
+    let size = (900, 400);
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(size.0, size.1)))
+        .expect("context");
+    let (boxes, samples): (Vec<View>, Vec<Sample>) = (0..LAYERS)
+        .map(|i| {
+            let left = 5.0 + (i % 10) as f32 * 90.0;
+            let top = 5.0 + (i / 10) as f32 * 45.0;
+            let color = color_of(i);
+            (
+                blurred_box((left, top), (60.0, 30.0), color, 2.0, None),
+                ((left as u32 + 30, top as u32 + 15), color),
+            )
+        })
+        .unzip();
+    let tree = laid_out(&mut ctx, size, boxes);
+
+    let stats = render_frames(&mut ctx, &tree, size.0, &samples, 4);
+    assert_eq!(stats[0], (0, LAYERS as u32), "the first frame renders each");
+    for (frame, &stat) in stats.iter().enumerate().skip(1) {
+        assert_eq!(stat, (LAYERS as u32, 0), "frame {frame}");
+    }
+}
+
+/// Thirty-six overlapping layers of 240×180, together past four screens of
+/// a 600×450 window. Every layer draws on every frame; the cache holds no
+/// more than its budget, and the same layers hit it frame after frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn layers_past_the_budget_keep_what_fits_cached() {
+    const COLUMNS: usize = 6;
+    const LAYERS: usize = COLUMNS * COLUMNS;
+    let size = (600, 450);
+    let budget = CACHED_LAYER_SCREENS * u64::from(size.0 * size.1);
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(size.0, size.1)))
+        .expect("context");
+    // Each box covers four cells each way and is painted after the boxes
+    // above and to its left, so its first cell shows it alone.
+    let (boxes, samples): (Vec<View>, Vec<Sample>) = (0..LAYERS)
+        .map(|i| {
+            let left = (i % COLUMNS) as f32 * 60.0;
+            let top = (i / COLUMNS) as f32 * 45.0;
+            let color = color_of(i * 5);
+            (
+                blurred_box((left, top), (240.0, 180.0), color, 2.0, None),
+                ((left as u32 + 30, top as u32 + 22), color),
+            )
+        })
+        .unzip();
+    let tree = laid_out(&mut ctx, size, boxes);
+
+    // A box padded by 3σ = 6 px each side.
+    const LAYER_TEXELS: u64 = 252 * 192;
+    let fit = budget / LAYER_TEXELS;
+
+    let stats = render_frames(&mut ctx, &tree, size.0, &samples, 4);
+    assert_eq!(
+        ctx.compositor_mut().layer_filter_cache_texels(),
+        fit * LAYER_TEXELS,
+        "the cache fills its budget and no more"
+    );
+    let cached = (fit as u32, LAYERS as u32 - fit as u32);
+    assert!(
+        stats[1..].iter().all(|&stat| stat == cached),
+        "the {} layers that fit stay cached: {stats:?}",
+        cached.0
+    );
+}
+
+/// A blurred view two thousand pixels tall fits any device's textures but
+/// not the cache: it is cut to what shows, draws blurred, and is served
+/// from the cache on the next frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_layer_past_the_budget_is_cut_to_what_shows_and_cached() {
+    const RED: [u8; 3] = [230, 26, 26];
+    let size = (400, 300);
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(size.0, size.1)))
+        .expect("context");
+    let page = blurred_box((20.0, -500.0), (300.0, 2000.0), RED, 4.0, None);
+    let tree = laid_out(&mut ctx, size, vec![page]);
+
+    let stats = render_frames(&mut ctx, &tree, size.0, &[((170, 150), RED)], 2);
+    assert_eq!(stats, [(0, 1), (1, 0)], "rendered once, then cached");
+    // 3σ = 12 px of reach beside and beyond the window.
+    assert_eq!(
+        ctx.compositor_mut().layer_filter_cache_texels(),
+        324 * 324,
+        "the layer is cut to the window and the blur's reach"
+    );
+    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
     let edge = pixels[((150 * size.0 + 20) * 4) as usize];
     assert!(
         (60..200).contains(&edge),

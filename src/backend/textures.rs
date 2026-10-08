@@ -1636,17 +1636,22 @@ pub(crate) fn calculate_mip_levels(width: u32, height: u32) -> u32 {
     (width.max(height) as f32).log2().floor() as u32 + 1
 }
 
-/// GPU bytes of an RGBA8 texture with `mip_levels` levels: each level halves
-/// both dimensions (never below one texel), so a full chain costs about a
-/// third more than the base level.
-fn mip_chain_bytes(width: u32, height: u32, mip_levels: u32) -> u64 {
+/// Texels of a `width × height` texture with `mip_levels` levels: each level
+/// halves both dimensions (never below one texel), so a full chain holds
+/// about a third more than the base level.
+pub(crate) fn mip_chain_texels(width: u32, height: u32, mip_levels: u32) -> u64 {
     (0..mip_levels)
         .map(|level| {
             let w = u64::from((width >> level).max(1));
             let h = u64::from((height >> level).max(1));
-            w * h * 4
+            w * h
         })
         .sum()
+}
+
+/// GPU bytes of an RGBA8 texture with `mip_levels` levels.
+fn mip_chain_bytes(width: u32, height: u32, mip_levels: u32) -> u64 {
+    mip_chain_texels(width, height, mip_levels) * 4
 }
 
 /// Returns bytes per pixel for uncompressed texture formats.
@@ -3056,12 +3061,17 @@ mod tests {
     }
 
     #[test]
-    fn mip_chain_bytes_sums_every_level() {
-        assert_eq!(mip_chain_bytes(4, 4, 1), 64);
-        // 4×4 + 2×2 + 1×1 texels, 4 bytes each.
-        assert_eq!(mip_chain_bytes(4, 4, 3), (16 + 4 + 1) * 4);
+    fn mip_chain_texels_sums_every_level() {
+        assert_eq!(mip_chain_texels(4, 4, 1), 16);
+        // 4×4 + 2×2 + 1×1.
+        assert_eq!(mip_chain_texels(4, 4, 3), 16 + 4 + 1);
         // A narrow level clamps to one texel wide, not zero.
-        assert_eq!(mip_chain_bytes(8, 2, 4), (16 + 4 + 2 + 1) * 4);
+        assert_eq!(mip_chain_texels(8, 2, 4), 16 + 4 + 2 + 1);
+    }
+
+    #[test]
+    fn mip_chain_bytes_are_four_per_texel() {
+        assert_eq!(mip_chain_bytes(4, 4, 3), (16 + 4 + 1) * 4);
     }
 
     // ==================== New Error Variant Tests ====================

@@ -302,18 +302,20 @@ pub(super) struct FilterLayer {
 
 impl FilterLayer {
     /// The layer for `group`'s filter, drawn on a `viewport`-sized target by
-    /// a device whose textures hold `max_dim` pixels a side; `None` when the
-    /// group has no filter.
+    /// a device whose textures hold `max_dim` pixels a side, for a layer
+    /// cache that holds `max_texels`; `None` when the group has no filter.
     pub(super) fn plan(
         group: &crate::layout::ClippedQuadGroup,
         scale: f32,
         viewport: (u32, u32),
         max_dim: u32,
+        max_texels: u64,
         is_foreign: impl Fn(crate::api::TextureId) -> bool,
     ) -> Option<Self> {
         let region = group.filter.clone()?;
         let visible = visible_px(group.clip_rect, group.alpha_mask.as_ref(), scale, viewport);
-        let target = RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim);
+        let target =
+            RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim, max_texels);
         let cache_key = layer_filter_cache_key(group, &region, target, scale, is_foreign);
         Some(Self {
             region,
@@ -1114,8 +1116,10 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32, opacity: f32| {
-            super::FilterLayer::plan(&group(x, opacity), 2.0, (400, 300), 8192, |_| false)
-                .and_then(|layer| layer.cache_key)
+            super::FilterLayer::plan(&group(x, opacity), 2.0, (400, 300), 8192, u64::MAX, |_| {
+                false
+            })
+            .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.25, 0.5), key(11.25, 0.5), "a two-pixel move at 2×");
         assert_eq!(key(10.25, 0.5), key(10.75, 0.5), "a one-pixel move at 2×");
@@ -1146,7 +1150,7 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32| {
-            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, |_| false)
+            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, u64::MAX, |_| false)
                 .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.0), key(110.0));
@@ -1167,7 +1171,7 @@ mod tests {
         };
         let is_foreign = |id: TextureId| id == foreign.texture();
         let key = |group: &ClippedQuadGroup| {
-            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, is_foreign)
+            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, u64::MAX, is_foreign)
                 .and_then(|layer| layer.cache_key)
         };
 

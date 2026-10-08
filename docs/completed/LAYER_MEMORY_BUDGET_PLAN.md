@@ -1,6 +1,30 @@
 # Layer memory budget: texels scaled to the screen, not layer counts
 
-**Status:** IN PROGRESS on `layer-memory-budget` (2026-10-08).
+**Status:** COMPLETE on `layer-memory-budget` (2026-10-08). Built as
+designed below, with one refinement; see *Outcome*.
+
+## Outcome
+
+- **The cache** holds `CACHED_LAYER_SCREENS` (4) screens of texels, pins what
+  the last two frames drew, recycles a same-size unpinned texture in place,
+  and refuses a layer the pinned entries leave no room for; the arm then
+  composites it from scratch. `max_live`, `max_free` and the free list are
+  gone. Eighty static layers are now eighty hits a frame (main: 14 hits, 66
+  misses). Thirty-six layers over a 600×450 window's budget keep the 22 that
+  fit cached on every frame and render the other 14.
+- **The idle scratch** is `IdleLimit::Texels`, one screen, set each frame so
+  it follows the window; the set just released is always kept.
+  `LAYER_POOL_IDLE_TARGETS` is gone.
+- **The cut**, refined: the budget is held against the layer as the device
+  limit leaves it, not its uncut extent. A layer the texture limit cut on its
+  long side, and within the budget so cut, keeps its short side whole.
+- **Verification on this Mac** (golden baselines are the workstation's, so
+  compared with `GOLDEN_MAX_DIFF_PERCENT=1`): every lumina test binary
+  fails nothing main does not (both: ignored doctests run by
+  `--include-ignored`, `glass_fit` without its reference set, and two
+  backdrop goldens across GPUs). lumina-ui against the branch: 1561 passed,
+  the same three `menu_*` goldens failing as on main; the Aqua goldens pass.
+  Exact comparison on the recorded GPU was not run.
 
 Follows `docs/completed/LAYER_POOL_OVERFLOW_PLAN.md`, which removed the
 per-frame cap of four filter layers. That cap was never chosen for filter
@@ -166,7 +190,9 @@ the tests below.
 - **Transformed trees** keep `DEFAULT_MAX_ACTIVE_TARGETS = 4`: their targets
   really are alive together (sampled by the scene drawn after), so a cap on
   targets at once is the right shape, but in bytes. The fifth transformed
-  tree in a frame fails it with `ResourcePoolExhausted`. Not probed.
+  tree in a frame is not drawn: `FrameScene` logs `transformed view tree not
+  drawn` and leaves it out — the skip the overflow plan removed for filter
+  layers. Not probed.
 - **The alpha-mask pool** (64) fails the frame when exhausted; already in the
   open-gaps ledger.
 - **An animating layer is copied into the cache every frame** for no hits;

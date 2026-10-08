@@ -137,34 +137,55 @@ impl RttCoordinateTransform {
     /// opposite side's padding away, so the cut holds every pixel that shows
     /// and everything they sample. A cut still too long (a window near the
     /// limit, plus the halo) keeps `max_dim` pixels around `visible`'s middle.
+    ///
+    /// A layer that, so fitted, holds more than `max_texels` could never be
+    /// cached, and would draw whole every frame: it is cut to what shows on
+    /// both sides.
     pub fn filter_layer(
         filter: &FilterRegion,
         scale: f32,
         visible: [f32; 4],
         max_dim: u32,
+        max_texels: u64,
     ) -> Self {
         let [bx, by, bw, bh] = filter.bounds;
         let [pad_l, pad_t, pad_r, pad_b] = filter.chain.spatial_padding();
         let [vx, vy, vw, vh] = visible;
         let max = max_dim as f32;
-        let (left, right) = fit_span(
-            (
-                ((bx - pad_l) * scale).floor(),
-                ((bx + bw + pad_r) * scale).ceil(),
-            ),
-            (vx, vx + vw),
-            (pad_r * scale, pad_l * scale),
-            max,
+        let across = (
+            ((bx - pad_l) * scale).floor(),
+            ((bx + bw + pad_r) * scale).ceil(),
         );
-        let (top, bottom) = fit_span(
-            (
-                ((by - pad_t) * scale).floor(),
-                ((by + bh + pad_b) * scale).ceil(),
-            ),
-            (vy, vy + vh),
-            (pad_b * scale, pad_t * scale),
-            max,
+        let down = (
+            ((by - pad_t) * scale).floor(),
+            ((by + bh + pad_b) * scale).ceil(),
         );
+        let fit = |cut| {
+            (
+                fit_span(
+                    across,
+                    (vx, vx + vw),
+                    (pad_r * scale, pad_l * scale),
+                    max,
+                    cut,
+                ),
+                fit_span(
+                    down,
+                    (vy, vy + vh),
+                    (pad_b * scale, pad_t * scale),
+                    max,
+                    cut,
+                ),
+            )
+        };
+        let ((left, right), (top, bottom)) = match fit(false) {
+            ((left, right), (top, bottom))
+                if f64::from(right - left) * f64::from(bottom - top) > max_texels as f64 =>
+            {
+                fit(true)
+            }
+            fitted => fitted,
+        };
         Self {
             origin: (left, top),
             target_dims: (
@@ -211,17 +232,18 @@ impl RttCoordinateTransform {
 }
 
 /// A layer's whole-pixel span `lo..hi` on one axis, fitted to `max` pixels.
-/// A span that fits is kept. One that does not is cut to `shows` — the part
-/// of the axis that can show — widened by `reach`, how far before and after
-/// a shown pixel the chain samples; and if that is still too long, to `max`
-/// pixels centred on `shows`.
+/// A span that fits is kept unless `cut`. One that does not, or is `cut`, is
+/// cut to `shows` — the part of the axis that can show — widened by `reach`,
+/// how far before and after a shown pixel the chain samples; and if that is
+/// still too long, to `max` pixels centred on `shows`.
 fn fit_span(
     (lo, hi): (f32, f32),
     (shows_lo, shows_hi): (f32, f32),
     (before, after): (f32, f32),
     max: f32,
+    cut: bool,
 ) -> (f32, f32) {
-    if hi - lo <= max {
+    if !cut && hi - lo <= max {
         return (lo, hi);
     }
     let lo = lo.max((shows_lo - before).floor());
@@ -1148,11 +1170,20 @@ mod tests {
         );
     }
 
-    /// [`RttCoordinateTransform::filter_layer`] on a large window and a
-    /// device that holds it whole.
+    /// [`RttCoordinateTransform::filter_layer`] on a large window, a device
+    /// that holds it whole, and no texel budget.
     fn uncut_layer(filter: &FilterRegion, scale: f32) -> RttCoordinateTransform {
-        RttCoordinateTransform::filter_layer(filter, scale, [0.0, 0.0, 4096.0, 4096.0], 8192)
+        RttCoordinateTransform::filter_layer(
+            filter,
+            scale,
+            [0.0, 0.0, 4096.0, 4096.0],
+            8192,
+            u64::MAX,
+        )
     }
+
+    /// Four screens of a 400×300 window: the layer cache's budget there.
+    const WINDOW_BUDGET: u64 = 4 * 400 * 300;
 
     /// A filter layer's target is the padded element box at 1:1, at the
     /// origin the filter arm shifts its subtree by.
@@ -1182,16 +1213,22 @@ mod tests {
         assert_eq!(xform.target_dims, (61, 81));
     }
 
-    /// A layer that fits the device is never cut, however much of it is off
-    /// screen: its key and its cached render stay put while it scrolls.
+    /// A layer that fits the device and the texel budget is never cut,
+    /// however much of it is off screen: its key and its cached render stay
+    /// put while it scrolls.
     #[test]
     fn a_layer_that_fits_is_not_cut_to_what_shows() {
         let filter = FilterRegion::new(
             FilterChain::new(Filter::Blur(4.0)),
             [-500.0, 20.0, 2000.0, 40.0],
         );
-        let xform =
-            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 400.0, 300.0], 4096);
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 0.0, 400.0, 300.0],
+            4096,
+            WINDOW_BUDGET,
+        );
         assert_eq!(xform.origin, (-512.0, 8.0));
         assert_eq!(xform.target_dims, (2024, 64));
     }
@@ -1204,10 +1241,54 @@ mod tests {
             FilterChain::new(Filter::Blur(4.0)),
             [20.0, -500.0, 300.0, 40_000.0],
         );
-        let xform =
-            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 400.0, 300.0], 32_768);
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 0.0, 400.0, 300.0],
+            32_768,
+            u64::MAX,
+        );
         assert_eq!(xform.origin, (8.0, -12.0), "3σ = 12 px beyond what shows");
         assert_eq!(xform.target_dims, (324, 324));
+    }
+
+    /// A layer the cache could never hold is cut to what shows on both
+    /// sides, though the device would hold it whole.
+    #[test]
+    fn a_layer_past_the_texel_budget_is_cut_to_what_shows() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(4.0)),
+            [-500.0, -1000.0, 2000.0, 3000.0],
+        );
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 0.0, 400.0, 300.0],
+            32_768,
+            WINDOW_BUDGET,
+        );
+        assert_eq!(xform.origin, (-12.0, -12.0), "3σ = 12 px beyond what shows");
+        assert_eq!(xform.target_dims, (424, 324));
+    }
+
+    /// The budget is held against the layer the device can hold: one cut
+    /// on its long side to fit the device, and within the budget so cut,
+    /// keeps its short side whole.
+    #[test]
+    fn a_layer_the_device_cut_to_fit_the_budget_keeps_its_other_side() {
+        let filter = FilterRegion::new(
+            FilterChain::new(Filter::Blur(4.0)),
+            [-500.0, -500.0, 1000.0, 40_000.0],
+        );
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 0.0, 400.0, 300.0],
+            32_768,
+            WINDOW_BUDGET,
+        );
+        assert_eq!(xform.origin, (-512.0, -12.0));
+        assert_eq!(xform.target_dims, (1024, 324));
     }
 
     /// A drop shadow reaches one way: a pixel shows the shadow of content
@@ -1224,8 +1305,13 @@ mod tests {
             [0.0, -1000.0, 100.0, 10_000.0],
         );
         // σ = 2, so 6 px of blur reach; the shadow moves 10 px down.
-        let xform =
-            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 100.0, 400.0, 200.0], 4096);
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 100.0, 400.0, 200.0],
+            4096,
+            u64::MAX,
+        );
         assert_eq!(xform.origin.1, 84.0, "16 px above what shows");
         assert_eq!(xform.target_dims.1, 222, "and 6 px below it");
     }
@@ -1238,8 +1324,13 @@ mod tests {
             FilterChain::new(Filter::Blur(10.0)),
             [-5000.0, 0.0, 10_000.0, 10.0],
         );
-        let xform =
-            RttCoordinateTransform::filter_layer(&filter, 1.0, [0.0, 0.0, 990.0, 10.0], 1000);
+        let xform = RttCoordinateTransform::filter_layer(
+            &filter,
+            1.0,
+            [0.0, 0.0, 990.0, 10.0],
+            1000,
+            u64::MAX,
+        );
         assert_eq!(xform.origin.0, -5.0);
         assert_eq!(xform.target_dims.0, 1000);
     }

@@ -93,9 +93,17 @@ fn apply_load_op(
 /// layer draws into the same targets and a frame holds any number of layers.
 const TARGETS_PER_FILTER: usize = 3;
 
-/// Released layer targets kept for reuse: four filter layers' scratch, so a
-/// frame alternating between a few layer sizes does not reallocate for each.
-const LAYER_POOL_IDLE_TARGETS: usize = 12;
+/// Screens of texels the layer cache holds. Layers are mostly what shows, so
+/// together they rarely pass a screen or two however many there are; four
+/// holds a screen of them and their reach, a screen-sized layer on each side
+/// of a transition, and layers reaching past the window, which stay whole
+/// while they fit.
+const CACHED_LAYER_SCREENS: u64 = 4;
+
+/// Screens of texels the layer pool keeps of released scratch, for layers
+/// that render every frame. Scratch saves only an allocation, and the set
+/// just released is kept past the limit, so one screen is enough.
+const IDLE_SCRATCH_SCREENS: u64 = 1;
 
 /// The compositor orchestrates rendering passes.
 ///
@@ -3793,6 +3801,25 @@ impl Compositor {
         self.layer_filter_cache.take_stats()
     }
 
+    /// Texels the layer-filter cache holds; its memory is this many texels of
+    /// the render format.
+    pub fn layer_filter_cache_texels(&self) -> u64 {
+        self.layer_filter_cache.texels()
+    }
+
+    /// Texels the layer-filter cache may hold: [`CACHED_LAYER_SCREENS`] of the
+    /// window.
+    fn layer_cache_budget(&self) -> u64 {
+        CACHED_LAYER_SCREENS * self.screen_texels()
+    }
+
+    /// Texels in the window: the unit layer memory is budgeted in, since it
+    /// tracks both the device and how much filtered content can show.
+    fn screen_texels(&self) -> u64 {
+        let (width, height) = self.state.physical_size;
+        u64::from(width) * u64::from(height)
+    }
+
     /// Blits the cached textures of the scroll containers in `keys` into the
     /// scene at their visible windows. Cache entries own their target via
     /// Arc, so both fresh and cached containers have a live texture to blit
@@ -4064,6 +4091,7 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?
             .limits()
             .max_texture_dimension_2d;
+        let layer_cache_budget = self.layer_cache_budget();
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
 
@@ -4098,6 +4126,7 @@ impl Compositor {
                 scale,
                 self.state.physical_size,
                 max_texture_dim,
+                layer_cache_budget,
                 is_foreign,
             );
 
@@ -5844,8 +5873,8 @@ impl Compositor {
             pool.end_frame();
         }
 
-        // Retire filter-layer cache entries unused for a few frames into the cache's
-        // reuse pool (so an animating filter recycles textures rather than churning).
+        // Free filter layers not drawn for a few frames: a layer that left the
+        // screen lets go of its texture without waiting for the budget to fill.
         self.layer_filter_cache.end_frame(self.frame_number, 4);
 
         // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
@@ -7303,16 +7332,20 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     resources.sdf_pipeline.surface_format()
                 };
+                let idle_scratch = crate::compositor::resources::IdleLimit::Texels(
+                    IDLE_SCRATCH_SCREENS * self.screen_texels(),
+                );
+                let layer_cache_budget = self.layer_cache_budget();
                 if let Some(resources) = self.resources.as_mut() {
-                    if resources.layer_filter_pool.is_none() {
-                        resources.layer_filter_pool = Some(
+                    resources
+                        .layer_filter_pool
+                        .get_or_insert_with(|| {
                             crate::compositor::resources::ViewTreeTargetPool::with_capacity(
                                 render_format,
                                 TARGETS_PER_FILTER,
                             )
-                            .with_max_idle(LAYER_POOL_IDLE_TARGETS),
-                        );
-                    }
+                        })
+                        .set_idle_limit(idle_scratch);
                     if resources.blur_pipeline.is_none() {
                         resources.blur_pipeline = Some(
                             crate::backend::pipelines::BlurPipeline::new(&device, render_format),
@@ -7790,18 +7823,21 @@ impl Compositor {
                     }
                     let current = bufs[cur].base.clone();
 
-                    // Persist the finished layer for later frames (keyed groups only):
-                    // copy the blurred result into a cross-frame cache texture, which
-                    // the next unchanged frame composites directly via the hit path.
-                    if let Some(k) = cache_key {
-                        let persistent = self.layer_filter_cache.allocate(
+                    // Persist the finished layer for later frames (keyed groups the
+                    // budget has room for): copy the blurred result into a cross-frame
+                    // cache texture, which the next unchanged frame composites directly
+                    // via the hit path. Any other layer composites from its scratch.
+                    if let Some(persistent) = cache_key.and_then(|k| {
+                        self.layer_filter_cache.allocate(
                             &device,
                             render_format,
                             k,
                             rtt_w,
                             rtt_h,
                             frame_number,
-                        );
+                            layer_cache_budget,
+                        )
+                    }) {
                         let persistent_view = persistent.view.clone();
                         let resources = self
                             .resources
