@@ -665,14 +665,14 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let frame_uniforms_offset = {
+        let frame_bind_group = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             resources
                 .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+                .create_frame_bind_group(device, &frame_uniforms, None)
         };
 
         // =========================================================================
@@ -954,7 +954,8 @@ impl Compositor {
             let ctx = ExecutionContext {
                 sorted_data: &render_data,
                 text_ranges,
-                frame_uniforms_offset,
+                frame_bind_group: frame_bind_group.clone(),
+                scene_frame_bind_group: None,
                 clear_color: request.clear_color,
                 texture: request.texture,
                 textures: request.textures,
@@ -1041,7 +1042,8 @@ impl Compositor {
             // Build execution context
             let ctx = ExecutionContext {
                 sorted_data: &render_data,
-                frame_uniforms_offset,
+                frame_bind_group: frame_bind_group.clone(),
+                scene_frame_bind_group: None,
                 clear_color: request.clear_color,
                 texture: request.texture,
                 textures: request.textures,
@@ -1111,14 +1113,17 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let frame_uniforms_offset = {
+        let (frame_bind_group, scene_frame_bind_group) = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+            let sdf = &resources.sdf_pipeline;
+            let scene = &resources.render_targets.scene.view;
+            (
+                sdf.create_frame_bind_group(device, &frame_uniforms, None),
+                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
+            )
         };
 
         // =========================================================================
@@ -1404,7 +1409,8 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            frame_uniforms_offset,
+            frame_bind_group,
+            scene_frame_bind_group,
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
@@ -1559,14 +1565,17 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             self.frame_uniforms([width as f32, height as f32], time, request.cursor);
-        let frame_uniforms_offset = {
+        let (frame_bind_group, scene_frame_bind_group) = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+            let sdf = &resources.sdf_pipeline;
+            let scene = &resources.render_targets.scene.view;
+            (
+                sdf.create_frame_bind_group(device, &frame_uniforms, None),
+                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
+            )
         };
 
         // =========================================================================
@@ -2053,7 +2062,8 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            frame_uniforms_offset,
+            frame_bind_group,
+            scene_frame_bind_group,
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
@@ -2103,14 +2113,17 @@ impl Compositor {
         // Prepare frame uniforms for SDF pipeline
         let frame_uniforms =
             self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let frame_uniforms_offset = {
+        let (frame_bind_group, scene_frame_bind_group) = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+            let sdf = &resources.sdf_pipeline;
+            let scene = &resources.render_targets.scene.view;
+            (
+                sdf.create_frame_bind_group(device, &frame_uniforms, None),
+                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
+            )
         };
 
         // =========================================================================
@@ -2463,7 +2476,8 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            frame_uniforms_offset,
+            frame_bind_group,
+            scene_frame_bind_group,
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,

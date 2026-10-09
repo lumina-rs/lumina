@@ -59,8 +59,11 @@ pub(crate) struct ExecutionContext<'a> {
     /// Pre-computed text buffer ranges for each batch.
     #[cfg(feature = "text")]
     pub text_ranges: HashMap<usize, TextBatchRange>,
-    /// Dynamic offset for frame uniforms bind group (group 2).
-    pub frame_uniforms_offset: u32,
+    /// The plan's frame uniforms at group 2, with the dummy scene capture.
+    pub frame_bind_group: wgpu::BindGroup,
+    /// The same uniforms with the Scene target as the capture, for plans
+    /// that capture the scene; `None` for plans that never do.
+    pub scene_frame_bind_group: Option<wgpu::BindGroup>,
     /// Clear color for the frame.
     pub clear_color: wgpu::Color,
     /// Optional texture bind group for textured quads (legacy single-texture path).
@@ -560,6 +563,10 @@ impl Compositor {
         // run after it exists and don't render into it.
         let use_scene_capture = scene_captured
             && !matches!(target_type, RenderTarget::Scene | RenderTarget::Feedback(_));
+        let frame_bind_group = match &ctx.scene_frame_bind_group {
+            Some(scene_frame_bind_group) if use_scene_capture => scene_frame_bind_group,
+            _ => &ctx.frame_bind_group,
+        };
         // Handle SolidRegions special case - renders from solid_region_buffer
         if let super::ContentSelector::SolidRegions { count } = selector {
             if *count > 0 {
@@ -620,11 +627,7 @@ impl Compositor {
                     &[],
                 );
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(
-                    2,
-                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                    &[ctx.frame_uniforms_offset],
-                );
+                render_pass.set_bind_group(2, &ctx.frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
                 render_pass.draw(0..6, 0..*count);
@@ -702,7 +705,7 @@ impl Compositor {
                             super::FeedbackTarget { current_buffer },
                             *start,
                             *count,
-                            ctx.frame_uniforms_offset,
+                            &ctx.frame_bind_group,
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
@@ -724,9 +727,8 @@ impl Compositor {
                             *start,
                             *count,
                             ctx.clear_color,
-                            ctx.frame_uniforms_offset,
+                            frame_bind_group,
                             is_first,
-                            use_scene_capture,
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
@@ -749,11 +751,6 @@ impl Compositor {
                         if count > 0 {
                             if is_feedback_target {
                                 let current_buffer = self.state.feedback_buffer_index;
-                                let stored_queue = self
-                                    .state
-                                    .stored_queue
-                                    .clone()
-                                    .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -762,7 +759,6 @@ impl Compositor {
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_text_instance_range_to_feedback_target(
                                     resources,
-                                    &stored_queue,
                                     device,
                                     encoder,
                                     super::FeedbackTarget { current_buffer },
@@ -797,11 +793,6 @@ impl Compositor {
                         if count > 0 {
                             if is_feedback_target {
                                 let current_buffer = self.state.feedback_buffer_index;
-                                let stored_queue = self
-                                    .state
-                                    .stored_queue
-                                    .clone()
-                                    .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -810,7 +801,6 @@ impl Compositor {
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_styled_text_instance_range_to_feedback_target(
                                     resources,
-                                    &stored_queue,
                                     device,
                                     encoder,
                                     super::FeedbackTarget { current_buffer },
@@ -863,11 +853,6 @@ impl Compositor {
                                     height,
                                 )?;
 
-                                let stored_queue = self
-                                    .state
-                                    .stored_queue
-                                    .clone()
-                                    .ok_or(CompositorError::NotInitialized)?;
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -876,7 +861,6 @@ impl Compositor {
                                 let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_vibrant_text_instance_range_to_feedback_target(
                                     resources,
-                                    &stored_queue,
                                     device,
                                     encoder,
                                     super::FeedbackTarget { current_buffer },

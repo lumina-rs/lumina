@@ -184,12 +184,12 @@ fn layers_whose_chain_changes_every_frame_all_draw_every_frame() {
     }
 }
 
-/// More labelled layers than a frame has uniform slots: each layer's quad
-/// pass and text pass bind uniforms of their own, so none may come from a
-/// budget shared with the rest of the frame.
+/// Eighty labelled layers in one frame: each layer's quad pass and text pass
+/// bind uniforms of their own, so however many layers a frame holds, each
+/// draws at its own viewport.
 #[test]
 #[ignore = "requires GPU backend"]
-fn more_labelled_layers_than_uniform_slots_all_draw() {
+fn eighty_labelled_layers_all_draw() {
     const COLUMNS: usize = 10;
     const ROWS: usize = 8;
     let size = (900, 300);

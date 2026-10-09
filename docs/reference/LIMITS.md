@@ -376,7 +376,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the display to free a texture; wgpu clamps the hint per backend and OpenGL ignores it
 - **Tested by:** untested
 
-## Uniform rings and alignment
+## Uniform alignment
 
 ### `UNIFORM_ALIGNMENT`
 
@@ -404,74 +404,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the slot rounded up to the next multiple of `UNIFORM_ALIGNMENT`
 - **Past it:** a struct past 256 bytes fails `material_uniforms_size`; shipped, each region's write
   would run into the next slot and the last slot's binding past the buffer's end
-- **Tested by:** untested
-
-### `SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS`
-
-`src/backend/pipelines/sdf.rs`
-
-- **Value:** `64`
-- **Unit:** count (frame-uniform writes per frame)
-- **Bounds:** SDF passes per frame: the main pass, each scroll content layer, screen layer and
-  transformed tree rendered offscreen, and two per alpha-masked group
-- **Derived from:** none. "the budget is sized well above any realistic pass count" (audit L7)
-- **Past it:** debug builds panic in a `debug_assert!`; release builds wrap (`% 64`) onto the
-  frame's first slot, and that pass draws with the 65th's viewport: zoomed, misplaced quads
-- **Tested by:** untested
-
-### `TextPipeline::MAX_UNIFORM_SLOTS`
-
-`src/backend/pipelines/text.rs`
-
-- **Value:** `64`
-- **Unit:** count (plain-text uniform writes per frame)
-- **Bounds:** plain-text draws per frame: one per text batch on the flat path, one per phase and
-  z-band holding text on the clipped path, one per offscreen text pass (scroll, screen, tree)
-- **Derived from:** none. "the budget is sized well above any realistic pass count per frame"
-  (audit L7)
-- **Past it:** debug builds panic in a `debug_assert!`; release builds wrap onto the frame's first
-  slot. Main-pass draws share one viewport, so only an offscreen pass's text visibly moves
-- **Tested by:** untested
-
-### `StyledTextPipeline::MAX_UNIFORM_SLOTS`
-
-`src/backend/pipelines/text.rs`
-
-- **Value:** `64`
-- **Unit:** count (styled-text uniform writes per frame)
-- **Bounds:** styled-text draws per frame: one per text batch on the flat path, one per phase and
-  z-band holding text on the clipped path, one per offscreen text pass (scroll, screen, tree)
-- **Derived from:** none. "the budget is sized well above any realistic pass count per frame"
-  (audit L7)
-- **Past it:** debug builds panic in a `debug_assert!`; release builds wrap onto the frame's first
-  slot. Main-pass draws share one viewport, so only an offscreen pass's text visibly moves
-- **Tested by:** untested
-
-### `SdfTextPipeline::MAX_UNIFORM_SLOTS`
-
-`src/backend/pipelines/sdf_text.rs`
-
-- **Value:** `64`
-- **Unit:** count (scalable-text uniform writes per frame)
-- **Bounds:** scalable-text draws per frame: one per phase and z-band holding it on the clipped
-  path, one per offscreen text pass (scroll, screen, tree)
-- **Derived from:** none. "Upper bound on SDF text passes per frame" is all its doc says (audit L7)
-- **Past it:** debug builds panic in a `debug_assert!`; release builds wrap onto the frame's first
-  slot. Main-pass draws share one viewport, so only an offscreen pass's text visibly moves
-- **Tested by:** untested
-
-### `VibrantTextPipeline::MAX_UNIFORM_SLOTS`
-
-`src/backend/pipelines/vibrant_text.rs`
-
-- **Value:** `64`
-- **Unit:** count (vibrant-text uniform writes per frame)
-- **Bounds:** vibrant-text draws per frame: one per vibrant text item on the clipped path, one per
-  vibrant batch on the flat path, each slot holding that draw's colours and thresholds
-- **Derived from:** none. "the budget is sized well above any realistic pass count per frame"
-  (audit L7)
-- **Past it:** the 65th vibrant label in a frame panics debug builds in a `debug_assert!`; release
-  builds wrap, and the frame's first vibrant label draws with the 65th's colours and viewport
 - **Tested by:** untested
 
 ## GPU tables

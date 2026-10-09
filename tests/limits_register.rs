@@ -67,11 +67,11 @@ const FIELDS: [&str; 6] = [
 
 /// Entries whose value has no derivation yet. Lowered as limits are derived;
 /// never raised, so a new limit cannot join the debt.
-const UNDERIVED_CEILING: usize = 35;
+const UNDERIVED_CEILING: usize = 30;
 
 /// Entries no test drives past their limit. Lowered as tests are written;
 /// never raised.
-const UNTESTED_CEILING: usize = 32;
+const UNTESTED_CEILING: usize = 27;
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
 #[derive(Debug)]

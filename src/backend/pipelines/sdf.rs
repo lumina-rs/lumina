@@ -1,22 +1,20 @@
 //! SDF (Signed Distance Field) rendering pipeline.
 //!
-//! This pipeline uses a **per-frame uniform buffer** (bind group 2) for
-//! viewport, time, and cursor data. The buffer uses dynamic offsets to
-//! support multiple render contexts (main viewport + RTT) per frame.
+//! Each pass binds its own frame uniforms (bind group 2) for viewport, time,
+//! and cursor data, so any number of render contexts (main viewport, RTTs)
+//! share a frame.
 //!
 //! # Bind Groups
 //!
 //! - Group 0: Texture atlas + sampler
 //! - Group 1: Materials + Gradients storage buffers
-//! - Group 2: Frame uniforms (viewport, time, cursor) with dynamic offset
+//! - Group 2: Frame uniforms (viewport, time, cursor) + scene capture
 //!
 //! # Stencil Operations
 //!
 //! The pipeline supports stencil-based rendering for advanced techniques like
 //! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
 //! create a stencil-enabled pipeline variant.
-
-use std::cell::Cell;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -26,8 +24,8 @@ use crate::backend::cursors::CursorPosition;
 /// Per-frame uniforms for SDF pipeline (48 bytes).
 ///
 /// Contains viewport size, time, cursor position, and debug mode.
-/// Written to a dynamic uniform buffer via [`SdfPipeline::write_frame_uniforms`]
-/// and bound as group 2 with a dynamic offset.
+/// Each pass binds its own at group 2, through
+/// [`SdfPipeline::create_frame_bind_group`].
 ///
 /// The struct is 48 bytes (multiple of 16) for WebGPU uniform buffer alignment.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -328,7 +326,7 @@ impl StencilCompare {
 ///
 /// - Group 0: Texture atlas + sampler
 /// - Group 1: Materials + Gradients storage buffers
-/// - Group 2: Frame uniforms (dynamic offset)
+/// - Group 2: Frame uniforms + scene capture
 pub struct SdfPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -350,26 +348,14 @@ pub struct SdfPipeline {
     default_shadows_buffer: wgpu::Buffer,
     /// Default bind group with single default material, empty gradient, and empty polygon
     default_materials_gradients_bind_group: wgpu::BindGroup,
-    /// Frame uniforms buffer (Group 2) with multiple slots for dynamic offsets
-    frame_uniforms_buffer: wgpu::Buffer,
-    /// Frame data bind group (Group 2, dynamic offset): uniforms + a 1x1
-    /// transparent dummy scene capture (caustic shadows fall back to solid)
-    frame_uniforms_bind_group: wgpu::BindGroup,
-    /// Frame data bind group layout (Group 2), kept for building the
-    /// scene-capture variant beside the compositor's Scene target
+    /// Frame data bind group layout (Group 2): each pass's uniforms and the
+    /// scene capture its caustic shadows tint from
     frame_data_bind_group_layout: wgpu::BindGroupLayout,
-    /// The 1x1 transparent scene capture the dummy-scene frame data bind
-    /// groups bind
+    /// The 1x1 transparent scene capture a pass without one binds
+    /// (caustic shadows fall back to solid)
     dummy_scene_view: wgpu::TextureView,
     /// Sampler for the scene capture binding (clamp, bilinear)
     scene_capture_sampler: wgpu::Sampler,
-    /// Byte stride between frame-uniform slots (struct size rounded up to
-    /// the device's uniform offset alignment)
-    frame_uniforms_stride: u32,
-    /// Current slot index for frame uniforms writes
-    frame_uniforms_slot: Cell<u32>,
-    /// Slots written since `begin_frame_uniforms` — the overflow detector.
-    frame_uniforms_writes: Cell<u32>,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
     /// Stored for creating pipeline variants, composed with the shared prelude
@@ -494,10 +480,10 @@ impl SdfPipeline {
                 ],
             });
 
-        // Frame data bind group layout (group 2): per-frame uniforms with a
-        // dynamic offset, plus the frame's backdrop scene capture for caustic
-        // shadows (a 1x1 transparent dummy outside backdrop render plans).
-        let frame_uniforms_bind_group_layout =
+        // Frame data bind group layout (group 2): a pass's uniforms, plus the
+        // frame's backdrop scene capture for caustic shadows (a 1x1
+        // transparent dummy outside backdrop render plans).
+        let frame_data_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("SDF Frame Data Bind Group Layout"),
                 entries: &[
@@ -506,7 +492,7 @@ impl SdfPipeline {
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: true,
+                            has_dynamic_offset: false,
                             min_binding_size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
                         },
                         count: None,
@@ -560,48 +546,13 @@ impl SdfPipeline {
             ..Default::default()
         });
 
-        // One dynamic-offset slot per viewport context per frame; the stride
-        // is the struct size rounded up to the device alignment, not the
-        // alignment itself, which is 16 bytes on lavapipe and would overlap.
-        let frame_uniforms_stride =
-            super::uniform_slot_stride(device, std::mem::size_of::<SdfFrameUniforms>());
-        let frame_uniforms_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Frame Uniforms Buffer"),
-            size: (Self::MAX_FRAME_UNIFORMS_SLOTS * frame_uniforms_stride) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let frame_uniforms_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Frame Data Bind Group (dummy scene)"),
-            layout: &frame_uniforms_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &frame_uniforms_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&dummy_scene_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&scene_capture_sampler),
-                },
-            ],
-        });
-
         // Pipeline layout with 3 bind groups (no push constants)
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Pipeline Layout"),
             bind_group_layouts: &[
                 Some(&texture_bind_group_layout),
                 Some(&materials_gradients_bind_group_layout),
-                Some(&frame_uniforms_bind_group_layout),
+                Some(&frame_data_bind_group_layout),
             ],
             immediate_size: 0,
         });
@@ -836,14 +787,9 @@ impl SdfPipeline {
             default_styles_buffer,
             default_shadows_buffer,
             default_materials_gradients_bind_group,
-            frame_uniforms_buffer,
-            frame_uniforms_bind_group,
-            frame_data_bind_group_layout: frame_uniforms_bind_group_layout,
+            frame_data_bind_group_layout,
             dummy_scene_view,
             scene_capture_sampler,
-            frame_uniforms_stride,
-            frame_uniforms_slot: Cell::new(0),
-            frame_uniforms_writes: Cell::new(0),
             pipeline_layout,
             shader_source,
             surface_format,
@@ -898,95 +844,29 @@ impl SdfPipeline {
         &self.default_materials_gradients_bind_group
     }
 
-    /// Maximum number of frame uniform slots per frame.
+    /// A group-2 frame data bind group: `uniforms` in a buffer of their own,
+    /// and `scene` as the capture caustic shadows tint from (the 1x1
+    /// transparent dummy when `None`).
     ///
-    /// Every render pass with its own viewport context consumes one slot:
-    /// the main pass, each fresh scroll content-layer RTT, two per
-    /// alpha-masked group (content + mask write), and the layer-filter and
-    /// alpha-mask arms of the main pass. A rebuild that re-renders many
-    /// cached scroll containers in one frame is the high-water mark, so the
-    /// budget is sized well above any realistic pass count. 64 slots × the
-    /// 256-byte alignment is 16 KB.
-    const MAX_FRAME_UNIFORMS_SLOTS: u32 = 64;
-
-    /// Resets the per-frame overflow counter. Called from
-    /// `CompositorResources::begin_frame`.
-    ///
-    /// Deliberately does NOT reset the slot cursor: RTT-tree passes write
-    /// their uniforms *before* the terminal render call reaches
-    /// `begin_frame`, within the same submission — resetting the cursor
-    /// there would hand the main pass the RTT pass's slot. Continuous
-    /// wrap-around keeps every in-flight write on a distinct slot as long
-    /// as fewer than [`Self::MAX_FRAME_UNIFORMS_SLOTS`] are live at once,
-    /// which is what the counter's debug assertion guards.
-    pub(crate) fn begin_frame_uniforms(&self) {
-        self.frame_uniforms_writes.set(0);
-    }
-
-    /// Writes frame uniforms to the next available buffer slot.
-    ///
-    /// Returns the dynamic offset to pass to `set_bind_group(2, ..., &[offset])`.
-    ///
-    /// Buffer writes are immediate while render passes are deferred, so a
-    /// slot must never be written twice within one frame — the pass recorded
-    /// against the first write would read the second's values (the classic
-    /// last-write-wins clobber: every pass in the frame renders with some
-    /// other pass's viewport, which shows up as wildly zoomed, misplaced
-    /// quads). Debug builds assert the per-frame budget instead of wrapping.
-    pub fn write_frame_uniforms(&self, queue: &wgpu::Queue, uniforms: &SdfFrameUniforms) -> u32 {
-        let writes = self.frame_uniforms_writes.get() + 1;
-        self.frame_uniforms_writes.set(writes);
-        debug_assert!(
-            writes <= Self::MAX_FRAME_UNIFORMS_SLOTS,
-            "SDF frame-uniform slots exhausted: {writes} writes in one frame (budget {}) —              the wrap would clobber an earlier pass's viewport; raise              MAX_FRAME_UNIFORMS_SLOTS",
-            Self::MAX_FRAME_UNIFORMS_SLOTS,
-        );
-        let slot = self.frame_uniforms_slot.get();
-        let offset = slot * self.frame_uniforms_stride;
-        queue.write_buffer(
-            &self.frame_uniforms_buffer,
-            offset as u64,
-            uniforms.as_bytes(),
-        );
-        self.frame_uniforms_slot
-            .set((slot + 1) % Self::MAX_FRAME_UNIFORMS_SLOTS);
-        offset
-    }
-
-    /// Returns the frame uniforms bind group (group 2).
-    ///
-    /// Use with a dynamic offset from [`Self::write_frame_uniforms`]:
-    /// ```ignore
-    /// let offset = sdf_pipeline.write_frame_uniforms(queue, &uniforms);
-    /// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
-    /// ```
-    #[inline]
-    pub fn frame_uniforms_bind_group(&self) -> &wgpu::BindGroup {
-        &self.frame_uniforms_bind_group
-    }
-
-    /// A group-2 frame data bind group of its own: `uniforms` in a buffer of
-    /// their own, with the dummy scene capture. Bind it at dynamic offset `0`
-    /// in place of [`frame_uniforms_bind_group`](Self::frame_uniforms_bind_group).
-    ///
-    /// For a pass whose number per frame has no bound — each filter layer's
-    /// content — which must not take one of the
-    /// [`write_frame_uniforms`](Self::write_frame_uniforms) slots: there is a
-    /// fixed number a frame, and a slot written twice changes what the pass
-    /// that bound it first reads.
-    pub fn isolated_frame_bind_group(
+    /// Each pass binds one of its own. A buffer write lands before the next
+    /// submit's passes run, so passes sharing a buffer all read its last
+    /// write, and the compositor cannot count the passes a submit holds:
+    /// whoever owns the encoder submits it. Never give a scene to a pass that
+    /// renders *to* the scene texture: that is a usage conflict.
+    pub fn create_frame_bind_group(
         &self,
         device: &wgpu::Device,
         uniforms: &SdfFrameUniforms,
+        scene: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         use wgpu::util::DeviceExt;
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("SDF Isolated Frame Uniforms"),
+            label: Some("SDF Frame Uniforms"),
             contents: uniforms.as_bytes(),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Isolated Frame Data Bind Group"),
+            label: Some("SDF Frame Data Bind Group"),
             layout: &self.frame_data_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -995,44 +875,9 @@ impl SdfPipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.dummy_scene_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
-                },
-            ],
-        })
-    }
-
-    /// Creates the group-2 frame data bind group with a real scene capture
-    /// bound, enabling caustic shadow tinting.
-    ///
-    /// The compositor builds this beside its Scene render target (and
-    /// rebuilds it whenever that target is recreated), then binds it in
-    /// place of [`frame_uniforms_bind_group`](Self::frame_uniforms_bind_group)
-    /// for passes that run after the scene capture — never for the pass that
-    /// renders *to* the scene texture, which would be a usage conflict.
-    pub fn create_frame_bind_group_with_scene(
-        &self,
-        device: &wgpu::Device,
-        scene_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Frame Data Bind Group (scene capture)"),
-            layout: &self.frame_data_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.frame_uniforms_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(SdfFrameUniforms::SIZE as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(scene_view),
+                    resource: wgpu::BindingResource::TextureView(
+                        scene.unwrap_or(&self.dummy_scene_view),
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1237,7 +1082,8 @@ impl SdfPipeline {
     /// render_pass.set_pipeline(mask_pipeline.pipeline());
     /// render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
     /// render_pass.set_bind_group(1, materials_bind_group, &[]);
-    /// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
+    /// let frame = sdf_pipeline.create_frame_bind_group(&device, &uniforms, None);
+    /// render_pass.set_bind_group(2, &frame, &[]);
     /// // ... draw mask shape quad
     /// ```
     pub fn create_mask_write_variant(&self, device: &wgpu::Device) -> SdfMaskWritePipeline {
@@ -1394,12 +1240,12 @@ impl SdfMaskWritePipeline {
 ///
 /// // In render pass (with stencil attachment)
 /// let uniforms = SdfFrameUniforms::without_cursor(viewport_size, time);
-/// let offset = sdf_pipeline.write_frame_uniforms(queue, &uniforms);
+/// let frame = sdf_pipeline.create_frame_bind_group(&device, &uniforms, None);
 /// render_pass.set_pipeline(stencil_write.pipeline());
 /// render_pass.set_stencil_reference(stencil_write.stencil_reference());
 /// render_pass.set_bind_group(0, sdf_pipeline.dummy_texture_bind_group(), &[]);
 /// render_pass.set_bind_group(1, materials_bind_group, &[]);
-/// render_pass.set_bind_group(2, sdf_pipeline.frame_uniforms_bind_group(), &[offset]);
+/// render_pass.set_bind_group(2, &frame, &[]);
 /// // ... draw
 /// ```
 pub struct SdfStencilPipeline {
@@ -1617,23 +1463,6 @@ mod tests {
         assert_eq!(zeroed.viewport_size, [0.0, 0.0]);
         assert_eq!(zeroed.time, 0.0);
         assert_eq!(zeroed.cursor_pressure, 0.0);
-    }
-
-    #[test]
-    fn frame_uniforms_slots_never_overlap() {
-        // The stride follows the device alignment: 48 bytes on a 16-byte
-        // device (lavapipe), 64 on NVIDIA, 256 on the WebGPU default. Every
-        // slot must hold a whole struct and start on an aligned offset.
-        let size = std::mem::size_of::<SdfFrameUniforms>() as u32;
-        assert_eq!(size, 48);
-        for (alignment, expected) in [(16, 48), (64, 64), (256, 256)] {
-            let stride = super::super::slot_stride(size, alignment);
-            assert_eq!(stride, expected, "alignment {alignment}");
-            for slot in 0..SdfPipeline::MAX_FRAME_UNIFORMS_SLOTS {
-                assert_eq!((slot * stride) % alignment, 0);
-                assert!(stride >= size);
-            }
-        }
     }
 
     #[test]

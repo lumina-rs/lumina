@@ -978,9 +978,9 @@ fn sdf_viewport_offset_is_crop_equivalent() {
 
     let mut uniforms = SdfFrameUniforms::without_cursor([VW as f32, VH as f32], 0.0);
     uniforms.viewport_offset = [OX as f32, OY as f32];
-    let uniforms_offset = resources
+    let frame_bind_group = resources
         .sdf_pipeline
-        .write_frame_uniforms(&queue, &uniforms);
+        .create_frame_bind_group(&device, &uniforms, None);
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("crop-equivalence offset render"),
@@ -1005,11 +1005,7 @@ fn sdf_viewport_offset_is_crop_equivalent() {
         pass.set_pipeline(resources.sdf_pipeline.pipeline());
         pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
         pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        pass.set_bind_group(
-            2,
-            resources.sdf_pipeline.frame_uniforms_bind_group(),
-            &[uniforms_offset],
-        );
+        pass.set_bind_group(2, &frame_bind_group, &[]);
         pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         pass.set_vertex_buffer(1, resources.background_buffer.slice());
         pass.draw(0..6, 0..resources.background_buffer.len() as u32);

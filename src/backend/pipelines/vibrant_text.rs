@@ -11,7 +11,7 @@
 //! - Contrast boost for readability
 //! - Support for primary and secondary text colors
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -101,19 +101,9 @@ impl VibrantTextUniforms {
 pub struct VibrantTextPipeline {
     pipeline: wgpu::RenderPipeline,
     simple_pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    // Stored to keep the layout alive; not read after construction
-    #[allow(dead_code)]
+    /// Layout of the uniform bind group each draw
+    /// [creates](Self::create_uniform_bind_group).
     uniform_bind_group_layout: wgpu::BindGroupLayout,
-    uniform_bind_group: wgpu::BindGroup,
-    /// Alignment of one uniform slot (device minimum, ≥ struct size).
-    uniform_alignment: u32,
-    /// Next slot for [`write_uniforms`](Self::write_uniforms); wraps modulo
-    /// [`MAX_UNIFORM_SLOTS`](Self::MAX_UNIFORM_SLOTS).
-    uniform_slot: Cell<u32>,
-    /// Slots written since [`begin_frame_uniforms`](Self::begin_frame_uniforms)
-    /// — the overflow detector.
-    uniform_writes: Cell<u32>,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -136,8 +126,8 @@ impl VibrantTextPipeline {
             ),
         });
 
-        // Uniform bind group layout (group 0) — dynamic offset so each pass
-        // (main, RTT) selects its own slot in one shared buffer.
+        // Uniform bind group layout (group 0): each draw binds a buffer of
+        // its own.
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Vibrant Text Uniform Bind Group Layout"),
@@ -146,7 +136,7 @@ impl VibrantTextPipeline {
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
+                        has_dynamic_offset: false,
                         min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<
                             VibrantTextUniforms,
                         >() as u64),
@@ -297,30 +287,6 @@ impl VibrantTextPipeline {
             cache: None,
         });
 
-        // Create the slotted uniform buffer: one aligned slot per pass.
-        let uniform_alignment =
-            super::uniform_slot_stride(device, std::mem::size_of::<VibrantTextUniforms>());
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vibrant Text Uniform Buffer"),
-            size: (Self::MAX_UNIFORM_SLOTS * uniform_alignment) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Create uniform bind group (dynamic offset selects the slot)
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Vibrant Text Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &uniform_buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(std::mem::size_of::<VibrantTextUniforms>() as u64),
-                }),
-            }],
-        });
-
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Vibrant Text Sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -342,12 +308,7 @@ impl VibrantTextPipeline {
         Self {
             pipeline,
             simple_pipeline,
-            uniform_buffer,
             uniform_bind_group_layout,
-            uniform_bind_group,
-            uniform_alignment,
-            uniform_slot: Cell::new(0),
-            uniform_writes: Cell::new(0),
             atlas_bind_group_layout,
             backdrop_bind_group_layout,
             sampler,
@@ -366,54 +327,6 @@ impl VibrantTextPipeline {
             0,
             bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
         );
-    }
-
-    /// Maximum uniform slots per submission.
-    ///
-    /// Each render pass that draws with this pipeline consumes one slot —
-    /// main pass, overlays, and one per scroll/filter RTT — so the budget is
-    /// sized well above any realistic pass count per frame.
-    const MAX_UNIFORM_SLOTS: u32 = 64;
-
-    /// Writes uniforms to the next buffer slot and returns the dynamic
-    /// offset to pass to `set_bind_group(0, ..., &[offset])`.
-    ///
-    /// Buffer writes are immediate while render passes are deferred, so every
-    /// pass must own a slot: sharing one write would let the last pass's
-    /// values win for all of them. The slot counter wraps after
-    /// [`Self::MAX_UNIFORM_SLOTS`].
-    /// Resets the per-frame overflow counter. Called from
-    /// `CompositorResources::begin_frame`.
-    ///
-    /// Deliberately does NOT reset the slot cursor — passes recorded before
-    /// the terminal render call (transformed trees' RTT passes) share the
-    /// submission with passes recorded after it, so the cursor must keep
-    /// wrapping continuously to keep in-flight writes on distinct slots.
-    #[cfg(feature = "text")]
-    pub(crate) fn begin_frame_uniforms(&self) {
-        self.uniform_writes.set(0);
-    }
-
-    /// Writes the uniforms into the next dynamic-offset slot of the uniform
-    /// buffer and returns the byte offset render passes bind it at.
-    pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &VibrantTextUniforms) -> u32 {
-        let writes = self.uniform_writes.get() + 1;
-        self.uniform_writes.set(writes);
-        debug_assert!(
-            writes <= Self::MAX_UNIFORM_SLOTS,
-            "vibrant text pipeline uniform slots exhausted: {writes} writes in one frame (budget {}) — \
-             the wrap would clobber an earlier pass's viewport; raise MAX_UNIFORM_SLOTS",
-            Self::MAX_UNIFORM_SLOTS,
-        );
-        let slot = self.uniform_slot.get();
-        let offset = slot * self.uniform_alignment;
-        queue.write_buffer(
-            &self.uniform_buffer,
-            offset as u64,
-            bytemuck::bytes_of(uniforms),
-        );
-        self.uniform_slot.set((slot + 1) % Self::MAX_UNIFORM_SLOTS);
-        offset
     }
 
     /// Creates or retrieves a cached bind group for a text atlas texture.
@@ -504,13 +417,21 @@ impl VibrantTextPipeline {
         &self.simple_pipeline
     }
 
-    /// Returns the uniform bind group (group 0).
-    ///
-    /// Use with a dynamic offset from [`Self::write_uniforms`]:
-    /// `render_pass.set_bind_group(0, pipeline.uniform_bind_group(), &[offset])`.
-    #[inline]
-    pub fn uniform_bind_group(&self) -> &wgpu::BindGroup {
-        &self.uniform_bind_group
+    /// A uniform bind group (group 0) over `uniforms` in a buffer of their
+    /// own. Each draw binds one: its colours and thresholds are its own, and
+    /// a buffer write lands before the next submit's passes run, so draws
+    /// sharing a buffer all read its last write.
+    pub fn create_uniform_bind_group(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &VibrantTextUniforms,
+    ) -> wgpu::BindGroup {
+        super::uniform_bind_group(
+            device,
+            &self.uniform_bind_group_layout,
+            "VibrantTextUniforms",
+            bytemuck::bytes_of(uniforms),
+        )
     }
 
     /// Returns a reference to the atlas bind group layout.

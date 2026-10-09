@@ -90,3 +90,6 @@ mod ink_overflow;
 
 #[path = "features/fidelity.rs"]
 mod fidelity;
+
+#[path = "features/pass_uniforms.rs"]
+mod pass_uniforms;

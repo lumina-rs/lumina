@@ -238,7 +238,7 @@ struct VertexOutput {
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
-// 48 bytes total, bound as group 2 with dynamic offset
+// 48 bytes total, bound as group 2 in a buffer of each pass's own
 struct FrameUniforms {
     viewport_size: vec2<f32>,   // Viewport dimensions in pixels
     time: f32,                   // Time in seconds for animated effects

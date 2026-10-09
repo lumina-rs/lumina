@@ -636,14 +636,10 @@ impl Compositor {
                     materials.shadow_gpu_buffer(),
                 );
 
-            let scene_frame_bind_group = sdf_pipeline
-                .create_frame_bind_group_with_scene(&device, &render_targets.scene.view);
-
             Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
-                scene_frame_bind_group,
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
@@ -827,14 +823,10 @@ impl Compositor {
                     materials.shadow_gpu_buffer(),
                 );
 
-            let scene_frame_bind_group =
-                sdf_pipeline.create_frame_bind_group_with_scene(device, &render_targets.scene.view);
-
             self.resources = Some(CompositorResources {
                 sdf_pipeline,
                 blit_pipeline,
                 render_targets,
-                scene_frame_bind_group,
                 background_buffer,
                 foreground_buffer,
                 solid_region_buffer,
@@ -1166,14 +1158,10 @@ impl Compositor {
             materials.shadow_gpu_buffer(),
         );
 
-        let scene_frame_bind_group =
-            sdf_pipeline.create_frame_bind_group_with_scene(&device, &render_targets.scene.view);
-
         let resources = CompositorResources {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
-            scene_frame_bind_group,
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
@@ -1756,14 +1744,10 @@ impl Compositor {
             ))
         };
 
-        let scene_frame_bind_group =
-            sdf_pipeline.create_frame_bind_group_with_scene(device, &render_targets.scene.view);
-
         self.resources = Some(CompositorResources {
             sdf_pipeline,
             blit_pipeline,
             render_targets,
-            scene_frame_bind_group,
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
@@ -1865,11 +1849,6 @@ impl Compositor {
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
             resources.render_targets.resize(device, width, height);
-            // The scene target may have been swapped for a new bucket size;
-            // rebuild the caustic-shadow frame bind group against its view.
-            resources.scene_frame_bind_group = resources
-                .sdf_pipeline
-                .create_frame_bind_group_with_scene(device, &resources.render_targets.scene.view);
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             if let Some(ref mut pool) = resources.region_blur_pool {
@@ -2582,10 +2561,10 @@ impl Compositor {
             .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode)
             .with_scale(self.state.scale_factor);
-        let frame_uniforms_offset = {
-            let queue = self
+        let frame_bind_group = {
+            let device = self
                 .state
-                .stored_queue
+                .stored_device
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             let resources = self
@@ -2594,7 +2573,7 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             resources
                 .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+                .create_frame_bind_group(device, &frame_uniforms, None)
         };
 
         // =========================================================================
@@ -3045,7 +3024,7 @@ impl Compositor {
                             *start,
                             *count,
                             wgpu_clear_color,
-                            frame_uniforms_offset,
+                            &frame_bind_group,
                             [width as f32, height as f32],
                             first_batch,
                             textures,
@@ -3187,7 +3166,7 @@ impl Compositor {
                             *start,
                             *count,
                             wgpu_clear_color,
-                            frame_uniforms_offset,
+                            &frame_bind_group,
                             [width as f32, height as f32],
                             first_batch && first_clear,
                             textures,
@@ -3241,7 +3220,7 @@ impl Compositor {
         start: u32,
         count: u32,
         clear_color: wgpu::Color,
-        frame_uniforms_offset: u32,
+        frame_bind_group: &wgpu::BindGroup,
         viewport_size: [f32; 2],
         is_first: bool,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -3283,11 +3262,7 @@ impl Compositor {
 
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_bind_group(
-            2,
-            resources.sdf_pipeline.frame_uniforms_bind_group(),
-            &[frame_uniforms_offset],
-        );
+        render_pass.set_bind_group(2, frame_bind_group, &[]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
@@ -3366,16 +3341,12 @@ impl Compositor {
             .text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let queue = self
-            .state
-            .stored_queue
-            .clone()
-            .ok_or(CompositorError::NotInitialized)?;
 
         // Update uniforms
         let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
-        let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
+        let text_uniform_bind_group =
+            text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -3430,11 +3401,7 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            text_pipeline.uniform_bind_group(),
-            &[text_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -3502,16 +3469,12 @@ impl Compositor {
             .styled_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let queue = self
-            .state
-            .stored_queue
-            .clone()
-            .ok_or(CompositorError::NotInitialized)?;
 
         // Update uniforms
         let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
-        let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
+        let text_uniform_bind_group =
+            styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -3566,11 +3529,7 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            styled_pipeline.uniform_bind_group(),
-            &[text_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -3693,11 +3652,6 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
         let scene_view = &resources.render_targets.scene.view;
-        let queue = self
-            .state
-            .stored_queue
-            .clone()
-            .ok_or(CompositorError::NotInitialized)?;
 
         // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
         // viewport content to fill the entire (bucketed) scene texture. The screen_pos
@@ -3719,7 +3673,8 @@ impl Compositor {
             viewport_offset,
             _padding: [0.0, 0.0],
         };
-        let vibrant_uniforms_offset = vibrant_pipeline.write_uniforms(&queue, &uniforms);
+        let vibrant_uniform_bind_group =
+            vibrant_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // Create bind groups for atlas and backdrop
         let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
@@ -3776,11 +3731,7 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(vibrant_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            vibrant_pipeline.uniform_bind_group(),
-            &[vibrant_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
@@ -4759,6 +4710,11 @@ impl Compositor {
         }
 
         // Prepare frame uniforms
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
         let resources = self
             .resources
             .as_ref()
@@ -4767,9 +4723,10 @@ impl Compositor {
             .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode)
             .with_scale(self.state.scale_factor);
-        let frame_uniforms_offset = resources
-            .sdf_pipeline
-            .write_frame_uniforms(queue, &frame_uniforms);
+        let frame_bind_group =
+            resources
+                .sdf_pipeline
+                .create_frame_bind_group(&device, &frame_uniforms, None);
 
         // =========================================================================
         // Scroll content-layer RTT geometry
@@ -5228,7 +5185,7 @@ impl Compositor {
             &scene_view,
             &group_ranges,
             load_op,
-            frame_uniforms_offset,
+            &frame_bind_group,
             width,
             height,
             scale,
@@ -5254,7 +5211,7 @@ impl Compositor {
             // (viewport_offset = texture origin, viewport_size = texture
             // size): instance data stays in window space, the vertex shader
             // translates, and the fragment clip test maps back.
-            let rtt_frame_uniforms_offset = {
+            let rtt_frame_bind_group = {
                 let resources = self
                     .resources
                     .as_ref()
@@ -5269,7 +5226,7 @@ impl Compositor {
                 rtt_uniforms.viewport_offset = *origin;
                 resources
                     .sdf_pipeline
-                    .write_frame_uniforms(queue, &rtt_uniforms)
+                    .create_frame_bind_group(&device, &rtt_uniforms, None)
             };
 
             // The container's z-bands interleave its quads and text exactly
@@ -5308,7 +5265,7 @@ impl Compositor {
                         },
                         !rtt_cleared,
                         &group_ranges,
-                        rtt_frame_uniforms_offset,
+                        &rtt_frame_bind_group,
                         *origin,
                         needs_stencil,
                         textures,
@@ -5346,7 +5303,6 @@ impl Compositor {
                     render_text_groups_to_target(
                         resources,
                         &device,
-                        queue,
                         encoder,
                         &target.view,
                         pg,
@@ -5458,7 +5414,7 @@ impl Compositor {
                 &scene_view,
                 &group_ranges,
                 wgpu::LoadOp::Load,
-                frame_uniforms_offset,
+                &frame_bind_group,
                 width,
                 height,
                 scale,
@@ -5526,11 +5482,7 @@ impl Compositor {
 
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            render_pass.set_bind_group(
-                2,
-                resources.sdf_pipeline.frame_uniforms_bind_group(),
-                &[frame_uniforms_offset],
-            );
+            render_pass.set_bind_group(2, &frame_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
@@ -5641,7 +5593,7 @@ impl Compositor {
             // (viewport_offset = the screen's origin, viewport_size = texture
             // size): instance data stays in the screen's own coordinates, the
             // vertex shader translates, and the fragment clip test maps back.
-            let screen_uniforms_offset = {
+            let screen_frame_bind_group = {
                 let resources = self
                     .resources
                     .as_ref()
@@ -5654,7 +5606,7 @@ impl Compositor {
                 uniforms.viewport_offset = origin;
                 resources
                     .sdf_pipeline
-                    .write_frame_uniforms(queue, &uniforms)
+                    .create_frame_bind_group(&device, &uniforms, None)
             };
 
             let layer_marker = composite.layer;
@@ -5676,7 +5628,7 @@ impl Compositor {
                         |gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker,
                         !cleared,
                         &group_ranges,
-                        screen_uniforms_offset,
+                        &screen_frame_bind_group,
                         origin,
                         needs_stencil,
                         textures,
@@ -5716,7 +5668,6 @@ impl Compositor {
                     render_text_groups_to_target(
                         resources,
                         &device,
-                        queue,
                         encoder,
                         &target.view,
                         &text_plan.plain[phase][band],
@@ -5796,7 +5747,7 @@ impl Compositor {
                     &scene_view,
                     &group_ranges,
                     wgpu::LoadOp::Load,
-                    frame_uniforms_offset,
+                    &frame_bind_group,
                     width,
                     height,
                     scale,
@@ -5831,7 +5782,7 @@ impl Compositor {
                     &scene_view,
                     &group_ranges,
                     wgpu::LoadOp::Load,
-                    frame_uniforms_offset,
+                    &frame_bind_group,
                     width,
                     height,
                     scale,
@@ -6665,7 +6616,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         group_ranges: &[ClippedGroupRange],
         load_op: wgpu::LoadOp<wgpu::Color>,
-        frame_uniforms_offset: u32,
+        frame_bind_group: &wgpu::BindGroup,
         width: u32,
         height: u32,
         scale: f32,
@@ -7116,7 +7067,7 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     resources
                         .sdf_pipeline
-                        .isolated_frame_bind_group(&device, &layer_uniforms)
+                        .create_frame_bind_group(&device, &layer_uniforms, None)
                 };
                 {
                     let resources = self
@@ -7141,7 +7092,7 @@ impl Compositor {
                     });
                     layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    layer_pass.set_bind_group(2, &layer_frame_bind_group, &[0]);
+                    layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
                     layer_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     layer_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -7482,7 +7433,7 @@ impl Compositor {
                             .ok_or(CompositorError::NotInitialized)?;
                         resources
                             .sdf_pipeline
-                            .isolated_frame_bind_group(&device, &rtt_uniforms)
+                            .create_frame_bind_group(&device, &rtt_uniforms, None)
                     };
                     let mut rtt_cleared = false;
                     for stratum in &gr.strata {
@@ -7519,7 +7470,7 @@ impl Compositor {
                                 &resources.materials_gradients_bind_group,
                                 &[],
                             );
-                            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[0]);
+                            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                             rtt_pass.set_vertex_buffer(
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
@@ -8008,11 +7959,7 @@ impl Compositor {
                         &[],
                     );
                     stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    stencil_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[frame_uniforms_offset],
-                    );
+                    stencil_pass.set_bind_group(2, frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -8073,11 +8020,7 @@ impl Compositor {
                                 &resources.materials_gradients_bind_group,
                                 &[],
                             );
-                            content_pass.set_bind_group(
-                                2,
-                                resources.sdf_pipeline.frame_uniforms_bind_group(),
-                                &[frame_uniforms_offset],
-                            );
+                            content_pass.set_bind_group(2, frame_bind_group, &[]);
                             content_pass.set_vertex_buffer(
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
@@ -8217,11 +8160,7 @@ impl Compositor {
                     content_pass.set_pipeline(stencil_test.pipeline());
                     content_pass.set_stencil_reference(stencil_test.stencil_reference());
                     content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    content_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[frame_uniforms_offset],
-                    );
+                    content_pass.set_bind_group(2, frame_bind_group, &[]);
                     content_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -8318,14 +8257,14 @@ impl Compositor {
                             .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset =
                         [coalesced.mask_x as f32, coalesced.mask_y as f32];
-                    let rtt_uniforms_offset = {
+                    let rtt_frame_bind_group = {
                         let resources = self
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
                         resources
                             .sdf_pipeline
-                            .write_frame_uniforms(&queue, &rtt_uniforms)
+                            .create_frame_bind_group(&device, &rtt_uniforms, None)
                     };
 
                     let any_has_backdrop = coalesced
@@ -8379,11 +8318,7 @@ impl Compositor {
                                         &resources.materials_gradients_bind_group,
                                         &[],
                                     );
-                                    rtt_pass.set_bind_group(
-                                        2,
-                                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                                        &[rtt_uniforms_offset],
-                                    );
+                                    rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                                     rtt_pass.set_vertex_buffer(
                                         0,
                                         resources.sdf_pipeline.vertex_buffer().slice(..),
@@ -8547,11 +8482,7 @@ impl Compositor {
 
                         rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                         rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        rtt_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[rtt_uniforms_offset],
-                        );
+                        rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -8599,14 +8530,16 @@ impl Compositor {
                             .with_blend_space(self.blend_space())
                             .with_debug_mode(self.state.debug_mode)
                             .with_scale(self.state.scale_factor);
-                    let mask_uniforms_offset = {
+                    let mask_frame_bind_group = {
                         let resources = self
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        resources
-                            .sdf_pipeline
-                            .write_frame_uniforms(&queue, &mask_uniforms)
+                        resources.sdf_pipeline.create_frame_bind_group(
+                            &device,
+                            &mask_uniforms,
+                            None,
+                        )
                     };
 
                     {
@@ -8646,11 +8579,7 @@ impl Compositor {
                             &[],
                         );
                         mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        mask_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[mask_uniforms_offset],
-                        );
+                        mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                         mask_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
@@ -8748,11 +8677,7 @@ impl Compositor {
                             &resources.materials_gradients_bind_group,
                             &[],
                         );
-                        render_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[frame_uniforms_offset],
-                        );
+                        render_pass.set_bind_group(2, frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -8918,11 +8843,7 @@ impl Compositor {
 
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[frame_uniforms_offset],
-                    );
+                    render_pass.set_bind_group(2, frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -9030,7 +8951,8 @@ impl Compositor {
                 .with_blend_space(crate::backend::BlendSpace::of_format(
                     resources.sdf_pipeline.surface_format(),
                 ));
-            let text_uniforms_offset = text_pipeline.write_uniforms(&queue, &text_uniforms);
+            let text_uniform_bind_group =
+                text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
             let atlas_bind_group_key =
                 text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9074,11 +8996,7 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(text_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    text_pipeline.uniform_bind_group(),
-                    &[text_uniforms_offset],
-                );
+                render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -9120,7 +9038,8 @@ impl Compositor {
                 .with_blend_space(crate::backend::BlendSpace::of_format(
                     resources.sdf_pipeline.surface_format(),
                 ));
-            let text_uniforms_offset = styled_pipeline.write_uniforms(&queue, &text_uniforms);
+            let text_uniform_bind_group =
+                styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
             let atlas_bind_group_key =
                 styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -9164,11 +9083,7 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(styled_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    styled_pipeline.uniform_bind_group(),
-                    &[text_uniforms_offset],
-                );
+                render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -9215,7 +9130,8 @@ impl Compositor {
             .with_blend_space(crate::backend::BlendSpace::of_format(
                 resources.sdf_pipeline.surface_format(),
             ));
-            let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(&queue, &sdf_uniforms);
+            let sdf_text_uniform_bind_group =
+                sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
             let atlas_bind_group_key =
                 sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
@@ -9240,11 +9156,7 @@ impl Compositor {
                 });
 
                 render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    sdf_text_pipeline.uniform_bind_group(),
-                    &[sdf_uniforms_offset],
-                );
+                render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
@@ -9735,7 +9647,7 @@ impl Compositor {
         // Update text uniforms (always use physical size)
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
-        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
+        let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // Scale and upload instance data using reusable buffer
         let count = self
@@ -9776,11 +9688,7 @@ impl Compositor {
         }
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            text_pipeline.uniform_bind_group(),
-            &[text_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         // Borrow cache for reading during render pass
         let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
             return Ok(());
@@ -9837,7 +9745,7 @@ impl Compositor {
         // Update text uniforms
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
-        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
+        let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // Scale and upload instance data
         let count = self
@@ -9870,11 +9778,7 @@ impl Compositor {
         });
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            text_pipeline.uniform_bind_group(),
-            &[text_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
             return Ok(());
         };
@@ -10391,14 +10295,14 @@ impl Compositor {
             .with_blend_space(self.blend_space())
             .with_debug_mode(self.state.debug_mode)
             .with_scale(self.state.scale_factor);
-        let frame_uniforms_offset = {
+        let frame_bind_group = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             resources
                 .sdf_pipeline
-                .write_frame_uniforms(queue, &frame_uniforms)
+                .create_frame_bind_group(device, &frame_uniforms, None)
         };
 
         // Render batches to offscreen target
@@ -10446,11 +10350,7 @@ impl Compositor {
 
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[frame_uniforms_offset],
-                    );
+                    render_pass.set_bind_group(2, &frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
@@ -10696,12 +10596,10 @@ impl Compositor {
             bytemuck::cast_slice(&text_instances[..rtt_count]),
         );
 
-        // Viewport uniforms are per-pass (each transformed tree renders at its
-        // own content size) and render passes execute at submit time — this pass
-        // writes its own dynamic-offset slot.
+        // Each transformed tree renders at its own content size.
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
             .with_blend_space(self.blend_space());
-        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &uniforms);
+        let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(&device, &uniforms);
 
         // Ensure atlas bind group is ready
         let atlas_bind_group_key =
@@ -10742,12 +10640,7 @@ impl Compositor {
         render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
 
         render_pass.set_pipeline(text_pipeline.pipeline());
-        // Per-pass uniform slot (each pass has its own viewport size)
-        render_pass.set_bind_group(
-            0,
-            text_pipeline.uniform_bind_group(),
-            &[text_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) =
             text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
         else {
@@ -10919,7 +10812,7 @@ impl Compositor {
             bytemuck::cast_slice(&sdf_instances[..rtt_count]),
         );
 
-        // Per-pass uniform slot (each transformed tree renders at its own size).
+        // Each transformed tree renders at its own size.
         let sdf_uniforms = SdfTextUniforms::new(
             [width as f32, height as f32],
             [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
@@ -10928,7 +10821,8 @@ impl Compositor {
         .with_blend_space(crate::backend::BlendSpace::of_format(
             resources.sdf_pipeline.surface_format(),
         ));
-        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(&queue, &sdf_uniforms);
+        let sdf_text_uniform_bind_group =
+            sdf_text_pipeline.create_uniform_bind_group(&device, &sdf_uniforms);
 
         let atlas_bind_group_key =
             sdf_text_pipeline.ensure_atlas_bind_group_cached(&device, sdf_atlas.texture_view());
@@ -10964,11 +10858,7 @@ impl Compositor {
         });
         render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-        render_pass.set_bind_group(
-            0,
-            sdf_text_pipeline.uniform_bind_group(),
-            &[sdf_uniforms_offset],
-        );
+        render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) =
             sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
         else {
@@ -11110,7 +11000,7 @@ impl Compositor {
         matches: impl Fn(&ClippedGroupRange) -> bool,
         clear_rtt: bool,
         group_ranges: &[ClippedGroupRange],
-        rtt_frame_uniforms_offset: u32,
+        rtt_frame_bind_group: &wgpu::BindGroup,
         origin: [f32; 2],
         needs_stencil: bool,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -11237,11 +11127,7 @@ impl Compositor {
                         &[],
                     );
                     stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    stencil_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[rtt_frame_uniforms_offset],
-                    );
+                    stencil_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -11286,11 +11172,7 @@ impl Compositor {
                             &resources.materials_gradients_bind_group,
                             &[],
                         );
-                        content_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[rtt_frame_uniforms_offset],
-                        );
+                        content_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         content_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -11516,9 +11398,11 @@ impl Compositor {
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    resources
-                        .sdf_pipeline
-                        .write_frame_uniforms(&queue, &mask_local_uniforms)
+                    resources.sdf_pipeline.create_frame_bind_group(
+                        &device,
+                        &mask_local_uniforms,
+                        None,
+                    )
                 };
                 // Group clip as a scissor in the pool texture's mask-local
                 // pixels. `None` means the clip lies entirely outside the
@@ -11583,11 +11467,7 @@ impl Compositor {
                         });
                         rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                         rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        rtt_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[mask_local_offset],
-                        );
+                        rtt_pass.set_bind_group(2, &mask_local_offset, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -11660,14 +11540,14 @@ impl Compositor {
                         .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
-                let mask_uniforms_offset = {
+                let mask_frame_bind_group = {
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
                     resources
                         .sdf_pipeline
-                        .write_frame_uniforms(&queue, &mask_uniforms)
+                        .create_frame_bind_group(&device, &mask_uniforms, None)
                 };
                 {
                     let resources = self
@@ -11703,11 +11583,7 @@ impl Compositor {
                         &[],
                     );
                     mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    mask_pass.set_bind_group(
-                        2,
-                        resources.sdf_pipeline.frame_uniforms_bind_group(),
-                        &[mask_uniforms_offset],
-                    );
+                    mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                     mask_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                     mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
@@ -11786,11 +11662,7 @@ impl Compositor {
                             &resources.materials_gradients_bind_group,
                             &[],
                         );
-                        render_pass.set_bind_group(
-                            2,
-                            resources.sdf_pipeline.frame_uniforms_bind_group(),
-                            &[rtt_frame_uniforms_offset],
-                        );
+                        render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                         render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
@@ -11861,11 +11733,7 @@ impl Compositor {
                 });
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(
-                    2,
-                    resources.sdf_pipeline.frame_uniforms_bind_group(),
-                    &[rtt_frame_uniforms_offset],
-                );
+                render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 crate::compositor::texture_batching::draw_textured_instances(
@@ -11912,7 +11780,6 @@ impl Compositor {
 fn render_text_groups_to_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
@@ -11945,7 +11812,8 @@ fn render_text_groups_to_target(
                 .with_blend_space(crate::backend::BlendSpace::of_format(
                     resources.sdf_pipeline.surface_format(),
                 ));
-        let text_uniforms_offset = text_pipeline.write_uniforms(queue, &text_uniforms);
+        let text_uniform_bind_group =
+            text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         let atlas_bind_group_key =
             text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -11970,11 +11838,7 @@ fn render_text_groups_to_target(
             });
 
             render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                text_pipeline.uniform_bind_group(),
-                &[text_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -12011,7 +11875,8 @@ fn render_text_groups_to_target(
                 .with_blend_space(crate::backend::BlendSpace::of_format(
                     resources.sdf_pipeline.surface_format(),
                 ));
-        let text_uniforms_offset = styled_pipeline.write_uniforms(queue, &text_uniforms);
+        let text_uniform_bind_group =
+            styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         let atlas_bind_group_key =
             styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -12036,11 +11901,7 @@ fn render_text_groups_to_target(
             });
 
             render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                styled_pipeline.uniform_bind_group(),
-                &[text_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -12082,7 +11943,8 @@ fn render_text_groups_to_target(
             resources.sdf_pipeline.surface_format(),
         ))
         .with_viewport_offset(viewport_offset);
-        let sdf_uniforms_offset = sdf_text_pipeline.write_uniforms(queue, &sdf_uniforms);
+        let sdf_text_uniform_bind_group =
+            sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
         let atlas_bind_group_key =
             sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
@@ -12107,11 +11969,7 @@ fn render_text_groups_to_target(
             });
 
             render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(
-                0,
-                sdf_text_pipeline.uniform_bind_group(),
-                &[sdf_uniforms_offset],
-            );
+            render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
@@ -12194,7 +12052,7 @@ fn clear_to_transparent(
 /// with `LoadOp::Load`, so it composites over content already in the target (the
 /// layer's quad pass).
 ///
-/// Each pass binds uniforms of its own (`isolated_uniform_bind_group`): a
+/// Each pass binds uniforms of its own (`create_uniform_bind_group`): a
 /// layer's viewport differs from the main pass's, and a frame has no bound on
 /// its layers, so they cannot take the pipelines' fixed per-frame slots.
 ///
@@ -12237,7 +12095,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let uniform_bind_group = text_pipeline.isolated_uniform_bind_group(device, &uniforms);
+        let uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         let atlas_bind_group_key =
             text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -12262,7 +12120,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
@@ -12293,7 +12151,7 @@ fn render_text_ranges_to_rtt(
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
 
-        let uniform_bind_group = styled_pipeline.isolated_uniform_bind_group(device, &uniforms);
+        let uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &uniforms);
 
         let atlas_bind_group_key =
             styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
@@ -12318,7 +12176,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
@@ -12359,8 +12217,7 @@ fn render_text_ranges_to_rtt(
         .with_blend_space(crate::backend::BlendSpace::of_format(
             resources.sdf_pipeline.surface_format(),
         ));
-        let uniform_bind_group =
-            sdf_text_pipeline.isolated_uniform_bind_group(device, &sdf_uniforms);
+        let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
         let atlas_bind_group_key =
             sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
@@ -12385,7 +12242,7 @@ fn render_text_ranges_to_rtt(
             });
             render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
             render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[0]);
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
