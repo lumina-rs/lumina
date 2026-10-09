@@ -11,9 +11,12 @@ use crate::api::{
     ContinuousAnimation, ImageFit, Quad, RasterImageSource, Style, SvgImageSource, View, ViewId,
 };
 
+use std::borrow::Cow;
+
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion};
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, Rect};
 use super::view_tree::ViewTree;
+use super::view_tree_hit_test::{PaintFrame, ScrollPose, place, rotated_aabb};
 
 // ==========================================================================
 // Deferred Shape Resolution
@@ -415,65 +418,316 @@ fn apply_image_textures_recursive(
 // Utility Functions
 // ==========================================================================
 
-/// Returns true if what a child paints lies completely outside the clip rect.
+/// What a cull test reads from the walk, the same for every child of one
+/// parent.
+#[derive(Clone, Copy)]
+pub(super) struct CullContext<'a> {
+    /// The interaction state the walk paints styles with.
+    pub(super) state: Option<&'a InteractionContext>,
+    /// How far between scroll steps the frame is painted.
+    pub(super) alpha: f32,
+    /// Whether the tree's render transform maps placements into the clip's
+    /// space, as it maps the walk's own positions.
+    pub(super) apply_transform: bool,
+}
+
+/// Whether nothing `child`'s subtree paints can land inside `clip`, so the
+/// walk may skip it.
 ///
-/// Used for visibility culling: when a scroll container clips its children,
-/// skip quad/text generation for children whose bounds don't intersect the
-/// visible area. This turns O(total_children) into O(visible_children).
+/// Culling turns O(total children) into O(visible children) when a scroll
+/// container clips its children. What a view paints is more than its layout
+/// box: [`paint_extent`] adds what it draws past its edges, [`place`] folds
+/// the transforms the walk folds, and descendants can sit anywhere their
+/// clips let them, so a child is skipped only when none of that reaches the
+/// clip. A visible child costs one placement; an invisible one is searched
+/// until something reaches or a clip shuts its subtree out.
 ///
-/// A child paints its layout box, plus the caret an edit node carries: the
-/// caret is centered on its insertion point and padded vertically, so at the
-/// start or end of the text it straddles the box's edge — and an empty
-/// field's box is nothing but that edge.
-///
-/// Returns `false` (don't cull) when there's no clip rect or when layout
-/// information is unavailable — erring on the side of rendering.
+/// `parent` is the frame the walk places `child` in. Returns `false` (don't
+/// cull) without a clip.
 pub(super) fn is_child_outside_clip(
     tree: &super::view_tree::ViewTree,
-    child: &crate::api::View,
-    parent_x: f32,
-    parent_y: f32,
+    cx: CullContext<'_>,
+    child: &View,
+    parent: PaintFrame,
     clip: Option<[f32; 4]>,
-    scale: f32,
 ) -> bool {
-    let Some([clip_x, clip_y, clip_w, clip_h]) = clip else {
-        return false; // No clip = no culling
-    };
-
-    let Some(node) = tree.get_node_for_view(child.id()) else {
-        return false; // Can't determine bounds = don't cull
-    };
-
-    let Ok(layout) = tree.get_layout(node) else {
+    let Some([x, y, width, height]) = clip else {
         return false;
     };
+    let space = ClipSpace::of(tree, cx.apply_transform);
+    !subtree_reaches(
+        tree,
+        cx,
+        child,
+        parent,
+        Rect::new(x, y, width, height),
+        &space,
+    )
+}
 
-    let (caret_x, caret_y) = child
-        .text_content
-        .as_ref()
-        .and_then(|tc| tc.edit_info.as_ref())
-        .and_then(|edit| edit.caret.as_ref())
-        .map_or((0.0, 0.0), |caret| {
-            (caret.width / 2.0, caret.height_padding)
-        });
-
-    let base_cx = parent_x + (layout.location.x - caret_x) * scale;
-    let base_cy = parent_y + (layout.location.y - caret_y) * scale;
-    let mut cw = (layout.size.width + 2.0 * caret_x) * scale;
-    let mut ch = (layout.size.height + 2.0 * caret_y) * scale;
-
-    // Clip rect is in post-transform space; transform child bounds to match
-    let (cx, cy) = if let Some(transform) = tree.effective_render_transform() {
-        let bounds = tree.cached_root_bounds().unwrap_or_default();
-        cw *= transform.scale;
-        ch *= transform.scale;
-        transform.apply_scale(base_cx, base_cy, &bounds)
-    } else {
-        (base_cx, base_cy)
+/// Whether anything `view` or its descendants paint can land inside `clip`.
+fn subtree_reaches(
+    tree: &super::view_tree::ViewTree,
+    cx: CullContext<'_>,
+    view: &View,
+    frame: PaintFrame,
+    clip: Rect,
+    space: &ClipSpace,
+) -> bool {
+    let style = painted_style(tree, cx.state, view);
+    let Some(placement) = place(
+        tree,
+        view,
+        &style,
+        frame,
+        ScrollPose::Interpolated(cx.alpha),
+    ) else {
+        return true;
     };
 
-    // AABB disjoint test: child is fully outside clip rect
-    cx + cw <= clip_x || cx >= clip_x + clip_w || cy + ch <= clip_y || cy >= clip_y + clip_h
+    // A filter spreads everything beneath it by its padding, so whatever
+    // lands within that padding of the clip reaches it.
+    let grow = placement.scale.max(1.0) * space.scale();
+    let [left, top, right, bottom] = style.filter.spatial_padding().map(|p| p * grow);
+    let clip = Rect::new(
+        clip.x - right,
+        clip.y - bottom,
+        clip.width + left + right,
+        clip.height + top + bottom,
+    );
+
+    match paint_extent(tree, view, &style, placement.bounds, placement.scale) {
+        Some(paint) if space.map(paint).intersection(&clip).is_none() => {}
+        _ => return true,
+    }
+    if view.children.is_empty() {
+        return false;
+    }
+    // A perspective camera projects the descendants: their paint is not
+    // bounded by their placements.
+    if style.perspective.is_some() {
+        return true;
+    }
+    let clip = if style.overflow.clips() {
+        match space.map(placement.bounds).intersection(&clip) {
+            Some(inner) => inner,
+            None => return false,
+        }
+    } else {
+        clip
+    };
+    view.children
+        .iter()
+        .any(|child| subtree_reaches(tree, cx, child, placement.children, clip, space))
+}
+
+/// The style the walk paints `view` with: its own, with the interaction
+/// overrides and continuous animation `state` holds for it. Borrowed when
+/// neither applies.
+fn painted_style<'v>(
+    tree: &super::view_tree::ViewTree,
+    state: Option<&InteractionContext>,
+    view: &'v View,
+) -> Cow<'v, Style> {
+    let Some(state) = state else {
+        return Cow::Borrowed(&view.style);
+    };
+    let mut style = tree
+        .style_overrides(view, state)
+        .map_or(Cow::Borrowed(&view.style), Cow::Owned);
+    if let Some(animation) = &view.animation {
+        apply_continuous_animation(style.to_mut(), animation, state.time());
+    }
+    style
+}
+
+/// Everything `view` itself paints, in the space of `bounds`, its placed box
+/// at `scale`: the box grown by its outer shadows, its outline, its text and
+/// an edit caret, and then also as its quad's own scale and rotation move
+/// it. `None` when the view alone cannot bound it: a pre-registered material
+/// keeps its shadows in the compositor.
+///
+/// Shadow lengths stay logical while an outline's scale with the view, so
+/// every outset is grown by `max(scale, 1)`, which covers both.
+fn paint_extent(
+    tree: &super::view_tree::ViewTree,
+    view: &View,
+    style: &Style,
+    bounds: Rect,
+    scale: f32,
+) -> Option<Rect> {
+    if style.material_id != 0 {
+        return None;
+    }
+    let grow = scale.max(1.0);
+    let mut paint = bounds;
+
+    // The shader's Gaussian runs out at 3σ, and σ is half the CSS blur.
+    let material_shadows = style
+        .inline_material
+        .as_ref()
+        .map_or(&[][..], |material| material.shadows());
+    for shadow in style.box_shadows.iter().chain(material_shadows) {
+        if shadow.inset {
+            continue;
+        }
+        let reach = (1.5 * shadow.blur.max(0.0) + shadow.spread.max(0.0)) * grow;
+        let cast = Rect::new(
+            bounds.x + shadow.offset[0] * grow,
+            bounds.y + shadow.offset[1] * grow,
+            bounds.width,
+            bounds.height,
+        );
+        paint = union(paint, inflate(cast, reach, reach));
+    }
+
+    if style.outline_width > 0.0 {
+        // The band reaches offset + width, and its coverage a pixel past that.
+        let reach = (style.outline_offset + style.outline_width) * scale + 1.0;
+        paint = union(paint, inflate(bounds, reach.max(0.0), reach.max(0.0)));
+    }
+
+    if let Some(text) = &view.text_content {
+        paint = union(paint, text_paint(tree, view, text, bounds, scale)?);
+    }
+
+    Some(union(paint, transformed_quad(style, bounds, paint)))
+}
+
+/// The box a view's text paints in: its text area, grown on every side by as
+/// much as the laid-out run overflows it (alignment can put the overflow on
+/// either side), by its shadow and outline, and by an edit caret, which
+/// straddles the area's edge at the start or end of the text. `None` when the
+/// run has no measurement to bound it.
+fn text_paint(
+    tree: &super::view_tree::ViewTree,
+    view: &View,
+    text: &crate::api::TextContent,
+    bounds: Rect,
+    scale: f32,
+) -> Option<Rect> {
+    let node = tree.get_node_for_view(view.id())?;
+    let layout = tree.get_layout(node).ok()?;
+    let insets = tree.text_insets(view.id(), layout);
+    let area = Rect::new(
+        bounds.x + insets.left * scale,
+        bounds.y + insets.top * scale,
+        (bounds.width - (insets.left + insets.right) * scale).max(0.0),
+        (bounds.height - (insets.top + insets.bottom) * scale).max(0.0),
+    );
+    let (run_width, run_height) = tree.get_text_measurement(view.id())?;
+    let mut reach_x = (run_width * scale - area.width).max(0.0);
+    let mut reach_y = (run_height * scale - area.height).max(0.0);
+
+    let grow = scale.max(1.0);
+    let mut effects = 0.0;
+    if let Some(shadow) = &text.shadow {
+        effects += (shadow.offset[0].hypot(shadow.offset[1]) + 1.5 * shadow.blur.max(0.0)) * grow;
+    }
+    if let Some(outline) = &text.outline {
+        effects += outline.width.max(0.0) * grow;
+    }
+    reach_x += effects;
+    reach_y += effects;
+
+    if let Some(caret) = text.edit_info.as_ref().and_then(|edit| edit.caret.as_ref()) {
+        reach_x = reach_x.max(caret.width / 2.0 * scale);
+        reach_y = reach_y.max(caret.height_padding * scale);
+    }
+    Some(inflate(area, reach_x, reach_y))
+}
+
+/// `paint`, the untransformed box a view paints in, as its quad's own scale
+/// and rotation move it about the pivot `transform_origin` sets on `bounds`.
+/// A 3D rotation turns it in depth, so it is bounded by the sphere it can
+/// sweep around the pivot.
+fn transformed_quad(style: &Style, bounds: Rect, paint: Rect) -> Rect {
+    let pivot = (
+        bounds.x + bounds.width * style.transform_origin[0],
+        bounds.y + bounds.height * style.transform_origin[1],
+    );
+    let [scale_x, scale_y, scale_z] = style.scale_3d;
+    let (x0, x1) = (
+        pivot.0 + (paint.x - pivot.0) * scale_x,
+        pivot.0 + (paint.right() - pivot.0) * scale_x,
+    );
+    let (y0, y1) = (
+        pivot.1 + (paint.y - pivot.1) * scale_y,
+        pivot.1 + (paint.bottom() - pivot.1) * scale_y,
+    );
+    let scaled = Rect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+
+    if !style.rotation_3d.is_identity() {
+        let reach_x = (scaled.x - pivot.0)
+            .abs()
+            .max((scaled.right() - pivot.0).abs());
+        let reach_y = (scaled.y - pivot.1)
+            .abs()
+            .max((scaled.bottom() - pivot.1).abs());
+        let reach_z = (style.transform_origin_z * scale_z).abs();
+        let radius = (reach_x * reach_x + reach_y * reach_y + reach_z * reach_z).sqrt();
+        return Rect::new(
+            pivot.0 - radius,
+            pivot.1 - radius,
+            2.0 * radius,
+            2.0 * radius,
+        );
+    }
+    if style.rotation != 0.0 {
+        return rotated_aabb(&scaled, pivot, style.rotation);
+    }
+    scaled
+}
+
+/// The walk's placements mapped into the space its clips are in: through the
+/// tree's render transform when the walk applies it.
+struct ClipSpace {
+    transform: Option<(super::types::RenderTransform, Rect)>,
+}
+
+impl ClipSpace {
+    fn of(tree: &super::view_tree::ViewTree, apply_transform: bool) -> Self {
+        let transform = apply_transform
+            .then(|| tree.effective_render_transform())
+            .flatten()
+            .map(|t| (t, tree.cached_root_bounds().unwrap_or_default()));
+        Self { transform }
+    }
+
+    fn map(&self, rect: Rect) -> Rect {
+        match &self.transform {
+            None => rect,
+            Some((t, root)) => {
+                let (x, y) = t.apply_scale(rect.x, rect.y, root);
+                Rect::new(x, y, rect.width * t.scale, rect.height * t.scale)
+            }
+        }
+    }
+
+    /// How much longer a length is in clip space.
+    fn scale(&self) -> f32 {
+        self.transform.as_ref().map_or(1.0, |(t, _)| t.scale)
+    }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    Rect::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
+}
+
+fn inflate(rect: Rect, dx: f32, dy: f32) -> Rect {
+    Rect::new(
+        rect.x - dx,
+        rect.y - dy,
+        rect.width + 2.0 * dx,
+        rect.height + 2.0 * dy,
+    )
 }
 
 /// Adds a quad to the appropriate group based on clip rect, clip shapes, and alpha mask.

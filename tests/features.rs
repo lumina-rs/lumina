@@ -85,5 +85,8 @@ mod layer_pool;
 #[path = "features/layer_origin.rs"]
 mod layer_origin;
 
+#[path = "features/ink_overflow.rs"]
+mod ink_overflow;
+
 #[path = "features/fidelity.rs"]
 mod fidelity;

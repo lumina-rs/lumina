@@ -3630,7 +3630,19 @@ impl ViewTree {
         view: &View,
         state: &super::InteractionContext,
     ) -> Style {
-        let mut style = view.style.clone();
+        self.style_overrides(view, state)
+            .unwrap_or_else(|| view.style.clone())
+    }
+
+    /// [`compute_effective_style`](Self::compute_effective_style), or `None`
+    /// when no override applies to `view` and its own style is the effective
+    /// one, so a caller that only reads the style can borrow it.
+    pub(crate) fn style_overrides(
+        &self,
+        view: &View,
+        state: &super::InteractionContext,
+    ) -> Option<Style> {
+        let mut style: Option<Style> = None;
 
         // Scroll keyframes sit at the lowest precedence: a hover highlight
         // still wins on a parallax card.
@@ -3638,7 +3650,7 @@ impl ViewTree {
             && let Some(key) = view.get_key()
             && let Some(t) = state.scroll_progress(key)
         {
-            style = frames.apply(&style, t);
+            style = Some(frames.apply(style.as_ref().unwrap_or(&view.style), t));
         }
 
         // If view has interactive styles and a stable key, look up animation from external state
@@ -3646,27 +3658,25 @@ impl ViewTree {
             && let Some(key) = view.get_key()
             && let Some(anim_state) = state.get_animation(key)
         {
-            // Apply value-driven override first (lowest precedence)
-            if let Some(value_override) = &interactive.value {
-                style = style.apply_override(value_override, anim_state.value.position());
-            }
-
-            // Apply in precedence order (later overrides earlier)
-            // The order matches CSS specificity: more specific states win
-            if let Some(selected) = &interactive.selected {
-                style = style.apply_override(selected, anim_state.selected.position());
-            }
-            if let Some(hover) = &interactive.hover {
-                style = style.apply_override(hover, anim_state.hover.position());
-            }
-            if let Some(focused) = &interactive.focused {
-                style = style.apply_override(focused, anim_state.focused.position());
-            }
-            if let Some(pressed) = &interactive.pressed {
-                style = style.apply_override(pressed, anim_state.pressed.position());
-            }
-            if let Some(disabled) = &interactive.disabled {
-                style = style.apply_override(disabled, anim_state.disabled.position());
+            // Value-driven override first (lowest precedence), then the
+            // states in CSS-specificity order: later overrides earlier.
+            let overrides = [
+                (&interactive.value, anim_state.value.position()),
+                (&interactive.selected, anim_state.selected.position()),
+                (&interactive.hover, anim_state.hover.position()),
+                (&interactive.focused, anim_state.focused.position()),
+                (&interactive.pressed, anim_state.pressed.position()),
+                (&interactive.disabled, anim_state.disabled.position()),
+            ];
+            for (over, t) in overrides {
+                if let Some(over) = over {
+                    style = Some(
+                        style
+                            .as_ref()
+                            .unwrap_or(&view.style)
+                            .apply_override(over, t),
+                    );
+                }
             }
         }
 
@@ -3676,7 +3686,12 @@ impl ViewTree {
             && let Some(dc) = view.drag_config()
             && let Some(ref drag_over_style) = dc.drag_over_style
         {
-            style = style.apply_override(drag_over_style, 1.0);
+            style = Some(
+                style
+                    .as_ref()
+                    .unwrap_or(&view.style)
+                    .apply_override(drag_over_style, 1.0),
+            );
         }
 
         style

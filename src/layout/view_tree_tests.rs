@@ -7311,6 +7311,50 @@ fn scroll_culling_skips_offscreen_quads() {
     );
 }
 
+/// What a child paints decides its culling, not its box: each item casts a
+/// shadow 30 px up, so the first item below the 200 px viewport (y 200–240)
+/// reaches into it and draws, and the next (y 240–280) falls short and is
+/// culled.
+#[test]
+fn scroll_culling_keeps_a_child_whose_shadow_reaches_the_viewport() {
+    let children: Vec<View> = (0..10)
+        .map(|i| {
+            View::new().style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::srgb((i * 20) as f32 / 255.0, 0.5, 0.5))
+                    .shadow(0.0, Color::BLACK, [0.0, -30.0]),
+            )
+        })
+        .collect();
+    let scroller = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .gap(crate::api::design::Space::Px(0.0))
+                .overflow(Overflow::Scroll),
+        )
+        .children(children);
+    let root = View::new()
+        .style(Style::new().width(400.0).height(400.0))
+        .child(scroller);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 400.0).unwrap();
+
+    let quads: usize = tree
+        .generate_clipped_quads()
+        .iter()
+        .map(|g| g.quads.len())
+        .sum();
+    assert_eq!(
+        quads, 6,
+        "items 0–4 in the viewport and item 5 by its shadow"
+    );
+}
+
 #[test]
 fn scroll_culling_with_offset_shows_middle_items() {
     // Same setup but with scroll offset to show middle items.
@@ -12874,20 +12918,42 @@ fn a_fade_region_covers_its_content_within_the_clip() {
     assert_eq!(group.clip_rect, Some([0.0, 0.0, 200.0, 100.0]));
 }
 
-/// A card moved wholly outside its clip by its transform draws nothing when
-/// it fades — opaque, it would reach the shader and be clipped there.
+/// A card its transform moves wholly outside its clip is culled where it
+/// paints, opaque or fading, before any fade is captured.
 #[test]
-fn a_fade_wholly_outside_its_clip_emits_nothing() {
+fn a_card_moved_wholly_outside_its_clip_emits_nothing() {
     let mut tree = ViewTree::new(fade_clip_root().child(fade_card(20.0))).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    fade_card_to(&mut tree, (300.0, 0.0), 1.0);
-    assert!(
-        find_quad(&gen_scene(&mut tree), is_red).is_some(),
-        "the moved card is not culled before it fades"
+    fade_card_to(&mut tree, (0.0, 0.0), 1.0);
+    assert!(find_quad(&gen_scene(&mut tree), is_red).is_some());
+    for opacity in [1.0, 0.5] {
+        fade_card_to(&mut tree, (300.0, 0.0), opacity);
+        assert!(
+            find_quad(&gen_scene(&mut tree), is_red).is_none(),
+            "at opacity {opacity}"
+        );
+    }
+}
+
+/// Content captured for a fade but wholly outside its clip asks for no
+/// layer: the fade's own check, for subtrees the walk cannot cull.
+#[test]
+fn a_fade_whose_content_is_wholly_outside_its_clip_has_no_region() {
+    use super::super::view_tree_scene::{RawQuad, fade_region};
+
+    let outside: RawQuad = (
+        0.0,
+        None,
+        Vec::new(),
+        None,
+        None,
+        Quad::new().at(300.0, 20.0).size(100.0, 40.0),
+        None,
     );
-    fade_card_to(&mut tree, (300.0, 0.0), 0.5);
-    assert!(find_quad(&gen_scene(&mut tree), is_red).is_none());
+    let clip = Some([0.0, 0.0, 200.0, 100.0]);
+    assert!(fade_region(std::slice::from_ref(&outside), &[], clip, None, 0.5).is_none());
+    assert!(fade_region(&[outside], &[], None, None, 0.5).is_some());
 }
 
 /// A truncated label keeps its own box as its clip inside the region, and

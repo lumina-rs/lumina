@@ -20,15 +20,16 @@ use super::types::{
     TraversalContext, TraversalPosition, content_extents,
 };
 use super::view_tree::ViewTree;
+use super::view_tree_hit_test::PaintFrame;
 use super::view_tree_render::{
-    add_quad_to_group_with_scroll_key, alpha_masks_match, apply_continuous_animation,
+    CullContext, add_quad_to_group_with_scroll_key, alpha_masks_match, apply_continuous_animation,
     inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
     resolve_deferred_shape, scale_outline,
 };
 
 /// One quad the walk emits: its z, then the clip rect, clip shapes, alpha
 /// mask, filter and scroll container it draws under, then the quad.
-type RawQuad = (
+pub(super) type RawQuad = (
     f32,
     Option<[f32; 4]>,
     Vec<ClipRegion>,
@@ -657,7 +658,7 @@ fn grow_filter_layer(region: &FilterRegion, quads: &mut [RawQuad], text: &mut [P
 /// the clip, a layer is never larger than what can show — a page taller than
 /// the window fading in asks for a window-sized target, not one past the
 /// device's texture limit.
-fn fade_region(
+pub(super) fn fade_region(
     quads: &[RawQuad],
     text: &[PositionedText],
     clip: Option<[f32; 4]>,
@@ -1386,9 +1387,18 @@ fn generate_clipped_scene_recursive(
                         )
                     })
                     .unwrap_or((base_x + tx, base_y + ty));
+                let cull = CullContext {
+                    state,
+                    alpha,
+                    apply_transform,
+                };
+                let frame = PaintFrame {
+                    x: inner_x,
+                    y: inner_y,
+                    scale: inner_scale,
+                };
                 for child in &view.children {
-                    if is_child_outside_clip(tree, child, inner_x, inner_y, inner_clip, inner_scale)
-                    {
+                    if is_child_outside_clip(tree, cull, child, frame, inner_clip) {
                         continue;
                     }
                     collect_descendant_scroll_containers(
@@ -1511,9 +1521,20 @@ fn generate_clipped_scene_recursive(
         || child_camera.is_some()
         || (child_scale - 1.0).abs() > 1e-4;
 
-    // Recurse with visibility culling
+    // Recurse with visibility culling. Under a perspective camera the
+    // children's paint is projected, which no placement bounds.
+    let cull = CullContext {
+        state,
+        alpha,
+        apply_transform,
+    };
+    let frame = PaintFrame {
+        x: child_x,
+        y: child_y,
+        scale: child_scale,
+    };
     for child in &view.children {
-        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+        if child_camera.is_none() && is_child_outside_clip(tree, cull, child, frame, child_clip) {
             continue;
         }
         generate_clipped_scene_recursive(
@@ -1779,8 +1800,18 @@ fn collect_descendant_scroll_containers(
         })
         .unwrap_or((base_x + tx, base_y + ty));
 
+    let cull = CullContext {
+        state,
+        alpha,
+        apply_transform,
+    };
+    let frame = PaintFrame {
+        x: child_x,
+        y: child_y,
+        scale: child_scale,
+    };
     for child in &view.children {
-        if is_child_outside_clip(tree, child, child_x, child_y, child_clip, child_scale) {
+        if is_child_outside_clip(tree, cull, child, frame, child_clip) {
             continue;
         }
         collect_descendant_scroll_containers(

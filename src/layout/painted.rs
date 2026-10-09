@@ -21,7 +21,9 @@ use super::layer_transform::LayerTransform;
 use super::overlay::overlay_poses;
 use super::types::Rect;
 use super::view_tree::ViewTree;
-use super::view_tree_hit_test::{PaintFrame, Placement, painted_aabb, place, tree_to_window};
+use super::view_tree_hit_test::{
+    PaintFrame, Placement, ScrollPose, painted_aabb, place, tree_to_window,
+};
 
 /// A region's opacity at or below this is not painted.
 const INVISIBLE: f32 = 0.001;
@@ -314,7 +316,16 @@ fn walk(
     is_root: bool,
     out: &mut Regions,
 ) {
-    let Some(Placement { bounds, children }) = place(tree, view, inherited.frame) else {
+    let Some(Placement {
+        bounds, children, ..
+    }) = place(
+        tree,
+        view,
+        &view.style,
+        inherited.frame,
+        ScrollPose::Current,
+    )
+    else {
         return;
     };
     let (Some(own_key), Some(key)) = (view.get_key(), space.key(view)) else {

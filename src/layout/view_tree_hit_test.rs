@@ -78,7 +78,9 @@ fn node_at_recursive(
     // (CSS `opacity:0` ≠ `pointer-events:none`), and a faded-out view that
     // should stop responding is an out-of-tree exit ghost, which `node_at`
     // never visits.
-    let Placement { bounds, children } = place(tree, view, frame)?;
+    let Placement {
+        bounds, children, ..
+    } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
 
     // A planar rotation turns only this view's own quad; children paint
     // unrotated at their layout positions. Test the view against the point
@@ -238,7 +240,9 @@ pub(crate) fn rendered_placement(
     view: &View,
     frame: PaintFrame,
 ) -> Option<(Rect, PaintFrame)> {
-    let Placement { bounds, children } = place(tree, view, frame)?;
+    let Placement {
+        bounds, children, ..
+    } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
     Some((painted_aabb(&view.style, bounds), children))
 }
 
@@ -248,7 +252,9 @@ fn get_rendered_bounds_recursive(
     frame: PaintFrame,
     target_id: ViewId,
 ) -> Option<Rect> {
-    let Placement { bounds, children } = place(tree, view, frame)?;
+    let Placement {
+        bounds, children, ..
+    } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
     if view.id() == target_id {
         return Some(painted_aabb(&view.style, bounds));
     }
@@ -285,20 +291,39 @@ impl PaintFrame {
 pub(super) struct Placement {
     /// The view's painted box, unrotated.
     pub(super) bounds: Rect,
+    /// The scale the view itself is painted at: its parent's, times its
+    /// `NodeTransform` scale.
+    pub(super) scale: f32,
     /// The frame for its children.
     pub(super) children: PaintFrame,
 }
 
-/// Places `view` in its parent's painted frame, folding in exactly what the
-/// render walks fold: the layout location, the per-node
-/// [`NodeTransform`](super::types::NodeTransform) offset and scale,
+/// Which scroll offset a placement folds in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ScrollPose {
+    /// The offset at the latest scroll step: where input lands.
+    Current,
+    /// The offset `alpha` of the way from the previous step to the latest,
+    /// as a frame paints it.
+    Interpolated(f32),
+}
+
+/// Places `view`, painted with `style`, in its parent's painted frame,
+/// folding in exactly what the render walks fold: the layout location, the
+/// per-node [`NodeTransform`](super::types::NodeTransform) offset and scale,
 /// [`Style::translation`], then, for the children, `subtree_scale` and the
 /// scroll offset. Hit testing, [`get_rendered_bounds`] and the painted-region
 /// walk all place views through here, so where a view is hit, where it is
 /// reported to be, and where it is sampled as painted cannot disagree.
 ///
 /// `None` when the view has no layout node yet.
-pub(super) fn place(tree: &ViewTree, view: &View, parent: PaintFrame) -> Option<Placement> {
+pub(super) fn place(
+    tree: &ViewTree,
+    view: &View,
+    style: &Style,
+    parent: PaintFrame,
+    scroll: ScrollPose,
+) -> Option<Placement> {
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
 
@@ -316,22 +341,27 @@ pub(super) fn place(tree: &ViewTree, view: &View, parent: PaintFrame) -> Option<
 
     // Post-layout translation moves the painted rect and, like the render
     // walks, carries into the children's origin.
-    let (x, y) = translated(&view.style, x, y, scale);
+    let (x, y) = translated(style, x, y, scale);
     let bounds = Rect::new(x, y, layout.size.width * scale, layout.size.height * scale);
 
     // subtree_scale applies to children only; scroll offsets are stored in
     // the parent's local space, so they scale with it.
-    let (child_x, child_y) = match tree.get_scroll_offset_current(view.id()) {
+    let offset = match scroll {
+        ScrollPose::Current => tree.get_scroll_offset_current(view.id()),
+        ScrollPose::Interpolated(alpha) => tree.get_scroll_offset_interpolated(view.id(), alpha),
+    };
+    let (child_x, child_y) = match offset {
         Some((scroll_x, scroll_y)) => (x + scroll_x * scale, y + scroll_y * scale),
         None => (x, y),
     };
 
     Some(Placement {
         bounds,
+        scale,
         children: PaintFrame {
             x: child_x,
             y: child_y,
-            scale: scale * view.style.subtree_scale,
+            scale: scale * style.subtree_scale,
         },
     })
 }
@@ -387,7 +417,7 @@ fn rotate_about(px: f32, py: f32, ox: f32, oy: f32, angle: f32) -> (f32, f32) {
 }
 
 /// Axis-aligned box enclosing `bounds` rotated by `angle` about `origin`.
-fn rotated_aabb(bounds: &Rect, origin: (f32, f32), angle: f32) -> Rect {
+pub(super) fn rotated_aabb(bounds: &Rect, origin: (f32, f32), angle: f32) -> Rect {
     let corners = [
         (bounds.x, bounds.y),
         (bounds.right(), bounds.y),
