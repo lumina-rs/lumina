@@ -81,6 +81,25 @@ impl RenderLayer {
     }
 }
 
+/// The clip rect that clips nothing.
+///
+/// An instance's `clip_rect` is `[x, y, width, height]` in physical pixels,
+/// and the shaders discard a fragment unless `x <= p < x + width` on each
+/// axis, `p` being its position in the space its quads were laid out in: the
+/// window's for the main pass, a layer's own for a layer, whose content can
+/// sit left of or above that space's origin. This rect reaches from
+/// `-f32::MAX / 2` to `f32::MAX / 2` on both axes, as far as it can while the
+/// shader's far edge, `x + width`, still computes to a finite number.
+pub const NO_CLIP: [f32; 4] = [-f32::MAX / 2.0, -f32::MAX / 2.0, f32::MAX, f32::MAX];
+
+/// The instance clip rect for a layout clip in logical pixels: scaled to
+/// physical pixels, or [`NO_CLIP`] when there is none.
+pub(crate) fn physical_clip(clip: Option<[f32; 4]>, scale: f32) -> [f32; 4] {
+    clip.map_or(NO_CLIP, |[x, y, w, h]| {
+        [x * scale, y * scale, w * scale, h * scale]
+    })
+}
+
 /// Instance data for a single text glyph quad.
 ///
 /// Used for rendering glyphs from the texture atlas with optional affine
@@ -112,7 +131,7 @@ pub struct TextInstance {
     pub z_index: [f32; 4],
     /// Clip rectangle [x, y, width, height] in physical pixels.
     /// Fragments outside this rect are discarded in the fragment shader.
-    /// Set to [0, 0, 100000, 100000] for no clipping.
+    /// [`NO_CLIP`] clips nothing.
     pub clip_rect: [f32; 4],
 }
 
@@ -161,7 +180,7 @@ pub struct StyledTextInstance {
     pub z_index: [f32; 4],
     /// Clip rectangle [x, y, width, height] in physical pixels.
     /// Fragments outside this rect are discarded in the fragment shader.
-    /// Set to [0, 0, 100000, 100000] for no clipping.
+    /// [`NO_CLIP`] clips nothing.
     pub clip_rect: [f32; 4],
 }
 
@@ -267,7 +286,7 @@ impl StyledTextInstance {
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv, // Same as uv when no expansion
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -299,7 +318,7 @@ impl StyledTextInstance {
             shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -462,7 +481,7 @@ impl TextInstance {
             transform: [0.0, 0.0, 1.0, 1.0], // no skew, no rotation, scale 1:1
             origin: [0.0, 0.0, 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -483,7 +502,7 @@ impl TextInstance {
             transform,
             origin: [origin[0], origin[1], 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -695,7 +714,7 @@ pub struct QuadInstance {
     /// Fragments outside this rect are discarded in the fragment shader,
     /// replacing hardware scissor rects which depend on knowing the actual
     /// render target size (unreliable on macOS during resize).
-    /// Set to [0, 0, 100000, 100000] for no clipping.
+    /// [`NO_CLIP`] clips nothing.
     pub clip_rect: [f32; 4],
 
     // === Perspective Camera ===
@@ -788,7 +807,7 @@ impl QuadInstance {
         polygon_id: 0,
         exposure: 0.0,
         opacity: 1.0,
-        clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+        clip_rect: NO_CLIP,
         perspective_distance: 0.0, // Orthographic
         vanishing_point: [0.0, 0.0],
         outline_color: Color::TRANSPARENT,
@@ -1612,8 +1631,8 @@ pub struct SdfTextInstance {
     /// Padded to vec4 for GPU alignment.
     pub z_index: [f32; 4],
     /// Clip rectangle [x, y, width, height] in physical pixels for
-    /// fragment-shader clipping (scroll views, Overflow::Hidden). The default
-    /// covers everything (no clipping).
+    /// fragment-shader clipping (scroll views, Overflow::Hidden). The default,
+    /// [`NO_CLIP`], clips nothing.
     pub clip_rect: [f32; 4],
 }
 
@@ -1725,7 +1744,7 @@ impl SdfTextInstance {
             shadow_params: [0.0, 0.0, 0.0, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -1757,7 +1776,7 @@ impl SdfTextInstance {
             shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: NO_CLIP,
         }
     }
 
@@ -1848,6 +1867,28 @@ impl SdfTextInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shaders' test, `x <= p < x + width`, run in f32: the far edge
+    /// stays finite, and content far left of, above or past any target
+    /// passes, as a layer's can.
+    #[test]
+    fn no_clip_admits_every_coordinate_a_layer_can_hold() {
+        let [x, y, w, h] = NO_CLIP;
+        assert!((x + w).is_finite() && (y + h).is_finite());
+        for p in [-1.0e30_f32, -40.0, 0.0, 100_000.0, 1.0e30] {
+            assert!(x <= p && p < x + w, "x = {p}");
+            assert!(y <= p && p < y + h, "y = {p}");
+        }
+    }
+
+    #[test]
+    fn physical_clip_scales_a_clip_or_clips_nothing() {
+        assert_eq!(
+            physical_clip(Some([10.0, 20.0, 30.0, 40.0]), 2.0),
+            [20.0, 40.0, 60.0, 80.0]
+        );
+        assert_eq!(physical_clip(None, 2.0), NO_CLIP);
+    }
 
     // ==========================================================================
     // QuadInstance Texture Layer Tests

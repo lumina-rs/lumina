@@ -202,7 +202,7 @@ mod tests {
             shadow_params: [3.0, 4.0, 5.0, 0.0],
             glyph_uv_bounds: [0.0; 4],
             z_index: [0.0; 4],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: crate::backend::buffers::NO_CLIP,
         };
         let origin = [100.0, 200.0];
         let result = scale_styled_glyph(&inst, 2.0, origin);

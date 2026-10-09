@@ -511,10 +511,7 @@ pub(crate) fn accumulate_sdf_text_instances(
 
     // Clip bounds live in logical content space; the fragment shader
     // compares against physical pixel positions, so scale them up front.
-    let phys_clip = match text.clip_bounds {
-        Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-        None => [0.0, 0.0, 100_000.0, 100_000.0],
-    };
+    let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = text.position;

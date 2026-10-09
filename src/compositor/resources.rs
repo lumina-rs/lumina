@@ -1936,7 +1936,7 @@ mod tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
             style_id: 0,
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: crate::backend::buffers::NO_CLIP,
         }
     }
 

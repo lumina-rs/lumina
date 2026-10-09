@@ -332,7 +332,7 @@ mod tests {
             transform: [0.0, 0.0, 1.0, 1.0],
             origin: [0.0; 4],
             z_index: [0.0; 4],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: crate::backend::buffers::NO_CLIP,
         }
     }
 
@@ -684,7 +684,7 @@ mod tests {
             shadow_params: [0.0; 4],
             glyph_uv_bounds: [0.0; 4],
             z_index: [0.0; 4],
-            clip_rect: [0.0, 0.0, 100_000.0, 100_000.0],
+            clip_rect: crate::backend::buffers::NO_CLIP,
         };
         cache.insert(
             42,

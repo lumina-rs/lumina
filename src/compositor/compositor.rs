@@ -4134,7 +4134,7 @@ impl Compositor {
             // This replaces hardware scissor rects which depend on knowing
             // the actual render target size (unreliable on macOS during resize).
             //
-            // Alpha-mask and filter groups use the sentinel (no clipping):
+            // Alpha-mask, filter and isolated groups clip nothing (NO_CLIP):
             // the alpha-mask RTT path applies its own scissor rects, and the
             // filter arm renders the subtree unclipped and applies the
             // inherited ancestor clip at the composite ("filter first,
@@ -4146,12 +4146,9 @@ impl Compositor {
                 || group.filter.is_some()
                 || group.isolated_layer.is_some()
             {
-                [0.0, 0.0, 100_000.0, 100_000.0]
+                crate::backend::buffers::NO_CLIP
             } else {
-                match group.clip_rect {
-                    Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-                    None => [0.0, 0.0, 100_000.0, 100_000.0],
-                }
+                crate::backend::buffers::physical_clip(group.clip_rect, scale)
             };
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;
@@ -6114,10 +6111,7 @@ impl Compositor {
                         let vibrant_after = state.scaled_vibrant_text_buffer.len() as u32;
                         if vibrant_after > vibrant_before {
                             // Set per-instance clip_rect for fragment-shader clipping
-                            let phys_clip = match text.clip_bounds {
-                                Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-                                None => [0.0, 0.0, 100_000.0, 100_000.0],
-                            };
+                            let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
                             for i in (vibrant_before as usize)..(vibrant_after as usize) {
                                 state.scaled_vibrant_text_buffer[i].clip_rect = phys_clip;
                             }
@@ -6155,10 +6149,7 @@ impl Compositor {
                     let styled_after = state.scaled_styled_text_buffer.len() as u32;
 
                     // Set per-instance clip_rect for fragment-shader clipping
-                    let phys_clip = match text.clip_bounds {
-                        Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-                        None => [0.0, 0.0, 100_000.0, 100_000.0],
-                    };
+                    let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
                     for i in (plain_before as usize)..(plain_after as usize) {
                         state.scaled_text_buffer[i].clip_rect = phys_clip;
                     }
@@ -10886,10 +10877,7 @@ impl Compositor {
 
             // Clip bounds arrive already translated to RTT-local space, in
             // logical pixels; the shader compares device pixels.
-            let phys_clip = match text.clip_bounds {
-                Some([x, y, w, h]) => [x * scale, y * scale, w * scale, h * scale],
-                None => [0.0, 0.0, 100_000.0, 100_000.0],
-            };
+            let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
             let origin = text.position;
