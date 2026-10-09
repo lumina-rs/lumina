@@ -81,3 +81,6 @@ mod filter_identity;
 
 #[path = "features/layer_pool.rs"]
 mod layer_pool;
+
+#[path = "features/fidelity.rs"]
+mod fidelity;

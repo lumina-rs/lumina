@@ -55,16 +55,11 @@ const MAX_FRAMES: usize = 2400;
 pub struct RecorderConfig {
     /// Sample rate in Hz (default: 60)
     pub sample_rate: u32,
-    /// Maximum recording duration in seconds (default: 10)
-    pub max_duration_secs: f32,
 }
 
 impl Default for RecorderConfig {
     fn default() -> Self {
-        Self {
-            sample_rate: 60,
-            max_duration_secs: 10.0,
-        }
+        Self { sample_rate: 60 }
     }
 }
 
@@ -741,13 +736,9 @@ mod tests {
 
     #[test]
     fn recorder_with_config_uses_custom_config() {
-        let config = RecorderConfig {
-            sample_rate: 120,
-            max_duration_secs: 5.0,
-        };
+        let config = RecorderConfig { sample_rate: 120 };
         let recorder = PhysicsRecorder::with_config(config);
         assert_eq!(recorder.config().sample_rate, 120);
-        assert_eq!(recorder.config().max_duration_secs, 5.0);
     }
 
     // === Toggle tests ===
@@ -1162,7 +1153,6 @@ mod tests {
     fn config_default_values() {
         let config = RecorderConfig::default();
         assert_eq!(config.sample_rate, 60);
-        assert_eq!(config.max_duration_secs, 10.0);
     }
 
     #[test]

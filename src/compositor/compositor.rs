@@ -1440,6 +1440,36 @@ impl Compositor {
         self.last_render_stats
     }
 
+    /// What frames rendered since the last call dropped or drew
+    /// approximately; the report starts over empty.
+    ///
+    /// Take it once per frame, after the frame is drawn: a frame's drops
+    /// can happen before its render call (a transformed tree that found no
+    /// target, an image that failed to decode), so the report spans from one
+    /// take to the next rather than one render call. A
+    /// [`Renderer`](crate::Renderer) and a
+    /// [`HeadlessContext`](crate::HeadlessContext) take it for you; a caller
+    /// driving the compositor directly takes it itself.
+    pub fn take_fidelity_report(&mut self) -> super::FidelityReport {
+        #[cfg(feature = "text")]
+        if let Some(text) = self
+            .resources
+            .as_mut()
+            .and_then(|r| r.text_renderer.as_mut())
+        {
+            let skipped = text.take_skipped_glyphs();
+            self.state
+                .fidelity
+                .note_dropped(super::Dropped::Glyph, skipped);
+        }
+        std::mem::take(&mut self.state.fidelity)
+    }
+
+    /// Counts `count` of `kind` as dropped from the current frame.
+    pub(crate) fn note_dropped(&mut self, kind: super::Dropped, count: usize) {
+        self.state.fidelity.note_dropped(kind, count);
+    }
+
     /// Finalizes the active frame capture tracker.
     ///
     /// Takes the tracker, attaches GPU timing, produces a [`FrameCapture`],
@@ -4971,12 +5001,15 @@ impl Compositor {
                 let indices = material_pipeline
                     .prepare_region_uniforms(queue, &uniforms)
                     .unwrap_or_else(|e| {
-                        tracing::warn!(
+                        tracing::debug!(
                             requested = e.requested,
                             capacity = e.capacity,
                             "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
                              rendering this frame without backdrop blur"
                         );
+                        self.state
+                            .fidelity
+                            .note_dropped(super::Dropped::BackdropBlur, e.requested);
                         Vec::new()
                     });
 
@@ -5938,11 +5971,15 @@ impl Compositor {
         let (filtered_text, all_text): (Vec<_>, Vec<_>) = all_text
             .into_iter()
             .partition(|t| t.filter_layer.is_some() && t.vibrant.is_none());
-        if all_text.iter().any(|t| t.filter_layer.is_some()) {
+        let unfiltered_vibrant = all_text.iter().filter(|t| t.filter_layer.is_some()).count();
+        if unfiltered_vibrant > 0 {
             tracing::debug!(
                 "vibrant text inside a layer filter is not blurred yet (it samples \
                  the live backdrop); rendering it unfiltered"
             );
+            self.state
+                .fidelity
+                .note_dropped(super::Dropped::VibrantTextFilter, unfiltered_vibrant);
         }
 
         // Isolated-layer text carves out the same way and for the same reason:
@@ -6490,6 +6527,10 @@ impl Compositor {
             phase_sdf_groups.push(sdfg_bands);
             phase_vibrant_groups.push(vg_bands);
         }
+        // Text banded above every overlay this frame has no phase to draw in.
+        self.state
+            .fidelity
+            .note_dropped(super::Dropped::OverlayText, remaining_overlay_text.len());
 
         // The draw loops below index these as [main, screen layers, shared
         // elements, overlays] (each phase holding its z-bands) — accumulation
@@ -7030,10 +7071,13 @@ impl Compositor {
                     }
                 };
                 let Some(scratch_idx) = scratch_idx else {
-                    tracing::warn!(
+                    tracing::debug!(
                         sum = layer.sum,
                         "isolation pool exhausted; skipping a morph fragment"
                     );
+                    self.state
+                        .fidelity
+                        .note_dropped(super::Dropped::MorphFragment, 1);
                     gi += 1;
                     continue;
                 };
@@ -7147,10 +7191,13 @@ impl Compositor {
                                 .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h, 1))
                         };
                         let Some(accumulation) = accumulation else {
-                            tracing::warn!(
+                            tracing::debug!(
                                 sum = layer.sum,
                                 "isolation pool exhausted; skipping a morph fragment"
                             );
+                            self.state
+                                .fidelity
+                                .note_dropped(super::Dropped::MorphFragment, 1);
                             gi += 1;
                             continue;
                         };
@@ -7566,6 +7613,7 @@ impl Compositor {
                                 },
                                 time,
                                 scale,
+                                &mut self.state.fidelity,
                             )?;
                         }
                     }
@@ -8153,6 +8201,7 @@ impl Compositor {
                                 },
                                 time,
                                 scale,
+                                &mut self.state.fidelity,
                             )?;
                         }
                     }
@@ -8489,6 +8538,7 @@ impl Compositor {
                                         },
                                         time,
                                         scale,
+                                        &mut self.state.fidelity,
                                     )?;
                                 }
                             }
@@ -8814,6 +8864,7 @@ impl Compositor {
                             },
                             time,
                             scale,
+                            &mut self.state.fidelity,
                         )?;
                     }
                 }
@@ -10339,6 +10390,7 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         let render_data = {
             crate::compositor::note_dropped_text(text.len());
+            self.note_dropped(super::Dropped::TextFeature, text.len());
             SortedRenderData::from_quads(&quad_instances)
         };
 
@@ -10655,6 +10707,10 @@ impl Compositor {
         let rtt_cap = self.state.text_buffer_capacity;
         let available = rtt_cap.saturating_sub(rtt_base);
         let rtt_count = if text_instances.len() > available {
+            self.state.fidelity.note_dropped(
+                super::Dropped::TextInstance,
+                text_instances.len() - available,
+            );
             if rtt_cap < self.state.max_text_buffer_capacity {
                 self.state.text_buffer_needs_growth = true;
                 self.state.text_buffer_growth_target = self
@@ -10877,6 +10933,10 @@ impl Compositor {
         let rtt_cap = self.state.text_buffer_capacity;
         let available = rtt_cap.saturating_sub(rtt_base);
         let rtt_count = if sdf_instances.len() > available {
+            self.state.fidelity.note_dropped(
+                super::Dropped::TextInstance,
+                sdf_instances.len() - available,
+            );
             if rtt_cap < self.state.max_text_buffer_capacity {
                 self.state.text_buffer_needs_growth = true;
                 self.state.text_buffer_growth_target = self
@@ -11169,6 +11229,12 @@ impl Compositor {
         }
 
         for gr in group_ranges.iter().filter(matches) {
+            // This renderer has no filter arm: a filtered group draws plain.
+            if gr.filter.is_some() {
+                self.state
+                    .fidelity
+                    .note_dropped(super::Dropped::LayerTargetFilter, 1);
+            }
             if gr.has_stencil {
                 // Stencil groups whose pipelines aren't available render
                 // nowhere on the main target either (needs_stencil gating);
@@ -11323,6 +11389,7 @@ impl Compositor {
                             },
                             time,
                             scale,
+                            &mut self.state.fidelity,
                         )?;
                     }
                 }
@@ -11619,6 +11686,7 @@ impl Compositor {
                             },
                             time,
                             scale,
+                            &mut self.state.fidelity,
                         )?;
                     }
                 }
@@ -11807,6 +11875,7 @@ impl Compositor {
                             },
                             time,
                             scale,
+                            &mut self.state.fidelity,
                         )?;
                         load_op = wgpu::LoadOp::Load;
                     }

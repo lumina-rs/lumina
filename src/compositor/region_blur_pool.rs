@@ -1202,12 +1202,6 @@ mod tests {
     }
 
     #[test]
-    fn capacity_limits() {
-        assert_eq!(DEFAULT_MAX_REGIONS, 8);
-        assert_eq!(MAX_REGIONS_LIMIT, 16);
-    }
-
-    #[test]
     fn placed_region_maps_the_element_into_the_slot() {
         // 100×50 element, σ 4 → padding 14: the padded box is 128×78 logical.
         let expanded = ExpandedRect::new([100.0, 100.0, 100.0, 50.0], 4.0, (1000.0, 1000.0));
@@ -1535,14 +1529,6 @@ mod tests {
         assert_eq!(pool.pair_count(), 0);
         assert_eq!(pool.bucket_count(), 0);
         assert_eq!(pool.lru_order.len(), 0);
-    }
-
-    #[test]
-    fn constants_match_expected() {
-        assert_eq!(BUCKET_SIZE, 64);
-        assert_eq!(DEFAULT_MAX_BUCKETS, 4);
-        assert_eq!(DEFAULT_MAX_REGIONS, 8);
-        assert_eq!(MAX_REGIONS_LIMIT, 16);
     }
 
     // ========================================================================

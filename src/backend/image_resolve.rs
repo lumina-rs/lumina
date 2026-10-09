@@ -62,10 +62,13 @@ pub(crate) fn resolve_images(
                 Ok(id) => {
                     resolved.insert(request.view_id, id);
                 }
-                Err(e) => tracing::warn!(
-                    view = ?request.view_id,
-                    "SVG image rasterization failed, view renders without it: {e}"
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        view = ?request.view_id,
+                        "SVG image rasterization failed, view renders without it: {e}"
+                    );
+                    textures.note_failed_image();
+                }
             }
         }
         tree.apply_image_textures(&resolved);

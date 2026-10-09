@@ -14,11 +14,11 @@ use crate::api::{CursorStyle, Quad, Style, TextureId};
 use crate::backend::textures::TextureManager;
 use crate::compositor::transformed_tree::TransformedTree;
 use crate::compositor::{
-    AutoBackdropRequest, Compositor, CompositorError, OpaqueRegion, ScreenComposite,
+    AutoBackdropRequest, Compositor, CompositorError, Dropped, OpaqueRegion, ScreenComposite,
 };
 use crate::layout::{
     ClippedQuadGroup, FocusedIme, InteractionContext, LayerTransform, OverlayLayer, PositionedText,
-    Rect, SceneOutput, ScrollContainerInfo, ViewTree,
+    Rect, SceneDrops, SceneOutput, ScrollContainerInfo, ViewTree,
 };
 
 /// The z distance between overlays: overlay `i` draws from
@@ -151,16 +151,23 @@ impl<'r> FrameScene<'r> {
         if let Some(transformed) = TransformedTree::capture(tree, animated.then_some(interaction)) {
             let quads_before = self.flat_len();
             self.transformed_trees.push((quads_before, transformed));
+            let overlay_draws =
+                crate::layout::overlay_poses(tree, compositor.logical_size(), OVERLAY_Z_STEP)
+                    .iter()
+                    .any(draws);
+            if tree.screen_transition().is_some()
+                || tree.shared_transition().is_some()
+                || overlay_draws
+            {
+                compositor.note_dropped(Dropped::TransformedTreeOverlays, 1);
+            }
             return;
         }
 
-        let (quads, text) = if animated {
-            tree.generate_animated_render_data(interaction)
-        } else {
-            tree.generate_render_data()
-        };
-        queue_text(compositor, text);
-        self.extend(quads);
+        let scene = tree.flat_scene(animated.then_some(interaction));
+        note_scene_drops(compositor, scene.drops);
+        queue_text(compositor, scene.text);
+        self.extend(scene.quads);
 
         let viewport = compositor.logical_size();
 
@@ -188,16 +195,13 @@ impl<'r> FrameScene<'r> {
                 continue;
             }
             self.extend(overlay_backdrop(overlay, index, &pose, viewport));
-            let (quads, text) = if animated {
-                overlay.tree.generate_animated_render_data(interaction)
-            } else {
-                overlay.tree.generate_render_data()
-            };
-            self.extend(quads.into_iter().map(|mut quad| {
+            let scene = overlay.tree.flat_scene(animated.then_some(interaction));
+            note_scene_drops(compositor, scene.drops);
+            self.extend(scene.quads.into_iter().map(|mut quad| {
                 pose.apply_quad(&mut quad);
                 quad
             }));
-            queue_text(compositor, posed_text(text, &pose));
+            queue_text(compositor, posed_text(scene.text, &pose));
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
     }
@@ -261,6 +265,7 @@ impl<'r> FrameScene<'r> {
         };
 
         self.note_platform_state(tree, interaction);
+        note_scene_drops(compositor, scene.drops);
         queue_text(compositor, scene.text);
         let mut clipped = ClippedScene {
             groups: scene.quad_groups,
@@ -310,6 +315,7 @@ impl<'r> FrameScene<'r> {
         let overlays = tree.overlays().zip(poses).zip(overlay_scenes);
         for (index, ((overlay, pose), scene)) in overlays.enumerate() {
             let Some(scene) = scene else { continue };
+            note_scene_drops(compositor, scene.drops);
             if let Some(backdrop) = overlay_backdrop(overlay, index, &pose, viewport) {
                 clipped.groups.push(ClippedQuadGroup {
                     quads: vec![backdrop],
@@ -375,6 +381,8 @@ impl<'r> FrameScene<'r> {
         #[cfg(feature = "profiler")]
         let prepare_start = web_time::Instant::now();
 
+        compositor.note_dropped(Dropped::Image, textures.take_failed_images());
+
         // A tree that cannot be drawn (every pooled target taken) is left out
         // rather than failing the whole frame.
         let mut inserted = 0;
@@ -386,7 +394,10 @@ impl<'r> FrameScene<'r> {
                     accumulated.insert(index, quad);
                     inserted += 1;
                 }
-                Err(error) => tracing::warn!(%error, "transformed view tree not drawn"),
+                Err(error) => {
+                    tracing::debug!(%error, "transformed view tree not drawn");
+                    compositor.note_dropped(Dropped::TransformedTree, 1);
+                }
             }
         }
 
@@ -509,6 +520,12 @@ pub(crate) fn release_frame_targets(compositor: &mut Compositor, textures: &mut 
     textures.release_frame_targets();
 }
 
+/// Counts the filters a scene walk met but could not apply.
+fn note_scene_drops(compositor: &mut Compositor, drops: SceneDrops) {
+    compositor.note_dropped(Dropped::NestedFilter, drops.nested_filters);
+    compositor.note_dropped(Dropped::FlatPathFilter, drops.flat_filters);
+}
+
 /// Queues a scene's text for rasterization — or, without the `text` feature,
 /// skips it with a one-time debug line: scenes generate text regardless of
 /// features, only the glyph pipeline is missing.
@@ -517,8 +534,8 @@ fn queue_text(compositor: &mut Compositor, text: Vec<PositionedText>) {
     compositor.queue_positioned_text(text);
     #[cfg(not(feature = "text"))]
     {
-        let _ = compositor;
         crate::compositor::note_dropped_text(text.len());
+        compositor.note_dropped(Dropped::TextFeature, text.len());
     }
 }
 

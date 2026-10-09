@@ -15,7 +15,9 @@ use super::modesetting::DisplayConfig;
 /// ```rust,ignore
 /// let mut presenter = DrmPresenter::new(&device, connector.handle, mode.clone())?;
 /// let (width, height) = presenter.size();
-/// let mut gpu = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(width, height)))?;
+/// // A display presents what it drew: report dropped content, don't fail on it.
+/// let config = HeadlessConfig::new(width, height).report_dropped();
+/// let mut gpu = pollster::block_on(HeadlessContext::new(config))?;
 ///
 /// loop {
 ///     let rgba = gpu.render_view_tree(&tree, wgpu::Color::BLACK)?;

@@ -29,8 +29,8 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::pipelines::{Pipeline, PipelineSet};
 use crate::compositor::{
-    BackdropRegion, Compositor, CompositorError, FeedbackConfig, InstanceBackdropRequest,
-    InstanceRenderRequest,
+    BackdropRegion, Compositor, CompositorError, DropPolicy, Dropped, FeedbackConfig,
+    FidelityReport, InstanceBackdropRequest, InstanceRenderRequest,
 };
 use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
 
@@ -47,6 +47,9 @@ pub enum CompositorHarnessError {
     Compositor(CompositorError),
     /// Golden image comparison failed
     Golden(GoldenTestError),
+    /// The frame drew less than its scene asked for; see
+    /// [`CompositorTestHarness::allow_dropped`].
+    ContentDropped(FidelityReport),
 }
 
 impl std::fmt::Display for CompositorHarnessError {
@@ -55,6 +58,11 @@ impl std::fmt::Display for CompositorHarnessError {
             Self::Headless(e) => write!(f, "headless error: {}", e),
             Self::Compositor(e) => write!(f, "compositor error: {}", e),
             Self::Golden(e) => write!(f, "golden test error: {}", e),
+            Self::ContentDropped(report) => write!(
+                f,
+                "the frame dropped content: {report}. If the test drives this past its \
+                 limit on purpose, allow it with CompositorTestHarness::allow_dropped(kind, reason)"
+            ),
         }
     }
 }
@@ -95,6 +103,10 @@ pub struct CompositorTestHarness {
     golden: GoldenTest,
     width: u32,
     height: u32,
+    /// Which drops a frame may have and still return its pixels.
+    drop_policy: DropPolicy,
+    /// What the last frame dropped or drew approximately.
+    last_fidelity: FidelityReport,
 }
 
 impl CompositorTestHarness {
@@ -199,6 +211,8 @@ impl CompositorTestHarness {
             golden,
             width,
             height,
+            drop_policy: DropPolicy::default(),
+            last_fidelity: FidelityReport::default(),
         })
     }
 
@@ -309,6 +323,7 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
     }
@@ -355,8 +370,32 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
+    }
+
+    /// Lets frames that drop `kind` return their pixels; `reason` says why
+    /// the test expects it. Any other kind still fails the frame with
+    /// [`CompositorHarnessError::ContentDropped`].
+    pub fn allow_dropped(&mut self, kind: Dropped, reason: &'static str) -> &mut Self {
+        self.drop_policy.allow(kind, reason);
+        self
+    }
+
+    /// What the last frame dropped or drew approximately.
+    pub fn last_fidelity_report(&self) -> FidelityReport {
+        self.last_fidelity
+    }
+
+    /// Takes the frame's report from the harness's compositor, keeps it, and
+    /// holds it to the drop policy.
+    fn settle_fidelity(&mut self) -> Result<(), CompositorHarnessError> {
+        let report = self.compositor.take_fidelity_report();
+        self.last_fidelity = report;
+        self.drop_policy
+            .check(&report)
+            .map_err(CompositorHarnessError::ContentDropped)
     }
 
     /// Reads the presented pixels as sRGB bytes (an HDR context resolves its
@@ -486,6 +525,7 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
     }
@@ -538,6 +578,7 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
     }
@@ -608,6 +649,7 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
     }
@@ -686,6 +728,7 @@ impl CompositorTestHarness {
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
+        self.settle_fidelity()?;
 
         Ok(self.read_pixels())
     }
@@ -867,6 +910,8 @@ impl CompositorTestHarness {
             golden,
             width,
             height,
+            drop_policy: DropPolicy::default(),
+            last_fidelity: FidelityReport::default(),
         })
     }
 }

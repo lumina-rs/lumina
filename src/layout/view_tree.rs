@@ -2455,13 +2455,14 @@ impl ViewTree {
         &self,
         state: Option<&super::InteractionContext>,
     ) -> Vec<PositionedText> {
-        super::view_tree_scene::generate_flat_scene(self, state, true).1
+        super::view_tree_scene::generate_flat_scene(self, state, true).text
     }
 
     /// The quads and text a flat frame draws for this tree: everything in z
     /// order, with nothing clipped — the clipped scene's walk, flattened.
     pub fn generate_render_data(&self) -> (Vec<Quad>, Vec<PositionedText>) {
-        super::view_tree_scene::generate_flat_scene(self, None, true)
+        let scene = super::view_tree_scene::generate_flat_scene(self, None, true);
+        (scene.quads, scene.text)
     }
 
     /// Generates render data as [`generate_render_data`](Self::generate_render_data)
@@ -2475,7 +2476,8 @@ impl ViewTree {
         &self,
         state: Option<&super::InteractionContext>,
     ) -> (Vec<Quad>, Vec<PositionedText>) {
-        super::view_tree_scene::generate_flat_scene(self, state, false)
+        let scene = super::view_tree_scene::generate_flat_scene(self, state, false);
+        (scene.quads, scene.text)
     }
 
     /// Generates render data as [`generate_render_data`](Self::generate_render_data)
@@ -2485,7 +2487,18 @@ impl ViewTree {
         &self,
         state: &super::InteractionContext,
     ) -> (Vec<Quad>, Vec<PositionedText>) {
-        super::view_tree_scene::generate_flat_scene(self, Some(state), true)
+        let scene = super::view_tree_scene::generate_flat_scene(self, Some(state), true);
+        (scene.quads, scene.text)
+    }
+
+    /// The flat scene [`generate_render_data`](Self::generate_render_data)
+    /// and [`generate_animated_render_data`](Self::generate_animated_render_data)
+    /// draw from, with the filters the walk could not apply.
+    pub(crate) fn flat_scene(
+        &self,
+        state: Option<&super::InteractionContext>,
+    ) -> super::view_tree_scene::FlatScene {
+        super::view_tree_scene::generate_flat_scene(self, state, true)
     }
 
     /// Merges render data from multiple trees into a single batch.
@@ -3844,8 +3857,10 @@ impl ViewTree {
     }
 
     fn overlay_descends_from(&self, layer: &OverlayLayer, ancestor: &str) -> bool {
+        // Also ends the walk on a parent cycle.
+        const MAX_OVERLAY_NESTING: usize = 16;
         let mut parent = layer.parent.as_deref();
-        for _ in 0..16 {
+        for _ in 0..MAX_OVERLAY_NESTING {
             match parent {
                 Some(p) if p == ancestor => return true,
                 Some(p) => {

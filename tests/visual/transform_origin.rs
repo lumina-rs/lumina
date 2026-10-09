@@ -39,7 +39,10 @@ fn red_bbox(pixels: &[u8]) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn render(harness: &mut GradientTestHarness, quads: &[QuadInstance]) -> Vec<u8> {
-    harness.context.render(quads, wgpu::Color::WHITE);
+    harness
+        .context
+        .render(quads, wgpu::Color::WHITE)
+        .expect("frame renders");
     harness.context.read_pixels().expect("read pixels")
 }
 

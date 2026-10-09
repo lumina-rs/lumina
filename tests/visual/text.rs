@@ -50,7 +50,8 @@ fn golden_text_hard_shadow() {
             b: 0.4,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -92,7 +93,8 @@ fn golden_text_blurred_shadow() {
             b: 0.4,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -134,7 +136,8 @@ fn golden_text_colored_shadow() {
             b: 0.15,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -180,7 +183,8 @@ fn golden_text_thin_outline() {
             b: 0.7,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -222,7 +226,8 @@ fn golden_text_thick_outline() {
             b: 0.25,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -269,7 +274,8 @@ fn golden_text_shadow_and_outline() {
             b: 0.6,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -311,7 +317,8 @@ fn golden_text_italic() {
             b: 0.2,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -373,7 +380,8 @@ fn golden_text_mixed_styles() {
             b: 0.3,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();

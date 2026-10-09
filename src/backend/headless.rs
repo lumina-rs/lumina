@@ -33,7 +33,7 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
-use crate::compositor::{Compositor, CompositorBuilder};
+use crate::compositor::{Compositor, CompositorBuilder, DropPolicy, Dropped, FidelityReport};
 use crate::layout::{InteractionContext, PositionedText, ViewTree};
 
 /// Which GPU a [`HeadlessContext`] renders on.
@@ -102,6 +102,10 @@ pub struct HeadlessConfig {
     /// windowed renderer presents.
     #[cfg(feature = "hdr")]
     pub hdr: Option<crate::api::DisplayEncoding>,
+    /// Return the pixels of a frame that dropped content instead of
+    /// [`HeadlessError::ContentDropped`]. See
+    /// [`report_dropped`](Self::report_dropped).
+    pub report_dropped: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -115,6 +119,7 @@ impl Default for HeadlessConfig {
             with_vibrant_text: false,
             #[cfg(feature = "hdr")]
             hdr: None,
+            report_dropped: false,
         }
     }
 }
@@ -191,6 +196,19 @@ impl HeadlessConfig {
         self.with_vibrant_text = true;
         self
     }
+
+    /// Frames that drop content return their pixels anyway, with what they
+    /// dropped in [`HeadlessContext::last_fidelity_report`] and a warning
+    /// logged when a kind starts.
+    ///
+    /// For a context that drives a display (a DRM kiosk), where a frame with
+    /// something missing beats no frame. Without it a headless frame is an
+    /// image nobody watches, so content it could not draw is an error:
+    /// [`HeadlessError::ContentDropped`].
+    pub fn report_dropped(mut self) -> Self {
+        self.report_dropped = true;
+        self
+    }
 }
 
 /// Errors that can occur during headless rendering.
@@ -222,6 +240,14 @@ pub enum HeadlessError {
     /// GPU readback error
     #[error("GPU readback error: {0}")]
     GpuError(String),
+    /// The frame drew less than its scene asked for. A test that means to
+    /// drive a limit past its end allows the kind with
+    /// [`HeadlessContext::allow_dropped`].
+    #[error(
+        "the frame dropped content: {0}. If the test drives this past its limit on \
+         purpose, allow it with HeadlessContext::allow_dropped(kind, reason)"
+    )]
+    ContentDropped(crate::compositor::FidelityReport),
 }
 
 /// Picks the adapter for `pin` from everything the instance can enumerate.
@@ -308,7 +334,7 @@ fn adapter_rank(info: &wgpu::AdapterInfo, prefer_software: bool) -> (u8, u8, Str
 ///     .shadow(8.0, Color::BLACK.with_alpha(0.3), [4.0, 4.0])
 ///     .to_instance(ctx.compositor_mut());
 ///
-/// ctx.render(&[quad], wgpu::Color::WHITE);
+/// ctx.render(&[quad], wgpu::Color::WHITE)?;
 /// let pixels = ctx.read_pixels();
 /// ```
 pub struct HeadlessContext {
@@ -327,6 +353,10 @@ pub struct HeadlessContext {
     /// the `Rgba16Float` scene to.
     #[cfg(feature = "hdr")]
     hdr: Option<HdrDisplay>,
+    /// Which drops a frame may have and still return its pixels.
+    drop_policy: DropPolicy,
+    /// What the last frame dropped or drew approximately.
+    last_fidelity: FidelityReport,
 }
 
 /// A display target and the stage that resolves the HDR scene into it: an
@@ -448,7 +478,45 @@ impl HeadlessContext {
             interaction_state: InteractionContext::new(),
             #[cfg(feature = "hdr")]
             hdr,
+            drop_policy: {
+                let mut policy = DropPolicy::default();
+                if config.report_dropped {
+                    policy.tolerate_all();
+                }
+                policy
+            },
+            last_fidelity: FidelityReport::default(),
         })
+    }
+
+    /// Lets frames that drop `kind` return their pixels; `reason` says why
+    /// the test expects it, as `#[allow(lint, reason = "…")]` does.
+    ///
+    /// A frame that drops any other kind is still
+    /// [`HeadlessError::ContentDropped`]. Read the counts from
+    /// [`last_fidelity_report`](Self::last_fidelity_report).
+    pub fn allow_dropped(&mut self, kind: Dropped, reason: &'static str) -> &mut Self {
+        self.drop_policy.allow(kind, reason);
+        self
+    }
+
+    /// What the last frame dropped or drew approximately, whether or not it
+    /// returned its pixels.
+    pub fn last_fidelity_report(&self) -> FidelityReport {
+        self.last_fidelity
+    }
+
+    /// Takes the frame's report, keeps it, and holds it to the drop policy.
+    fn settle_fidelity(&mut self) -> Result<(), HeadlessError> {
+        let images = self.textures.take_failed_images();
+        self.compositor.note_dropped(Dropped::Image, images);
+        let report = self.compositor.take_fidelity_report();
+        let checked = self.drop_policy.check(&report);
+        if checked.is_ok() {
+            crate::compositor::warn_on_start(&report, &self.last_fidelity);
+        }
+        self.last_fidelity = report;
+        checked.map_err(HeadlessError::ContentDropped)
     }
 
     /// The HDR resolve stage of an [`hdr`](HeadlessConfig::hdr) context, for
@@ -494,17 +562,30 @@ impl HeadlessContext {
     ///
     /// Materials are handled automatically - just use `Quad::to_instance(ctx.compositor_mut())`
     /// when creating instances.
-    pub fn render(&mut self, instances: &[QuadInstance], clear_color: wgpu::Color) {
-        self.render_at_time(instances, clear_color, 0.0);
+    ///
+    /// # Errors
+    ///
+    /// [`HeadlessError`] if the frame could not be drawn, or dropped content
+    /// its policy does not allow ([`allow_dropped`](Self::allow_dropped)).
+    pub fn render(
+        &mut self,
+        instances: &[QuadInstance],
+        clear_color: wgpu::Color,
+    ) -> Result<(), HeadlessError> {
+        self.render_at_time(instances, clear_color, 0.0)
     }
 
     /// Renders quad instances with a specific time value for animations.
+    ///
+    /// # Errors
+    ///
+    /// As [`render`](Self::render).
     pub fn render_at_time(
         &mut self,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
         time: f32,
-    ) {
+    ) -> Result<(), HeadlessError> {
         use crate::Color;
 
         #[cfg(feature = "profiler")]
@@ -530,16 +611,14 @@ impl HeadlessContext {
         #[cfg(feature = "profiler")]
         let render_start = web_time::Instant::now();
 
-        if let Err(e) = self.compositor.render_to_view(
+        let rendered = self.compositor.render_to_view(
             &mut encoder,
             &self.render_target.view,
             instances,
             clear,
             time,
             Some(&self.textures),
-        ) {
-            tracing::error!(error = %e, "Headless render failed");
-        }
+        );
 
         #[cfg(feature = "profiler")]
         self.compositor
@@ -571,6 +650,10 @@ impl HeadlessContext {
             };
             self.compositor.profiler.end_frame(snapshot);
         }
+
+        let settled = self.settle_fidelity();
+        rendered?;
+        settled
     }
 
     /// Reads back pixels from the render target as RGBA bytes.
@@ -673,7 +756,7 @@ impl HeadlessContext {
             let time = frame as f32 * dt;
             let instances = frame_fn(frame, time);
 
-            self.render_at_time(&instances, clear_color, time);
+            self.render_at_time(&instances, clear_color, time)?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
             image::save_buffer(
@@ -1034,21 +1117,21 @@ impl HeadlessContext {
 
     /// Renders pre-built [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s
     /// as [`HeadlessFrame::clipped_groups`] does, and returns the pixels as
-    /// RGBA bytes — empty, with the error logged, when the frame could not be
-    /// drawn. Text must be queued via `compositor_mut().queue_positioned_text()`
-    /// first.
+    /// RGBA bytes. Text must be queued via
+    /// `compositor_mut().queue_positioned_text()` first.
+    ///
+    /// # Errors
+    ///
+    /// [`HeadlessError`] if the frame could not be drawn or read back, or
+    /// dropped content its policy does not allow.
     pub fn render_clipped_groups(
         &mut self,
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: wgpu::Color,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, HeadlessError> {
         self.frame(clear_color)
             .clipped_groups(groups.to_vec())
             .render()
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "headless clipped groups render failed");
-                Vec::new()
-            })
     }
 }
 
@@ -1136,7 +1219,9 @@ impl<'c> HeadlessFrame<'c> {
     ///
     /// # Errors
     ///
-    /// [`HeadlessError`] if the frame could not be drawn or read back.
+    /// [`HeadlessError`] if the frame could not be drawn or read back, or
+    /// dropped content the context's policy does not allow
+    /// ([`HeadlessContext::allow_dropped`]).
     pub fn render(self) -> Result<Vec<u8>, HeadlessError> {
         let Self {
             ctx,
@@ -1165,7 +1250,9 @@ impl<'c> HeadlessFrame<'c> {
             ctx.queue.submit(std::iter::once(encoder.finish()));
         }
         release_frame_targets(&mut ctx.compositor, &mut ctx.textures);
+        let settled = ctx.settle_fidelity();
         drawn?;
+        settled?;
         ctx.read_pixels()
     }
 }
@@ -1295,5 +1382,34 @@ mod adapter_pin_tests {
                 .adapter,
             HeadlessAdapter::Named("x".into())
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "text")))]
+mod no_text_fidelity_tests {
+    use super::*;
+
+    /// A build without the `text` feature still walks text views; the frame
+    /// reports the runs it cannot rasterize rather than leaving them out
+    /// unannounced.
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn text_in_a_build_without_text_is_reported_dropped() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(200, 100)))
+            .expect("headless context");
+        let mut tree = ViewTree::new(crate::api::View::new().text("Label")).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+
+        match ctx.render_view_tree(&tree, wgpu::Color::BLACK) {
+            Err(HeadlessError::ContentDropped(report)) => {
+                assert_eq!(report.dropped(Dropped::TextFeature), 1, "{report}");
+            }
+            Err(other) => panic!("expected the text to be reported dropped, got {other}"),
+            Ok(_) => panic!("a frame that dropped its text returned its pixels"),
+        }
+
+        ctx.allow_dropped(Dropped::TextFeature, "this build has no glyph pipeline");
+        ctx.render_view_tree(&tree, wgpu::Color::BLACK)
+            .expect("an allowed drop returns the frame");
     }
 }

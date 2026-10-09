@@ -1,0 +1,421 @@
+//! Every way a frame draws less than its scene asked for is counted in its
+//! fidelity report, and a headless frame that drops content is an error
+//! unless the test allows that kind.
+//!
+//! One scene per kind drives the drop through the path an app takes and
+//! checks three things: the default policy refuses the frame and names the
+//! kind, an allowance lets the frame through, and the report counts what was
+//! lost. When a fix removes a drop, its scene here turns into one that
+//! asserts everything draws.
+
+use lumina::api::{Color, Filter, Style, View};
+use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
+use lumina::layout::{
+    InteractionContext, NavDirection, OverlayLayer, RenderTransform, ScreenTransition,
+    ScreenTransitionStyle, ViewTree,
+};
+use lumina::testing::CompositorTestHarness;
+use lumina::{
+    Degraded, Dropped, FidelityReport, HeadlessConfig, HeadlessContext, HeadlessError, Overflow,
+    Transition,
+};
+
+const W: u32 = 400;
+const H: u32 = 300;
+const CLEAR: wgpu::Color = wgpu::Color::BLACK;
+
+fn context(config: HeadlessConfig) -> HeadlessContext {
+    pollster::block_on(HeadlessContext::new(config)).expect("headless context")
+}
+
+fn text_context() -> HeadlessContext {
+    context(HeadlessConfig::new(W, H).with_text())
+}
+
+/// `root` laid out in the window.
+fn laid_out(ctx: &mut HeadlessContext, root: View) -> ViewTree {
+    let mut tree = ViewTree::new(root).expect("tree");
+    lay_out(ctx, &mut tree);
+    tree
+}
+
+fn lay_out(ctx: &mut HeadlessContext, tree: &mut ViewTree) {
+    let measurer = ctx.compositor_mut().text_renderer_mut().expect("text");
+    tree.compute_layout_with_text(W as f32, H as f32, measurer)
+        .expect("layout");
+}
+
+/// A window-sized clipping root holding `children`.
+fn window(children: Vec<View>) -> View {
+    View::new()
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .overflow(Overflow::Hidden),
+        )
+        .children(children)
+}
+
+/// A box at `(left, top)`, blurred when `sigma` is given.
+fn boxed(left: f32, top: f32, color: Color, sigma: Option<f32>) -> View {
+    let style = Style::new()
+        .absolute()
+        .left(left)
+        .top(top)
+        .width(80.0)
+        .height(60.0)
+        .background(color);
+    View::new().style(match sigma {
+        Some(sigma) => style.filter(Filter::Blur(sigma)),
+        None => style,
+    })
+}
+
+/// The report a refused frame carries.
+fn refused(frame: Result<Vec<u8>, HeadlessError>) -> FidelityReport {
+    match frame {
+        Err(HeadlessError::ContentDropped(report)) => report,
+        Err(other) => panic!("expected the frame to be refused for dropped content, got {other}"),
+        Ok(_) => panic!("a frame that dropped content returned its pixels"),
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_fifth_transformed_tree_is_reported_dropped() {
+    let mut ctx = text_context();
+    let trees: Vec<ViewTree> = (0..5)
+        .map(|i| {
+            let mut tree = laid_out(
+                &mut ctx,
+                boxed(10.0 + 70.0 * i as f32, 20.0, Color::RED, None),
+            );
+            tree.set_transform(RenderTransform {
+                force_rtt: true,
+                ..RenderTransform::new()
+            });
+            tree
+        })
+        .collect();
+    let draw = |ctx: &mut HeadlessContext| {
+        trees
+            .iter()
+            .fold(ctx.frame(CLEAR), |frame, tree| frame.view_tree(tree))
+            .render()
+    };
+
+    let report = refused(draw(&mut ctx));
+    assert_eq!(report.dropped(Dropped::TransformedTree), 1, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::TransformedTree,
+        "five trees drawn as images, one past the transformed-tree target pool",
+    );
+    draw(&mut ctx).expect("an allowed drop returns the frame");
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::TransformedTree),
+        1
+    );
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_transformed_trees_overlays_are_reported_dropped() {
+    let mut ctx = text_context();
+    let mut tree = ViewTree::new(window(vec![boxed(20.0, 20.0, Color::RED, None)])).expect("tree");
+    let card = ViewTree::new(window(vec![boxed(150.0, 100.0, Color::BLUE, None)])).expect("card");
+    let mut layer = OverlayLayer::new("card", card);
+    layer.animation_progress = 1.0;
+    tree.set_overlay(layer);
+    lay_out(&mut ctx, &mut tree);
+    tree.set_transform(RenderTransform::new().scale(0.9));
+
+    let report = refused(ctx.frame(CLEAR).view_tree(&tree).render());
+    assert_eq!(
+        report.dropped(Dropped::TransformedTreeOverlays),
+        1,
+        "{report}"
+    );
+
+    ctx.allow_dropped(
+        Dropped::TransformedTreeOverlays,
+        "a tree drawn as one image renders its content alone",
+    );
+    ctx.frame(CLEAR)
+        .view_tree(&tree)
+        .render()
+        .expect("an allowed drop returns the frame");
+}
+
+/// A route of `count` heroes in a grid, each `size` across and labelled
+/// `label`, so a change of route morphs every one.
+fn hero_route(count: usize, size: f32, label: &str) -> View {
+    window(
+        (0..count)
+            .map(|i| {
+                View::new()
+                    .transition_id(format!("hero-{i}"))
+                    .style(
+                        Style::new()
+                            .absolute()
+                            .left(10.0 + (i % 6) as f32 * 64.0)
+                            .top(10.0 + (i / 6) as f32 * 64.0)
+                            .width(size)
+                            .height(size)
+                            .background(Color::srgb(0.2 + 0.04 * i as f32, 0.3, 0.8)),
+                    )
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(size / 2.0)
+                                .height(size / 2.0)
+                                .background(Color::WHITE),
+                        ),
+                    )
+                    .child(
+                        View::new()
+                            .text(label)
+                            .font_size(10.0)
+                            .text_color(Color::WHITE),
+                    )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn morph_fragments_past_the_isolation_pool_are_reported_dropped() {
+    const HEROES: usize = 16;
+    let mut ctx = text_context();
+    let mut tree = laid_out(&mut ctx, hero_route(HEROES, 30.0, "a"));
+    let _ = tree.generate_clipped_scene_with_cache(
+        &InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    tree.begin_shared_transition(Transition::SNAPPY);
+    tree.set_root(hero_route(HEROES, 56.0, "b"))
+        .expect("rebuild");
+    lay_out(&mut ctx, &mut tree);
+    // A headless frame walks uncached, and the destination's fragments are
+    // captured by a cached walk: run one, as a window's frame would.
+    let _ = tree.generate_clipped_scene_with_cache(
+        &InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    // Mid-flight both endpoints show, and each morph's sum holds a scratch
+    // and an accumulation target to the end of the frame.
+    for _ in 0..240 {
+        if tree.shared_transition().expect("morphing").progress >= 0.5 {
+            break;
+        }
+        tree.update_shared_transition(1.0 / 120.0);
+    }
+    assert_eq!(
+        tree.shared_transition().expect("morphing").morphs.len(),
+        HEROES
+    );
+
+    // Twelve sums fill the pool's 24 targets; the last four lose both of
+    // their fragments.
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert_eq!(report.dropped(Dropped::MorphFragment), 8, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::MorphFragment,
+        "sixteen cross-fading morphs, past the isolation pool's twelve",
+    );
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_past_the_first_frames_buffer_is_reported_dropped_once() {
+    let mut ctx = text_context();
+    let paragraph = "abcdefghijklmnopqrstuvwxyz".repeat(60);
+    let tree = laid_out(
+        &mut ctx,
+        window(vec![
+            View::new()
+                .text(paragraph)
+                .font_size(6.0)
+                .text_color(Color::WHITE)
+                .style(Style::new().width(W as f32)),
+        ]),
+    );
+
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert!(report.dropped(Dropped::TextInstance) > 0, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::TextInstance,
+        "the text buffer grows only between frames",
+    );
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("the grown buffer holds the text");
+    assert!(ctx.last_fidelity_report().is_complete());
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_filtered_element_in_a_filtered_ancestor_is_reported_dropped() {
+    let mut ctx = text_context();
+    let inner = boxed(10.0, 10.0, Color::BLUE, Some(2.0));
+    let outer = boxed(100.0, 80.0, Color::RED, Some(6.0)).child(inner);
+    let tree = laid_out(&mut ctx, window(vec![outer]));
+
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert_eq!(report.dropped(Dropped::NestedFilter), 1, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::NestedFilter,
+        "layer-in-layer filters are not composed",
+    );
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_filter_on_the_flat_path_is_reported_dropped() {
+    let mut ctx = text_context();
+    let tree = laid_out(
+        &mut ctx,
+        window(vec![boxed(100.0, 80.0, Color::RED, Some(6.0))]),
+    );
+
+    let report = refused(ctx.render_view_tree(&tree, CLEAR));
+    assert_eq!(report.dropped(Dropped::FlatPathFilter), 1, "{report}");
+
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("the clipped verb draws the filter");
+    assert!(ctx.last_fidelity_report().is_complete());
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_filter_in_a_transition_screen_is_reported_dropped() {
+    let mut ctx = text_context();
+    let mut main = laid_out(&mut ctx, window(Vec::new()));
+    let outgoing = laid_out(&mut ctx, window(vec![boxed(20.0, 20.0, Color::RED, None)]));
+    let incoming = laid_out(
+        &mut ctx,
+        window(vec![boxed(100.0, 80.0, Color::GREEN, Some(6.0))]),
+    );
+    let mut transition = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    transition.progress = 0.5;
+    main.begin_screen_transition(transition);
+
+    let report = refused(ctx.render_clipped_view_tree(&main, CLEAR));
+    assert!(report.dropped(Dropped::LayerTargetFilter) > 0, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::LayerTargetFilter,
+        "transition screens render without a filter arm",
+    );
+    ctx.render_clipped_view_tree(&main, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_in_a_filter_is_reported_dropped() {
+    let mut ctx = context(HeadlessConfig::new(W, H).with_vibrant_text());
+    let label = View::new()
+        .text("Vibrant")
+        .font_size(14.0)
+        .text_vibrant_auto();
+    let tree = laid_out(
+        &mut ctx,
+        window(vec![boxed(100.0, 80.0, Color::RED, Some(4.0)).child(label)]),
+    );
+
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert_eq!(report.dropped(Dropped::VibrantTextFilter), 1, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::VibrantTextFilter,
+        "vibrant text samples the live backdrop and is not filtered",
+    );
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_above_every_overlay_is_reported_dropped() {
+    let mut ctx = text_context();
+    let high = View::new()
+        .text("High")
+        .font_size(14.0)
+        .text_color(Color::WHITE)
+        .style(Style::new().z_index(1500.0));
+    let tree = laid_out(&mut ctx, window(vec![high]));
+
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert_eq!(report.dropped(Dropped::OverlayText), 1, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::OverlayText,
+        "base text at z 1500 lands in an overlay band with no overlay",
+    );
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn glyphs_past_the_atlas_are_reported_dropped() {
+    let mut ctx = text_context();
+    // Eighty sizes of twenty large capitals: far more glyph area than a
+    // 4096² atlas holds, all fresh in one frame.
+    let runs = (0..80)
+        .map(|i| {
+            View::new()
+                .text("ABCDEFGHKMNOPQRSTUVW")
+                .font_size(100.0 + 5.0 * i as f32)
+                .text_color(Color::WHITE)
+                .style(Style::new().absolute().left(0.0).top(0.0))
+        })
+        .collect();
+    let tree = laid_out(&mut ctx, window(runs));
+
+    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    assert!(report.dropped(Dropped::Glyph) > 0, "{report}");
+
+    ctx.allow_dropped(Dropped::Glyph, "more glyph area than the atlas's maximum");
+    ctx.render_clipped_view_tree(&tree, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_blur_past_the_chains_reach_is_reported_approximated() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let region = BackdropRegion::new(
+        50.0,
+        50.0,
+        300.0,
+        200.0,
+        BackdropConfig::default()
+            .blur_radius(400.0)
+            .algorithm(BlurAlgorithm::DualFilter),
+    );
+
+    harness
+        .render_with_backdrop(&[], &[region], &[], CLEAR)
+        .expect("an approximated blur still returns the frame");
+    let report = harness.last_fidelity_report();
+    assert!(report.is_complete(), "{report}");
+    assert_eq!(report.degraded(Degraded::BlurReach), 1, "{report}");
+}

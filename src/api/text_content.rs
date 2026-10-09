@@ -65,6 +65,9 @@ pub struct FontFeatures {
     features: Vec<FontFeature>,
 }
 
+/// The highest stylistic set OpenType defines: `ss01` through `ss20`.
+const MAX_STYLISTIC_SET: u8 = 20;
+
 impl FontFeatures {
     /// Creates an empty feature set (all features at font defaults).
     pub fn new() -> Self {
@@ -124,7 +127,7 @@ impl FontFeatures {
     /// The `set` parameter is clamped to 1–20.
     #[inline]
     pub fn stylistic_set(self, set: u8) -> Self {
-        let set = set.clamp(1, 20);
+        let set = set.clamp(1, MAX_STYLISTIC_SET);
         let tag = [b's', b's', b'0' + set / 10, b'0' + set % 10];
         self.enable(&tag)
     }

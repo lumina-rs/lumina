@@ -64,8 +64,8 @@ pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
 pub use blur_plan::{
     BlurPlan, DUAL_FILTER_MAX_LEVELS, DUAL_FILTER_VARIANCE_SCALE, DualFilterPlan,
     KAWASE_MAX_ITERATIONS, KAWASE_VARIANCE_SCALE, KawasePlan, dual_filter_model_variance,
-    dual_filter_plan, dual_filter_variance, kawase_model_variance, kawase_plan, kawase_variance,
-    plan,
+    dual_filter_plan, dual_filter_reaches, dual_filter_variance, kawase_model_variance,
+    kawase_plan, kawase_variance, plan,
 };
 pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
 pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};

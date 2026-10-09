@@ -110,7 +110,7 @@ mod tests {
         state: Option<&InteractionContext>,
         apply_transform: bool,
     ) -> Vec<PositionedText> {
-        crate::layout::view_tree_scene::generate_flat_scene(tree, state, apply_transform).1
+        crate::layout::view_tree_scene::generate_flat_scene(tree, state, apply_transform).text
     }
 
     /// The text a clipped frame draws.

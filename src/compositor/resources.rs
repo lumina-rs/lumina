@@ -190,6 +190,15 @@ pub const DEFAULT_MAX_ACTIVE_TARGETS: usize = 4;
 /// Frames an idle target is kept unused before its texture is dropped.
 pub const MAX_IDLE_FRAMES: u64 = 4;
 
+/// The smallest side a pooled target is allocated at.
+const MIN_POOLED_TARGET_SIZE: u32 = 64;
+
+/// The side a pool allocates for `n` pixels: the next power of two, at least
+/// [`MIN_POOLED_TARGET_SIZE`], so targets of nearby sizes are interchangeable.
+fn pooled_target_size(n: u32) -> u32 {
+    n.max(MIN_POOLED_TARGET_SIZE).next_power_of_two()
+}
+
 impl ViewTreeTargetPool {
     /// Creates a new empty pool with the default capacity.
     pub fn new(format: wgpu::TextureFormat) -> Self {
@@ -232,16 +241,6 @@ impl ViewTreeTargetPool {
         self.max_active = max;
     }
 
-    /// Rounds up to the next power of 2, with a minimum of 64.
-    fn next_power_of_2(n: u32) -> u32 {
-        let n = n.max(64);
-        if n.is_power_of_two() {
-            n
-        } else {
-            n.next_power_of_two()
-        }
-    }
-
     /// Acquires a render target for a ViewTree with the given dimensions.
     ///
     /// Reuses existing targets when possible, creates new ones as needed.
@@ -265,8 +264,8 @@ impl ViewTreeTargetPool {
             return None;
         }
 
-        let target_width = Self::next_power_of_2(width);
-        let target_height = Self::next_power_of_2(height);
+        let target_width = pooled_target_size(width);
+        let target_height = pooled_target_size(height);
         let target = self
             .take_idle(|t| t.fits(target_width, target_height))
             .unwrap_or_else(|| {
@@ -494,22 +493,12 @@ impl AlphaMaskTargetPool {
         }
     }
 
-    /// Rounds up to the next power of 2, with a minimum of 64.
-    fn next_power_of_2(n: u32) -> u32 {
-        let n = n.max(64);
-        if n.is_power_of_two() {
-            n
-        } else {
-            n.next_power_of_two()
-        }
-    }
-
     /// The texture size [`acquire`](Self::acquire) hands out for a mask of
     /// `width × height` physical pixels. Callers that address the texture
     /// before acquiring it — the upfront backdrop uniform prep — round through
     /// here so they cannot disagree with the pool.
     pub(crate) fn texture_dims_for(width: u32, height: u32) -> (u32, u32) {
-        (Self::next_power_of_2(width), Self::next_power_of_2(height))
+        (pooled_target_size(width), pooled_target_size(height))
     }
 
     /// Acquires a target pair for the given dimensions, sized exactly
@@ -1721,39 +1710,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_power_of_2_minimum() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(1), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(32), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(63), 64);
+    fn pooled_target_size_has_a_minimum() {
+        assert_eq!(pooled_target_size(1), 64);
+        assert_eq!(pooled_target_size(32), 64);
+        assert_eq!(pooled_target_size(63), 64);
     }
 
     #[test]
-    fn next_power_of_2_exact() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(64), 64);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(128), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(256), 256);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(512), 512);
+    fn pooled_target_size_keeps_powers_of_two() {
+        assert_eq!(pooled_target_size(64), 64);
+        assert_eq!(pooled_target_size(128), 128);
+        assert_eq!(pooled_target_size(256), 256);
+        assert_eq!(pooled_target_size(512), 512);
     }
 
     #[test]
-    fn next_power_of_2_rounds_up() {
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(65), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(100), 128);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(200), 256);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(380), 512);
-        assert_eq!(ViewTreeTargetPool::next_power_of_2(513), 1024);
+    fn pooled_target_size_rounds_up() {
+        assert_eq!(pooled_target_size(65), 128);
+        assert_eq!(pooled_target_size(100), 128);
+        assert_eq!(pooled_target_size(200), 256);
+        assert_eq!(pooled_target_size(380), 512);
+        assert_eq!(pooled_target_size(513), 1024);
     }
 
     #[test]
     fn pool_starts_empty() {
         let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
         assert_eq!(pool.idle_count(), 0);
-    }
-
-    #[test]
-    fn max_active_targets_constant() {
-        // Verify constant for documentation
-        assert_eq!(DEFAULT_MAX_ACTIVE_TARGETS, 4);
     }
 
     /// Acquires one exact `size` target and releases it.
@@ -1894,35 +1877,6 @@ mod tests {
         let pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
         assert_eq!(pool.active_count(), 0);
         assert_eq!(pool.available.len(), 0);
-    }
-
-    #[test]
-    fn alpha_mask_pool_max_active_constant() {
-        assert_eq!(DEFAULT_MAX_ALPHA_MASK_TARGETS, 64);
-    }
-
-    #[test]
-    fn alpha_mask_pool_next_power_of_2_minimum() {
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(1), 64);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(32), 64);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(63), 64);
-    }
-
-    #[test]
-    fn alpha_mask_pool_next_power_of_2_exact() {
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(64), 64);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(128), 128);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(256), 256);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(512), 512);
-    }
-
-    #[test]
-    fn alpha_mask_pool_next_power_of_2_rounds_up() {
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(65), 128);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(100), 128);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(200), 256);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(280), 512);
-        assert_eq!(AlphaMaskTargetPool::next_power_of_2(513), 1024);
     }
 
     #[test]

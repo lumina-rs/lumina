@@ -180,6 +180,20 @@ pub struct SceneOutput {
     /// The compositor compares this against cached values to determine
     /// whether content layer caches are still valid.
     pub rebuild_counter: u64,
+    /// What the walk could not express. A subtree replayed from the scene
+    /// cache is not walked, so it is counted only on the frame that cached it.
+    pub(crate) drops: SceneDrops,
+}
+
+/// Filters a scene walk met but could not apply, for the frame's fidelity
+/// report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SceneDrops {
+    /// Filtered elements inside a filtered ancestor: each renders as its own
+    /// layer, which the ancestor's filter never reaches.
+    pub(crate) nested_filters: usize,
+    /// Filtered elements in a flat walk, which applies no filters.
+    pub(crate) flat_filters: usize,
 }
 
 /// Opacity at or above which a fading subtree is not worth a layer: the fade

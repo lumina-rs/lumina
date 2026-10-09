@@ -50,7 +50,8 @@ fn interior_fill_opaque_card() {
         .color(fill)
         .corner_radii([16.0; 4])];
 
-    ctx.render(&quads, wgpu::Color::WHITE);
+    ctx.render(&quads, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = ctx.read_pixels().expect("read_pixels");
 
     // Center pixel (200, 150) is deep interior — hits the elision path
@@ -87,7 +88,10 @@ fn interior_fill_opaque_card_with_shadow() {
         .material(mat_id)
         .corner_radii([12.0; 4])];
 
-    harness.context.render(&quads, wgpu::Color::WHITE);
+    harness
+        .context
+        .render(&quads, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read_pixels");
 
     // Center pixel: deep interior, opaque fill → shadow fully covered
@@ -127,7 +131,10 @@ fn interior_fill_transparent_shadow_is_outside_only() {
         .material(mat_id)
         .corner_radii([8.0; 4])];
 
-    harness.context.render(&quads, wgpu::Color::WHITE);
+    harness
+        .context
+        .render(&quads, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read_pixels");
 
     let far = pixel_at(&pixels, 15, 15, width).expect("far pixel"); // bare background
@@ -237,7 +244,8 @@ fn interior_fill_card_grid() {
         }
     }
 
-    ctx.render(&quads, wgpu::Color::WHITE);
+    ctx.render(&quads, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = ctx.read_pixels().expect("read_pixels");
 
     // Verify interior pixels across all cards

@@ -206,8 +206,9 @@ impl GlyphAtlas {
     /// Default initial atlas size (1024×1024 = 1MB for R8).
     pub const DEFAULT_SIZE: u32 = 1024;
 
-    /// Default maximum atlas size for auto-growth (4096×4096 = 16MB for R8).
-    pub const DEFAULT_MAX_SIZE: u32 = 4096;
+    /// Default maximum atlas size for auto-growth: the portable texture
+    /// limit (4096×4096 = 16MB for R8).
+    pub const DEFAULT_MAX_SIZE: u32 = crate::backend::PORTABLE_TEXTURE_LIMIT;
 
     /// Creates a new glyph atlas with the given initial and maximum sizes.
     ///
@@ -601,9 +602,10 @@ impl GlyphAtlas {
         width: u32,
         height: u32,
     ) -> Result<GlyphLocation, AtlasError> {
-        for _ in 0..2 {
+        const MAX_EVICTION_ROUNDS: usize = 2;
+        for _ in 0..MAX_EVICTION_ROUNDS {
             if !self.evict_oldest_shelf() {
-                tracing::warn!(
+                tracing::debug!(
                     cached_glyphs = self.cache.len(),
                     atlas_size = self.size,
                     "Glyph atlas full at max size, all shelves recently used"
@@ -930,11 +932,6 @@ mod tests {
         assert_eq!(GlyphAtlas::DEFAULT_SIZE, 1024);
     }
 
-    #[test]
-    fn glyph_atlas_default_max_size_constant() {
-        assert_eq!(GlyphAtlas::DEFAULT_MAX_SIZE, 4096);
-    }
-
     // =========================================================================
     // Usage Calculation Tests
     // =========================================================================
@@ -1108,11 +1105,6 @@ mod tests {
     // =========================================================================
     // Eviction Logic Tests
     // =========================================================================
-
-    #[test]
-    fn eviction_min_age_constant() {
-        assert_eq!(EVICTION_MIN_AGE_FRAMES, 300);
-    }
 
     #[test]
     fn shelf_last_used_tracking() {

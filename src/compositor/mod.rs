@@ -49,6 +49,7 @@ mod debug_overlay;
 mod diagnostics;
 mod error;
 mod feedback;
+mod fidelity;
 mod frame_capture;
 #[cfg(feature = "gpu-profiler")]
 pub(crate) mod gpu_timestamps;
@@ -85,6 +86,8 @@ pub use debug_overlay::DebugOverlayMode;
 pub use diagnostics::{QuadUploadSummary, TextUploadSummary, trace_quad_upload, trace_text_upload};
 pub use error::CompositorError;
 pub use feedback::{FeedbackConfig, WarpMode};
+pub use fidelity::{Degraded, Dropped, FidelityReport};
+pub(crate) use fidelity::{DropPolicy, warn_on_start};
 pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
 #[cfg(feature = "gpu-profiler")]
 pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};

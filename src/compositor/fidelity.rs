@@ -1,0 +1,376 @@
+//! What a frame drew less of than its scene asked for.
+//!
+//! A frame *drops* when something the scene asked for is absent: an element,
+//! a glyph, a morph fragment, or an effect on content that is drawn (a
+//! backdrop blur, a filter). It *degrades* when everything is present but
+//! approximated, such as a blur clamped to the deepest chain the pipeline
+//! has. Every place the engine does either counts it in a [`FidelityReport`].
+//!
+//! The report accumulates until the frame's owner takes it: some drops
+//! happen before the compositor's render call (transformed trees, the scene
+//! walk, image decodes), and the compositor has several render entry points.
+//! A window keeps the report for inspection and logs when a kind starts; a
+//! headless frame that dropped content is an error unless the caller allowed
+//! that kind.
+
+use std::fmt;
+
+/// Something a scene asked for that a frame did not draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Dropped {
+    /// A transformed tree left out of the frame: every pooled target was
+    /// taken, so its image could not be rendered.
+    TransformedTree,
+    /// A transformed tree's screen transition, shared-element morphs and
+    /// overlays: a tree drawn as one image renders its content alone.
+    TransformedTreeOverlays,
+    /// A shared-element morph fragment skipped because the isolation pool
+    /// was exhausted.
+    MorphFragment,
+    /// Text instances cut off at the end of the text instance buffer.
+    TextInstance,
+    /// Glyphs with no room in a full glyph atlas.
+    Glyph,
+    /// Backdrop regions composited without their blur.
+    BackdropBlur,
+    /// A filtered element inside a filtered ancestor: it renders as its own
+    /// layer, which the ancestor's filter never reaches.
+    NestedFilter,
+    /// A filtered element in a tree drawn flat, which applies no filters:
+    /// the clipped verbs draw it filtered.
+    FlatPathFilter,
+    /// A filtered group inside a cached scroll container or a transition
+    /// screen, drawn without its filter.
+    LayerTargetFilter,
+    /// Vibrant text inside a filter layer, drawn without the filter.
+    VibrantTextFilter,
+    /// Text on the clipped path whose z puts it in the band of an overlay
+    /// the frame does not have: base text at z 1000 or more is routed to the
+    /// overlays' phases, and with no overlay there it is not drawn.
+    OverlayText,
+    /// An image whose decode or rasterization failed; its view renders
+    /// without it.
+    Image,
+    /// Text that reached rendering in a build without the `text` feature.
+    TextFeature,
+}
+
+impl Dropped {
+    /// Every kind, in the order reports list them.
+    pub const ALL: [Self; 13] = [
+        Self::TransformedTree,
+        Self::TransformedTreeOverlays,
+        Self::MorphFragment,
+        Self::TextInstance,
+        Self::Glyph,
+        Self::BackdropBlur,
+        Self::NestedFilter,
+        Self::FlatPathFilter,
+        Self::LayerTargetFilter,
+        Self::VibrantTextFilter,
+        Self::OverlayText,
+        Self::Image,
+        Self::TextFeature,
+    ];
+
+    /// What one is, what several are, and why it was dropped.
+    fn describe(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::TransformedTree => ("transformed tree", "transformed trees", "target pool full"),
+            Self::TransformedTreeOverlays => (
+                "transformed tree's overlays",
+                "transformed trees' overlays",
+                "a tree drawn as one image renders its content alone",
+            ),
+            Self::MorphFragment => ("morph fragment", "morph fragments", "isolation pool full"),
+            Self::TextInstance => ("text instance", "text instances", "text buffer full"),
+            Self::Glyph => ("glyph", "glyphs", "glyph atlas full"),
+            Self::BackdropBlur => ("backdrop blur", "backdrop blurs", "over the blur budget"),
+            Self::NestedFilter => (
+                "nested filter",
+                "nested filters",
+                "an ancestor's filter does not reach a filtered descendant",
+            ),
+            Self::FlatPathFilter => (
+                "filter on the flat path",
+                "filters on the flat path",
+                "a flat frame applies no filters; draw the tree clipped",
+            ),
+            Self::LayerTargetFilter => (
+                "filtered group",
+                "filtered groups",
+                "no filter in cached scroll content or transition screens",
+            ),
+            Self::VibrantTextFilter => (
+                "vibrant text run",
+                "vibrant text runs",
+                "vibrant text is not filtered",
+            ),
+            Self::OverlayText => (
+                "text run above the overlays",
+                "text runs above the overlays",
+                "its z is in an overlay band the frame does not have",
+            ),
+            Self::Image => ("image", "images", "decode failed"),
+            Self::TextFeature => ("text run", "text runs", "built without the `text` feature"),
+        }
+    }
+}
+
+/// Something a frame drew, but approximately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Degraded {
+    /// A backdrop blur whose σ is past the deepest DualFilter chain, drawn at
+    /// that chain's σ.
+    BlurReach,
+}
+
+impl Degraded {
+    /// Every kind, in the order reports list them.
+    pub const ALL: [Self; 1] = [Self::BlurReach];
+
+    fn describe(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::BlurReach => (
+                "backdrop blur",
+                "backdrop blurs",
+                "clamped to the blur chain's reach",
+            ),
+        }
+    }
+}
+
+const DROPPED_KINDS: usize = Dropped::ALL.len();
+const DEGRADED_KINDS: usize = Degraded::ALL.len();
+
+/// What a frame could not draw as its scene asked: content or effects
+/// dropped, and effects drawn approximately.
+///
+/// Read it from [`Compositor::take_fidelity_report`](crate::Compositor::take_fidelity_report),
+/// [`Renderer::last_fidelity_report`](crate::Renderer::last_fidelity_report) or
+/// [`HeadlessContext::last_fidelity_report`](crate::HeadlessContext::last_fidelity_report).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FidelityReport {
+    dropped: [u32; DROPPED_KINDS],
+    degraded: [u32; DEGRADED_KINDS],
+}
+
+impl FidelityReport {
+    /// How many of `kind` the frame dropped.
+    pub fn dropped(&self, kind: Dropped) -> u32 {
+        self.dropped[kind as usize]
+    }
+
+    /// How many of `kind` the frame drew approximately.
+    pub fn degraded(&self, kind: Degraded) -> u32 {
+        self.degraded[kind as usize]
+    }
+
+    /// Whether nothing the scene asked for is missing. Degradations do not
+    /// count: everything they approximate was drawn.
+    pub fn is_complete(&self) -> bool {
+        self.dropped.iter().all(|&count| count == 0)
+    }
+
+    /// The kinds the frame dropped, with their counts.
+    pub fn dropped_kinds(&self) -> impl Iterator<Item = (Dropped, u32)> + '_ {
+        Dropped::ALL
+            .into_iter()
+            .map(|kind| (kind, self.dropped(kind)))
+            .filter(|&(_, count)| count > 0)
+    }
+
+    /// The kinds the frame drew approximately, with their counts.
+    pub fn degraded_kinds(&self) -> impl Iterator<Item = (Degraded, u32)> + '_ {
+        Degraded::ALL
+            .into_iter()
+            .map(|kind| (kind, self.degraded(kind)))
+            .filter(|&(_, count)| count > 0)
+    }
+
+    pub(crate) fn note_dropped(&mut self, kind: Dropped, count: usize) {
+        let slot = &mut self.dropped[kind as usize];
+        *slot = slot.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+    }
+
+    pub(crate) fn note_degraded(&mut self, kind: Degraded, count: usize) {
+        let slot = &mut self.degraded[kind as usize];
+        *slot = slot.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+    }
+
+    /// The kinds present here and absent from `previous`: what started this
+    /// frame, for logging once rather than every frame.
+    pub(crate) fn started_since(&self, previous: &Self) -> Self {
+        let mut started = Self::default();
+        for kind in Dropped::ALL {
+            if previous.dropped(kind) == 0 {
+                started.dropped[kind as usize] = self.dropped(kind);
+            }
+        }
+        for kind in Degraded::ALL {
+            if previous.degraded(kind) == 0 {
+                started.degraded[kind as usize] = self.degraded(kind);
+            }
+        }
+        started
+    }
+
+    /// Whether the report holds nothing at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `3 morph fragments (isolation pool full); 1 backdrop blur degraded (…)`.
+impl fmt::Display for FidelityReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        let mut item =
+            |f: &mut fmt::Formatter<'_>, count: u32, words: (&str, &str, &str), verb: &str| {
+                let separator = if first { "" } else { "; " };
+                first = false;
+                let (one, many, why) = words;
+                let noun = if count == 1 { one } else { many };
+                write!(f, "{separator}{count} {noun}{verb} ({why})")
+            };
+        for (kind, count) in self.dropped_kinds() {
+            item(f, count, kind.describe(), "")?;
+        }
+        for (kind, count) in self.degraded_kinds() {
+            item(f, count, kind.describe(), " approximated")?;
+        }
+        if first {
+            f.write_str("nothing dropped or approximated")?;
+        }
+        Ok(())
+    }
+}
+
+/// Warns about the kinds `report` holds that `previous` did not: once when a
+/// drop starts, rather than every frame it lasts.
+pub(crate) fn warn_on_start(report: &FidelityReport, previous: &FidelityReport) {
+    let started = report.started_since(previous);
+    if !started.is_empty() {
+        tracing::warn!("the frame drew less than its scene asked for: {started}");
+    }
+}
+
+/// Which drops a frame's owner accepts. By default none: a frame that
+/// dropped anything fails the owner's check.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DropPolicy {
+    allowed: [Option<&'static str>; DROPPED_KINDS],
+    tolerate_all: bool,
+}
+
+impl DropPolicy {
+    /// Accepts drops of `kind`; `reason` says why they are expected.
+    pub(crate) fn allow(&mut self, kind: Dropped, reason: &'static str) {
+        self.allowed[kind as usize] = Some(reason);
+    }
+
+    /// Accepts every drop: the owner presents whatever was drawn and reads
+    /// the report itself.
+    pub(crate) fn tolerate_all(&mut self) {
+        self.tolerate_all = true;
+    }
+
+    /// `report`, as an error, when it dropped a kind this policy does not
+    /// accept.
+    pub(crate) fn check(&self, report: &FidelityReport) -> Result<(), FidelityReport> {
+        if self.tolerate_all {
+            return Ok(());
+        }
+        let unexpected = report
+            .dropped_kinds()
+            .any(|(kind, _)| self.allowed[kind as usize].is_none());
+        if unexpected { Err(*report) } else { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_is_listed_in_declaration_order() {
+        // The counters index by discriminant, so `ALL` must match it.
+        for (index, kind) in Dropped::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, index, "{kind:?}");
+        }
+        for (index, kind) in Degraded::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, index, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn counts_saturate_instead_of_wrapping() {
+        let mut report = FidelityReport::default();
+        report.note_dropped(Dropped::Glyph, usize::MAX);
+        report.note_dropped(Dropped::Glyph, 1);
+        assert_eq!(report.dropped(Dropped::Glyph), u32::MAX);
+    }
+
+    #[test]
+    fn degradation_alone_leaves_the_frame_complete() {
+        let mut report = FidelityReport::default();
+        report.note_degraded(Degraded::BlurReach, 4);
+        assert!(report.is_complete());
+        assert!(!report.is_empty());
+    }
+
+    #[test]
+    fn display_names_each_kind_once_with_its_cause() {
+        let mut report = FidelityReport::default();
+        assert_eq!(report.to_string(), "nothing dropped or approximated");
+        report.note_dropped(Dropped::MorphFragment, 3);
+        report.note_dropped(Dropped::TransformedTree, 1);
+        report.note_degraded(Degraded::BlurReach, 2);
+        assert_eq!(
+            report.to_string(),
+            "1 transformed tree (target pool full); 3 morph fragments (isolation pool full); \
+             2 backdrop blurs approximated (clamped to the blur chain's reach)"
+        );
+    }
+
+    #[test]
+    fn started_since_keeps_only_new_kinds() {
+        let mut previous = FidelityReport::default();
+        previous.note_dropped(Dropped::Glyph, 5);
+        let mut current = FidelityReport::default();
+        current.note_dropped(Dropped::Glyph, 6);
+        current.note_dropped(Dropped::Image, 1);
+        let started = current.started_since(&previous);
+        assert_eq!(started.dropped(Dropped::Glyph), 0);
+        assert_eq!(started.dropped(Dropped::Image), 1);
+    }
+
+    #[test]
+    fn policy_fails_unallowed_drops_and_passes_the_rest() {
+        let mut report = FidelityReport::default();
+        report.note_degraded(Degraded::BlurReach, 1);
+        let mut policy = DropPolicy::default();
+        assert_eq!(policy.check(&report), Ok(()), "a degradation never fails");
+
+        report.note_dropped(Dropped::BackdropBlur, 2);
+        assert_eq!(policy.check(&report), Err(report));
+
+        policy.allow(
+            Dropped::BackdropBlur,
+            "drives the region budget past its limit",
+        );
+        assert_eq!(policy.check(&report), Ok(()));
+
+        report.note_dropped(Dropped::Glyph, 1);
+        assert_eq!(
+            policy.check(&report),
+            Err(report),
+            "one allowed kind hides no other"
+        );
+
+        policy.tolerate_all();
+        assert_eq!(policy.check(&report), Ok(()));
+    }
+}

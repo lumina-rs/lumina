@@ -223,8 +223,9 @@ impl SdfAtlas {
     /// Default initial atlas size (2048×2048 = 16MB for RGBA8).
     pub const DEFAULT_SIZE: u32 = 2048;
 
-    /// Default maximum atlas size for auto-growth (4096×4096 = 64MB for RGBA8).
-    pub const DEFAULT_MAX_SIZE: u32 = 4096;
+    /// Default maximum atlas size for auto-growth: the portable texture
+    /// limit (4096×4096 = 64MB for RGBA8).
+    pub const DEFAULT_MAX_SIZE: u32 = crate::backend::PORTABLE_TEXTURE_LIMIT;
 
     /// Default padding between glyphs (accounts for SDF spread).
     pub const DEFAULT_PADDING: u32 = 2;
@@ -591,9 +592,11 @@ impl SdfAtlas {
         width: u32,
         height: u32,
     ) -> Result<(u32, u32, usize), SdfAtlasError> {
-        for _ in 0..2 {
+        // A second round covers a first evicted shelf too short for the glyph.
+        const MAX_EVICTION_ROUNDS: usize = 2;
+        for _ in 0..MAX_EVICTION_ROUNDS {
             if !self.evict_oldest_shelf() {
-                tracing::warn!(
+                tracing::debug!(
                     cached_glyphs = self.cache.len(),
                     atlas_size = self.size,
                     "SDF atlas full at max size, all shelves recently used"
@@ -967,11 +970,6 @@ mod tests {
     #[test]
     fn sdf_atlas_default_size_constant() {
         assert_eq!(SdfAtlas::DEFAULT_SIZE, 2048);
-    }
-
-    #[test]
-    fn sdf_atlas_default_max_size_constant() {
-        assert_eq!(SdfAtlas::DEFAULT_MAX_SIZE, 4096);
     }
 
     #[test]

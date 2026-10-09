@@ -127,7 +127,7 @@ fn caret_renders_in_simple_path() {
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
@@ -148,7 +148,7 @@ fn caret_zero_alpha_not_rendered() {
         Some(caret_info(5, Color::srgba(0.0, 0.0, 1.0, 0.0))),
     )];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
@@ -169,7 +169,7 @@ fn selection_renders_in_simple_path() {
         Some(selection_info(1, 5, Color::srgba(0.0, 1.0, 0.0, 0.5))),
     )];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     let green = count_green(&pixels);
@@ -187,7 +187,7 @@ fn no_edit_info_no_decoration_pixels() {
 
     let text = vec![make_text("Hello World", None)];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     let blue = count_blue(&pixels);
@@ -212,7 +212,7 @@ fn ime_caret_rect_recorded() {
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
 
     let rect = ctx
         .compositor()
@@ -244,7 +244,7 @@ fn ime_caret_rect_survives_blink_off() {
         Some(caret_info(5, Color::srgba(0.0, 0.0, 1.0, 0.0))),
     )];
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
 
     assert!(
         ctx.compositor().ime_caret_rect().is_some(),
@@ -264,7 +264,7 @@ fn ime_caret_rect_clears_when_caret_gone() {
         Some(caret_info(5, Color::srgb(0.0, 0.0, 1.0))),
     )];
     ctx.compositor_mut().queue_positioned_text(with_caret);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     assert!(ctx.compositor().ime_caret_rect().is_some());
 
     // Text still renders with edit decorations enabled, but no caret.
@@ -276,7 +276,7 @@ fn ime_caret_rect_clears_when_caret_gone() {
         }),
     )];
     ctx.compositor_mut().queue_positioned_text(without_caret);
-    ctx.render(&[], BG_COLOR);
+    ctx.render(&[], BG_COLOR).expect("frame renders");
     assert!(
         ctx.compositor().ime_caret_rect().is_none(),
         "caret rect should clear on a frame without a caret"
@@ -321,7 +321,9 @@ fn caret_renders_in_clipped_path() {
         scroll_container_key: None,
     }];
 
-    let pixels = ctx.render_clipped_groups(&groups, BG_COLOR);
+    let pixels = ctx
+        .render_clipped_groups(&groups, BG_COLOR)
+        .expect("frame renders");
 
     let blue = count_blue(&pixels);
     assert!(
@@ -361,7 +363,9 @@ fn selection_renders_in_clipped_path() {
         scroll_container_key: None,
     }];
 
-    let pixels = ctx.render_clipped_groups(&groups, BG_COLOR);
+    let pixels = ctx
+        .render_clipped_groups(&groups, BG_COLOR)
+        .expect("frame renders");
 
     let green = count_green(&pixels);
     assert!(

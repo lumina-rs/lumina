@@ -64,7 +64,8 @@ fn render_simple_quad() {
         ..QuadInstance::new()
     }];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     // Check that we got the expected number of pixels
@@ -96,7 +97,8 @@ fn render_rounded_rect() {
         ..QuadInstance::new()
     }];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     // Basic sanity check - center should be blue
@@ -144,7 +146,8 @@ fn render_multiple_quads() {
         },
     ];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("frame renders");
     let pixels = ctx.read_pixels().unwrap();
 
     assert_eq!(pixels.len(), 400 * 300 * 4);
@@ -839,7 +842,7 @@ fn raster_image_view_resolves_and_renders() {
 #[ignore = "requires GPU backend - run with --ignored"]
 #[cfg(feature = "text")]
 fn raster_image_decode_failure_renders_background_only() {
-    use lumina::{View, ViewTree};
+    use lumina::{Dropped, View, ViewTree};
 
     let config = HeadlessConfig::new(100, 100).software();
     let mut ctx =
@@ -867,9 +870,15 @@ fn raster_image_decode_failure_renders_background_only() {
         "a failed decode must not leave a texture behind"
     );
 
+    ctx.allow_dropped(Dropped::Image, "the source bytes are not an image");
     let pixels = ctx
         .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::Image),
+        1,
+        "the failed decode is reported"
+    );
     let center = common::pixel_at(&pixels, 30, 30, 100).expect("in bounds");
     assert!(
         center[0] > 200 && center[1] < 50 && center[2] < 50,

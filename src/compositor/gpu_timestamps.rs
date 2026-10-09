@@ -72,6 +72,9 @@ impl GpuTimestamps {
         device: &wgpu::Device,
         timestamp_period: f32,
     ) -> Result<Self, wgpu_profiler::CreationError> {
+        // Frames whose timer queries may wait unresolved at once; past it
+        // wgpu-profiler drops the newest frames' timings, never content.
+        const MAX_PENDING_FRAMES: usize = 4;
         let profiler = wgpu_profiler::GpuProfiler::new(
             device,
             wgpu_profiler::GpuProfilerSettings {
@@ -79,7 +82,7 @@ impl GpuTimestamps {
                 // Lumina's executor already pushes its own debug groups —
                 // disable wgpu-profiler's to avoid double-nesting.
                 enable_debug_groups: false,
-                max_num_pending_frames: 4,
+                max_num_pending_frames: MAX_PENDING_FRAMES,
             },
         )?;
 

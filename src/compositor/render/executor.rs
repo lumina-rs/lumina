@@ -1076,6 +1076,7 @@ impl Compositor {
                         progressive: progressive.as_ref(),
                         filter_space: *filter_space,
                     },
+                    &mut self.state.fidelity,
                 );
 
                 // Track which buffer has the result for this region

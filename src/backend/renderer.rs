@@ -504,6 +504,8 @@ pub struct Renderer<'window> {
     /// the frame chain the app owns through `present()`.
     #[cfg(feature = "devtools")]
     devtools_overlay: Option<DevtoolsOverlay>,
+    /// What the last presented frame dropped or drew approximately.
+    last_fidelity: crate::compositor::FidelityReport,
 }
 
 /// One frame's pushed developer-tool overlay: drawn above the app's own
@@ -789,7 +791,7 @@ impl<'window> Renderer<'window> {
             } else {
                 vec![]
             },
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
             #[cfg(feature = "hdr")]
             color_space: negotiation.color_space,
             #[cfg(not(feature = "hdr"))]
@@ -906,6 +908,7 @@ impl<'window> Renderer<'window> {
             pre_render_callbacks: Vec::new(),
             #[cfg(feature = "devtools")]
             devtools_overlay: None,
+            last_fidelity: crate::compositor::FidelityReport::default(),
         })
     }
 
@@ -1926,6 +1929,16 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn compositor(&self) -> &Compositor {
         &self.compositor
+    }
+
+    /// What the last presented frame dropped or drew approximately: an
+    /// empty report when it drew everything its scene asked for.
+    ///
+    /// A window always presents what it drew; this is how to see what it
+    /// could not. Each kind is also logged once, as a warning, on the first
+    /// frame it appears.
+    pub fn last_fidelity_report(&self) -> crate::compositor::FidelityReport {
+        self.last_fidelity
     }
 
     /// Returns a mutable reference to the underlying Compositor.
@@ -3462,6 +3475,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
+
+        let fidelity = self.renderer.compositor.take_fidelity_report();
+        crate::compositor::warn_on_start(&fidelity, &self.renderer.last_fidelity);
+        self.renderer.last_fidelity = fidelity;
 
         // Shaping ran during this frame's render; codepoints that hit
         // `.notdef` are now recorded — turn them into slice fetches.

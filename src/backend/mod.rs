@@ -66,6 +66,16 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .using_alignment(adapter_limits)
 }
 
+/// The largest 2D texture dimension every target lumina runs on supports:
+/// V3DV on Raspberry Pi caps it at 4096, below WebGPU's default of 8192.
+/// Textures sized before the device is known (atlas maxima) stay within it.
+pub const PORTABLE_TEXTURE_LIMIT: u32 = 4096;
+
+/// Frames a surface may queue ahead of the display: one presenting while the
+/// next renders, the fewest that let CPU recording and GPU drawing overlap.
+/// wgpu's recommended default; each further frame adds a frame of latency.
+pub(crate) const MAX_FRAME_LATENCY: u32 = 2;
+
 pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;

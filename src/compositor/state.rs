@@ -1351,6 +1351,11 @@ pub struct CompositorState {
     /// Stats are forwarded from [`InstanceBuffer::upload_delta`] after each upload.
     /// Query via [`Compositor::delta_upload_stats()`].
     pub(crate) delta_tracker: DeltaUploadTracker,
+
+    /// What frames since the last
+    /// [`take_fidelity_report`](crate::Compositor::take_fidelity_report)
+    /// dropped or approximated.
+    pub(crate) fidelity: super::FidelityReport,
 }
 
 impl CompositorState {
@@ -1420,6 +1425,7 @@ impl CompositorState {
             debug_mode: 0,
             cursor_smoothing: None,
             delta_tracker: DeltaUploadTracker::new(),
+            fidelity: super::FidelityReport::default(),
         }
     }
 
@@ -1434,6 +1440,8 @@ impl CompositorState {
     pub fn clamp_text_instances(&mut self, needed: usize, label: &str) -> usize {
         let cap = self.text_buffer_capacity;
         if needed > cap {
+            self.fidelity
+                .note_dropped(super::Dropped::TextInstance, needed - cap);
             if cap < self.max_text_buffer_capacity {
                 self.text_buffer_needs_growth = true;
                 self.text_buffer_growth_target = self.text_buffer_growth_target.max(needed);
@@ -1445,7 +1453,7 @@ impl CompositorState {
                     "Text instance buffer overflow — growth scheduled for next frame"
                 );
             } else {
-                tracing::warn!(
+                tracing::debug!(
                     needed,
                     capacity = cap,
                     buffer = label,
@@ -1478,6 +1486,8 @@ impl CompositorState {
             self.backdrop_budget_warned = None;
             return requested;
         }
+        self.fidelity
+            .note_dropped(super::Dropped::BackdropBlur, requested - capacity);
 
         if self.backdrop_budget_warned != Some((requested, capacity)) {
             self.backdrop_budget_warned = Some((requested, capacity));

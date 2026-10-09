@@ -145,8 +145,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let mut presenter = DrmPresenter::new(&device, connector.handle, mode.clone())?;
     let (width, height) = presenter.size();
+    // A display presents what it drew; what it could not is logged.
     let mut gpu = pollster::block_on(HeadlessContext::new(
-        HeadlessConfig::new(width, height).with_text(),
+        HeadlessConfig::new(width, height)
+            .with_text()
+            .report_dropped(),
     ))?;
     println!("Rendering on {}", gpu.adapter_info().name);
 

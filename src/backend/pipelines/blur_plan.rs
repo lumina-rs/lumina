@@ -14,8 +14,6 @@
 //! warning logged once. Offsets never exceed unit: wider taps skip source
 //! texels and the blur turns blocky.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use crate::compositor::BlurAlgorithm;
 
 /// Iterations Kawase runs at most. Eight reaches σ ≈ 12 slot texels at unit
@@ -170,22 +168,20 @@ pub fn kawase_plan(sigma: f32) -> Option<KawasePlan> {
     })
 }
 
+/// Whether DualFilter's deepest chain reaches `sigma` slot texels. Past it,
+/// [`dual_filter_plan`] clamps to that chain and the blur is approximated.
+pub fn dual_filter_reaches(sigma: f32) -> bool {
+    dual_filter_variance(DUAL_FILTER_MAX_LEVELS, 1.0) >= sigma.max(0.0) * sigma.max(0.0)
+}
+
 /// The DualFilter passes for `sigma` slot texels: the shallowest chain that
 /// reaches it at unit offset, with the offset shrunk to land on it. Past the
-/// deepest chain the plan clamps there; the clamp is logged once per process.
+/// deepest chain ([`dual_filter_reaches`]) the plan clamps there.
 pub fn dual_filter_plan(sigma: f32) -> DualFilterPlan {
     let target = sigma.max(0.0) * sigma.max(0.0);
     let Some(levels) =
         (1..=DUAL_FILTER_MAX_LEVELS).find(|&n| dual_filter_variance(n, 1.0) >= target)
     else {
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        if !WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                sigma,
-                max_sigma = dual_filter_variance(DUAL_FILTER_MAX_LEVELS, 1.0).sqrt(),
-                "backdrop blur sigma exceeds DualFilter's reach at this capture scale; clamping"
-            );
-        }
         return DualFilterPlan {
             levels: DUAL_FILTER_MAX_LEVELS,
             offset: 1.0,

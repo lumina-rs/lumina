@@ -254,6 +254,9 @@ pub struct TextureManager {
     /// [`bind_frame_target`](Self::bind_frame_target).
     frame_target_ids: Vec<u32>,
     frame_targets_bound: usize,
+    /// Images that failed to decode or rasterize synchronously since the
+    /// last [`take_failed_images`](Self::take_failed_images).
+    failed_images: usize,
 }
 
 /// A cached image texture with LRU bookkeeping.
@@ -360,6 +363,7 @@ impl TextureManager {
             foreign: HashMap::new(),
             frame_target_ids: Vec::new(),
             frame_targets_bound: 0,
+            failed_images: 0,
         }
     }
 
@@ -984,8 +988,26 @@ impl TextureManager {
         )
         .inspect_err(|error| {
             tracing::warn!("raster image decode failed, view renders without it: {error}");
+            self.failed_images += 1;
         })
         .ok()
+    }
+
+    /// Counts an image whose view renders without it, for the frame's
+    /// fidelity report.
+    #[cfg(feature = "svg")]
+    pub(crate) fn note_failed_image(&mut self) {
+        self.failed_images += 1;
+    }
+
+    /// Images that failed to decode or rasterize since the last call, the
+    /// background decoder's included.
+    pub(crate) fn take_failed_images(&mut self) -> usize {
+        let deferred = self
+            .raster_decoder
+            .as_mut()
+            .map_or(0, |decoder| decoder.take_new_failures());
+        std::mem::take(&mut self.failed_images) + deferred
     }
 
     /// Uploads every deferred decode that finished since the last call.

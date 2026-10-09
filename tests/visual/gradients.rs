@@ -499,7 +499,10 @@ fn midpoint_of(harness: &mut GradientTestHarness, gradient: lumina::GradientDefi
         .at(0.0, 0.0)
         .size(256.0, 64.0)
         .material(mat_id)];
-    harness.context.render(&quads, wgpu::Color::BLACK);
+    harness
+        .context
+        .render(&quads, wgpu::Color::BLACK)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read pixels");
     crate::common::pixel_at(&pixels, 128, 32, 256).expect("midpoint in bounds")
 }
@@ -553,7 +556,10 @@ fn promoted_style_gradient_matches_browser_midpoint() {
         .with_style(style)
         .to_instance(harness.context.compositor_mut());
 
-    harness.context.render(&[instance], wgpu::Color::BLACK);
+    harness
+        .context
+        .render(&[instance], wgpu::Color::BLACK)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read pixels");
     let mid = crate::common::pixel_at(&pixels, 128, 32, 256).expect("midpoint in bounds");
 
@@ -762,7 +768,10 @@ fn stripes_scale_with_dpr() {
         .size(48.0, 64.0)
         .material(mat_id)];
 
-    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    harness
+        .context
+        .render(&quads, STRIPE_TEST_CLEAR)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read pixels");
 
     assert_pinstripe_bands(&pixels, 160, 60, 16, 128, 8, true);
@@ -784,7 +793,10 @@ fn phase_shifts_the_pattern() {
         .size(60.0, 64.0)
         .material(mat_id)];
 
-    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    harness
+        .context
+        .render(&quads, STRIPE_TEST_CLEAR)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read pixels");
 
     // Same geometry as the unphased tests, but band 0 is now white.
@@ -812,7 +824,10 @@ fn clamped_period_holds_edge_color() {
         .size(60.0, 64.0)
         .material(mat_id)];
 
-    harness.context.render(&quads, STRIPE_TEST_CLEAR);
+    harness
+        .context
+        .render(&quads, STRIPE_TEST_CLEAR)
+        .expect("frame renders");
     let pixels = harness.context.read_pixels().expect("read pixels");
 
     let luminance_at_row = |y_local: u32| {

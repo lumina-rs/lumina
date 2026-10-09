@@ -115,6 +115,11 @@ serde_json = "1.0"
 tempfile = "3.10"
 # Tracing subscriber for examples and tests
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The limits register test parses `src/` (already compiled for proc macros);
+# `span-locations` gives its messages line numbers outside a macro.
+syn = { version = "2", features = ["full", "visit", "printing"] }
+quote = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # WASM-specific dependencies (only compiled for wasm32 targets)
 [target.'cfg(target_arch = "wasm32")'.dependencies]

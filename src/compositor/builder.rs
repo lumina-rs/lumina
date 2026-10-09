@@ -84,6 +84,10 @@ pub struct CompositorBuilder {
 /// Default buffer capacity for quad instances (1024 quads)
 const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
+/// The smallest glyph or SDF atlas side a builder accepts, initial or
+/// maximum; a smaller request is raised to it.
+const MIN_ATLAS_SIZE: u32 = 256;
+
 impl CompositorBuilder {
     /// Creates a new builder with default settings.
     ///
@@ -107,8 +111,8 @@ impl CompositorBuilder {
             locale: None,
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
-            glyph_atlas_max_size: 4096,
-            sdf_atlas_max_size: 4096,
+            glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
             enable_feedback: false,
             max_text_buffer_capacity: crate::compositor::state::DEFAULT_MAX_TEXT_BUFFER_CAPACITY,
         }
@@ -364,7 +368,7 @@ impl CompositorBuilder {
     /// ```
     #[must_use]
     pub fn glyph_atlas_size(mut self, size: u32) -> Self {
-        self.glyph_atlas_size = size.max(256); // Minimum 256x256
+        self.glyph_atlas_size = size.max(MIN_ATLAS_SIZE);
         self.glyph_atlas_size_explicit = true;
         self
     }
@@ -381,7 +385,7 @@ impl CompositorBuilder {
     /// texture limit, so a cap above it is clamped (4096 on Raspberry Pi).
     #[must_use]
     pub fn glyph_atlas_max_size(mut self, max_size: u32) -> Self {
-        self.glyph_atlas_max_size = max_size.max(256);
+        self.glyph_atlas_max_size = max_size.max(MIN_ATLAS_SIZE);
         self
     }
 
@@ -391,7 +395,7 @@ impl CompositorBuilder {
     /// the SDF text atlas. Default: 4096.
     #[must_use]
     pub fn sdf_atlas_max_size(mut self, max_size: u32) -> Self {
-        self.sdf_atlas_max_size = max_size.max(256);
+        self.sdf_atlas_max_size = max_size.max(MIN_ATLAS_SIZE);
         self
     }
 

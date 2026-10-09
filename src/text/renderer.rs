@@ -485,6 +485,11 @@ pub struct TextRenderer {
     ///
     /// [`take_missing_coverage`]: Self::take_missing_coverage
     missing_coverage: BTreeSet<char>,
+    /// Glyphs left out since the last [`take_skipped_glyphs`] because the
+    /// atlas had no room for them.
+    ///
+    /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
+    skipped_glyphs: usize,
 }
 
 impl TextRenderer {
@@ -602,6 +607,7 @@ impl TextRenderer {
             family_default_features: HashMap::new(),
             font_generation: 0,
             missing_coverage: BTreeSet::new(),
+            skipped_glyphs: 0,
         }
     }
 
@@ -789,6 +795,12 @@ impl TextRenderer {
         std::mem::take(&mut self.missing_coverage)
             .into_iter()
             .collect()
+    }
+
+    /// Glyphs left out since the last call because a full atlas had no room
+    /// for them.
+    pub(crate) fn take_skipped_glyphs(&mut self) -> usize {
+        std::mem::take(&mut self.skipped_glyphs)
     }
 
     /// Records codepoints that shaped to `.notdef` (glyph id 0), meaning
@@ -1493,7 +1505,10 @@ impl TextRenderer {
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
-                        Err(_) => continue, // Atlas full, skip glyph
+                        Err(_) => {
+                            self.skipped_glyphs += 1;
+                            continue;
+                        }
                     }
                 };
 
@@ -1593,7 +1608,10 @@ impl TextRenderer {
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
-                        Err(_) => continue, // Atlas full, skip glyph
+                        Err(_) => {
+                            self.skipped_glyphs += 1;
+                            continue;
+                        }
                     }
                 };
 
@@ -1748,7 +1766,10 @@ impl TextRenderer {
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
                         Ok(uv) => uv,
-                        Err(_) => continue, // Atlas full, skip glyph
+                        Err(_) => {
+                            self.skipped_glyphs += 1;
+                            continue;
+                        }
                     }
                 };
 
@@ -2772,7 +2793,10 @@ impl TextRenderer {
                             metrics,
                         ) {
                             Ok(result) => result,
-                            Err(_) => continue, // Atlas full, skip glyph
+                            Err(_) => {
+                                self.skipped_glyphs += 1;
+                                continue;
+                            }
                         }
                     }
                 };
@@ -2884,7 +2908,10 @@ impl TextRenderer {
                             metrics,
                         ) {
                             Ok(result) => result,
-                            Err(_) => continue, // Atlas full, skip glyph
+                            Err(_) => {
+                                self.skipped_glyphs += 1;
+                                continue;
+                            }
                         }
                     }
                 };

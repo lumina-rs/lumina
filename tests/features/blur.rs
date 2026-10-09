@@ -6,7 +6,7 @@
 use lumina::compositor::{
     BackdropConfig, BackdropRegion, BlurAlgorithm, DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT,
 };
-use lumina::{ColorScheme, GlassVariant};
+use lumina::{ColorScheme, Dropped, GlassVariant};
 
 /// Test that DEFAULT_MAX_REGIONS and MAX_REGIONS_LIMIT are sensible values
 #[test]
@@ -235,6 +235,10 @@ fn over_budget_backdrop_regions_still_render_a_frame() {
         "test needs an over-budget scene"
     );
 
+    harness.allow_dropped(
+        Dropped::BackdropBlur,
+        "nine panels against a four-region budget",
+    );
     let pixels = harness
         .render_with_backdrop(
             &striped_background(800.0, 600.0),
@@ -243,6 +247,13 @@ fn over_budget_backdrop_regions_still_render_a_frame() {
             wgpu::Color::BLACK,
         )
         .expect("an over-budget scene must still render");
+    assert_eq!(
+        harness
+            .last_fidelity_report()
+            .dropped(Dropped::BackdropBlur),
+        5,
+        "the five panels past the budget lose their blur, and the report says so"
+    );
 
     // The striped background proves content drew: a frame that aborted before
     // its render pass leaves the target untouched (uniform), and one that
@@ -273,9 +284,19 @@ fn runtime_setter_raises_the_blur_budget_for_real() {
     let regions = nine_panels();
     let last = regions.len() - 1;
 
+    harness.allow_dropped(
+        Dropped::BackdropBlur,
+        "nine panels against a four-region budget, before it is raised",
+    );
     let before = harness
         .render_with_backdrop(&background, &regions, &[], wgpu::Color::BLACK)
         .expect("render at the narrow budget");
+    assert_eq!(
+        harness
+            .last_fidelity_report()
+            .dropped(Dropped::BackdropBlur),
+        5
+    );
 
     let device = harness.device().clone();
     harness
@@ -290,6 +311,11 @@ fn runtime_setter_raises_the_blur_budget_for_real() {
     let after = harness
         .render_with_backdrop(&background, &regions, &[], wgpu::Color::BLACK)
         .expect("render at the raised budget");
+    assert!(
+        harness.last_fidelity_report().is_complete(),
+        "every panel blurs at the raised budget: {}",
+        harness.last_fidelity_report()
+    );
 
     // The ninth panel was over budget before and blurred after, so its center
     // must change. The first four fit both budgets and must not.
@@ -396,9 +422,19 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
 
     let groups = vec![group(stripes), group(cards)];
 
+    harness.allow_dropped(
+        Dropped::BackdropBlur,
+        "nine cards against a four-region budget, before it is raised",
+    );
     let before = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("an over-budget clipped scene must still render");
+    assert_eq!(
+        harness
+            .last_fidelity_report()
+            .dropped(Dropped::BackdropBlur),
+        5
+    );
 
     let device = harness.device().clone();
     harness
@@ -409,6 +445,11 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
     let after = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("render at the raised budget");
+    assert!(
+        harness.last_fidelity_report().is_complete(),
+        "every card blurs at the raised budget: {}",
+        harness.last_fidelity_report()
+    );
 
     let over_budget = panel_center_offset(8, width);
     assert_ne!(

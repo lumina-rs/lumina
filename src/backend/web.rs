@@ -131,7 +131,7 @@ impl WebContext {
             } else {
                 vec![]
             },
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &surface_config);

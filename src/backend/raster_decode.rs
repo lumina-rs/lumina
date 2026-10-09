@@ -218,6 +218,10 @@ pub(crate) struct RasterDecoder {
     /// Sources that failed to decode. Without this the resolve pass would
     /// hand the same doomed bytes to a worker every frame, forever.
     failed: HashSet<u64>,
+    /// Sources added to `failed` since the last [`take_new_failures`].
+    ///
+    /// [`take_new_failures`]: Self::take_new_failures
+    new_failures: usize,
     _workers: Vec<JoinHandle<()>>,
 }
 
@@ -257,6 +261,7 @@ impl RasterDecoder {
             finished,
             in_flight: HashSet::new(),
             failed: HashSet::new(),
+            new_failures: 0,
             _workers: workers,
         })
     }
@@ -286,10 +291,17 @@ impl RasterDecoder {
         if self.jobs.send(job).is_err() {
             // Every worker is gone; nothing will ever complete this.
             self.in_flight.remove(&(hash, step));
-            self.failed.insert(hash);
+            if self.failed.insert(hash) {
+                self.new_failures += 1;
+            }
             return false;
         }
         true
+    }
+
+    /// Sources that failed to decode since the last call.
+    pub(crate) fn take_new_failures(&mut self) -> usize {
+        std::mem::take(&mut self.new_failures)
     }
 
     /// Collects every decode that has finished since the last call.
@@ -304,7 +316,9 @@ impl RasterDecoder {
                 }
                 DecodeOutcome::Failed { hash, error } => {
                     self.in_flight.retain(|&(h, _)| h != hash);
-                    self.failed.insert(hash);
+                    if self.failed.insert(hash) {
+                        self.new_failures += 1;
+                    }
                     tracing::warn!("raster image decode failed, view renders without it: {error}");
                 }
             }

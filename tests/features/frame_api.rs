@@ -176,7 +176,8 @@ fn golden_positioned_text_only() {
             b: 0.2,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -264,7 +265,8 @@ fn golden_quads_with_positioned_text() {
             b: 0.1,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -370,7 +372,8 @@ fn golden_positioned_text_z_ordering() {
             b: 0.15,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -478,7 +481,8 @@ fn golden_positioned_text_styled() {
             b: 0.4,
             a: 1.0,
         },
-    );
+    )
+    .expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();

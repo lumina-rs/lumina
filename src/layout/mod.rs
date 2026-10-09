@@ -100,6 +100,7 @@ pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
 pub(crate) use types::FADE_OPACITY_MIN;
+pub(crate) use types::SceneDrops;
 pub use types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, FocusDirection, IsolatedLayer,
     LayoutError, NodeTransform, PositionedText, Rect, RenderTransform, SceneOutput,

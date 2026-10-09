@@ -149,7 +149,7 @@ fn isolation_text_only_no_quads() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&[], BG_COLOR); // NO QUADS
+    ctx.render(&[], BG_COLOR).expect("frame renders"); // NO QUADS
 
     let pixels = ctx.read_pixels().unwrap();
 
@@ -294,7 +294,7 @@ fn isolation_text_with_one_quad() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
 
@@ -449,7 +449,7 @@ fn isolation_text_with_three_quads() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
 
@@ -543,7 +543,7 @@ fn golden_text_occluded_by_quad() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -627,7 +627,7 @@ fn golden_text_above_quad() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -794,7 +794,7 @@ fn golden_modal_text_layering() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -868,7 +868,7 @@ fn golden_text_same_z_as_quad() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -1026,7 +1026,7 @@ fn golden_complex_z_interleaving() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -1138,7 +1138,7 @@ fn golden_vibrant_text_interleaved_with_quads() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();
@@ -1266,7 +1266,7 @@ fn golden_vibrant_text_modal_layering() {
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
-    ctx.render(&quads, BG_COLOR);
+    ctx.render(&quads, BG_COLOR).expect("frame renders");
 
     let pixels = ctx.read_pixels().unwrap();
     let (width, height) = ctx.dimensions();

@@ -16,8 +16,8 @@ use crate::api::Overflow;
 use super::layer_transform::LayerTransform;
 use super::types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FADE_OPACITY_MAX, FADE_OPACITY_MIN, FadeCapture,
-    FilterRegion, PositionedText, Rect, SceneOutput, ScrollContainerInfo, TraversalContext,
-    TraversalPosition, content_extents,
+    FilterRegion, PositionedText, Rect, SceneDrops, SceneOutput, ScrollContainerInfo,
+    TraversalContext, TraversalPosition, content_extents,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_render::{
@@ -89,6 +89,7 @@ pub fn generate_clipped_scene(
         text: text_items,
         scroll_containers: walked.scroll_containers,
         rebuild_counter: tree.rebuild_counter(),
+        drops: walked.drops,
     }
 }
 
@@ -103,7 +104,7 @@ pub(crate) fn generate_flat_scene(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
     apply_transform: bool,
-) -> (Vec<Quad>, Vec<PositionedText>) {
+) -> FlatScene {
     let walked = walk(
         tree,
         state,
@@ -113,8 +114,19 @@ pub(crate) fn generate_flat_scene(
         &std::collections::HashSet::new(),
         None,
     );
-    let quads = walked.quads.into_iter().map(|raw| raw.5).collect();
-    (quads, walked.text)
+    FlatScene {
+        quads: walked.quads.into_iter().map(|raw| raw.5).collect(),
+        text: walked.text,
+        drops: walked.drops,
+    }
+}
+
+/// What a flat walk emits: every quad in z order, the text, and the filters
+/// it could not apply.
+pub(crate) struct FlatScene {
+    pub(crate) quads: Vec<Quad>,
+    pub(crate) text: Vec<PositionedText>,
+    pub(crate) drops: SceneDrops,
 }
 
 /// What one walk of a tree emits, quads sorted by z (stable, so equal z
@@ -123,6 +135,7 @@ struct Walked {
     quads: Vec<RawQuad>,
     text: Vec<PositionedText>,
     scroll_containers: Vec<ScrollContainerInfo>,
+    drops: SceneDrops,
 }
 
 /// Walks the tree from its root, then adds its exit ghosts.
@@ -143,6 +156,7 @@ fn walk(
     let mut raw_quads: Vec<RawQuad> = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
+    let mut drops = SceneDrops::default();
 
     // A whole-tree render transform only moves content off the settled grid
     // while it can animate (non-unit scale / partial opacity / RTT-locked). A
@@ -184,6 +198,7 @@ fn walk(
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
+        &mut drops,
         scene_cache,
         None,
     );
@@ -287,6 +302,7 @@ fn walk(
         quads: raw_quads,
         text: text_items,
         scroll_containers,
+        drops,
     }
 }
 
@@ -419,6 +435,7 @@ pub(super) fn generate_scoped_fragment(
     let mut raw_quads = Vec::new();
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
+    let mut drops = SceneDrops::default();
 
     let apply_transform = tree.effective_render_transform().is_some();
     let transform_animating = tree
@@ -454,6 +471,7 @@ pub(super) fn generate_scoped_fragment(
         &mut raw_quads,
         &mut text_items,
         &mut scroll_containers,
+        &mut drops,
         Some(scene_cache),
         Some(scope),
     );
@@ -518,6 +536,7 @@ fn capture_fade_subtree(
     quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
+    drops: &mut SceneDrops,
     scene_cache: Option<&mut super::scene_cache::SceneCache>,
     opacity: f32,
     scope: Option<&ScopedTarget>,
@@ -536,6 +555,7 @@ fn capture_fade_subtree(
         &mut captured_quads,
         &mut captured_text,
         scroll_containers,
+        drops,
         scene_cache,
         scope,
     );
@@ -676,6 +696,7 @@ fn generate_clipped_scene_recursive(
     quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
+    drops: &mut SceneDrops,
     mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
     mut scope: Option<&ScopedTarget>,
 ) {
@@ -748,6 +769,7 @@ fn generate_clipped_scene_recursive(
             quads,
             text_items,
             scroll_containers,
+            drops,
             scene_cache,
             nt.opacity,
             scope,
@@ -1056,6 +1078,9 @@ fn generate_clipped_scene_recursive(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
+    if ctx.flat && !effective_style.filter.is_empty() {
+        drops.flat_filters += 1;
+    }
     let effective_filter_owned: Option<FilterRegion> = (!ctx.flat
         && !effective_style.filter.is_empty())
     .then(|| FilterRegion::new(effective_style.filter.clone(), [x, y, width, height]));
@@ -1066,10 +1091,7 @@ fn generate_clipped_scene_recursive(
         // filtered result. True layer-in-layer composition (render the inner
         // layer, feed it into the outer chain's RTT) is not supported yet;
         // rendering as independent sibling layers is the best available shape.
-        tracing::warn!(
-            "a filtered element inside a filtered ancestor renders as an \
-             independent layer; the ancestor's filter will not apply to it"
-        );
+        drops.nested_filters += 1;
     }
     let effective_filter: Option<&FilterRegion> =
         effective_filter_owned.as_ref().or(current_filter);
@@ -1526,6 +1548,7 @@ fn generate_clipped_scene_recursive(
             quads,
             text_items,
             scroll_containers,
+            drops,
             scene_cache.as_deref_mut(),
             scope,
         );

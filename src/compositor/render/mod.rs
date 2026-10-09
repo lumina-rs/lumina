@@ -1995,12 +1995,15 @@ impl Compositor {
                         self.state.region_indices = indices;
                     }
                     Err(e) => {
-                        tracing::warn!(
+                        tracing::debug!(
                             requested = e.requested,
                             capacity = e.capacity,
                             "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
                              rendering this frame without backdrop blur"
                         );
+                        self.state
+                            .fidelity
+                            .note_dropped(crate::compositor::Dropped::BackdropBlur, e.requested);
                         self.state.region_indices.clear();
                         regions = &[];
                     }

@@ -61,13 +61,16 @@ pub struct BloomConfig {
     pub max_mip_levels: u32,
 }
 
+/// [`BloomConfig::max_mip_levels`] when not set.
+const DEFAULT_MAX_MIP_LEVELS: u32 = 5;
+
 impl Default for BloomConfig {
     fn default() -> Self {
         Self {
             threshold: 1.0,
             knee: 0.5,
             intensity: 0.15,
-            max_mip_levels: 5,
+            max_mip_levels: DEFAULT_MAX_MIP_LEVELS,
         }
     }
 }

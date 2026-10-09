@@ -873,7 +873,8 @@ fn styles_clear_per_frame_on_direct_path() {
                     .to_instance(ctx.compositor_mut())
             })
             .collect();
-        ctx.render(&instances, wgpu::Color::BLACK);
+        ctx.render(&instances, wgpu::Color::BLACK)
+            .expect("frame renders");
 
         let styles_len = ctx
             .compositor_mut()
@@ -932,7 +933,8 @@ fn sdf_viewport_offset_is_crop_equivalent() {
 
     // Pass A: normal full-window render — this also uploads the frame's
     // instance buffer, which pass B replays.
-    ctx.render(&instances, wgpu::Color::BLACK);
+    ctx.render(&instances, wgpu::Color::BLACK)
+        .expect("frame renders");
 
     let device = ctx.device().clone();
     let queue = ctx.queue().clone();

@@ -73,7 +73,8 @@ fn render_simple_quad(ctx: &mut HeadlessContext) {
             .to_instance(ctx.compositor_mut()),
     ];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("Failed to render");
     save_png(ctx, "simple_quad.png");
 }
 
@@ -89,7 +90,8 @@ fn render_rounded_rect(ctx: &mut HeadlessContext) {
             .to_instance(ctx.compositor_mut()),
     ];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("Failed to render");
     save_png(ctx, "rounded_rect.png");
 }
 
@@ -107,7 +109,8 @@ fn render_shadow(ctx: &mut HeadlessContext) {
             .to_instance(ctx.compositor_mut()),
     ];
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("Failed to render");
     save_png(ctx, "shadow_demo.png");
 }
 
@@ -132,7 +135,8 @@ fn render_border(ctx: &mut HeadlessContext) {
             b: 0.95,
             a: 1.0,
         },
-    );
+    )
+    .expect("Failed to render");
     save_png(ctx, "border_demo.png");
 }
 
@@ -184,7 +188,8 @@ fn render_multiple_quads(ctx: &mut HeadlessContext) {
             b: 0.92,
             a: 1.0,
         },
-    );
+    )
+    .expect("Failed to render");
     save_png(ctx, "multiple_quads.png");
 }
 
@@ -219,6 +224,7 @@ fn render_colorful_grid(ctx: &mut HeadlessContext) {
         }
     }
 
-    ctx.render(&instances, wgpu::Color::WHITE);
+    ctx.render(&instances, wgpu::Color::WHITE)
+        .expect("Failed to render");
     save_png(ctx, "colorful_grid.png");
 }

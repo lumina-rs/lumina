@@ -1759,7 +1759,7 @@ mod tests {
         let mut tree = super::ViewTree::new(view).expect("tree");
         tree.compute_layout(200.0, 100.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
 
         // The quad should have a resolved polygon shape, not the default RoundedRect
@@ -1785,7 +1785,7 @@ mod tests {
         tree.compute_layout(150.0, 80.0).unwrap();
         let state = InteractionContext::new();
 
-        let quads = generate_flat_scene(&tree, Some(&state), false).0;
+        let quads = generate_flat_scene(&tree, Some(&state), false).quads;
         assert_eq!(quads.len(), 1);
 
         let quad = &quads[0];
@@ -1808,7 +1808,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         // Child 100x50 under scale(2.0) → 200x100
         assert!(
@@ -1839,7 +1839,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         // Child at layout offset (10,10) under scale(2.0) → position (20,20)
         assert!(
@@ -1868,7 +1868,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         // parent 2.0 * child 0.5 = effective 1.0 for grandchild
         // Grandchild is 100x50 with effective scale 1.0
@@ -1899,7 +1899,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         // corner_radius(8) under scale(3.0) → 24.0
         for r in &quads[0].style.corner_radii_px() {
@@ -1922,7 +1922,7 @@ mod tests {
 
         let mut tree1 = ViewTree::new(parent_no_scale).expect("tree");
         tree1.compute_layout(400.0, 300.0).unwrap();
-        let quads1 = generate_flat_scene(&tree1, None, false).0;
+        let quads1 = generate_flat_scene(&tree1, None, false).quads;
 
         // With subtree_scale(1.0)
         let child2 = View::new().with_style(|s| {
@@ -1937,7 +1937,7 @@ mod tests {
 
         let mut tree2 = ViewTree::new(parent_scale_one).expect("tree");
         tree2.compute_layout(400.0, 300.0).unwrap();
-        let quads2 = generate_flat_scene(&tree2, None, false).0;
+        let quads2 = generate_flat_scene(&tree2, None, false).quads;
 
         assert_eq!(quads1.len(), quads2.len());
         assert_eq!(quads1[0].size, quads2[0].size);
@@ -1962,7 +1962,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("child quad should carry the camera");
         assert_eq!(cam.distance, 800.0);
@@ -1986,7 +1986,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 2);
         // Quads are z-sorted; parent (BLUE) first at equal z via tree order.
         assert!(quads[0].camera.is_none(), "container must not self-project");
@@ -2007,7 +2007,7 @@ mod tests {
         let mut tree = ViewTree::new(outer).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("grandchild should carry a camera");
         assert_eq!(cam.distance, 500.0, "the nearer ancestor's camera must win");
@@ -2029,7 +2029,7 @@ mod tests {
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("child should carry a camera");
         assert_eq!(cam.distance, 1600.0);
@@ -2050,7 +2050,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         let cam = quads[0].camera.expect("child should carry a camera");
         // Top-center of the container's rect.
         assert_eq!(cam.vanishing_point, [200.0, 0.0]);
@@ -2066,7 +2066,7 @@ mod tests {
         let mut tree = ViewTree::new(parent).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        let quads = generate_flat_scene(&tree, None, false).0;
+        let quads = generate_flat_scene(&tree, None, false).quads;
         assert!(quads[0].camera.is_none());
     }
 
@@ -2083,7 +2083,7 @@ mod tests {
         tree.compute_layout(400.0, 300.0).unwrap();
 
         let state = InteractionContext::new();
-        let quads = generate_flat_scene(&tree, Some(&state), false).0;
+        let quads = generate_flat_scene(&tree, Some(&state), false).quads;
         assert_eq!(quads.len(), 1);
         let cam = quads[0].camera.expect("animated walk must cascade too");
         assert_eq!(cam.distance, 800.0);

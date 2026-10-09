@@ -113,7 +113,7 @@ impl HeadlessTestHarness {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<ComparisonResult, HarnessError> {
-        self.context.render(instances, clear_color);
+        self.context.render(instances, clear_color)?;
         let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
 
@@ -131,7 +131,7 @@ impl HeadlessTestHarness {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<(), HarnessError> {
-        self.context.render(instances, clear_color);
+        self.context.render(instances, clear_color)?;
         let pixels = self.context.read_pixels()?;
         let (width, height) = self.context.dimensions();
 
@@ -147,7 +147,7 @@ impl HeadlessTestHarness {
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HarnessError> {
-        self.context.render(instances, clear_color);
+        self.context.render(instances, clear_color)?;
         Ok(self.context.read_pixels()?)
     }
 

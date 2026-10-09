@@ -1,6 +1,6 @@
 # Limit gates: dropped content fails tests, and every limit is registered
 
-**Status:** APPROVED (2026-10-09), in progress on `limit-gates`.
+**Status:** COMPLETE (2026-10-09). Built as designed, with the additions and findings in *Outcome*.
 
 The first tier of `docs/analyses/LIMITS_AUDIT_2026-10-08.md`'s suggested order: its preventions
 1 and 4, with 5 (the CLAUDE.md rule) landing beside them. Every later fix in that audit (L1–L35)
@@ -409,5 +409,119 @@ Gates A and B are independent. B can land first: it needs no GPU and changes no 
 
 ## Outcome
 
-To be written when the plan completes: the A6 triage table (each failing test, its kind, and
-whether it was fixed or allowed), which kinds proved reachable headless, and the seeded ceilings.
+Built on `limit-gates` (lumina and lumina-ui), 2026-10-09.
+
+### Gate A, as built
+
+- **Two kinds beyond the table.**
+  - `Dropped::FlatPathFilter`: the flat walk applies no filters, by contract, so every filter in
+    a tree drawn with the flat verbs (`Frame::view_tree`, `render_view_tree`) vanished without a
+    word. Clips and masks are dropped the same way but not counted: an `overflow` clip around
+    content that fits is a no-op, and counting it would refuse frames that draw correctly.
+  - `Dropped::OverlayText`: clipped-path text whose z lands in the band of an overlay the frame
+    does not have is never drawn (`remaining_overlay_text` in `render_clipped_quad_groups` had
+    no reader). Found by the register's backend pass.
+- **Glyph and text drops fire below their maxima too.** A full atlas below its maximum flags
+  growth and skips the glyph, and the text buffer grows only between frames, so the first frame
+  of a text-heavy scene drops content until the next one. The fixtures assert both.
+- **The scene walk's and the glyph cache's drops are counted when they are generated.** A
+  subtree replayed from the scene cache, or a run whose instances replay from the text instance
+  cache, is not counted again (L11's stale-gap case).
+- **Candidates.**
+  - L30, the progressive-blur level clamp: confirmed silent, not routed. The reach depends on
+    the source pyramid's depth, which the blur dispatch does not carry; L30's fix routes it.
+  - The Gaussian-to-Kawase fallback: not a fidelity loss (Kawase is planned to the same σ).
+    Its frame-order dependence stays open.
+  - L13: registered, not routed.
+- **Headless reach.** `LayerTargetFilter` is driven headless through a transition screen; a
+  filtered group in a cached scroll container stays window-only, since headless never renders
+  content layers. Every other kind has a headless fixture. A headless frame walks uncached, so a
+  shared-element morph mid-flight shows only its origin unless a cached walk ran after the route
+  change: the morph fixture runs one, as a window frame would.
+- **Signatures.** `HeadlessContext::render` and `render_at_time` return `Result<(), _>`;
+  `render_clipped_groups` returns `Result<Vec<u8>, _>`. That was 51 call sites, not about 150:
+  the estimate counted other `.render(` methods.
+- **Logs.** The DualFilter clamp's once-per-process warning is gone, as are the per-insert atlas
+  warnings and the morph, transformed-tree and text-truncation warnings. All are now `debug!`,
+  with the owner's one warning when a kind starts. The backdrop budget keeps its own warning,
+  because it carries the remedy.
+
+### Fixtures
+
+The fixtures are in `tests/features/fidelity.rs`, one per kind: `TransformedTree`,
+`TransformedTreeOverlays`, `MorphFragment` (exactly 8 fragments for sixteen two-layer morphs),
+`TextInstance`, `Glyph`, `NestedFilter`, `FlatPathFilter`, `LayerTargetFilter`,
+`VibrantTextFilter`, `OverlayText` and `Degraded::BlurReach`. Two kinds have fixtures elsewhere:
+
+- `Image` is `raster_image_decode_failure_renders_background_only` in `tests/headless.rs`;
+- `TextFeature` is a no-text lib test in `backend/headless.rs`.
+
+### Triage (A6)
+
+- **lumina.** Every binary ran, goldens included. All 369 visual goldens pass unchanged. The
+  gate refused exactly three tests, and all three drive the backdrop budget on purpose:
+  `over_budget_backdrop_regions_still_render_a_frame`,
+  `runtime_setter_raises_the_blur_budget_for_real` and
+  `clipped_path_over_budget_trims_regions_not_the_frame`. Each now allows `BackdropBlur` and
+  asserts 5. The corrupt-image test now asserts its drop. The other failures are environmental
+  and fail on `main` too: the clipboard roundtrip has no clipboard, and `glass_fit` has no
+  reference set.
+- **lumina-ui**, against this branch through a sibling worktree:
+  - All 170 goldens pass under the gate, as do the transition goldens, `image_viewer_bar`,
+    `toolbar_overflow` and the 1284 unit tests. The predicted card-grid overflow of the backdrop
+    budget did not happen.
+  - The gate refused one thing: `bench_transition`'s warm-up render, 831 text instances past the
+    first frame's buffer (L10). That timing harness now allows `TextInstance`, with a reason
+    that names the defect.
+  - lumina-devtools and lumina-builder (`--all-targets`) build against both branches.
+
+### Gate B, as built
+
+- **The register.** 91 entries. The ceilings are 37 underived and 33 untested.
+- **The scanner.**
+  - Name words added: `SCREENS`, `FRAMES`, `AGE`, `SPAN`, `WORKERS`, `INTERVAL`, `TIMEOUT`.
+  - A limit must be numeric-typed, which excludes constants like `BUDGET_LINE_COLOR`.
+  - Values are compared token by token.
+  - `cfg` predicates are evaluated, so `any(test, feature = "testing")` is not test-only.
+  - It parses Rust only, so limits written in WGSL (L33's taps) are outside it.
+- **Inline caps.** 36 were flagged:
+  - 12 are now named and registered: `PORTABLE_TEXTURE_LIMIT`, `MAX_FRAME_LATENCY`,
+    `MIN_ATLAS_SIZE`, `MIN_POOLED_TARGET_SIZE`, `MAX_PENDING_FRAMES`, `MAX_STYLISTIC_SET`,
+    bloom's `DEFAULT_MAX_MIP_LEVELS`, `MAX_OVERLAY_NESTING`, and the atlases'
+    `MAX_EVICTION_ROUNDS`. Naming the pools' minimum folded their two copies of the rounding
+    function into one.
+  - 18 are allowlisted.
+  - The physics recorder's `max_duration_secs`, which nothing read (L15), is deleted.
+- **Tests that pinned a limit's value.** Eight were deleted.
+
+### Found on the way, for the fix tiers
+
+Most of these were read by the register's drafting passes and not reproduced. The first was
+re-read in code by the session lead.
+
+- **Alpha-mask exhaustion is sticky (L9, worse).** `alpha_mask_pool.reset()` runs only at the
+  end of `render_clipped_quads`. An error before it leaves every target checked out, so after one
+  exhausted frame every later frame with a mask fails.
+- **Buffers that grow without bound.**
+  - `PolygonBuffer` rows are neither deduplicated nor cleared, so every polygon, line or arc
+    quad adds a 288-byte row each frame.
+  - `GradientBuffer` does the same for a gradient that animates.
+  - So do materials on the direct render entry points.
+- **The shaped-buffer cache's LRU never runs (L22, worse).** `TextRenderer::advance_frame` and
+  `trim_buffer_cache` have no caller outside tests. Past 512 runs over the session, arbitrary
+  on-screen runs are evicted.
+- **The text uniform rings fill per draw, not per pass (L7).** Sixty-five vibrant labels in a
+  frame hit the cap.
+- **Physics recorder.**
+  - `RecorderConfig { sample_rate: 0 }` divides by zero in `record`.
+  - Its `MAX_FRAMES` ring overwrites silently. The audit's "truncation reported" was wrong.
+- **Scroll release velocity reads high by n/(n−1).**
+- **Blue-noise dither.** In `material.wgsl` it samples one texel for the whole region, because
+  a 0–1 position is divided by 64.
+- **False or stale doc comments.**
+  - `TextInstance` is 112 bytes, not 80.
+  - `INITIAL_INSTANCE_CAPACITY` is a starting size, not a maximum.
+  - The progressive pyramid reaches about 97 physical px, not 90, and covers σ 64 logical only
+    up to 1.5×.
+  - The pan sample window is 62.5 ms, not about 67.
+  - `OVERLAY_Z_STEP` and `OVERLAY_Z_OFFSET` must agree, and nothing ties them.

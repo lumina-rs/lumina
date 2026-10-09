@@ -1033,16 +1033,6 @@ mod tests {
         assert_eq!(pool.max_buckets, 1);
     }
 
-    #[test]
-    fn bucket_size_constant() {
-        assert_eq!(BUCKET_SIZE, 64);
-    }
-
-    #[test]
-    fn default_max_buckets_constant() {
-        assert_eq!(DEFAULT_MAX_BUCKETS, 4);
-    }
-
     // ========================================================================
     // Depth/Stencil Mode Tests
     // ========================================================================

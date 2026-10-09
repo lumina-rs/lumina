@@ -232,14 +232,16 @@ fn bench_large_card_fill() {
 
     // Warmup
     for _ in 0..10 {
-        ctx.render(&quads, wgpu::Color::WHITE);
+        ctx.render(&quads, wgpu::Color::WHITE)
+            .expect("frame renders");
     }
 
     // Timed run
     let iterations = 100;
     let start = Instant::now();
     for _ in 0..iterations {
-        ctx.render(&quads, wgpu::Color::WHITE);
+        ctx.render(&quads, wgpu::Color::WHITE)
+            .expect("frame renders");
     }
     let elapsed = start.elapsed();
 

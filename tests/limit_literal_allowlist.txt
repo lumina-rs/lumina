@@ -1,0 +1,30 @@
+# Inline literals in src/ that look like caps but are not limits.
+#
+# `tests/limits_register.rs` flags a literal of 2 or more written inline as a
+# cap: `for _ in 0..N`, `.min(N)`, `.max(N)`, `.clamp(_, N)`, `.take(N)`, and
+# struct fields named for a maximum, capacity, limit or budget. A limit is
+# named as a constant and entered in docs/reference/LIMITS.md; a literal that
+# bounds no resource (a numeric range, a standard, a convergence step count, a
+# capacity hint) is listed here with why. The test fails on an unlisted
+# literal and on a row that matches nothing.
+#
+# path | enclosing item | shape  # why
+
+src/api/hdr.rs | HdrConfig::default | max_nits: 80.0  # SDR reference white (sRGB, 80 cd/m²): a display parameter
+src/api/shape.rs | Shape::regular_polygon | .max(3)  # a polygon needs three sides
+src/api/shape.rs | Shape::star | .max(3)  # a star needs three points
+src/api/view_pool.rs | ViewPool::new | .min(64)  # a with_capacity hint; the pool grows to max_capacity past it
+src/backend/materials.rs | Material::displacement | .clamp(1.0, 3.0)  # index of refraction, vacuum (1.0) to past diamond (2.42): an input range
+src/backend/materials.rs | Material::fresnel | .clamp(0.0, 2.0)  # the fresnel intensity's input range
+src/backend/pipelines/blur_plan.rs | solve_monotone | for _ in 0..24  # 24 bisection halvings narrow the bracket to f32's 24-bit precision
+src/backend/pipelines/tonemap.rs | TonemapUniforms::default | max_nits: 80.0  # SDR reference white (sRGB, 80 cd/m²): a display parameter
+src/backend/textures.rs | rasterize_svg_to_straight_alpha | .min(255.0)  # the u8 channel range
+src/compositor/state.rs | CompositorState::with_capacity | .min(4096)  # a with_capacity hint; the buffers grow past it
+src/layout/view_tree_events.rs | ViewTree::update_click_count | .min(3)  # single, double and triple click; no platform defines a fourth
+src/math/sdf.rs | rounded_box_shadow | for _ in 0..4  # the sample count of a four-point quadrature over ±3σ
+src/math/sdf.rs | sdf_corner_cubic | for _ in 0..12  # bisection halvings: the corner parameter to 2⁻¹², then distance to the chord
+src/math/timing.rs | CubicBezier::solve_for_x | for _ in 0..8  # Newton steps before the bisection fallback finishes the solve
+src/math/timing.rs | CubicBezier::subdivide_for_x | for _ in 0..20  # 20 bisection halvings: 2⁻²⁰ in t, under the 1e-6 tolerance
+src/testing/golden.rs | GoldenTest::save_diff_image | .min(100)  # a diff image's highlight colour: differing pixels kept red
+src/text/undo.rs | UndoManager::new | .min(64)  # a with_capacity hint; the stack grows to max_history past it
+src/tools/timeline_overlay.rs | TimelineOverlay::update_layout | .max(50.0)  # a layout minimum, in logical px, for the timeline track

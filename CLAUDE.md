@@ -253,6 +253,8 @@ it in the `wasm` job. Run it after touching any `.wgsl`.
 - **Document public items** - `#![warn(missing_docs)]`
 - **Keep modules <1000 lines** - Split by type, responsibility, or independence
 - **Testable math** - Pure logic in `math/` module
+- **Limits** - A limit names the resource it bounds, in that resource's unit, and how its value was derived; "typical", "sufficient for most", or another component's number is not a derivation. Content past a limit still draws: degrade and report it, never skip content, fail the frame or panic. Reusing a type re-derives its limits for the new use, along with any lifetime it implies. A limit that is hit is redesigned, not raised. Every limit is in `docs/reference/LIMITS.md`; `cargo test --test limits_register` holds the two together.
+- **Dropped content is reported** - Anything the engine draws less of than the scene asked for (content, a glyph, an effect) is counted in the frame's `FidelityReport` (`compositor/fidelity.rs`), never only logged. A headless frame that drops content is an error unless the test allows that kind with `allow_dropped(kind, reason)`.
 
 ### Verify Before Claiming
 

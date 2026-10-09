@@ -36,11 +36,11 @@
 //!   `composite_region_adaptive` branch.
 
 use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, MaterialUniforms, RegionIndex};
-use crate::compositor::BlurAlgorithm;
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, PlacedRegion, SlotPlacement};
 use crate::compositor::resources::{AlphaMaskTargetPool, CompositorResources};
+use crate::compositor::{BlurAlgorithm, Degraded, Dropped, FidelityReport};
 use crate::layout::FilterRegion;
 
 use super::composite::{composite_region_standard, composite_region_standard_stencil};
@@ -493,6 +493,7 @@ pub(crate) fn run_backdrop_sub_pass(
     target: BackdropCompositeTarget<'_>,
     _time: f32,
     scale_factor: f32,
+    fidelity: &mut FidelityReport,
 ) -> Result<(), CompositorError> {
     if regions.is_empty() {
         return Ok(());
@@ -539,6 +540,7 @@ pub(crate) fn run_backdrop_sub_pass(
             (logical_width, logical_height),
             &target,
             scale_factor,
+            fidelity,
         )?;
     }
 
@@ -563,6 +565,7 @@ fn encode_one_region(
     logical_size: (f32, f32),
     target: &BackdropCompositeTarget<'_>,
     scale_factor: f32,
+    fidelity: &mut FidelityReport,
 ) -> Result<(), CompositorError> {
     let config = &region.config;
     let region_pool_index = region_index.index();
@@ -654,6 +657,7 @@ fn encode_one_region(
             progressive: progressive.as_ref(),
             filter_space: config.filter_space,
         },
+        fidelity,
     );
 
     // ----- Pass 3: Composite blurred region into the target ----------------
@@ -746,6 +750,7 @@ pub(crate) fn blur_region(
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
     p: &BlurRegionParams<'_>,
+    fidelity: &mut FidelityReport,
 ) -> bool {
     if let Some(progressive) = p.progressive {
         let source = resources
@@ -807,10 +812,10 @@ pub(crate) fn blur_region(
                 return true;
             }
             tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
-            kawase_region(resources, encoder, device, p)
+            kawase_region(resources, encoder, device, p, fidelity)
         }
         crate::backend::pipelines::BlurPlan::Kawase(_) => {
-            kawase_region(resources, encoder, device, p)
+            kawase_region(resources, encoder, device, p, fidelity)
         }
         crate::backend::pipelines::BlurPlan::DualFilter(plan) => {
             if let Some(ref dual_filter) = resources.dual_filter_pipeline
@@ -826,9 +831,12 @@ pub(crate) fn blur_region(
                     p.filter_space,
                 )
             {
+                if !crate::backend::pipelines::dual_filter_reaches(p.sigma_slot) {
+                    fidelity.note_degraded(Degraded::BlurReach, 1);
+                }
                 return false;
             }
-            kawase_region(resources, encoder, device, p)
+            kawase_region(resources, encoder, device, p, fidelity)
         }
     }
 }
@@ -841,20 +849,25 @@ fn kawase_region(
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
     p: &BlurRegionParams<'_>,
+    fidelity: &mut FidelityReport,
 ) -> bool {
     let Some(ref kawase) = resources.kawase_pipeline else {
-        tracing::warn!(
+        tracing::debug!(
             "backdrop blur: no blur pipeline available — the region composites from the \
              unblurred scene copy"
         );
+        fidelity.note_dropped(Dropped::BackdropBlur, 1);
         return true;
     };
-    let plan = crate::backend::pipelines::kawase_plan(p.sigma_slot).unwrap_or(
+    let plan = crate::backend::pipelines::kawase_plan(p.sigma_slot).unwrap_or_else(|| {
+        // A DualFilter escalation with no DualFilter pipeline: the deepest
+        // Kawase chain stands in, short of σ.
+        fidelity.note_degraded(Degraded::BlurReach, 1);
         crate::backend::pipelines::KawasePlan {
             iterations: crate::backend::pipelines::KAWASE_MAX_ITERATIONS,
             offset_scale: 1.0,
-        },
-    );
+        }
+    });
     kawase.encode_blur_isolated(
         encoder,
         device,
