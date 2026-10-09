@@ -284,27 +284,34 @@ var texture_sampler: sampler;
 @group(1) @binding(0)
 var<storage, read> materials: array<QuadMaterial>;
 
-// Gradient definition structure (256 bytes, matches Rust GradientDefinition)
-struct GradientDefinition {
-    // Stop colors: 8 * vec4 = 128 bytes
-    stop_colors: array<vec4<f32>, 8>,
-    // Stop positions: packed as 2 * vec4 = 32 bytes
-    stop_positions: array<vec4<f32>, 2>,
-    // Stop easing: packed as 2 * vec4 = 32 bytes
-    stop_easing: array<vec4<f32>, 2>,
-    // Config: [type, tile_mode, color_space, stop_count] = 16 bytes
-    config: vec4<f32>,
-    // Type params = 16 bytes
-    params0: vec4<f32>,
-    // Extended params = 16 bytes
-    params1: vec4<f32>,
-    // Padding = 16 bytes
-    _padding: vec4<f32>,
+// One gradient (64 bytes, matches Rust GradientRecord): its parameters and
+// the run of `gradient_stops` that holds its stops.
+struct GradientRecord {
+    params0: vec4<f32>,   // linear [angle, period_px, phase_px, 0]; radial [center, radius]; conic [center, start_angle, 0]
+    params1: vec4<f32>,   // radial [focal, 0, 0]
+    gradient_type: u32,
+    tile_mode: u32,
+    color_space: u32,
+    first_stop: u32,
+    stop_count: u32,
+    _pad0: u32, _pad1: u32, _pad2: u32,
+}
+
+// One color stop (32 bytes, matches Rust GradientStop).
+struct GradientStop {
+    color: vec4<f32>,
+    position: f32,
+    easing: f32,      // exponent on the local t of the span ending here
+    _pad0: f32, _pad1: f32,
 }
 
 // Gradient storage buffer - indexed by gradient_id from QuadMaterial
 @group(1) @binding(1)
-var<storage, read> gradients: array<GradientDefinition>;
+var<storage, read> gradients: array<GradientRecord>;
+
+// Every gradient's stops; a record reads stop_count of them from first_stop.
+@group(1) @binding(5)
+var<storage, read> gradient_stops: array<GradientStop>;
 
 // ============================================================================
 // Polygon Data (Bind Group 1, Binding 2)
@@ -1568,49 +1575,33 @@ fn gradient_apply_tile_mode(t: f32, mode: u32) -> f32 {
     }
 }
 
-// Get stop position from packed array
-fn gradient_get_stop_position(grad: GradientDefinition, index: u32) -> f32 {
-    let vec_idx = index / 4u;
-    let comp_idx = index % 4u;
-    return grad.stop_positions[vec_idx][comp_idx];
-}
-
-// Get stop easing from packed array
-fn gradient_get_stop_easing(grad: GradientDefinition, index: u32) -> f32 {
-    let vec_idx = index / 4u;
-    let comp_idx = index % 4u;
-    return grad.stop_easing[vec_idx][comp_idx];
-}
-
 // Sample gradient at t value with all options
-fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
-    let gradient_type = u32(grad.config.x);
-    let tile_mode = u32(grad.config.y);
-    let color_space = u32(grad.config.z);
-    let stop_count = u32(grad.config.w);
+fn gradient_sample(grad: GradientRecord, raw_t: f32) -> vec4<f32> {
+    let stop_count = grad.stop_count;
+    let first = grad.first_stop;
 
     if stop_count == 0u {
         return vec4<f32>(0.0);
     }
 
     if stop_count == 1u {
-        return grad.stop_colors[0];
+        return gradient_stops[first].color;
     }
 
     // For REPEAT/MIRROR: scale t based on stop range so the pattern tiles correctly.
     // This matches CSS repeating-linear-gradient behavior where the pattern defined
     // by stops repeats to fill the space.
     var t = raw_t;
-    if tile_mode != TILE_CLAMP {
+    if grad.tile_mode != TILE_CLAMP {
         // Find the last stop position (the pattern length)
-        let last_stop = gradient_get_stop_position(grad, stop_count - 1u);
+        let last_stop = gradient_stops[first + stop_count - 1u].position;
         if last_stop > 0.001 && last_stop < 0.999 {
             // Scale t so pattern_length becomes 1.0, apply tile mode, scale back
             let scaled_t = raw_t / last_stop;
-            let tiled_t = gradient_apply_tile_mode(scaled_t, tile_mode);
+            let tiled_t = gradient_apply_tile_mode(scaled_t, grad.tile_mode);
             t = tiled_t * last_stop;
         } else {
-            t = gradient_apply_tile_mode(raw_t, tile_mode);
+            t = gradient_apply_tile_mode(raw_t, grad.tile_mode);
         }
     }
 
@@ -1618,38 +1609,36 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
     var upper_idx = 1u;
 
     for (var i = 0u; i < stop_count - 1u; i = i + 1u) {
-        let pos = gradient_get_stop_position(grad, i);
-        if t >= pos {
+        if t >= gradient_stops[first + i].position {
             lower_idx = i;
-            upper_idx = min(i + 1u, stop_count - 1u);
+            upper_idx = i + 1u;
         }
     }
 
-    let lower_pos = gradient_get_stop_position(grad, lower_idx);
-    let upper_pos = gradient_get_stop_position(grad, upper_idx);
-    let lower_color = grad.stop_colors[lower_idx];
-    let upper_color = grad.stop_colors[upper_idx];
-    let easing = gradient_get_stop_easing(grad, upper_idx);
+    let lower = gradient_stops[first + lower_idx];
+    let upper = gradient_stops[first + upper_idx];
+    let lower_color = lower.color;
+    let upper_color = upper.color;
 
     var local_t = 0.0;
-    let range = upper_pos - lower_pos;
+    let range = upper.position - lower.position;
     if range > 0.0001 {
-        local_t = clamp((t - lower_pos) / range, 0.0, 1.0);
+        local_t = clamp((t - lower.position) / range, 0.0, 1.0);
     }
 
-    local_t = pow(local_t, easing);
+    local_t = pow(local_t, upper.easing);
 
     // Alpha always mixes linearly — it is coverage, never gamma-encoded.
     var result: vec4<f32>;
 
-    if color_space == COLORSPACE_OKLAB {
+    if grad.color_space == COLORSPACE_OKLAB {
         let lower_lab = linear_srgb_to_oklab(lower_color.rgb);
         let upper_lab = linear_srgb_to_oklab(upper_color.rgb);
         let mixed_lab = mix(lower_lab, upper_lab, local_t);
         let rgb = oklab_to_linear_srgb(mixed_lab);
         let alpha = mix(lower_color.a, upper_color.a, local_t);
         result = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
-    } else if color_space == COLORSPACE_SRGB {
+    } else if grad.color_space == COLORSPACE_SRGB {
         // Gamma-encoded interpolation (browser-default CSS gradients)
         let lower_enc = linear_to_srgb(max(lower_color.rgb, vec3<f32>(0.0)));
         let upper_enc = linear_to_srgb(max(upper_color.rgb, vec3<f32>(0.0)));
@@ -1664,11 +1653,8 @@ fn gradient_sample(grad: GradientDefinition, raw_t: f32) -> vec4<f32> {
 }
 
 // Evaluate gradient at a point
-fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
-    let gradient_type = u32(grad.config.x);
-    let stop_count = u32(grad.config.w);
-
-    if stop_count == 0u {
+fn gradient_evaluate(grad: GradientRecord, local_pos: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    if grad.stop_count == 0u {
         return vec4<f32>(0.0);
     }
 
@@ -1676,7 +1662,7 @@ fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<
 
     var t: f32;
 
-    if gradient_type == GRADIENT_LINEAR {
+    if grad.gradient_type == GRADIENT_LINEAR {
         let angle = grad.params0.x;
         let period_px = grad.params0.y;
         if period_px > 0.0 {
@@ -1692,7 +1678,7 @@ fn gradient_evaluate(grad: GradientDefinition, local_pos: vec2<f32>, size: vec2<
         } else {
             t = gradient_compute_linear_t(local_uv, angle);
         }
-    } else if gradient_type == GRADIENT_RADIAL {
+    } else if grad.gradient_type == GRADIENT_RADIAL {
         let center = grad.params0.xy;
         let radius = grad.params0.zw;
         t = gradient_compute_radial_t(local_uv, center, radius);

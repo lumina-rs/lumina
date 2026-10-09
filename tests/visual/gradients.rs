@@ -487,6 +487,125 @@ fn golden_gradient_gallery() {
     );
 }
 
+/// A gradient holds any number of stops: twelve hard-edged bands are 24
+/// stops, and every band draws its own color. A second gradient registered
+/// after it, with the bands reversed, reads its own run of the stop table —
+/// were it to read the first gradient's, its row would repeat the first.
+#[test]
+#[ignore = "requires GPU backend"]
+fn every_stop_of_a_many_stop_gradient_draws() {
+    const BAND_PX: u32 = 20;
+    const ROW_PX: u32 = 20;
+    const HUES: [u32; 12] = [
+        0xFF0000, 0xFF8000, 0xFFFF00, 0x80FF00, 0x00FF00, 0x00FF80, 0x00FFFF, 0x0080FF, 0x0000FF,
+        0x8000FF, 0xFF00FF, 0xFF0080,
+    ];
+    let width = BAND_PX * HUES.len() as u32;
+    let mut harness = pollster::block_on(GradientTestHarness::new(width, 2 * ROW_PX))
+        .expect("Failed to create harness");
+
+    let bands = |hues: &[u32]| {
+        let n = hues.len() as f32;
+        hues.iter()
+            .enumerate()
+            .fold(Gradient::linear(0.0), |g, (i, &hue)| {
+                g.stop(Color::hex(hue), i as f32 / n)
+                    .stop(Color::hex(hue), (i + 1) as f32 / n)
+            })
+            .build()
+    };
+    let reversed: Vec<u32> = HUES.iter().rev().copied().collect();
+    let forward = bands(&HUES);
+    assert_eq!(forward.stops.len(), 24);
+
+    let forward_id = harness.add_gradient(forward);
+    let reversed_id = harness.add_gradient(bands(&reversed));
+    let forward_mat = harness.add_material(forward_id);
+    let reversed_mat = harness.add_material(reversed_id);
+    harness.sync().expect("sync failed");
+
+    let row = |y: u32, mat: u32| {
+        QuadInstance::new()
+            .at(0.0, y as f32)
+            .size(width as f32, ROW_PX as f32)
+            .material(mat)
+    };
+    harness
+        .context
+        .render(
+            &[row(0, forward_mat), row(ROW_PX, reversed_mat)],
+            wgpu::Color::BLACK,
+        )
+        .expect("frame renders");
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    for (y, hues) in [
+        (ROW_PX / 2, &HUES[..]),
+        (ROW_PX + ROW_PX / 2, &reversed[..]),
+    ] {
+        for (band, &hue) in hues.iter().enumerate() {
+            let x = band as u32 * BAND_PX + BAND_PX / 2;
+            let got = crate::common::pixel_at(&pixels, x, y, width).expect("pixel in bounds");
+            let want = [(hue >> 16) as u8, (hue >> 8) as u8, hue as u8];
+            let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
+            assert!(
+                off <= 2,
+                "band {band} at ({x}, {y}): want {want:?}, got {got:?}"
+            );
+        }
+    }
+}
+
+/// Forty two-stop gradients outgrow both tables a `GradientBuffer` starts
+/// with (32 records, 64 stops), so the frame reallocates them before it
+/// draws; every gradient still draws its own color.
+#[test]
+#[ignore = "requires GPU backend"]
+fn gradients_past_the_tables_first_size_all_draw() {
+    const COLUMNS: u32 = 8;
+    const ROWS: u32 = 5;
+    const CELL_PX: u32 = 16;
+    let (width, height) = (COLUMNS * CELL_PX, ROWS * CELL_PX);
+    let mut harness = pollster::block_on(GradientTestHarness::new(width, height))
+        .expect("Failed to create harness");
+
+    let cells: Vec<(u32, u32, [u8; 3])> = (0..COLUMNS * ROWS)
+        .map(|i| {
+            let rgb = [(i * 6) as u8, (255 - i * 6) as u8, (i * 37 % 256) as u8];
+            (i % COLUMNS * CELL_PX, i / COLUMNS * CELL_PX, rgb)
+        })
+        .collect();
+    let quads: Vec<QuadInstance> = cells
+        .iter()
+        .map(|&(x, y, [r, g, b])| {
+            let color = Color::hex(u32::from_be_bytes([0, r, g, b]));
+            let id = harness.add_gradient(
+                Gradient::linear(0.0)
+                    .stop(color, 0.0)
+                    .stop(color, 1.0)
+                    .build(),
+            );
+            QuadInstance::new()
+                .at(x as f32, y as f32)
+                .size(CELL_PX as f32, CELL_PX as f32)
+                .material(harness.add_material(id))
+        })
+        .collect();
+
+    harness
+        .context
+        .render(&quads, wgpu::Color::BLACK)
+        .expect("frame renders");
+    let pixels = harness.context.read_pixels().expect("read pixels");
+
+    for &(x, y, want) in &cells {
+        let (cx, cy) = (x + CELL_PX / 2, y + CELL_PX / 2);
+        let got = crate::common::pixel_at(&pixels, cx, cy, width).expect("pixel in bounds");
+        let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
+        assert!(off <= 2, "cell at ({cx}, {cy}): want {want:?}, got {got:?}");
+    }
+}
+
 // =============================================================================
 // Interpolation Color Space Tests
 // =============================================================================

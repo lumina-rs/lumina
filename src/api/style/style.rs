@@ -383,7 +383,7 @@ pub struct Style {
     ///
     /// When non-zero, overrides the simple 2-color gradient with a multi-stop
     /// gradient from the GradientBuffer. Supports:
-    /// - Up to 8 color stops
+    /// - Any number of color stops
     /// - Linear, radial, and conic types
     /// - Perceptual Oklab color interpolation
     /// - Tile modes (clamp, repeat, mirror)
@@ -2346,7 +2346,7 @@ impl Style {
     /// Sets an advanced multi-stop gradient from a GradientBuffer.
     ///
     /// Advanced gradients support:
-    /// - Up to 8 color stops
+    /// - Any number of color stops
     /// - Linear, radial, and conic types
     /// - Perceptual Oklab color interpolation
     /// - Tile modes (clamp, repeat, mirror)
@@ -2902,7 +2902,7 @@ impl Style {
             // from that background flattened into the target's own shape —
             // which also means a solid control can animate into a glossy one.
             let base = match result.inline_gradient.as_deref() {
-                Some(base) => *base,
+                Some(base) => base.clone(),
                 None => target.flattened_to(result.background),
             };
             result.inline_gradient = Some(Box::new(base.lerp(target, t)));
@@ -3390,12 +3390,11 @@ fn adjust_gradient_brightness(
     gradient: &mut crate::backend::gradients::GradientDefinition,
     adj: f32,
 ) {
-    let stop_count = (gradient.config[3] as usize).min(gradient.stop_colors.len());
-    for stop in &mut gradient.stop_colors[..stop_count] {
+    for stop in &mut gradient.stops {
         // Stops are premultiplied: white is (a, a, a, a).
-        let a = stop[3];
-        let target = if adj > 0.0 { a } else { 0.0 };
-        for channel in &mut stop[..3] {
+        let color = &mut stop.color;
+        let target = if adj > 0.0 { color.a } else { 0.0 };
+        for channel in [&mut color.r, &mut color.g, &mut color.b] {
             *channel = lerp_f32(*channel, target, adj.abs());
         }
     }

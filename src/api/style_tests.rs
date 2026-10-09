@@ -926,14 +926,14 @@ fn style_apply_override_gradient_blends_stopwise() {
 
     let mid = base.apply_override(&hover, 0.5);
     let stops = mid.inline_gradient.expect("gradient survives the override");
-    assert!((stops.stop_colors[0][2] - 0.5).abs() < 1e-6);
-    assert!((stops.stop_colors[1][2] - 0.5).abs() < 1e-6);
+    assert!((stops.stops[0].color.b - 0.5).abs() < 1e-6);
+    assert!((stops.stops[1].color.b - 0.5).abs() < 1e-6);
 
     let done = base.apply_override(&hover, 1.0);
     let stops = done
         .inline_gradient
         .expect("gradient survives the override");
-    assert!((stops.stop_colors[0][2] - 1.0).abs() < 1e-6);
+    assert!((stops.stops[0].color.b - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -951,8 +951,8 @@ fn style_apply_override_gradient_blends_from_flat_background() {
 
     let mid = base.apply_override(&so, 0.5);
     let stops = mid.inline_gradient.expect("override installs a gradient");
-    assert!((stops.stop_colors[0][0] - 0.5).abs() < 1e-6);
-    assert_eq!(stops.stop_count(), 2);
+    assert!((stops.stops[0].color.r - 0.5).abs() < 1e-6);
+    assert_eq!(stops.stops.len(), 2);
 }
 
 #[test]
@@ -968,10 +968,10 @@ fn style_apply_override_gradient_leaves_base_untouched_at_zero() {
         .stop(Color::BLUE, 1.0)
         .build();
 
-    let base = Style::new().inline_gradient(base_gradient);
+    let base = Style::new().inline_gradient(base_gradient.clone());
     let result = base.apply_override(&StyleOverride::new().inline_gradient(other), 0.0);
     let stops = result.inline_gradient.expect("gradient survives");
-    assert_eq!(stops.stop_colors, base_gradient.stop_colors);
+    assert_eq!(*stops, base_gradient);
 }
 
 #[test]
@@ -1053,10 +1053,10 @@ fn style_apply_override_brightness_darkens_inline_gradient_stops() {
 
     let result = base.apply_override(&so, 1.0);
     let gradient = result.inline_gradient.expect("inline gradient preserved");
-    assert!(gradient.stop_colors[0][0] < 0.5);
-    assert!(gradient.stop_colors[1][0] < 0.8);
+    assert!(gradient.stops[0].color.r < 0.5);
+    assert!(gradient.stops[1].color.r < 0.8);
     // Alpha untouched.
-    assert_eq!(gradient.stop_colors[0][3], 1.0);
+    assert_eq!(gradient.stops[0].color.a, 1.0);
 }
 
 #[test]
@@ -1074,9 +1074,9 @@ fn style_apply_override_brightness_lightens_premultiplied_stops_toward_alpha() {
 
     let result = base.apply_override(&so, 1.0);
     let gradient = result.inline_gradient.expect("inline gradient preserved");
-    let stop = gradient.stop_colors[0];
+    let stop = gradient.stops[0].color;
     assert!(
-        (stop[0] - stop[3]).abs() < 1e-6,
+        (stop.r - stop.a).abs() < 1e-6,
         "rgb capped at alpha, got {stop:?}"
     );
 }
@@ -1755,17 +1755,13 @@ fn srgb_gradient_promotes_to_equivalent_two_stop_definition() {
         .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
         .expect("non-default space must promote");
 
-    // config = [type, tile, color_space, stop_count]
-    assert_eq!(def.config[0] as u32, GradientType::Linear as u32);
-    assert_eq!(def.config[2] as u32, ColorSpace::Srgb as u32);
-    assert_eq!(def.config[3] as u32, 2);
+    assert_eq!(def.gradient_type, GradientType::Linear);
+    assert_eq!(def.color_space, ColorSpace::Srgb);
     // Angle survives the degrees round-trip.
     assert!((def.params0[0] - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
     // Stops carry the style colors at t = 0 and t = 1.
-    assert_eq!(def.stop_colors[0], [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(def.stop_colors[1], [1.0, 1.0, 1.0, 1.0]);
-    assert_eq!(def.stop_positions[0][0], 0.0);
-    assert_eq!(def.stop_positions[0][1], 1.0);
+    let stops: Vec<_> = def.stops.iter().map(|s| (s.color, s.position)).collect();
+    assert_eq!(stops, [(Color::BLACK, 0.0), (Color::WHITE, 1.0)]);
 }
 
 #[test]
@@ -1783,8 +1779,8 @@ fn conic_promotion_shifts_start_angle_a_quarter_turn() {
         .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
         .expect("non-default space must promote");
 
-    assert_eq!(def.config[0] as u32, GradientType::Conic as u32);
-    assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
+    assert_eq!(def.gradient_type, GradientType::Conic);
+    assert_eq!(def.color_space, ColorSpace::Oklab);
     // params0 = [center_x, center_y, start_angle, 0]
     assert_eq!(def.params0[0], 0.5);
     assert_eq!(def.params0[1], 0.5);
@@ -1876,7 +1872,7 @@ fn default_gradient_space_follows_gamma_compositing() {
     let def = style
         .promoted_simple_gradient(BlendSpace::Srgb)
         .expect("default space must follow gamma compositing");
-    assert_eq!(def.config[2] as u32, ColorSpace::Srgb as u32);
+    assert_eq!(def.color_space, ColorSpace::Srgb);
 
     // Explicit spaces are authored decisions and stay put.
     let oklab = Style::new()
@@ -1885,7 +1881,7 @@ fn default_gradient_space_follows_gamma_compositing() {
     let def = oklab
         .promoted_simple_gradient(BlendSpace::Srgb)
         .expect("explicit space still promotes");
-    assert_eq!(def.config[2] as u32, ColorSpace::Oklab as u32);
+    assert_eq!(def.color_space, ColorSpace::Oklab);
 }
 
 // === Grid Tests ===

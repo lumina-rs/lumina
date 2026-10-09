@@ -270,8 +270,8 @@ pub use backend::{
 pub use backend::{PolygonBuffer, PolygonData, PolygonError};
 // Backend re-exports - gradient system
 pub use backend::{
-    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
-    GradientType, MAX_GRADIENT_STOPS,
+    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientStop,
+    GradientTile, GradientType,
 };
 // Backend re-exports - compositing/filter color space
 pub use backend::BlendSpace;

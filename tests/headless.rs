@@ -915,8 +915,8 @@ fn repeated_gradient_conversion_interns_instead_of_growing() {
     for _ in 0..8 {
         let quad = Quad::new().at(10.0, 10.0).size(100.0, 100.0).with_style(
             Style::new()
-                .inline_gradient(fill)
-                .border_gradient(3.0, border),
+                .inline_gradient(fill.clone())
+                .border_gradient(3.0, border.clone()),
         );
         let _ = quad.to_instance(harness.compositor_mut());
         let gradients = harness

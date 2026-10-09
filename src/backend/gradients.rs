@@ -3,7 +3,7 @@
 //! This module provides GPU-accelerated gradients beyond the simple 2-color linear
 //! gradients in [`QuadMaterial`](crate::QuadMaterial). Features include:
 //!
-//! - **Multi-stop gradients** (up to 8 color stops)
+//! - **Multi-stop gradients** (any number of color stops)
 //! - **Gradient types:** Linear, radial, and conic/sweep
 //! - **Tile modes:** Clamp, repeat, and mirror
 //! - **Color spaces:** linear sRGB (fast), Oklab (perceptually uniform), or
@@ -12,8 +12,10 @@
 //!
 //! # Architecture
 //!
-//! Gradients are stored in a separate GPU storage buffer ([`GradientBuffer`]) at bind
-//! group 4. This design:
+//! A [`GradientBuffer`] keeps two GPU storage tables: one 64-byte record per
+//! gradient, and the stops of every gradient in a second table, each record
+//! naming its own run. A gradient therefore holds as many stops as it was
+//! given. This design:
 //! - Keeps [`QuadMaterial`](crate::QuadMaterial) lean for simple cases
 //! - Allows gradient sharing across many quads
 //! - Maintains backward compatibility with existing 2-color gradients
@@ -32,7 +34,7 @@
 //!     .build();
 //!
 //! // Register with the buffer
-//! let gradient_id = gradient_buffer.add(sunset);
+//! let gradient_id = gradient_buffer.add(&sunset);
 //!
 //! // Use in a material
 //! let material = Material::new()
@@ -44,11 +46,6 @@ use bytemuck::{Pod, Zeroable};
 use thiserror::Error;
 
 use crate::api::Color;
-
-/// Maximum number of color stops per gradient.
-///
-/// 8 stops is sufficient for 99% of use cases. CSS gradients rarely exceed 6.
-pub const MAX_GRADIENT_STOPS: usize = 8;
 
 // ============================================================================
 // Enums
@@ -123,100 +120,81 @@ pub enum ColorSpace {
 }
 
 // ============================================================================
-// GPU Data Structures
+// Definition
 // ============================================================================
 
-/// GPU-resident gradient definition (256 bytes, 16-byte aligned).
+/// One color stop of a [`GradientDefinition`].
 ///
-/// This struct is uploaded to a storage buffer and accessed by the fragment
-/// shader. It uses vec4 packing throughout to ensure identical layout between
-/// Rust and WGSL (avoiding vec2/vec3 alignment mismatches).
-///
-/// # Memory Layout
-///
-/// | Offset | Size | Field |
-/// |--------|------|-------|
-/// | 0 | 128 | stop_colors (8 * vec4) |
-/// | 128 | 32 | stop_positions (2 * vec4, packed) |
-/// | 160 | 32 | stop_easing (2 * vec4, packed) |
-/// | 192 | 16 | config [type, tile, colorspace, count] |
-/// | 208 | 16 | params0 (type-specific) |
-/// | 224 | 16 | params1 (radial focal point) |
-/// | 240 | 16 | _padding |
-///
-/// Total: 256 bytes
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+/// Laid out as the GPU reads it (32 bytes): the stops of every gradient share
+/// one storage table, and each gradient's record names its run.
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
+pub struct GradientStop {
+    /// The stop's color: linear light, straight alpha.
+    pub color: Color,
+    /// Where the stop sits along the gradient, from 0 to 1.
+    pub position: f32,
+    /// Exponent applied to the local `t` of the span ending at this stop:
+    /// 1 is linear, below 1 eases in, above 1 eases out. A first stop's
+    /// easing is unused, since no span ends there.
+    pub easing: f32,
+    _padding: [f32; 2],
+}
+
+impl GradientStop {
+    /// A stop of `color` at `position`, reached from the previous stop
+    /// through `t^easing`.
+    ///
+    /// The position is clamped to 0–1, and the easing to at least 0.01, where
+    /// `t^easing` is still a curve rather than a step.
+    pub fn new(color: Color, position: f32, easing: f32) -> Self {
+        Self {
+            color,
+            position: position.clamp(0.0, 1.0),
+            easing: easing.max(0.01),
+            _padding: [0.0; 2],
+        }
+    }
+}
+
+/// A gradient ready to draw: how `t` runs across the box, the space its
+/// stops mix in, and the stops.
+///
+/// Build one with [`Gradient`], then register it with a [`GradientBuffer`] or
+/// set it on a style with [`Style::inline_gradient`](crate::Style::inline_gradient).
+/// Any number of stops draws: none is transparent, one is a solid fill.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GradientDefinition {
-    /// Stop colors: 8 stops * vec4 = 128 bytes.
-    ///
-    /// Colors are stored in linear sRGB with premultiplied alpha.
-    pub stop_colors: [[f32; 4]; MAX_GRADIENT_STOPS],
-
-    /// Stop positions: packed as 2 * vec4 = 32 bytes.
-    ///
-    /// Access pattern: `stop_positions[i / 4][i % 4]`
-    pub stop_positions: [[f32; 4]; 2],
-
-    /// Stop easing exponents: packed as 2 * vec4 = 32 bytes.
-    ///
-    /// Easing is applied to the local t between consecutive stops:
-    /// - 1.0 = linear (default)
-    /// - < 1.0 = ease-in (slow start)
-    /// - > 1.0 = ease-out (slow end)
-    pub stop_easing: [[f32; 4]; 2],
-
-    /// Configuration: [gradient_type, tile_mode, color_space, stop_count].
-    ///
-    /// All values stored as f32 for uniform access in WGSL.
-    pub config: [f32; 4],
-
+    /// How the gradient's `t` is computed across the box.
+    pub gradient_type: GradientType,
+    /// What the gradient does beyond its stops.
+    pub tile_mode: GradientTile,
+    /// The space the stops are mixed in.
+    pub color_space: ColorSpace,
     /// Type-specific parameters (first set):
     ///
     /// - **Linear:** [angle, period_px, phase_px, 0]
     /// - **Radial:** [center_x, center_y, radius_x, radius_y]
     /// - **Conic:** [center_x, center_y, start_angle, 0]
     pub params0: [f32; 4],
-
     /// Type-specific parameters (second set):
     ///
     /// - **Linear:** unused
     /// - **Radial:** [focal_x, focal_y, 0, 0] for spotlight effects
     /// - **Conic:** unused
     pub params1: [f32; 4],
-
-    /// Padding to reach 256-byte alignment for cache efficiency.
-    pub _padding: [f32; 4],
+    /// The color stops, in order of position.
+    pub stops: Vec<GradientStop>,
 }
 
 impl GradientDefinition {
-    /// Size in bytes (256).
-    pub const SIZE: usize = 256;
-
-    /// Default empty gradient (fully transparent).
-    pub const DEFAULT: Self = Self {
-        stop_colors: [[0.0; 4]; MAX_GRADIENT_STOPS],
-        stop_positions: [[0.0; 4]; 2],
-        stop_easing: [[1.0; 4]; 2], // Linear easing by default
-        config: [0.0; 4],           // Linear, Clamp, LinearSrgb, 0 stops
-        params0: [0.0; 4],
-        params1: [0.0; 4],
-        _padding: [0.0; 4],
-    };
-
-    /// Number of color stops this definition carries.
-    pub fn stop_count(&self) -> usize {
-        (self.config[3] as usize).min(MAX_GRADIENT_STOPS)
-    }
-
     /// A copy of this gradient's geometry with every stop set to one flat
     /// color — the gradient a solid fill "already is", so an animation from a
     /// flat background into a gradient has something to blend from.
     pub fn flattened_to(&self, color: Color) -> Self {
-        let mut def = *self;
-        let stop = [color.r, color.g, color.b, color.a];
-        for slot in def.stop_colors.iter_mut().take(self.stop_count()) {
-            *slot = stop;
+        let mut def = self.clone();
+        for stop in &mut def.stops {
+            stop.color = color;
         }
         def
     }
@@ -229,31 +207,55 @@ impl GradientDefinition {
     /// radial), so those swap discretely at the midpoint, matching how
     /// `lerp_filter_chain` treats mismatched chains.
     pub fn lerp(&self, to: &Self, t: f32) -> Self {
-        let same_shape = self.config == to.config;
+        let same_shape = self.gradient_type == to.gradient_type
+            && self.tile_mode == to.tile_mode
+            && self.color_space == to.color_space
+            && self.stops.len() == to.stops.len();
         if !same_shape {
-            return if t < 0.5 { *self } else { *to };
+            return if t < 0.5 { self.clone() } else { to.clone() };
         }
-        let lerp4 = |a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
-            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-        };
-        let mut def = *self;
-        for i in 0..self.stop_count() {
-            def.stop_colors[i] = lerp4(self.stop_colors[i], to.stop_colors[i]);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let lerp4 =
+            |a: [f32; 4], b: [f32; 4]| -> [f32; 4] { std::array::from_fn(|i| mix(a[i], b[i])) };
+        let stops = self
+            .stops
+            .iter()
+            .zip(&to.stops)
+            .map(|(a, b)| GradientStop {
+                color: Color {
+                    r: mix(a.color.r, b.color.r),
+                    g: mix(a.color.g, b.color.g),
+                    b: mix(a.color.b, b.color.b),
+                    a: mix(a.color.a, b.color.a),
+                },
+                position: mix(a.position, b.position),
+                easing: mix(a.easing, b.easing),
+                _padding: [0.0; 2],
+            })
+            .collect();
+        Self {
+            params0: lerp4(self.params0, to.params0),
+            params1: lerp4(self.params1, to.params1),
+            stops,
+            ..*self
         }
-        for i in 0..2 {
-            def.stop_positions[i] = lerp4(self.stop_positions[i], to.stop_positions[i]);
-            def.stop_easing[i] = lerp4(self.stop_easing[i], to.stop_easing[i]);
-        }
-        def.params0 = lerp4(self.params0, to.params0);
-        def.params1 = lerp4(self.params1, to.params1);
-        def
     }
 }
 
-impl Default for GradientDefinition {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
+/// A gradient as the GPU reads it (64 bytes): its parameters, and the run of
+/// the stop table that holds its stops. Mirrors `GradientRecord` in
+/// `sdf.wgsl`.
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub(crate) struct GradientRecord {
+    params0: [f32; 4],
+    params1: [f32; 4],
+    gradient_type: u32,
+    tile_mode: u32,
+    color_space: u32,
+    first_stop: u32,
+    stop_count: u32,
+    _padding: [u32; 3],
 }
 
 // ============================================================================
@@ -318,7 +320,7 @@ pub struct Gradient {
     gradient_type: GradientType,
     tile_mode: GradientTile,
     color_space: ColorSpace,
-    stops: Vec<(Color, f32, f32)>, // (color, position, easing)
+    stops: Vec<GradientStop>,
     // Type-specific parameters
     angle: f32,
     center: [f32; 2],
@@ -428,12 +430,8 @@ impl Gradient {
     ///
     /// Stops are automatically sorted by position when building. If you add
     /// stops out of order, they will be reordered.
-    ///
-    /// # Panics
-    ///
-    /// The `build()` method will panic if more than 8 stops are added.
     pub fn stop(mut self, color: Color, position: f32) -> Self {
-        self.stops.push((color, position.clamp(0.0, 1.0), 1.0));
+        self.stops.push(GradientStop::new(color, position, 1.0));
         self
     }
 
@@ -457,8 +455,7 @@ impl Gradient {
     ///     .build();
     /// ```
     pub fn stop_eased(mut self, color: Color, position: f32, easing: f32) -> Self {
-        self.stops
-            .push((color, position.clamp(0.0, 1.0), easing.max(0.01)));
+        self.stops.push(GradientStop::new(color, position, easing));
         self
     }
 
@@ -682,73 +679,44 @@ impl Gradient {
     // Build
     // =========================================================================
 
-    /// Builds the GPU-ready gradient definition.
+    /// Builds the gradient definition.
     ///
     /// Stops are sorted by position. The first stop's easing is ignored
-    /// (there's no previous stop to interpolate from).
-    ///
-    /// # Panics
-    ///
-    /// - Panics if fewer than 2 stops are defined.
-    /// - Panics if more than 8 stops are defined.
+    /// (there's no previous stop to interpolate from). Any number of stops
+    /// draws: none is transparent, one is a solid fill.
     pub fn build(self) -> GradientDefinition {
-        assert!(
-            self.stops.len() >= 2,
-            "Gradient requires at least 2 color stops, got {}",
-            self.stops.len()
-        );
-        assert!(
-            self.stops.len() <= MAX_GRADIENT_STOPS,
-            "Gradient has {} stops, maximum is {}",
-            self.stops.len(),
-            MAX_GRADIENT_STOPS
-        );
-
-        let mut def = GradientDefinition::DEFAULT;
-
-        // Sort stops by position
         let mut stops = self.stops;
-        stops.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        stops.sort_by(|a, b| {
+            a.position
+                .partial_cmp(&b.position)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
-        // Fill stop arrays
-        for (i, (color, position, easing)) in stops.iter().enumerate() {
-            def.stop_colors[i] = [color.r, color.g, color.b, color.a];
-
-            // Pack positions into vec4s: stop_positions[i / 4][i % 4]
-            let vec_idx = i / 4;
-            let comp_idx = i % 4;
-            def.stop_positions[vec_idx][comp_idx] = *position;
-            def.stop_easing[vec_idx][comp_idx] = *easing;
-        }
-
-        // Config: [type, tile_mode, color_space, stop_count]
-        def.config = [
-            self.gradient_type as u32 as f32,
-            self.tile_mode as u32 as f32,
-            self.color_space as u32 as f32,
-            stops.len() as f32,
-        ];
-
-        // Type-specific parameters
-        match self.gradient_type {
-            GradientType::Linear => {
-                def.params0 = [self.angle, self.period_px, self.phase_px, 0.0];
-            }
-            GradientType::Radial => {
-                def.params0 = [
+        let (params0, params1) = match self.gradient_type {
+            GradientType::Linear => ([self.angle, self.period_px, self.phase_px, 0.0], [0.0; 4]),
+            GradientType::Radial => (
+                [
                     self.center[0],
                     self.center[1],
                     self.radius[0],
                     self.radius[1],
-                ];
-                def.params1 = [self.focal[0], self.focal[1], 0.0, 0.0];
-            }
-            GradientType::Conic => {
-                def.params0 = [self.center[0], self.center[1], self.start_angle, 0.0];
-            }
-        }
+                ],
+                [self.focal[0], self.focal[1], 0.0, 0.0],
+            ),
+            GradientType::Conic => (
+                [self.center[0], self.center[1], self.start_angle, 0.0],
+                [0.0; 4],
+            ),
+        };
 
-        def
+        GradientDefinition {
+            gradient_type: self.gradient_type,
+            tile_mode: self.tile_mode,
+            color_space: self.color_space,
+            params0,
+            params1,
+            stops,
+        }
     }
 }
 
@@ -767,8 +735,9 @@ pub enum GradientError {
 /// Manages gradient definitions on the GPU.
 ///
 /// Similar to [`MaterialBuffer`](crate::MaterialBuffer) but for gradient definitions.
-/// Gradients are stored in a storage buffer at bind group 4 and accessed by
-/// `gradient_id` from materials.
+/// Each gradient is a record in one storage table and a run of stops in a
+/// second; the SDF pipeline binds both in its group 1, and materials name a
+/// gradient by the id [`add`](Self::add) returns.
 ///
 /// # Example
 ///
@@ -778,14 +747,14 @@ pub enum GradientError {
 ///
 /// // Add gradients
 /// let sunset_id = gradients.add(
-///     Gradient::linear(45.0)
+///     &Gradient::linear(45.0)
 ///         .stop(Color::ORANGE, 0.0)
 ///         .stop(Color::PURPLE, 1.0)
 ///         .build()
 /// );
 ///
 /// let rainbow_id = gradients.add(
-///     Gradient::linear(0.0)
+///     &Gradient::linear(0.0)
 ///         .stop(Color::RED, 0.0)
 ///         .stop(Color::YELLOW, 0.2)
 ///         .stop(Color::GREEN, 0.4)
@@ -800,23 +769,25 @@ pub enum GradientError {
 /// gradients.sync(&device, &queue)?;
 /// ```
 pub struct GradientBuffer {
-    gradients: Vec<GradientDefinition>,
+    records: Vec<GradientRecord>,
+    stops: Vec<GradientStop>,
     /// Content hash → id, so re-adding an identical definition returns the
     /// existing entry. Styles are rebuilt every frame and hand their gradient
     /// to [`add`](GradientBuffer::add) each time; without interning, a single
-    /// animated gradient quad would append a new 256-byte entry per frame and
-    /// churn its material id (which embeds the gradient id) along with it.
+    /// animated gradient quad would append a new record per frame and churn
+    /// its material id (which embeds the gradient id) along with it.
     lookup: std::collections::HashMap<u64, u32>,
-    gpu_buffer: wgpu::Buffer,
-    bind_group_layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
+    records_gpu: GrowableTable,
+    stops_gpu: GrowableTable,
     dirty: bool,
-    capacity: usize,
 }
 
 impl GradientBuffer {
-    /// Initial capacity (32 gradients = 8KB).
+    /// Initial capacity (32 gradient records).
     const INITIAL_CAPACITY: usize = 32;
+
+    /// Initial capacity of the stop table: two stops for each initial record.
+    const INITIAL_STOP_CAPACITY: usize = 2 * Self::INITIAL_CAPACITY;
 
     /// Creates a new gradient buffer.
     ///
@@ -824,47 +795,21 @@ impl GradientBuffer {
     /// `material.gradient_id == 0`, the shader falls back to simple 2-color
     /// gradient behavior.
     pub fn new(device: &wgpu::Device) -> Result<Self, GradientError> {
-        let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size = (capacity * GradientDefinition::SIZE) as wgpu::BufferAddress;
-
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Gradient Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Gradient Bind Group Layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gradient Bind Group"),
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: gpu_buffer.as_entire_binding(),
-            }],
-        });
-
         Ok(Self {
-            gradients: vec![GradientDefinition::DEFAULT], // Index 0 = empty
+            records: vec![GradientRecord::zeroed()], // Index 0 = empty
+            stops: Vec::new(),
             lookup: std::collections::HashMap::new(),
-            gpu_buffer,
-            bind_group_layout,
-            bind_group,
+            records_gpu: GrowableTable::new::<GradientRecord>(
+                device,
+                "Gradient Storage Buffer",
+                Self::INITIAL_CAPACITY,
+            ),
+            stops_gpu: GrowableTable::new::<GradientStop>(
+                device,
+                "Gradient Stop Storage Buffer",
+                Self::INITIAL_STOP_CAPACITY,
+            ),
             dirty: true,
-            capacity,
         })
     }
 
@@ -875,13 +820,23 @@ impl GradientBuffer {
     ///
     /// Identical definitions are interned: adding the same gradient twice
     /// returns the same ID and stores one entry.
-    pub fn add(&mut self, gradient: GradientDefinition) -> u32 {
-        let hash = hash_gradient(&gradient);
+    pub fn add(&mut self, gradient: &GradientDefinition) -> u32 {
+        let hash = hash_gradient(gradient);
         if let Some(&id) = self.lookup.get(&hash) {
             return id;
         }
-        let id = self.gradients.len() as u32;
-        self.gradients.push(gradient);
+        let id = self.records.len() as u32;
+        self.records.push(GradientRecord {
+            params0: gradient.params0,
+            params1: gradient.params1,
+            gradient_type: gradient.gradient_type as u32,
+            tile_mode: gradient.tile_mode as u32,
+            color_space: gradient.color_space as u32,
+            first_stop: self.stops.len() as u32,
+            stop_count: gradient.stops.len() as u32,
+            _padding: [0; 3],
+        });
+        self.stops.extend_from_slice(&gradient.stops);
         self.lookup.insert(hash, id);
         self.dirty = true;
         id
@@ -895,7 +850,7 @@ impl GradientBuffer {
     /// # Returns
     /// - `SyncResult::NoChanges` if buffer was already up-to-date
     /// - `SyncResult::Updated` if data was uploaded in place
-    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    /// - `SyncResult::Reallocated` if either table was recreated (bind groups must be rebuilt)
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
@@ -905,92 +860,103 @@ impl GradientBuffer {
             return Ok(super::SyncResult::NoChanges);
         }
 
-        // Grow buffer if needed
-        let reallocated = if self.gradients.len() > self.capacity {
-            self.grow_buffer(device);
-            true
-        } else {
-            false
-        };
-
-        // Upload data
-        let data = bytemuck::cast_slice(&self.gradients);
-        queue.write_buffer(&self.gpu_buffer, 0, data);
+        let records_grew = self.records_gpu.upload(device, queue, &self.records);
+        let stops_grew = self.stops_gpu.upload(device, queue, &self.stops);
         self.dirty = false;
 
-        Ok(if reallocated {
+        Ok(if records_grew || stops_grew {
             super::SyncResult::Reallocated
         } else {
             super::SyncResult::Updated
         })
     }
 
-    /// Returns the bind group for this buffer.
-    #[deprecated(note = "Use gpu_buffer() with combined bind group instead")]
-    pub fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
-    }
-
-    /// Returns the bind group layout.
-    #[deprecated(note = "Use SdfPipeline::materials_gradients_bind_group_layout() instead")]
-    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.bind_group_layout
-    }
-
-    /// Returns a reference to the underlying GPU buffer.
+    /// The GPU table of gradient records, indexed by gradient id.
     ///
-    /// Use this with `MaterialCache::gpu_buffer()` to create a combined bind group
-    /// via `SdfPipeline::materials_gradients_bind_group_layout()`.
+    /// Bind it with [`stops_gpu_buffer`](Self::stops_gpu_buffer) through
+    /// `SdfPipeline::create_materials_gradients_bind_group`.
     pub fn gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.gpu_buffer
+        &self.records_gpu.buffer
+    }
+
+    /// The GPU table of every gradient's stops, which the records index into.
+    pub fn stops_gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.stops_gpu.buffer
     }
 
     /// Returns the number of gradients (including the empty one at index 0).
     pub fn len(&self) -> usize {
-        self.gradients.len()
+        self.records.len()
     }
 
     /// Returns true if no user gradients have been added.
     pub fn is_empty(&self) -> bool {
-        self.gradients.len() <= 1 // Only the default empty gradient
+        self.records.len() <= 1 // Only the default empty gradient
     }
 
     /// Clears all gradients except the default empty one at index 0.
     pub fn clear(&mut self) {
-        self.gradients.truncate(1);
+        self.records.truncate(1);
+        self.stops.clear();
         self.lookup.clear();
         self.dirty = true;
     }
+}
 
-    fn grow_buffer(&mut self, device: &wgpu::Device) {
-        self.capacity = self.capacity.max(self.gradients.len()) * 2;
-        let buffer_size = (self.capacity * GradientDefinition::SIZE) as wgpu::BufferAddress;
+/// A storage buffer that holds a table of `Pod` rows, reallocated at twice the
+/// row count when an upload outgrows it.
+struct GrowableTable {
+    buffer: wgpu::Buffer,
+    label: &'static str,
+    /// Rows the buffer holds.
+    capacity: usize,
+}
 
-        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Gradient Storage Buffer"),
-            size: buffer_size,
+impl GrowableTable {
+    fn new<T: Pod>(device: &wgpu::Device, label: &'static str, capacity: usize) -> Self {
+        Self {
+            buffer: Self::allocate::<T>(device, label, capacity),
+            label,
+            capacity,
+        }
+    }
+
+    fn allocate<T: Pod>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (capacity * std::mem::size_of::<T>()) as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
+        })
+    }
 
-        self.bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gradient Bind Group"),
-            layout: &self.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.gpu_buffer.as_entire_binding(),
-            }],
-        });
+    /// Uploads `rows` from offset 0, first reallocating if they outgrow the
+    /// buffer. Returns whether it reallocated, after which bind groups that
+    /// hold the old buffer must be rebuilt.
+    fn upload<T: Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rows: &[T]) -> bool {
+        let grew = rows.len() > self.capacity;
+        if grew {
+            self.capacity = rows.len() * 2;
+            self.buffer = Self::allocate::<T>(device, self.label, self.capacity);
+        }
+        if !rows.is_empty() {
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(rows));
+        }
+        grew
     }
 }
 
-/// Hashes a gradient's raw bytes for interning. `GradientDefinition` is `Pod`,
-/// so byte equality is definition equality — two gradients that hash alike
-/// render alike.
+/// Hashes everything a gradient draws with, for interning: two gradients
+/// that hash alike render alike.
 fn hash_gradient(gradient: &GradientDefinition) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = crate::hash::FastHasher::default();
-    bytemuck::bytes_of(gradient).hash(&mut hasher);
+    (gradient.gradient_type as u32).hash(&mut hasher);
+    (gradient.tile_mode as u32).hash(&mut hasher);
+    (gradient.color_space as u32).hash(&mut hasher);
+    bytemuck::bytes_of(&gradient.params0).hash(&mut hasher);
+    bytemuck::bytes_of(&gradient.params1).hash(&mut hasher);
+    bytemuck::cast_slice::<GradientStop, u8>(&gradient.stops).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1035,22 +1001,30 @@ mod tests {
         assert_ne!(hash_gradient(&a), hash_gradient(&conic));
     }
 
+    /// `GradientRecord` in `sdf.wgsl`: two vec4s, then five u32s padded to a
+    /// 16-byte row. The array stride is the size, 64.
     #[test]
-    fn test_gradient_definition_size() {
-        assert_eq!(
-            std::mem::size_of::<GradientDefinition>(),
-            256,
-            "GradientDefinition must be exactly 256 bytes for GPU alignment"
-        );
+    fn gradient_record_matches_its_wgsl_layout() {
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(GradientRecord, params0), 0);
+        assert_eq!(offset_of!(GradientRecord, params1), 16);
+        assert_eq!(offset_of!(GradientRecord, gradient_type), 32);
+        assert_eq!(offset_of!(GradientRecord, tile_mode), 36);
+        assert_eq!(offset_of!(GradientRecord, color_space), 40);
+        assert_eq!(offset_of!(GradientRecord, first_stop), 44);
+        assert_eq!(offset_of!(GradientRecord, stop_count), 48);
+        assert_eq!(std::mem::size_of::<GradientRecord>(), 64);
     }
 
+    /// `GradientStop` in `sdf.wgsl`: a vec4 color, then position and easing
+    /// padded to a 16-byte row. The array stride is the size, 32.
     #[test]
-    fn test_gradient_definition_alignment() {
-        assert_eq!(
-            std::mem::size_of::<GradientDefinition>() % 16,
-            0,
-            "GradientDefinition must be 16-byte aligned"
-        );
+    fn gradient_stop_matches_its_wgsl_layout() {
+        use std::mem::offset_of;
+        assert_eq!(offset_of!(GradientStop, color), 0);
+        assert_eq!(offset_of!(GradientStop, position), 16);
+        assert_eq!(offset_of!(GradientStop, easing), 20);
+        assert_eq!(std::mem::size_of::<GradientStop>(), 32);
     }
 
     #[test]
@@ -1061,10 +1035,9 @@ mod tests {
             .stop(Color::WHITE, 0.5)
             .build();
 
-        // Stops should be sorted by position
-        assert_eq!(grad.stop_positions[0][0], 0.2); // Blue
-        assert_eq!(grad.stop_positions[0][1], 0.5); // White
-        assert_eq!(grad.stop_positions[0][2], 0.8); // Red
+        let positions: Vec<f32> = grad.stops.iter().map(|s| s.position).collect();
+        assert_eq!(positions, [0.2, 0.5, 0.8]);
+        assert_eq!(grad.stops[0].color, BLUE);
     }
 
     #[test]
@@ -1073,13 +1046,13 @@ mod tests {
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .build();
-        assert_eq!(linear.config[0] as u32, GradientType::Linear as u32);
+        assert_eq!(linear.gradient_type, GradientType::Linear);
 
         let radial = Gradient::radial().stop(RED, 0.0).stop(BLUE, 1.0).build();
-        assert_eq!(radial.config[0] as u32, GradientType::Radial as u32);
+        assert_eq!(radial.gradient_type, GradientType::Radial);
 
         let conic = Gradient::conic().stop(RED, 0.0).stop(BLUE, 1.0).build();
-        assert_eq!(conic.config[0] as u32, GradientType::Conic as u32);
+        assert_eq!(conic.gradient_type, GradientType::Conic);
     }
 
     #[test]
@@ -1089,21 +1062,21 @@ mod tests {
             .stop(BLUE, 1.0)
             .clamped()
             .build();
-        assert_eq!(clamped.config[1] as u32, GradientTile::Clamp as u32);
+        assert_eq!(clamped.tile_mode, GradientTile::Clamp);
 
         let repeating = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .repeating()
             .build();
-        assert_eq!(repeating.config[1] as u32, GradientTile::Repeat as u32);
+        assert_eq!(repeating.tile_mode, GradientTile::Repeat);
 
         let mirrored = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .mirrored()
             .build();
-        assert_eq!(mirrored.config[1] as u32, GradientTile::Mirror as u32);
+        assert_eq!(mirrored.tile_mode, GradientTile::Mirror);
     }
 
     #[test]
@@ -1113,25 +1086,25 @@ mod tests {
             .stop(BLUE, 1.0)
             .in_srgb_linear()
             .build();
-        assert_eq!(linear.config[2] as u32, ColorSpace::LinearSrgb as u32);
+        assert_eq!(linear.color_space, ColorSpace::LinearSrgb);
 
         let oklab = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .in_oklab()
             .build();
-        assert_eq!(oklab.config[2] as u32, ColorSpace::Oklab as u32);
+        assert_eq!(oklab.color_space, ColorSpace::Oklab);
 
         let srgb = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .in_srgb()
             .build();
-        assert_eq!(srgb.config[2] as u32, ColorSpace::Srgb as u32);
+        assert_eq!(srgb.color_space, ColorSpace::Srgb);
 
         // The default space is linear-light sRGB.
         let default = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
-        assert_eq!(default.config[2] as u32, ColorSpace::LinearSrgb as u32);
+        assert_eq!(default.color_space, ColorSpace::LinearSrgb);
     }
 
     #[test]
@@ -1151,7 +1124,7 @@ mod tests {
             .stop(BLUE, 0.66)
             .stop(Color::WHITE, 1.0)
             .build();
-        assert_eq!(grad.config[3] as u32, 4);
+        assert_eq!(grad.stops.len(), 4);
     }
 
     #[test]
@@ -1264,30 +1237,18 @@ mod tests {
         assert!((grad.params0[2] - expected_angle).abs() < 0.001);
     }
 
+    /// The stop count has no cap: the stop table grows to hold any gradient,
+    /// and the shader draws none as transparent and one as a solid.
     #[test]
-    fn test_max_stops() {
-        let mut grad = Gradient::linear(0.0);
-        for i in 0..MAX_GRADIENT_STOPS {
-            grad = grad.stop(RED, i as f32 / (MAX_GRADIENT_STOPS - 1) as f32);
-        }
-        let def = grad.build();
-        assert_eq!(def.config[3] as usize, MAX_GRADIENT_STOPS);
-    }
+    fn any_number_of_stops_builds() {
+        assert!(Gradient::linear(0.0).build().stops.is_empty());
+        assert_eq!(Gradient::linear(0.0).stop(RED, 0.0).build().stops.len(), 1);
 
-    #[test]
-    #[should_panic(expected = "at least 2 color stops")]
-    fn test_minimum_stops_panics() {
-        Gradient::linear(0.0).stop(RED, 0.0).build();
-    }
-
-    #[test]
-    #[should_panic(expected = "maximum is 8")]
-    fn test_too_many_stops_panics() {
-        let mut grad = Gradient::linear(0.0);
-        for i in 0..=MAX_GRADIENT_STOPS {
-            grad = grad.stop(RED, i as f32 / MAX_GRADIENT_STOPS as f32);
-        }
-        grad.build();
+        let many = (0..100)
+            .fold(Gradient::linear(0.0), |g, i| g.stop(RED, i as f32 / 99.0))
+            .build();
+        assert_eq!(many.stops.len(), 100);
+        assert_eq!(many.stops[99].position, 1.0);
     }
 
     #[test]
@@ -1298,9 +1259,8 @@ mod tests {
             .stop_eased(BLUE, 1.0, 2.0) // Ease-out
             .build();
 
-        assert_eq!(grad.stop_easing[0][0], 1.0); // First stop easing is default
-        assert_eq!(grad.stop_easing[0][1], 0.5); // Second stop
-        assert_eq!(grad.stop_easing[0][2], 2.0); // Third stop
+        let easing: Vec<f32> = grad.stops.iter().map(|s| s.easing).collect();
+        assert_eq!(easing, [1.0, 0.5, 2.0]);
     }
 
     #[test]
@@ -1315,11 +1275,11 @@ mod tests {
             .build();
 
         let mid = from.lerp(&to, 0.5);
-        assert_eq!(mid.stop_count(), 2);
-        for i in 0..2 {
-            assert!((mid.stop_colors[i][0] - 0.5).abs() < 1e-6);
+        assert_eq!(mid.stops.len(), 2);
+        for stop in &mid.stops {
+            assert!((stop.color.r - 0.5).abs() < 1e-6);
         }
-        assert_eq!(mid.config, from.config);
+        assert_eq!(mid.gradient_type, from.gradient_type);
     }
 
     #[test]
@@ -1333,8 +1293,8 @@ mod tests {
             .stop(Color::WHITE, 1.0)
             .build();
 
-        assert_eq!(from.lerp(&to, 0.0).stop_colors, from.stop_colors);
-        assert_eq!(from.lerp(&to, 1.0).stop_colors, to.stop_colors);
+        assert_eq!(from.lerp(&to, 0.0), from);
+        assert_eq!(from.lerp(&to, 1.0), to);
     }
 
     #[test]
@@ -1349,8 +1309,8 @@ mod tests {
             .stop(Color::BLUE, 1.0)
             .build();
 
-        assert_eq!(two.lerp(&three, 0.49).stop_colors, two.stop_colors);
-        assert_eq!(two.lerp(&three, 0.51).stop_colors, three.stop_colors);
+        assert_eq!(two.lerp(&three, 0.49), two);
+        assert_eq!(two.lerp(&three, 0.51), three);
     }
 
     #[test]
@@ -1364,8 +1324,8 @@ mod tests {
             .stop(Color::BLUE, 1.0)
             .build();
 
-        assert_eq!(linear.lerp(&radial, 0.49).config, linear.config);
-        assert_eq!(linear.lerp(&radial, 0.51).config, radial.config);
+        assert_eq!(linear.lerp(&radial, 0.49), linear);
+        assert_eq!(linear.lerp(&radial, 0.51), radial);
     }
 
     #[test]
@@ -1377,16 +1337,11 @@ mod tests {
             .build();
 
         let flat = shaped.flattened_to(Color::GREEN);
-        assert_eq!(flat.config, shaped.config);
-        assert_eq!(flat.stop_positions, shaped.stop_positions);
-        let expected = [
-            Color::GREEN.r,
-            Color::GREEN.g,
-            Color::GREEN.b,
-            Color::GREEN.a,
-        ];
-        for i in 0..flat.stop_count() {
-            assert_eq!(flat.stop_colors[i], expected);
+        assert_eq!(flat.params0, shaped.params0);
+        assert_eq!(flat.stops.len(), shaped.stops.len());
+        for (flat, shaped) in flat.stops.iter().zip(&shaped.stops) {
+            assert_eq!(flat.color, Color::GREEN);
+            assert_eq!(flat.position, shaped.position);
         }
     }
 
@@ -1398,6 +1353,6 @@ mod tests {
             .build();
 
         let blended = target.flattened_to(Color::WHITE).lerp(&target, 1.0);
-        assert_eq!(blended.stop_colors, target.stop_colors);
+        assert_eq!(blended, target);
     }
 }

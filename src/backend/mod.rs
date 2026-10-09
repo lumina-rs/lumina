@@ -110,8 +110,8 @@ pub mod web;
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
 pub use gradients::{
-    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientTile,
-    GradientType, MAX_GRADIENT_STOPS,
+    ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientStop,
+    GradientTile, GradientType,
 };
 #[cfg(feature = "hdr")]
 pub use hdr_resolve::HdrResolve;

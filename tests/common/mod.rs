@@ -125,7 +125,7 @@ impl GradientTestHarness {
             .compositor_mut()
             .gradients_mut()
             .expect("compositor initialized")
-            .add(gradient)
+            .add(&gradient)
     }
 
     pub fn add_material(&mut self, gradient_id: u32) -> u32 {

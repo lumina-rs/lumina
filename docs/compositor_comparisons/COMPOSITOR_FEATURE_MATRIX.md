@@ -471,7 +471,7 @@ cosmic-text/COLRv1 plans.
 - ~~Reduced motion~~ → `MotionPreference::detect()`
 - ~~Keyframe animations~~ → `KeyframeAnimation<T>` with per-segment timing
 - ~~Animation events~~ → `AnimationEvent`, `WithCallbacks`, `AnimationSignal`
-- ~~Radial/conic gradients~~ → Full gradient system with Oklab, tile modes, 8 stops
+- ~~Radial/conic gradients~~ → Full gradient system with Oklab, tile modes, any number of stops
 
 ### Nice-to-Have Features
 1. Animation groups and sequencing

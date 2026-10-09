@@ -1520,6 +1520,7 @@ impl CompositorResources {
                     device,
                     self.materials.gpu_buffer(),
                     self.gradients.gpu_buffer(),
+                    self.gradients.stops_gpu_buffer(),
                     self.polygons.gpu_buffer(),
                     self.styles.gpu_buffer(),
                     self.materials.shadow_gpu_buffer(),

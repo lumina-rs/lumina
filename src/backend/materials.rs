@@ -486,7 +486,7 @@ pub struct QuadMaterial {
     ///
     /// When non-zero, the shader uses the referenced gradient definition instead
     /// of the simple `gradient_start`/`gradient_end` fields. This enables:
-    /// - Multi-stop gradients (up to 8 stops)
+    /// - Multi-stop gradients (any number of stops)
     /// - Radial and conic gradients
     /// - Perceptual Oklab interpolation
     /// - Tile modes (repeat, mirror)
@@ -1378,7 +1378,7 @@ impl Material {
     /// Sets an advanced gradient from a [`GradientBuffer`](crate::GradientBuffer).
     ///
     /// Advanced gradients support:
-    /// - Up to 8 color stops
+    /// - Any number of color stops
     /// - Linear, radial, and conic types
     /// - Perceptual Oklab color interpolation
     /// - Tile modes (clamp, repeat, mirror)

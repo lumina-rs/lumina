@@ -340,6 +340,8 @@ pub struct SdfPipeline {
     materials_gradients_bind_group_layout: wgpu::BindGroupLayout,
     /// Default gradients buffer with single empty gradient (for creating combined bind groups)
     default_gradients_buffer: wgpu::Buffer,
+    /// Default gradient stop table: one unread stop, since a binding cannot be empty
+    default_gradient_stops_buffer: wgpu::Buffer,
     /// Default polygons buffer with single empty polygon (for creating combined bind groups)
     default_polygons_buffer: wgpu::Buffer,
     /// Default styles buffer with single default style (for creating combined bind groups)
@@ -471,6 +473,17 @@ impl SdfPipeline {
                     wgpu::BindGroupLayoutEntry {
                         binding: 4,
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    // Binding 5: Gradient stops, which binding 1's records index
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
@@ -717,20 +730,20 @@ impl SdfPipeline {
             bytemuck::bytes_of(&default_material),
         );
 
-        // Create default gradients buffer with a single empty gradient
-        // This is index 0 (unused placeholder) - actual gradients start at index 1
-        let default_gradient = crate::backend::gradients::GradientDefinition::DEFAULT;
+        // A single empty gradient at index 0, the "no gradient" placeholder;
+        // buffers are zero-initialized, and a zeroed record has no stops.
         let default_gradients_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("SDF Default Gradients Buffer"),
-            size: std::mem::size_of::<crate::backend::gradients::GradientDefinition>() as u64,
+            size: std::mem::size_of::<crate::backend::gradients::GradientRecord>() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(
-            &default_gradients_buffer,
-            0,
-            bytemuck::bytes_of(&default_gradient),
-        );
+        let default_gradient_stops_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SDF Default Gradient Stops Buffer"),
+            size: std::mem::size_of::<crate::backend::gradients::GradientStop>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         // Create default polygons buffer with a single empty polygon
         // This is index 0 (unused placeholder) - actual polygons start at index 1
@@ -801,6 +814,10 @@ impl SdfPipeline {
                         binding: 4,
                         resource: default_shadows_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: default_gradient_stops_buffer.as_entire_binding(),
+                    },
                 ],
             });
 
@@ -814,6 +831,7 @@ impl SdfPipeline {
             dummy_texture_bind_group,
             materials_gradients_bind_group_layout,
             default_gradients_buffer,
+            default_gradient_stops_buffer,
             default_polygons_buffer,
             default_styles_buffer,
             default_shadows_buffer,
@@ -1042,14 +1060,19 @@ impl SdfPipeline {
     ///     device,
     ///     resources.materials.gpu_buffer(),
     ///     resources.gradients.gpu_buffer(),
+    ///     resources.gradients.stops_gpu_buffer(),
     ///     resources.polygons.gpu_buffer(),
+    ///     resources.styles.gpu_buffer(),
+    ///     resources.materials.shadow_gpu_buffer(),
     /// );
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn create_materials_gradients_bind_group(
         &self,
         device: &wgpu::Device,
         materials_buffer: &wgpu::Buffer,
         gradients_buffer: &wgpu::Buffer,
+        gradient_stops_buffer: &wgpu::Buffer,
         polygons_buffer: &wgpu::Buffer,
         styles_buffer: &wgpu::Buffer,
         shadows_buffer: &wgpu::Buffer,
@@ -1077,6 +1100,10 @@ impl SdfPipeline {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: shadows_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: gradient_stops_buffer.as_entire_binding(),
                 },
             ],
         })
@@ -1106,36 +1133,7 @@ impl SdfPipeline {
             device,
             materials_buffer,
             &self.default_gradients_buffer,
-            &self.default_polygons_buffer,
-            &self.default_styles_buffer,
-            &self.default_shadows_buffer,
-        )
-    }
-
-    /// Creates a combined bind group with custom materials and gradients, using default polygons.
-    ///
-    /// Use this when you have custom materials and gradients but don't use polygon shapes.
-    /// For shapes other than RoundedRect, use the full `create_materials_gradients_bind_group`.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let bind_group = sdf_pipeline.create_materials_gradients_bind_group_with_default_polygons(
-    ///     device,
-    ///     materials.gpu_buffer(),
-    ///     gradients.gpu_buffer(),
-    /// );
-    /// ```
-    pub fn create_materials_gradients_bind_group_with_default_polygons(
-        &self,
-        device: &wgpu::Device,
-        materials_buffer: &wgpu::Buffer,
-        gradients_buffer: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        self.create_materials_gradients_bind_group(
-            device,
-            materials_buffer,
-            gradients_buffer,
+            &self.default_gradient_stops_buffer,
             &self.default_polygons_buffer,
             &self.default_styles_buffer,
             &self.default_shadows_buffer,

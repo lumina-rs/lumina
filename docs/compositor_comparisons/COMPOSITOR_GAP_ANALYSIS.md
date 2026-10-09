@@ -313,7 +313,7 @@ Now implemented via `TextDecoration` with underline/strikethrough.
 
 Now implemented via advanced gradient system in `src/backend/gradients.rs`:
 - `Gradient::linear(angle)`, `Gradient::radial()`, `Gradient::conic()` builders
-- Up to 8 color stops with `.stop(color, position)`
+- Any number of color stops with `.stop(color, position)`
 - Tile modes: `.clamped()`, `.repeating()`, `.mirrored()`
 - Perceptual interpolation: `.oklab()` (avoids muddy colors)
 - Per-stop easing: `.stop_eased(color, position, easing)`
@@ -538,7 +538,7 @@ Lumina is now **production-ready for most use cases**. The gradient system now m
 | Linear gradients | ✅ | ✅ | ✅ |
 | Radial gradients | ✅ | ✅ | ✅ |
 | Conic gradients | ✅ | ✅ | ✅ |
-| Multi-stop (8+) | ✅ | ✅ | ✅ 8 stops |
+| Multi-stop (8+) | ✅ | ✅ | ✅ any count |
 | Repeating/mirror | ✅ | ❌ | ✅ |
 | Perceptual (Oklab) | ✅ | ❌ | ✅ |
 

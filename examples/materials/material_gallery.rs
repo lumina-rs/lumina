@@ -930,7 +930,7 @@ impl ApplicationHandler for MaterialGalleryApp {
             .gradients_mut()
             .expect("compositor initialized")
             .add(
-                Gradient::linear(135.0)
+                &Gradient::linear(135.0)
                     .stop(Color::srgba(0.12, 0.08, 0.22, 1.0), 0.0)
                     .stop(Color::srgba(0.18, 0.06, 0.28, 1.0), 0.25)
                     .stop(Color::srgba(0.08, 0.14, 0.26, 1.0), 0.55)
@@ -976,7 +976,7 @@ impl ApplicationHandler for MaterialGalleryApp {
                 let gid = compositor
                     .gradients_mut()
                     .expect("compositor initialized")
-                    .add(gradient_def);
+                    .add(&gradient_def);
                 mat_def.gradient_id = Some(gid);
             }
 

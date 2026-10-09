@@ -531,13 +531,29 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/backend/gradients.rs`
 
 - **Value:** `32`
-- **Unit:** count (256-byte gradient definitions)
-- **Bounds:** the starting size of the gradient table
-- **Derived from:** any value works: `sync` reallocates at twice the entry count before it uploads,
+- **Unit:** count (64-byte gradient records)
+- **Bounds:** the starting size of the gradient record table
+- **Derived from:** any value works: `sync` reallocates at twice the record count before it uploads,
   in the same frame, and `sync_tables` rebuilds the SDF bind group on `Reallocated`
-- **Past it:** a 33rd gradient reallocates once. Entries are interned and never cleared, so a
-  gradient that animates adds a 256-byte entry each frame it changes, for the compositor's life
-- **Tested by:** untested
+- **Past it:** a 33rd record reallocates once and every gradient draws. Records are interned and never
+  cleared, so a gradient that animates adds a record (and its stops) each frame it changes, for the
+  compositor's life
+- **Tested by:** `gradients_past_the_tables_first_size_all_draw`
+
+### `GradientBuffer::INITIAL_STOP_CAPACITY`
+
+`src/backend/gradients.rs`
+
+- **Value:** `2 * Self::INITIAL_CAPACITY`
+- **Unit:** count (32-byte gradient stops)
+- **Bounds:** the starting size of the table holding every gradient's stops
+- **Derived from:** any value works: `sync` reallocates at twice the stop count before it uploads, in
+  the same frame, and reports `Reallocated` so the bind group is rebuilt; two stops for each starting
+  record is the fewest a blend has.
+- **Past it:** a 65th stop reallocates once and every gradient draws. A gradient holds any number of
+  stops; there is no cap per gradient.
+- **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
+  `every_stop_of_a_many_stop_gradient_draws`
 
 ### `PolygonBuffer::INITIAL_CAPACITY`
 
@@ -551,19 +567,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** a 65th row reallocates once. Rows are neither deduplicated nor cleared
   (`clear_polygons` has no caller), so each polygon, line or arc quad adds one every frame
 - **Tested by:** untested
-
-### `MAX_GRADIENT_STOPS`
-
-`src/backend/gradients.rs`
-
-- **Value:** `8`
-- **Unit:** count (colour stops per gradient)
-- **Bounds:** stops one `GradientDefinition` holds; it sizes the 256-byte GPU struct and the
-  `array<vec4<f32>, 8>` in `sdf.wgsl`
-- **Derived from:** none. "8 stops is sufficient for 99% of use cases. CSS gradients rarely exceed
-  6." (audit L2)
-- **Past it:** `Gradient::build()` panics: "Gradient has 9 stops, maximum is 8"
-- **Tested by:** `test_too_many_stops_panics`
 
 ## Blur, bloom and dither
 
