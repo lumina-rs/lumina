@@ -93,3 +93,6 @@ mod fidelity;
 
 #[path = "features/pass_uniforms.rs"]
 mod pass_uniforms;
+
+#[path = "features/frame_text.rs"]
+mod frame_text;

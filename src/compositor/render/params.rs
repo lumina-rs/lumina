@@ -52,22 +52,6 @@ pub(crate) struct InstanceRange {
     pub count: u32,
 }
 
-#[cfg(feature = "text")]
-impl InstanceRange {
-    /// Number of instances actually drawable given the buffer's current `capacity`.
-    ///
-    /// A batch range can exceed the uploaded instance count when
-    /// `text_buffer_needs_growth` is set and the growth hasn't happened yet, so
-    /// this clamps to what the buffer holds — 0 if the range starts past the end.
-    pub fn count_within(self, capacity: u32) -> u32 {
-        if self.start >= capacity {
-            0
-        } else {
-            self.count.min(capacity - self.start)
-        }
-    }
-}
-
 /// Feedback target selection.
 ///
 /// Identifies which ping-pong buffer to render feedback effects into.
@@ -77,26 +61,4 @@ impl InstanceRange {
 pub(crate) struct FeedbackTarget {
     /// Index of the current feedback buffer (ping-pong selection).
     pub current_buffer: usize,
-}
-
-#[cfg(all(test, feature = "text"))]
-mod tests {
-    use super::InstanceRange;
-
-    fn range(start: u32, count: u32) -> InstanceRange {
-        InstanceRange { start, count }
-    }
-
-    #[test]
-    fn count_within_clamps_to_capacity() {
-        // Fully inside capacity: the whole range draws.
-        assert_eq!(range(10, 5).count_within(100), 5);
-        // Exact fit draws everything.
-        assert_eq!(range(0, 100).count_within(100), 100);
-        // Overruns the end: clamped to what remains.
-        assert_eq!(range(98, 5).count_within(100), 2);
-        // Starts at or past capacity (the pre-growth race): draws nothing.
-        assert_eq!(range(100, 5).count_within(100), 0);
-        assert_eq!(range(200, 5).count_within(100), 0);
-    }
 }

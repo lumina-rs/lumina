@@ -51,6 +51,9 @@ pub(crate) struct FrameScene<'r> {
     cursor: Option<CursorStyle>,
     /// The focused view's text input, when it wants IME.
     ime: Option<FocusedIme>,
+    /// Prepared text the frame draws over its scene, such as IME preedit.
+    #[cfg(feature = "text")]
+    text_instances: Option<&'r [crate::TextInstance]>,
 }
 
 /// A clipped frame's groups, and what the compositor caches them by.
@@ -129,6 +132,13 @@ impl<'r> FrameScene<'r> {
     ) {
         queue_text(compositor, text);
         self.extend(quads);
+    }
+
+    /// Sets the prepared text the frame draws over its scene, replacing any
+    /// set before.
+    #[cfg(feature = "text")]
+    pub(crate) fn text_instances(&mut self, instances: &'r [crate::TextInstance]) {
+        self.text_instances = Some(instances);
     }
 
     /// Makes `groups` the frame's clipped content, replacing any set before.
@@ -385,7 +395,45 @@ impl<'r> FrameScene<'r> {
     /// # Errors
     ///
     /// Whatever the compositor's render call returns.
-    pub(crate) fn draw(mut self, target: SceneTarget<'_>) -> Result<(), CompositorError> {
+    pub(crate) fn draw(self, target: SceneTarget<'_>) -> Result<(), CompositorError> {
+        #[cfg(feature = "text")]
+        let text_instances = self.text_instances;
+        let SceneTarget {
+            device,
+            queue,
+            compositor,
+            textures,
+            encoder,
+            output,
+            clear_color,
+            time,
+            texture,
+            texture_id,
+            cursor,
+        } = target;
+        self.draw_scene(SceneTarget {
+            device,
+            queue,
+            compositor: &mut *compositor,
+            textures,
+            encoder: &mut *encoder,
+            output,
+            clear_color,
+            time,
+            texture,
+            texture_id,
+            cursor,
+        })?;
+        #[cfg(feature = "text")]
+        if let Some(instances) = text_instances {
+            compositor.render_extra_text(encoder, device, queue, output, instances)?;
+        }
+        Ok(())
+    }
+
+    /// Draws the scene: everything [`draw`](Self::draw) does but the text set
+    /// with [`text_instances`](Self::text_instances).
+    fn draw_scene(mut self, target: SceneTarget<'_>) -> Result<(), CompositorError> {
         let SceneTarget {
             device,
             queue,

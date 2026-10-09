@@ -152,13 +152,12 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     encoder: &mut wgpu::CommandEncoder,
     feedback: FeedbackTarget,
     range: InstanceRange,
-    text_buffer_capacity: u32,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count_within(text_buffer_capacity);
+    let count = range.count;
 
     if count == 0 {
         return Ok(());
@@ -206,7 +205,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);
         },
     );
@@ -222,13 +221,12 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     encoder: &mut wgpu::CommandEncoder,
     feedback: FeedbackTarget,
     range: InstanceRange,
-    text_buffer_capacity: u32,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count_within(text_buffer_capacity);
+    let count = range.count;
 
     if count == 0 {
         return Ok(());
@@ -276,7 +274,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, styled_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);
         },
     );
@@ -295,13 +293,12 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     feedback: FeedbackTarget,
     range: InstanceRange,
     config: &VibrantTextConfig,
-    text_buffer_capacity: u32,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count_within(text_buffer_capacity);
+    let count = range.count;
 
     if count == 0 {
         return Ok(());
@@ -365,7 +362,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
             render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-            render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);
         },
     );

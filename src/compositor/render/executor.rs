@@ -763,7 +763,6 @@ impl Compositor {
                                     encoder,
                                     super::FeedbackTarget { current_buffer },
                                     super::InstanceRange { start, count },
-                                    self.state.text_buffer_capacity as u32,
                                     super::Viewport {
                                         width,
                                         height,
@@ -805,7 +804,6 @@ impl Compositor {
                                     encoder,
                                     super::FeedbackTarget { current_buffer },
                                     super::InstanceRange { start, count },
-                                    self.state.text_buffer_capacity as u32,
                                     super::Viewport {
                                         width,
                                         height,
@@ -866,7 +864,6 @@ impl Compositor {
                                     super::FeedbackTarget { current_buffer },
                                     super::InstanceRange { start, count },
                                     &config,
-                                    self.state.text_buffer_capacity as u32,
                                     super::Viewport {
                                         width,
                                         height,

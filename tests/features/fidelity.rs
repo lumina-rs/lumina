@@ -290,8 +290,9 @@ fn every_morph_fragment_draws_however_many_morphs() {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn text_past_the_first_frames_buffer_is_reported_dropped_once() {
+fn text_past_the_starting_buffer_all_draws_on_the_first_frame() {
     let mut ctx = text_context();
+    // 1,560 glyphs: past what the text buffers start with.
     let paragraph = "abcdefghijklmnopqrstuvwxyz".repeat(60);
     let tree = laid_out(
         &mut ctx,
@@ -304,16 +305,79 @@ fn text_past_the_first_frames_buffer_is_reported_dropped_once() {
         ]),
     );
 
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
-    assert!(report.dropped(Dropped::TextInstance) > 0, "{report}");
+    // The buffers grow within the frame that outgrows them, so the first
+    // frame draws what every later one does.
+    let first = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("the first frame draws every glyph");
+    let second = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("the second frame draws every glyph");
+    assert!(first == second, "the first frame differs from the second");
+}
 
-    ctx.allow_dropped(
-        Dropped::TextInstance,
-        "the text buffer grows only between frames",
-    );
-    ctx.render_clipped_view_tree(&tree, CLEAR)
-        .expect("the grown buffer holds the text");
-    assert!(ctx.last_fidelity_report().is_complete());
+/// Text through [`Compositor::render_text`](lumina::Compositor::render_text)
+/// goes into the caller's buffer, which cannot grow: what does not fit is
+/// counted.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_past_a_callers_buffer_is_reported_dropped() {
+    let mut ctx = text_context();
+    let device = ctx.device().clone();
+    let queue = ctx.queue().clone();
+    let format = ctx.format();
+    let compositor = ctx.compositor_mut();
+    let instances = {
+        let (renderer, atlas) = compositor.text_resources_mut().expect("text");
+        let buffer = renderer.create_buffer("abcdefgh", 16.0, 20.0);
+        renderer.prepare_buffer(&buffer, atlas, &queue, [10.0, 10.0], [1.0; 4])
+    };
+    assert_eq!(instances.len(), 8);
+    let five = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("five text instances"),
+        size: 5 * std::mem::size_of::<lumina::TextInstance>() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("render_text target"),
+        size: wgpu::Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let atlas_view = compositor
+        .glyph_atlas_mut()
+        .expect("atlas")
+        .texture_view()
+        .clone();
+    let _ = compositor.take_fidelity_report();
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    compositor
+        .render_text(
+            &mut encoder,
+            &device,
+            &queue,
+            &view,
+            &atlas_view,
+            &five,
+            &instances,
+            None,
+        )
+        .expect("the five that fit draw");
+    queue.submit([encoder.finish()]);
+
+    let report = compositor.take_fidelity_report();
+    assert_eq!(report.dropped(Dropped::TextInstance), 3, "{report}");
 }
 
 #[test]

@@ -1199,6 +1199,16 @@ impl<'c> HeadlessFrame<'c> {
         self
     }
 
+    /// Adds prepared text drawn over the scene, as
+    /// [`Frame::text_instances`](crate::Frame::text_instances) does.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn text_instances(mut self, instances: &'c [crate::TextInstance]) -> Self {
+        self.scene.text_instances(instances);
+        self
+    }
+
     /// Adds quads and text that come from no tree, as
     /// [`Frame::add_render_data`](crate::Frame::add_render_data) does.
     pub fn add_render_data(mut self, quads: Vec<Quad>, text: Vec<PositionedText>) -> Self {

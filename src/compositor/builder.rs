@@ -77,8 +77,6 @@ pub struct CompositorBuilder {
     sdf_atlas_max_size: u32,
     /// Whether to enable feedback effects (trails, tunnels, warp).
     enable_feedback: bool,
-    /// Maximum text buffer capacity for auto-growth (default 65536).
-    max_text_buffer_capacity: usize,
 }
 
 /// Default buffer capacity for quad instances (1024 quads)
@@ -114,7 +112,6 @@ impl CompositorBuilder {
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
             sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
             enable_feedback: false,
-            max_text_buffer_capacity: crate::compositor::state::DEFAULT_MAX_TEXT_BUFFER_CAPACITY,
         }
     }
 
@@ -216,28 +213,6 @@ impl CompositorBuilder {
     #[must_use]
     pub fn buffer_capacity(mut self, capacity: usize) -> Self {
         self.buffer_capacity = capacity;
-        self
-    }
-
-    /// Sets the maximum text buffer capacity for auto-growth.
-    ///
-    /// Text instance buffers start at `buffer_capacity` and double each frame
-    /// they overflow, up to this limit. Defaults to 65536 instances.
-    ///
-    /// At 80 bytes per `TextInstance`, 65536 instances = ~5.1 MB per buffer type.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Allow text buffers to grow very large for text-heavy apps
-    /// let compositor = Compositor::builder()
-    ///     .size(width, height)
-    ///     .max_text_buffer_capacity(131072)
-    ///     .build(device.clone(), queue.clone(), format)?;
-    /// ```
-    #[must_use]
-    pub fn max_text_buffer_capacity(mut self, capacity: usize) -> Self {
-        self.max_text_buffer_capacity = capacity;
         self
     }
 
@@ -460,9 +435,7 @@ impl CompositorBuilder {
     ) -> Result<Compositor, CompositorError> {
         let glyph_atlas_size = self.effective_glyph_atlas_size();
 
-        // `mut` feeds the text-capacity override, gated below.
-        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
-        let mut compositor = Compositor::new_with_options(
+        let compositor = Compositor::new_with_options(
             device,
             queue,
             self.width,
@@ -479,11 +452,6 @@ impl CompositorBuilder {
             self.sdf_atlas_max_size,
             self.enable_feedback,
         )?;
-
-        #[cfg(feature = "text")]
-        {
-            compositor.state.max_text_buffer_capacity = self.max_text_buffer_capacity;
-        }
 
         Ok(compositor)
     }

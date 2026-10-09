@@ -518,7 +518,8 @@ struct DevtoolsOverlay {
     text: Vec<crate::layout::PositionedText>,
 }
 
-/// Maximum number of quad instances that can be rendered in a single draw call.
+/// The first size of the renderer's quad and text instance buffers, in
+/// instances; each grows within the frame that outgrows it.
 const INITIAL_INSTANCE_CAPACITY: usize = 1024;
 
 /// Measures all text as zero-size.
@@ -2490,8 +2491,6 @@ impl<'window> Renderer<'window> {
             cursor: None, // None means use renderer's internal cursor
             texture: None,
             texture_id: None,
-            #[cfg(feature = "text")]
-            extra_text_instances: None,
         })
     }
 
@@ -2862,9 +2861,6 @@ pub struct Frame<'r, 'window> {
     texture: Option<&'r wgpu::BindGroup>,
     /// Texture ID for deferred bind group lookup (avoids borrow conflicts)
     texture_id: Option<crate::api::TextureId>,
-    /// Additional text instances (e.g., from IME preedit rendering)
-    #[cfg(feature = "text")]
-    extra_text_instances: Option<&'r [crate::TextInstance]>,
 }
 
 impl<'r, 'window> Frame<'r, 'window> {
@@ -3208,7 +3204,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[must_use]
     #[cfg(feature = "text")]
     pub fn text_instances(mut self, instances: &'r [crate::TextInstance]) -> Self {
-        self.extra_text_instances = Some(instances);
+        self.scene.text_instances(instances);
         self
     }
 
@@ -3389,21 +3385,6 @@ impl<'r, 'window> Frame<'r, 'window> {
             cursor: Some(self.cursor.unwrap_or(&self.renderer.cursor)),
         });
         if let Err(error) = drawn {
-            release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
-            return Err(error.into());
-        }
-
-        // Render extra text instances (e.g., IME preedit text)
-        #[cfg(feature = "text")]
-        if let Some(instances) = self.extra_text_instances
-            && let Err(error) = self.renderer.compositor.render_extra_text(
-                &mut encoder,
-                &self.renderer.device,
-                &self.renderer.queue,
-                output_view,
-                instances,
-            )
-        {
             release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
             return Err(error.into());
         }

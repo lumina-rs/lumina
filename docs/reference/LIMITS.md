@@ -41,13 +41,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** count (instances, starting capacity)
 - **Bounds:** first size of the quad and text instance buffers for a `CompositorBuilder` given no
   `buffer_capacity()`
-- **Derived from:** any value works for quads: `InstanceBuffer::upload` and `upload_delta` grow the
-  buffer within the frame (audit: harmless); text starts here but grows a frame late (audit L10)
-- **Past it:** quads grow to twice the need in the same frame and all draw; glyphs past it are cut
-  for that frame (`Dropped::TextInstance`) and the text buffers grow before the next
+- **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
+  `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
+- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
-  `upload_delta_overflow_is_the_regression_path`, `clamp_text_instances_overflow_flags_growth`,
-  `text_past_the_first_frames_buffer_is_reported_dropped_once`
+  `upload_delta_overflow_is_the_regression_path`,
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
 
 ### `DEFAULT_BUFFER_CAPACITY`
 
@@ -57,26 +56,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** count (instances, starting capacity)
 - **Bounds:** the same first size for compositors made by `Compositor::from_device` and
   `CompositorState::new`; a second copy of the builder's literal
-- **Derived from:** any value works for quads: `InstanceBuffer::upload` and `upload_delta` grow the
-  buffer within the frame (audit: harmless); text starts here but grows a frame late (audit L10)
-- **Past it:** quads grow to twice the need in the same frame and all draw; glyphs past it are cut
-  for that frame (`Dropped::TextInstance`) and the text buffers grow before the next
+- **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
+  `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
+- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
-  `upload_delta_overflow_is_the_regression_path`, `clamp_text_instances_overflow_flags_growth`
-
-### `DEFAULT_MAX_TEXT_BUFFER_CAPACITY`
-
-`src/compositor/state.rs`
-
-- **Value:** `65536`
-- **Unit:** count (text instances per text buffer, one capacity shared by every text lane)
-- **Bounds:** how far `grow_text_buffers_if_needed` grows the text instance buffers; overridden by
-  `CompositorBuilder::max_text_buffer_capacity`
-- **Derived from:** none. "At 80 bytes per `TextInstance`, 65536 instances = ~5.1 MB" (audit L10;
-  `TextInstance` is 112 bytes, the styled and SDF instances 192)
-- **Past it:** glyphs past it in one buffer are cut off every frame and no growth is scheduled
-  (`Dropped::TextInstance`)
-- **Tested by:** `clamp_text_instances_at_max_does_not_flag_growth`
+  `upload_delta_overflow_is_the_regression_path`,
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
 
 ### `DEFAULT_SOLID_REGION_CAPACITY`
 
@@ -421,10 +406,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `1024`
 - **Unit:** count (instances per frame: quads, and glyphs per text kind)
 - **Bounds:** the starting capacity of a windowed `Renderer`'s quad and text instance buffers
-- **Derived from:** none. "Maximum number of quad instances that can be rendered in a single draw
-  call" is its doc, and false: it is a starting size, the text buffers' too (audit L10)
-- **Past it:** quads grow their buffer within the frame; glyphs past 1024 are cut from that frame
-  (`Dropped::TextInstance`) and the text buffers grow to fit the next, up to 65536
+- **Derived from:** any value works: it is only a first size, and `InstanceBuffer::upload`,
+  `upload_delta` and `AppendWriter::write` grow the quad and text buffers within the frame (audit:
+  harmless)
+- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
 - **Tested by:** untested
 
 ### `StyleBuffer::INITIAL_CAPACITY`

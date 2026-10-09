@@ -1047,12 +1047,6 @@ mod text_hit_cache_tests {
 /// Default buffer capacity for quad instances
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
-/// Default maximum text buffer capacity for auto-growth (65536 instances).
-///
-/// Text buffers start at `buffer_capacity` and double each frame they overflow,
-/// up to this limit. At 80 bytes per `TextInstance`, 65536 instances = ~5.1 MB.
-pub const DEFAULT_MAX_TEXT_BUFFER_CAPACITY: usize = 65536;
-
 /// Minimum scale factor to prevent division by zero in coordinate transforms.
 ///
 /// This value is chosen to be small enough to never affect normal rendering
@@ -1150,31 +1144,6 @@ pub struct CompositorState {
 
     /// GPU instance buffer capacity for background/foreground (number of quads)
     pub buffer_capacity: usize,
-
-    /// GPU instance buffer capacity for text (number of instances per buffer type).
-    /// Starts equal to `buffer_capacity` and grows independently via auto-growth.
-    #[cfg(feature = "text")]
-    pub text_buffer_capacity: usize,
-
-    /// Maximum text buffer capacity for auto-growth.
-    /// Defaults to 65536 instances. Growth stops at this limit.
-    #[cfg(feature = "text")]
-    pub max_text_buffer_capacity: usize,
-
-    /// Whether any text buffer overflowed this frame and needs growth next frame.
-    /// Mirrors `GlyphAtlas::needs_growth` — set during upload, consumed in `begin_frame`.
-    #[cfg(feature = "text")]
-    pub text_buffer_needs_growth: bool,
-
-    /// The largest instance count any lane asked for while overflowing, so the
-    /// next frame can size the buffers for what the scene actually needs.
-    ///
-    /// A scene can overshoot the capacity by more than a factor of two — a
-    /// screen transition renders both screens on top of the live tree, roughly
-    /// tripling the glyph count in one frame — and doubling alone would take
-    /// several frames to catch up, dropping text on every one of them.
-    #[cfg(feature = "text")]
-    pub text_buffer_growth_target: usize,
 
     /// GPU instance buffer capacity for solid regions (accessibility fallback)
     pub solid_region_capacity: usize,
@@ -1374,14 +1343,6 @@ impl CompositorState {
             backdrop_enabled: true,
             output_filter: None,
             buffer_capacity,
-            #[cfg(feature = "text")]
-            text_buffer_capacity: buffer_capacity,
-            #[cfg(feature = "text")]
-            max_text_buffer_capacity: DEFAULT_MAX_TEXT_BUFFER_CAPACITY,
-            #[cfg(feature = "text")]
-            text_buffer_needs_growth: false,
-            #[cfg(feature = "text")]
-            text_buffer_growth_target: 0,
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
@@ -1426,43 +1387,6 @@ impl CompositorState {
             cursor_smoothing: None,
             delta_tracker: DeltaUploadTracker::new(),
             fidelity: super::FidelityReport::default(),
-        }
-    }
-
-    /// Clamps `needed` instances to `text_buffer_capacity`, flagging growth if overflow.
-    ///
-    /// Returns the clamped count. If `needed > text_buffer_capacity`, sets
-    /// `text_buffer_needs_growth` and raises
-    /// [`text_buffer_growth_target`](Self::text_buffer_growth_target) so the next
-    /// frame allocates buffers that fit this scene in one step.
-    /// This mirrors [`GlyphAtlas::insert`] setting `needs_growth` on allocation failure.
-    #[cfg(feature = "text")]
-    pub fn clamp_text_instances(&mut self, needed: usize, label: &str) -> usize {
-        let cap = self.text_buffer_capacity;
-        if needed > cap {
-            self.fidelity
-                .note_dropped(super::Dropped::TextInstance, needed - cap);
-            if cap < self.max_text_buffer_capacity {
-                self.text_buffer_needs_growth = true;
-                self.text_buffer_growth_target = self.text_buffer_growth_target.max(needed);
-                tracing::debug!(
-                    needed,
-                    capacity = cap,
-                    max = self.max_text_buffer_capacity,
-                    buffer = label,
-                    "Text instance buffer overflow — growth scheduled for next frame"
-                );
-            } else {
-                tracing::debug!(
-                    needed,
-                    capacity = cap,
-                    buffer = label,
-                    "Text instance buffer overflow — at max capacity, instances truncated"
-                );
-            }
-            cap
-        } else {
-            needed
         }
     }
 
@@ -1720,35 +1644,19 @@ impl CompositorState {
         (base, self.compact_instance_buffer.len() as u32)
     }
 
-    /// Scales text instances for HiDPI and uploads to the GPU buffer.
-    ///
-    /// Returns the number of instances uploaded. Clamps to `text_buffer_capacity`
-    /// and flags growth if overflow is detected.
+    /// `text` in physical pixels: itself at 1x, otherwise scaled into a
+    /// buffer reused frame to frame.
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
-    pub fn scale_and_upload_text(
-        &mut self,
-        queue: &wgpu::Queue,
-        buffer: &wgpu::Buffer,
-        text: &[TextInstance],
-    ) -> usize {
-        if text.is_empty() {
-            return 0;
+    pub fn scaled_text<'a>(&'a mut self, text: &'a [TextInstance]) -> &'a [TextInstance] {
+        if !self.needs_scaling() {
+            return text;
         }
-
-        let count = self.clamp_text_instances(text.len(), "scale_upload");
-
-        if self.needs_scaling() {
-            self.scaled_text_buffer.clear();
-            self.scaled_text_buffer
-                .extend(text[..count].iter().map(|i| i.scaled(self.scale_factor)));
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.scaled_text_buffer));
-        } else {
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&text[..count]));
-        }
-
-        count
+        self.scaled_text_buffer.clear();
+        self.scaled_text_buffer
+            .extend(text.iter().map(|i| i.scaled(self.scale_factor)));
+        &self.scaled_text_buffer
     }
 
     /// Returns true if HiDPI scaling is needed.
@@ -2564,67 +2472,6 @@ mod tests {
         };
         let item = RenderItem::Text(fg_text);
         assert_eq!(item.render_layer(), RenderLayer::Foreground);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn text_buffer_capacity_defaults_to_buffer_capacity() {
-        let state = CompositorState::with_capacity(800, 600, 1.0, 2048);
-        assert_eq!(state.text_buffer_capacity, 2048);
-        assert_eq!(
-            state.max_text_buffer_capacity,
-            DEFAULT_MAX_TEXT_BUFFER_CAPACITY
-        );
-        assert!(!state.text_buffer_needs_growth);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn clamp_text_instances_within_capacity() {
-        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
-        let count = state.clamp_text_instances(500, "test");
-        assert_eq!(count, 500);
-        assert!(!state.text_buffer_needs_growth);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn clamp_text_instances_at_exact_capacity() {
-        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
-        let count = state.clamp_text_instances(1024, "test");
-        assert_eq!(count, 1024);
-        assert!(!state.text_buffer_needs_growth);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn clamp_text_instances_overflow_flags_growth() {
-        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
-        let count = state.clamp_text_instances(2000, "test");
-        assert_eq!(count, 1024);
-        assert!(state.text_buffer_needs_growth);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn clamp_text_instances_records_the_largest_overflow_as_the_growth_target() {
-        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
-        state.clamp_text_instances(2318, "plain");
-        state.clamp_text_instances(1500, "styled");
-        assert_eq!(
-            state.text_buffer_growth_target, 2318,
-            "one frame's growth must cover its hungriest lane, not its last"
-        );
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn clamp_text_instances_at_max_does_not_flag_growth() {
-        let mut state = CompositorState::with_capacity(800, 600, 1.0, 1024);
-        state.text_buffer_capacity = state.max_text_buffer_capacity;
-        let count = state.clamp_text_instances(state.max_text_buffer_capacity + 100, "test");
-        assert_eq!(count, state.max_text_buffer_capacity);
-        assert!(!state.text_buffer_needs_growth);
     }
 
     // Delta upload tests moved to resources.rs (Phase 7: Damage-Gated Buffer Uploads).

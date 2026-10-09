@@ -474,6 +474,7 @@ impl Compositor {
                 text_instance_buffer,
                 styled_text_instance_buffer,
                 vibrant_text_instance_buffer,
+                extra_text_instance_buffer,
                 rtt_text_instance_buffer,
             ) = if enable_text {
                 let mut tr = TextRenderer::new_with_locale(text_locale);
@@ -481,37 +482,33 @@ impl Compositor {
 
                 let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);
 
-                // Create text instance buffer (same capacity as quad buffer)
-                let text_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-
-                // Create styled text instance buffer (StyledTextInstance is 208 bytes)
-                let styled_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina Styled Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<StyledTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-
-                // Create vibrant text instance buffer (uses TextInstance, same as plain text)
-                let vibrant_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina Vibrant Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-
-                // Create RTT text instance buffer (separate from main to avoid overwriting during deferred rendering)
-                let rtt_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina RTT Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
+                // Text buffers start at the quad buffers' capacity and grow
+                // within the frame that outgrows them.
+                let text_buffer = InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Text Instance Buffer",
+                );
+                let styled_buffer = InstanceBuffer::<StyledTextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Styled Text Instance Buffer",
+                );
+                let vibrant_buffer = InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Vibrant Text Instance Buffer",
+                );
+                let extra_buffer = InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Extra Text Instance Buffer",
+                );
+                let rtt_buffer = InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina RTT Text Instance Buffer",
+                );
 
                 (
                     Some(tr),
@@ -519,10 +516,11 @@ impl Compositor {
                     Some(text_buffer),
                     Some(styled_buffer),
                     Some(vibrant_buffer),
+                    Some(extra_buffer),
                     Some(rtt_buffer),
                 )
             } else {
-                (None, None, None, None, None, None)
+                (None, None, None, None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
@@ -537,21 +535,18 @@ impl Compositor {
                 let sdf_text_pipeline = SdfTextPipeline::new(&device, &queue, surface_format);
                 let sdf_atlas = SdfAtlas::new(&device, SdfAtlas::DEFAULT_SIZE, sdf_atlas_max_size);
                 let sdf_generator = SdfGenerator::new();
-                // Create SDF text instance buffer (SdfTextInstance is 192 bytes vs TextInstance's 80)
-                let sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina SDF Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                // Dedicated buffer for transformed-tree RTT passes (append cursor
-                // discipline — see the field docs on CompositorResources).
-                let rtt_sdf_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina RTT SDF Text Instance Buffer"),
-                    size: (buffer_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
+                let sdf_buffer = InstanceBuffer::<SdfTextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina SDF Text Instance Buffer",
+                );
+                // Transformed-tree RTT passes append into their own buffer (see
+                // the field docs on CompositorResources).
+                let rtt_sdf_buffer = InstanceBuffer::<SdfTextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina RTT SDF Text Instance Buffer",
+                );
                 (
                     Some(sdf_text_pipeline),
                     Some(sdf_atlas),
@@ -683,9 +678,9 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer,
                 #[cfg(feature = "text")]
-                rtt_text_instance_buffer,
+                extra_text_instance_buffer,
                 #[cfg(feature = "text")]
-                rtt_text_append_cursor: 0,
+                rtt_text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -696,8 +691,6 @@ impl Compositor {
                 sdf_text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 rtt_sdf_text_instance_buffer,
-                #[cfg(feature = "text-sdf")]
-                rtt_sdf_text_append_cursor: 0,
                 feedback_pipeline,
                 feedback_texture_a,
                 feedback_texture_b,
@@ -871,9 +864,9 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer: None,
                 #[cfg(feature = "text")]
-                rtt_text_instance_buffer: None,
+                extra_text_instance_buffer: None,
                 #[cfg(feature = "text")]
-                rtt_text_append_cursor: 0,
+                rtt_text_instance_buffer: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -885,8 +878,6 @@ impl Compositor {
                 sdf_text_instance_buffer: None,
                 #[cfg(feature = "text-sdf")]
                 rtt_sdf_text_instance_buffer: None,
-                #[cfg(feature = "text-sdf")]
-                rtt_sdf_text_append_cursor: 0,
                 // Feedback not enabled via prewarm_pipelines
                 feedback_pipeline: None,
                 feedback_texture_a: None,
@@ -1207,9 +1198,9 @@ impl Compositor {
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_instance_buffer: None,
+            extra_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_append_cursor: 0,
+            rtt_text_instance_buffer: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1221,8 +1212,6 @@ impl Compositor {
             sdf_text_instance_buffer: None,
             #[cfg(feature = "text-sdf")]
             rtt_sdf_text_instance_buffer: None,
-            #[cfg(feature = "text-sdf")]
-            rtt_sdf_text_append_cursor: 0,
             // Feedback not enabled via from_device
             feedback_pipeline: None,
             feedback_texture_a: None,
@@ -1803,9 +1792,9 @@ impl Compositor {
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_instance_buffer: None,
+            extra_text_instance_buffer: None,
             #[cfg(feature = "text")]
-            rtt_text_append_cursor: 0,
+            rtt_text_instance_buffer: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1817,8 +1806,6 @@ impl Compositor {
             sdf_text_instance_buffer: None,
             #[cfg(feature = "text-sdf")]
             rtt_sdf_text_instance_buffer: None,
-            #[cfg(feature = "text-sdf")]
-            rtt_sdf_text_append_cursor: 0,
             // Feedback not enabled via initialize
             feedback_pipeline: None,
             feedback_texture_a: None,
@@ -2525,7 +2512,6 @@ impl Compositor {
                 if atlas_grew {
                     Self::clear_text_bind_group_caches(resources);
                 }
-                Self::grow_text_buffers_if_needed(&mut self.state, resources, &device);
             }
         }
 
@@ -2940,24 +2926,14 @@ impl Compositor {
                     inst.z_index[0] *= z_scale;
                 }
 
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let text_instance_buffer = resources
+                trace_text_upload(self.state.scaled_text_buffer.len() as u32, "plain");
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
                     .text_instance_buffer
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-
-                trace_text_upload(total_instances as u32, "plain");
-                queue.write_buffer(
-                    text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_text_buffer[..total_instances]),
-                );
+                    .as_mut()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .upload(&device, &queue, &self.state.scaled_text_buffer);
             }
 
             // Upload styled text instances
@@ -2966,24 +2942,14 @@ impl Compositor {
                     inst.z_index[0] *= z_scale;
                 }
 
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let styled_text_instance_buffer = resources
+                trace_text_upload(self.state.scaled_styled_text_buffer.len() as u32, "styled");
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
                     .styled_text_instance_buffer
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-
-                trace_text_upload(total_instances as u32, "styled");
-                queue.write_buffer(
-                    styled_text_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..total_instances]),
-                );
+                    .as_mut()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .upload(&device, &queue, &self.state.scaled_styled_text_buffer);
             }
 
             // Upload vibrant text instances
@@ -2992,24 +2958,17 @@ impl Compositor {
                     inst.z_index[0] *= z_scale;
                 }
 
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let vibrant_instance_buffer = resources
-                    .vibrant_text_instance_buffer
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?;
-                let total_instances = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-
-                trace_text_upload(total_instances as u32, "vibrant");
-                queue.write_buffer(
-                    vibrant_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..total_instances]),
+                trace_text_upload(
+                    self.state.scaled_vibrant_text_buffer.len() as u32,
+                    "vibrant",
                 );
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .vibrant_text_instance_buffer
+                    .as_mut()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .upload(&device, &queue, &self.state.scaled_vibrant_text_buffer);
             }
 
             // =========================================================================
@@ -3317,15 +3276,6 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
 
-        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-        // when text_buffer_needs_growth is set and growth hasn't happened yet)
-        let cap = self.state.text_buffer_capacity as u32;
-        let count = if start >= cap {
-            0
-        } else {
-            count.min(cap - start)
-        };
-
         if count == 0 {
             return Ok(());
         }
@@ -3409,7 +3359,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
 
         drop(render_pass);
@@ -3441,15 +3391,6 @@ impl Compositor {
         height: u32,
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
-
-        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-        // when text_buffer_needs_growth is set and growth hasn't happened yet)
-        let cap = self.state.text_buffer_capacity as u32;
-        let count = if start >= cap {
-            0
-        } else {
-            count.min(cap - start)
-        };
 
         if count == 0 {
             return Ok(());
@@ -3537,7 +3478,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
 
         drop(render_pass);
@@ -3626,15 +3567,6 @@ impl Compositor {
         viewport_offset: [f32; 2],
     ) -> Result<(), CompositorError> {
         use crate::backend::pipelines::VibrantTextUniforms;
-
-        // Clamp range to buffer capacity (batch ranges may exceed uploaded instance count
-        // when text_buffer_needs_growth is set and growth hasn't happened yet)
-        let cap = self.state.text_buffer_capacity as u32;
-        let count = if start >= cap {
-            0
-        } else {
-            count.min(cap - start)
-        };
 
         if count == 0 {
             return Ok(());
@@ -3740,7 +3672,7 @@ impl Compositor {
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
 
         drop(render_pass);
@@ -3978,7 +3910,6 @@ impl Compositor {
                 if atlas_grew {
                     Self::clear_text_bind_group_caches(resources);
                 }
-                Self::grow_text_buffers_if_needed(&mut self.state, resources, &device);
             }
         }
         self.frame_number += 1;
@@ -5313,7 +5244,6 @@ impl Compositor {
                         pg,
                         sg,
                         sdfg,
-                        self.state.text_buffer_capacity,
                         target.width,
                         target.height,
                         *origin,
@@ -5678,7 +5608,6 @@ impl Compositor {
                         &text_plan.plain[phase][band],
                         &text_plan.styled[phase][band],
                         &text_plan.sdf[phase][band],
-                        self.state.text_buffer_capacity,
                         tex_w,
                         tex_h,
                         origin,
@@ -6545,59 +6474,28 @@ impl Compositor {
         // UPLOAD: Single write per buffer type
         // =====================================================================
         {
+            let device = self
+                .state
+                .stored_device
+                .clone()
+                .ok_or(CompositorError::NotInitialized)?;
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-
-            if !self.state.scaled_text_buffer.is_empty()
-                && let Some(buf) = resources.text_instance_buffer.as_ref()
-            {
-                let count = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_text_buffer.len(), "plain");
-                queue.write_buffer(
-                    buf,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_text_buffer[..count]),
-                );
+            let state = &self.state;
+            if let Some(buf) = resources.text_instance_buffer.as_mut() {
+                buf.upload(&device, queue, &state.scaled_text_buffer);
             }
-            if !self.state.scaled_styled_text_buffer.is_empty()
-                && let Some(buf) = resources.styled_text_instance_buffer.as_ref()
-            {
-                let count = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_styled_text_buffer.len(), "styled");
-                queue.write_buffer(
-                    buf,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_styled_text_buffer[..count]),
-                );
+            if let Some(buf) = resources.styled_text_instance_buffer.as_mut() {
+                buf.upload(&device, queue, &state.scaled_styled_text_buffer);
             }
-            if !self.state.scaled_vibrant_text_buffer.is_empty()
-                && let Some(buf) = resources.vibrant_text_instance_buffer.as_ref()
-            {
-                let count = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_vibrant_text_buffer.len(), "vibrant");
-                queue.write_buffer(
-                    buf,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_vibrant_text_buffer[..count]),
-                );
+            if let Some(buf) = resources.vibrant_text_instance_buffer.as_mut() {
+                buf.upload(&device, queue, &state.scaled_vibrant_text_buffer);
             }
             #[cfg(feature = "text-sdf")]
-            if !self.state.scaled_sdf_text_buffer.is_empty()
-                && let Some(buf) = resources.sdf_text_instance_buffer.as_ref()
-            {
-                let count = self
-                    .state
-                    .clamp_text_instances(self.state.scaled_sdf_text_buffer.len(), "sdf");
-                queue.write_buffer(
-                    buf,
-                    0,
-                    bytemuck::cast_slice(&self.state.scaled_sdf_text_buffer[..count]),
-                );
+            if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
+                buf.upload(&device, queue, &state.scaled_sdf_text_buffer);
             }
         }
 
@@ -7131,7 +7029,6 @@ impl Compositor {
                         &gr.layer_text_plain,
                         &gr.layer_text_styled,
                         &gr.layer_text_sdf,
-                        self.state.text_buffer_capacity,
                         layer_w,
                         layer_h,
                     )?;
@@ -7559,7 +7456,6 @@ impl Compositor {
                             &gr.filter_text_plain,
                             &gr.filter_text_styled,
                             &gr.filter_text_sdf,
-                            self.state.text_buffer_capacity,
                             rtt_w,
                             rtt_h,
                         )?;
@@ -8934,7 +8830,6 @@ impl Compositor {
             .stored_queue
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-        let buffer_capacity = self.state.text_buffer_capacity;
 
         // Draw plain text groups
         if !plain_groups.is_empty() {
@@ -9003,16 +8898,10 @@ impl Compositor {
                 render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
                 for &(_clip_bounds, start, count) in plain_groups {
-                    let clamped_start = start.min(buffer_capacity as u32);
-                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                    if clamped_count == 0 {
-                        continue;
-                    }
-
-                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                    render_pass.draw(0..6, start..start + count);
                 }
                 drop(render_pass);
 
@@ -9090,16 +8979,10 @@ impl Compositor {
                 render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
                 for &(_clip_bounds, start, count) in styled_groups {
-                    let clamped_start = start.min(buffer_capacity as u32);
-                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                    if clamped_count == 0 {
-                        continue;
-                    }
-
-                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                    render_pass.draw(0..6, start..start + count);
                 }
                 drop(render_pass);
 
@@ -9163,16 +9046,10 @@ impl Compositor {
                 render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+                render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
                 for &(_clip_bounds, start, count) in sdf_groups {
-                    let clamped_start = start.min(buffer_capacity as u32);
-                    let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                    if clamped_count == 0 {
-                        continue;
-                    }
-
-                    render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                    render_pass.draw(0..6, start..start + count);
                 }
             }
         }
@@ -9653,10 +9530,16 @@ impl Compositor {
             .with_blend_space(self.blend_space());
         let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
-        // Scale and upload instance data using reusable buffer
-        let count = self
-            .state
-            .scale_and_upload_text(queue, instance_buffer, instances);
+        // The caller's buffer holds what fits; the rest is reported.
+        let fits = (instance_buffer.size() / std::mem::size_of::<TextInstance>() as u64) as usize;
+        let scaled = self.state.scaled_text(instances);
+        let count = scaled.len().min(fits);
+        queue.write_buffer(instance_buffer, 0, bytemuck::cast_slice(&scaled[..count]));
+        if count < instances.len() {
+            self.state
+                .fidelity
+                .note_dropped(super::Dropped::TextInstance, instances.len() - count);
+        }
 
         // Ensure atlas bind group is cached (returns key for lookup)
         let cache_key = text_pipeline.ensure_atlas_bind_group_cached(device, atlas_view);
@@ -9726,6 +9609,20 @@ impl Compositor {
             return Ok(());
         }
 
+        let width = self.state.width();
+        let height = self.state.height();
+        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
+
+        let scaled = self.state.scaled_text(instances);
+        let count = scaled.len() as u32;
+        self.resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?
+            .extra_text_instance_buffer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .upload(device, queue, scaled);
         let resources = self
             .resources
             .as_ref()
@@ -9739,25 +9636,10 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
         let instance_buffer = resources
-            .text_instance_buffer
+            .extra_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-
-        let width = self.state.width();
-        let height = self.state.height();
-
-        // Update text uniforms
-        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space());
         let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
-
-        // Scale and upload instance data
-        let count = self
-            .state
-            .scale_and_upload_text(queue, instance_buffer, instances);
-        if count == 0 {
-            return Ok(());
-        }
 
         // Ensure atlas bind group is cached
         let cache_key =
@@ -9788,8 +9670,8 @@ impl Compositor {
         };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..count as u32);
+        render_pass.set_vertex_buffer(1, instance_buffer.slice());
+        render_pass.draw(0..6, 0..count);
 
         Ok(())
     }
@@ -9814,117 +9696,6 @@ impl Compositor {
         if let Some(ref sdf) = resources.sdf_text_pipeline {
             sdf.clear_bind_group_cache();
         }
-    }
-
-    /// Grows text instance buffers if overflow was detected last frame.
-    ///
-    /// Mirrors [`GlyphAtlas::grow_if_needed`] — doubles capacity, or jumps
-    /// straight to what the overflowing frame asked for when that is more than
-    /// double (a screen transition renders both screens over the live tree, so
-    /// the glyph count can triple between two frames, and one doubling per
-    /// frame would drop text on each frame it takes to catch up). Capped at
-    /// max, and recreates all text instance GPU buffers. No GPU copy is needed
-    /// because text buffers are rewritten fresh each frame (unlike the glyph
-    /// atlas which preserves cached texture data).
-    ///
-    /// Called from the begin-frame section of each render entry point,
-    /// alongside atlas growth.
-    #[cfg(feature = "text")]
-    pub(crate) fn grow_text_buffers_if_needed(
-        state: &mut CompositorState,
-        resources: &mut CompositorResources,
-        device: &wgpu::Device,
-    ) {
-        if !state.text_buffer_needs_growth {
-            return;
-        }
-        state.text_buffer_needs_growth = false;
-
-        let old_capacity = state.text_buffer_capacity;
-        let target = std::mem::take(&mut state.text_buffer_growth_target);
-        let new_capacity = (old_capacity * 2)
-            .max(target)
-            .min(state.max_text_buffer_capacity);
-        if new_capacity == old_capacity {
-            // Already at max — nothing to grow
-            return;
-        }
-
-        tracing::info!(
-            old_capacity,
-            new_capacity,
-            max = state.max_text_buffer_capacity,
-            "Growing text instance buffers"
-        );
-
-        // Recreate plain text buffer
-        if resources.text_instance_buffer.is_some() {
-            resources.text_instance_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Lumina Text Instance Buffer"),
-                size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-
-        // Recreate styled text buffer
-        if resources.styled_text_instance_buffer.is_some() {
-            resources.styled_text_instance_buffer =
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina Styled Text Instance Buffer"),
-                    size: (new_capacity * std::mem::size_of::<StyledTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-        }
-
-        // Recreate vibrant text buffer
-        if resources.vibrant_text_instance_buffer.is_some() {
-            resources.vibrant_text_instance_buffer =
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina Vibrant Text Instance Buffer"),
-                    size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-        }
-
-        // Recreate RTT text buffer
-        if resources.rtt_text_instance_buffer.is_some() {
-            resources.rtt_text_instance_buffer =
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina RTT Text Instance Buffer"),
-                    size: (new_capacity * std::mem::size_of::<TextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-        }
-
-        // Recreate SDF text buffer
-        #[cfg(feature = "text-sdf")]
-        if resources.sdf_text_instance_buffer.is_some() {
-            resources.sdf_text_instance_buffer =
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina SDF Text Instance Buffer"),
-                    size: (new_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-        }
-
-        // Recreate RTT SDF text buffer
-        #[cfg(feature = "text-sdf")]
-        if resources.rtt_sdf_text_instance_buffer.is_some() {
-            resources.rtt_sdf_text_instance_buffer =
-                Some(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Lumina RTT SDF Text Instance Buffer"),
-                    size: (new_capacity * std::mem::size_of::<SdfTextInstance>()) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-        }
-
-        state.text_buffer_capacity = new_capacity;
     }
 
     /// Clears all pipeline bind group caches.
@@ -10350,10 +10121,6 @@ impl Compositor {
                         multiview_mask: None,
                     });
 
-                    // Set viewport to content region - the texture may be larger (power-of-2)
-                    // but we only render to the content area so NDC maps correctly
-                    render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-
                     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     render_pass.set_bind_group(2, &frame_bind_group, &[]);
@@ -10545,6 +10312,20 @@ impl Compositor {
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
+        // Append after any earlier RTT text pass this frame (one per
+        // transformed tree): an offset-0 write here would clobber the earlier
+        // pass's glyphs before the GPU reads them.
+        trace_text_upload(text_instances.len() as u32, "rtt-plain");
+        let rtt_base = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?
+            .rtt_text_instance_buffer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .append_writer(&device)
+            .write(queue, &text_instances);
+        let rtt_instances = rtt_base..rtt_base + text_instances.len() as u32;
         let resources = self
             .resources
             .as_ref()
@@ -10557,50 +10338,10 @@ impl Compositor {
             .glyph_atlas
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        // Use dedicated RTT text buffer to avoid overwriting during deferred render pass execution
         let rtt_text_instance_buffer = resources
             .rtt_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-
-        // Append text instances after any earlier RTT text pass this frame
-        // (one pass per transformed tree — an offset-0 write here
-        // would clobber the earlier pass's glyphs before the GPU reads them),
-        // truncating to what fits and scheduling growth for next frame.
-        let rtt_base = resources.rtt_text_append_cursor;
-        let rtt_cap = self.state.text_buffer_capacity;
-        let available = rtt_cap.saturating_sub(rtt_base);
-        let rtt_count = if text_instances.len() > available {
-            self.state.fidelity.note_dropped(
-                super::Dropped::TextInstance,
-                text_instances.len() - available,
-            );
-            if rtt_cap < self.state.max_text_buffer_capacity {
-                self.state.text_buffer_needs_growth = true;
-                self.state.text_buffer_growth_target = self
-                    .state
-                    .text_buffer_growth_target
-                    .max(rtt_base + text_instances.len());
-                tracing::debug!(
-                    needed = rtt_base + text_instances.len(),
-                    capacity = rtt_cap,
-                    buffer = "rtt",
-                    "Text instance buffer overflow — growth scheduled for next frame"
-                );
-            }
-            available
-        } else {
-            text_instances.len()
-        };
-        if rtt_count == 0 {
-            return Ok(());
-        }
-        trace_text_upload(rtt_count as u32, "rtt-plain");
-        queue.write_buffer(
-            rtt_text_instance_buffer,
-            (rtt_base * std::mem::size_of::<crate::backend::buffers::TextInstance>()) as u64,
-            bytemuck::cast_slice(&text_instances[..rtt_count]),
-        );
 
         // Each transformed tree renders at its own content size.
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
@@ -10642,9 +10383,6 @@ impl Compositor {
             multiview_mask: None,
         });
 
-        // Set viewport to content region - the texture may be larger (power-of-2)
-        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) =
@@ -10654,17 +10392,8 @@ impl Compositor {
         };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice(..));
-        render_pass.draw(0..6, rtt_base as u32..(rtt_base + rtt_count) as u32);
-        drop(render_pass);
-        drop(atlas_bind_group); // Ref<'_> guard borrowing self.resources
-
-        // Advance the per-frame cursor past this pass's instances.
-        self.resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?
-            .rtt_text_append_cursor = rtt_base + rtt_count;
-
+        render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice());
+        render_pass.draw(0..6, rtt_instances);
         Ok(())
     }
 
@@ -10764,6 +10493,18 @@ impl Compositor {
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
+        // Append after any earlier transformed tree's SDF pass this frame.
+        trace_text_upload(sdf_instances.len() as u32, "rtt-sdf");
+        let rtt_base = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?
+            .rtt_sdf_text_instance_buffer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .append_writer(&device)
+            .write(&queue, &sdf_instances);
+        let rtt_instances = rtt_base..rtt_base + sdf_instances.len() as u32;
         let resources = self
             .resources
             .as_ref()
@@ -10780,43 +10521,6 @@ impl Compositor {
             .rtt_sdf_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-
-        // Append after any earlier transformed tree's SDF pass this frame,
-        // truncating to what fits and scheduling growth for next frame.
-        let rtt_base = resources.rtt_sdf_text_append_cursor;
-        let rtt_cap = self.state.text_buffer_capacity;
-        let available = rtt_cap.saturating_sub(rtt_base);
-        let rtt_count = if sdf_instances.len() > available {
-            self.state.fidelity.note_dropped(
-                super::Dropped::TextInstance,
-                sdf_instances.len() - available,
-            );
-            if rtt_cap < self.state.max_text_buffer_capacity {
-                self.state.text_buffer_needs_growth = true;
-                self.state.text_buffer_growth_target = self
-                    .state
-                    .text_buffer_growth_target
-                    .max(rtt_base + sdf_instances.len());
-                tracing::debug!(
-                    needed = rtt_base + sdf_instances.len(),
-                    capacity = rtt_cap,
-                    buffer = "rtt-sdf",
-                    "Text instance buffer overflow — growth scheduled for next frame"
-                );
-            }
-            available
-        } else {
-            sdf_instances.len()
-        };
-        if rtt_count == 0 {
-            return Ok(());
-        }
-        trace_text_upload(rtt_count as u32, "rtt-sdf");
-        queue.write_buffer(
-            rtt_sdf_instance_buffer,
-            (rtt_base * std::mem::size_of::<crate::backend::buffers::SdfTextInstance>()) as u64,
-            bytemuck::cast_slice(&sdf_instances[..rtt_count]),
-        );
 
         // Each transformed tree renders at its own size.
         let sdf_uniforms = SdfTextUniforms::new(
@@ -10862,7 +10566,6 @@ impl Compositor {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         let Some(atlas_bind_group) =
@@ -10872,17 +10575,8 @@ impl Compositor {
         };
         render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice(..));
-        render_pass.draw(0..6, rtt_base as u32..(rtt_base + rtt_count) as u32);
-        drop(render_pass);
-        drop(atlas_bind_group); // Ref<'_> guard borrowing self.resources
-
-        // Advance the per-frame cursor past this pass's instances.
-        self.resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?
-            .rtt_sdf_text_append_cursor = rtt_base + rtt_count;
-
+        render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice());
+        render_pass.draw(0..6, rtt_instances);
         Ok(())
     }
 
@@ -11764,7 +11458,6 @@ fn render_text_groups_to_target(
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
     styled_groups: &[(Option<[f32; 4]>, u32, u32)],
     sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-    buffer_capacity: usize,
     width: u32,
     height: u32,
     viewport_offset: [f32; 2],
@@ -11820,16 +11513,10 @@ fn render_text_groups_to_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in plain_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }
@@ -11883,16 +11570,10 @@ fn render_text_groups_to_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in styled_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }
@@ -11951,16 +11632,10 @@ fn render_text_groups_to_target(
             render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in sdf_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }
@@ -12048,7 +11723,6 @@ fn render_text_ranges_to_rtt(
     plain_groups: &[(Option<[f32; 4]>, u32, u32)],
     styled_groups: &[(Option<[f32; 4]>, u32, u32)],
     sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-    buffer_capacity: usize,
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
@@ -12102,15 +11776,10 @@ fn render_text_ranges_to_rtt(
             render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
             for &(_clip, start, count) in plain_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }
@@ -12158,15 +11827,10 @@ fn render_text_ranges_to_rtt(
             render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
             for &(_clip, start, count) in styled_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }
@@ -12224,15 +11888,10 @@ fn render_text_ranges_to_rtt(
             render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
             for &(_clip, start, count) in sdf_groups {
-                let clamped_start = start.min(buffer_capacity as u32);
-                let clamped_count = count.min(buffer_capacity as u32 - clamped_start);
-                if clamped_count == 0 {
-                    continue;
-                }
-                render_pass.draw(0..6, clamped_start..clamped_start + clamped_count);
+                render_pass.draw(0..6, start..start + count);
             }
         }
     }

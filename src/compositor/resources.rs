@@ -568,7 +568,7 @@ pub struct DeltaUploadStats {
 /// instance and `count` is the number of consecutive changed instances. Adjacent
 /// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
 /// instances are merged into a single range to reduce `write_buffer` call overhead.
-fn compute_dirty_ranges(prev: &[CompactInstance], curr: &[CompactInstance]) -> Vec<(usize, usize)> {
+fn compute_dirty_ranges<T: PartialEq>(prev: &[T], curr: &[T]) -> Vec<(usize, usize)> {
     debug_assert_eq!(prev.len(), curr.len());
     let len = prev.len();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -761,7 +761,7 @@ impl TrackedBuffer {
 /// render_pass.set_vertex_buffer(1, buffer.slice());
 /// render_pass.draw(0..6, 0..buffer.len() as u32);
 /// ```
-pub struct InstanceBuffer {
+pub struct InstanceBuffer<T = CompactInstance> {
     buffer: TrackedBuffer,
     capacity: usize,
     /// Number of instances currently in the buffer (set after upload)
@@ -769,7 +769,7 @@ pub struct InstanceBuffer {
     label: &'static str,
     /// Previous frame's compact instances for delta comparison.
     /// When the current frame's data matches, GPU upload is skipped entirely.
-    previous: Vec<CompactInstance>,
+    previous: Vec<T>,
     /// Running offset (in instances) for append-only writing sessions.
     ///
     /// Owned by [`AppendWriter`]; reset to 0 once per frame via
@@ -778,18 +778,18 @@ pub struct InstanceBuffer {
     append_cursor: usize,
 }
 
-impl InstanceBuffer {
+impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// Creates a new instance buffer with the given capacity.
     ///
     /// # Arguments
     ///
     /// * `device` - The wgpu device for buffer allocation
-    /// * `capacity` - Maximum number of [`CompactInstance`] elements
+    /// * `capacity` - Instances it holds before its first growth
     /// * `label` - Debug label for GPU debugging tools (e.g., RenderDoc)
     pub fn new(device: &wgpu::Device, capacity: usize, label: &'static str) -> Self {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: (capacity * std::mem::size_of::<CompactInstance>()) as u64,
+            size: (capacity * std::mem::size_of::<T>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -819,7 +819,7 @@ impl InstanceBuffer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        instances: &[CompactInstance],
+        instances: &[T],
     ) -> (usize, SyncResult) {
         let reallocated = if instances.len() > self.capacity {
             self.grow_buffer(device, instances.len());
@@ -854,7 +854,7 @@ impl InstanceBuffer {
         // already bound it) can't alias writes to the new one.
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(self.label),
-            size: (self.capacity * std::mem::size_of::<CompactInstance>()) as u64,
+            size: (self.capacity * std::mem::size_of::<T>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -909,12 +909,7 @@ impl InstanceBuffer {
     /// # Panics
     ///
     /// Panics in debug builds if `start_index + quads.len() > capacity`.
-    pub fn upload_range(
-        &mut self,
-        queue: &wgpu::Queue,
-        start_index: usize,
-        instances: &[CompactInstance],
-    ) {
+    pub fn upload_range(&mut self, queue: &wgpu::Queue, start_index: usize, instances: &[T]) {
         debug_assert!(
             start_index + instances.len() <= self.capacity,
             "upload_range out of bounds: {}..{} exceeds capacity {}",
@@ -925,11 +920,13 @@ impl InstanceBuffer {
         if instances.is_empty() {
             return;
         }
-        let byte_offset = (start_index * std::mem::size_of::<CompactInstance>()) as u64;
+        let byte_offset = (start_index * std::mem::size_of::<T>()) as u64;
         self.buffer
             .write(queue, byte_offset, bytemuck::cast_slice(instances));
     }
+}
 
+impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
     /// Uploads instances using delta comparison against the previous frame.
     ///
     /// Compares `instances` against the data from the last `upload_delta` call:
@@ -953,7 +950,7 @@ impl InstanceBuffer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        instances: &[CompactInstance],
+        instances: &[T],
     ) -> (usize, DeltaUploadStats, SyncResult) {
         if instances.is_empty() {
             self.previous.clear();
@@ -961,7 +958,7 @@ impl InstanceBuffer {
             return (0, DeltaUploadStats::default(), SyncResult::NoChanges);
         }
 
-        let instance_size = std::mem::size_of::<CompactInstance>() as u64;
+        let instance_size = std::mem::size_of::<T>() as u64;
 
         if instances.len() > self.capacity {
             // Overflow — grow, discard the previous-frame cache (its indices point
@@ -1044,7 +1041,9 @@ impl InstanceBuffer {
             )
         }
     }
+}
 
+impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// Begins an append-only writing session continuing from the current cursor.
     ///
     /// The returned [`AppendWriter`] owns the cursor for its lifetime: each
@@ -1053,7 +1052,7 @@ impl InstanceBuffer {
     /// render phase) cannot silently overwrite each other. Call
     /// [`begin_frame`](Self::begin_frame) once at the top of the frame to
     /// return the cursor to 0.
-    pub fn append_writer<'a>(&'a mut self, device: &'a wgpu::Device) -> AppendWriter<'a> {
+    pub fn append_writer<'a>(&'a mut self, device: &'a wgpu::Device) -> AppendWriter<'a, T> {
         AppendWriter {
             buffer: self,
             device,
@@ -1069,12 +1068,12 @@ impl InstanceBuffer {
 /// other's data — the historical multi-phase overwrite bug (a later write at
 /// offset 0 stomping an earlier phase's instances before the GPU reads them) is
 /// unrepresentable. There is deliberately no `write_at(offset, …)`.
-pub struct AppendWriter<'a> {
-    buffer: &'a mut InstanceBuffer,
+pub struct AppendWriter<'a, T = CompactInstance> {
+    buffer: &'a mut InstanceBuffer<T>,
     device: &'a wgpu::Device,
 }
 
-impl<'a> AppendWriter<'a> {
+impl<T: bytemuck::Pod> AppendWriter<'_, T> {
     /// Appends `instances` at the current cursor, growing the buffer if the
     /// write would exceed capacity, and advances the cursor past them.
     ///
@@ -1086,7 +1085,7 @@ impl<'a> AppendWriter<'a> {
     /// encode time: a render pass encoded before a later grow keeps reading the
     /// pre-grow buffer (the command encoder holds it alive), while writes after
     /// the grow land in the new buffer at the same absolute offsets.
-    pub fn write(&mut self, queue: &wgpu::Queue, instances: &[CompactInstance]) -> u32 {
+    pub fn write(&mut self, queue: &wgpu::Queue, instances: &[T]) -> u32 {
         let start = self.buffer.append_cursor;
         if instances.is_empty() {
             return start as u32;
@@ -1095,7 +1094,7 @@ impl<'a> AppendWriter<'a> {
         if end > self.buffer.capacity {
             self.buffer.grow_to(self.device, end);
         }
-        let byte_offset = (start * std::mem::size_of::<CompactInstance>()) as u64;
+        let byte_offset = (start * std::mem::size_of::<T>()) as u64;
         self.buffer
             .buffer
             .write(queue, byte_offset, bytemuck::cast_slice(instances));
@@ -1314,37 +1313,34 @@ pub struct CompositorResources {
 
     /// Instance buffer for text rendering (high-level text API)
     #[cfg(feature = "text")]
-    pub text_instance_buffer: Option<wgpu::Buffer>,
+    pub text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
-    /// Instance buffer for styled text rendering (shadow/outline effects)
-    /// StyledTextInstance is 208 bytes vs TextInstance's 80 bytes.
+    /// Instance buffer for styled text rendering (shadow/outline effects).
     #[cfg(feature = "text")]
-    pub styled_text_instance_buffer: Option<wgpu::Buffer>,
+    pub styled_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
 
     /// Instance buffer for vibrant text rendering (backdrop-aware text).
     /// Uses TextInstance (same as plain text) but needs separate buffer
     /// since vibrant text is rendered in a separate pass.
     #[cfg(feature = "text")]
-    pub vibrant_text_instance_buffer: Option<wgpu::Buffer>,
+    pub vibrant_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
-    /// Instance buffer for RTT text rendering.
-    /// Separate from main text buffer to avoid overwriting during deferred
-    /// render pass execution. RTT text is rendered to offscreen texture before
-    /// main text is uploaded to the main buffer.
+    /// Instance buffer for text a frame draws after its scene
+    /// ([`Compositor::render_extra_text`](crate::Compositor::render_extra_text),
+    /// such as IME preedit). It cannot share the main text buffer: that buffer's
+    /// instances are still unread when this text is written, and a write lands
+    /// before the submit's passes run.
     #[cfg(feature = "text")]
-    pub rtt_text_instance_buffer: Option<wgpu::Buffer>,
+    pub extra_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
-    /// Per-frame append cursor (in instances) into
-    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
-    ///
-    /// Several RTT text passes can run in one frame (one per transformed
-    /// tree), and their buffer writes execute at submit time —
-    /// each pass appends after the previous pass's instances instead of
-    /// clobbering them at offset 0. Reset by
-    /// [`begin_frame`](Self::begin_frame), like the [`InstanceBuffer`]
-    /// cursors.
+    /// Instance buffer for RTT text rendering, written through its
+    /// [`AppendWriter`]. Separate from the main text buffer, which takes one
+    /// upload from offset 0 a frame: several RTT text passes run in one frame
+    /// (one per transformed tree), and their writes all land before the
+    /// submit's passes run, so each appends after the previous pass's.
     #[cfg(feature = "text")]
-    pub rtt_text_append_cursor: usize,
+    pub rtt_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
@@ -1360,27 +1356,21 @@ pub struct CompositorResources {
     #[cfg(feature = "text-sdf")]
     pub sdf_generator: Option<SdfGenerator>,
 
-    /// Instance buffer for SDF text rendering (separate from raster text buffer).
-    ///
-    /// SdfTextInstance is 192 bytes vs TextInstance's 80 bytes, so they need
-    /// separate buffers to avoid overflow when both are used in the same frame.
+    /// Instance buffer for SDF text rendering: its instance type is its own,
+    /// so it cannot share the raster text buffer.
     #[cfg(feature = "text-sdf")]
-    pub sdf_text_instance_buffer: Option<wgpu::Buffer>,
+    pub sdf_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
 
-    /// Instance buffer for SDF text rendered into transformed-tree RTTs, appended
-    /// at [`rtt_sdf_text_append_cursor`](Self::rtt_sdf_text_append_cursor) —
-    /// the SDF twin of [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
+    /// Instance buffer for SDF text rendered into transformed-tree RTTs,
+    /// written through its [`AppendWriter`] — the SDF twin of
+    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
     /// The shared [`sdf_text_instance_buffer`](Self::sdf_text_instance_buffer)
     /// can't serve these passes: it belongs to the clipped path's single
     /// offset-0 upload, which would clobber appended fade glyphs before the
     /// deferred RTT passes execute.
     #[cfg(feature = "text-sdf")]
-    pub rtt_sdf_text_instance_buffer: Option<wgpu::Buffer>,
-
-    /// Per-frame append cursor into
-    /// [`rtt_sdf_text_instance_buffer`](Self::rtt_sdf_text_instance_buffer).
-    #[cfg(feature = "text-sdf")]
-    pub rtt_sdf_text_append_cursor: usize,
+    pub rtt_sdf_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
 
     // === Feedback effect resources ===
     /// Feedback pipeline for render-to-texture effects (trails, tunnels, warp).
@@ -1542,12 +1532,30 @@ impl CompositorResources {
         self.solid_region_buffer.begin_frame();
         self.rtt_buffer.begin_frame();
         #[cfg(feature = "text")]
+        for buffer in [
+            self.text_instance_buffer.as_mut(),
+            self.vibrant_text_instance_buffer.as_mut(),
+            self.extra_text_instance_buffer.as_mut(),
+            self.rtt_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
         {
-            self.rtt_text_append_cursor = 0;
+            buffer.begin_frame();
+        }
+        #[cfg(feature = "text")]
+        if let Some(buffer) = self.styled_text_instance_buffer.as_mut() {
+            buffer.begin_frame();
         }
         #[cfg(feature = "text-sdf")]
+        for buffer in [
+            self.sdf_text_instance_buffer.as_mut(),
+            self.rtt_sdf_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
         {
-            self.rtt_sdf_text_append_cursor = 0;
+            buffer.begin_frame();
         }
     }
 
@@ -1862,7 +1870,7 @@ mod tests {
 
     #[test]
     fn dirty_ranges_empty_slices() {
-        let ranges = compute_dirty_ranges(&[], &[]);
+        let ranges = compute_dirty_ranges::<CompactInstance>(&[], &[]);
         assert!(ranges.is_empty());
     }
 
@@ -2110,7 +2118,7 @@ mod tests {
         let ctx = test_context();
         let device = ctx.device();
         let queue = ctx.queue();
-        let mut buffer = InstanceBuffer::new(device, 16, "test_empty");
+        let mut buffer = InstanceBuffer::<CompactInstance>::new(device, 16, "test_empty");
         let (count, stats, sync) = buffer.upload_delta(device, queue, &[]);
         assert_eq!(count, 0);
         assert_eq!(sync, SyncResult::NoChanges);
@@ -2125,7 +2133,7 @@ mod tests {
         // Pin the policy so future tweaks are intentional.
         let ctx = test_context();
         let device = ctx.device();
-        let mut buffer = InstanceBuffer::new(device, 16, "test_grow_policy");
+        let mut buffer = InstanceBuffer::<CompactInstance>::new(device, 16, "test_grow_policy");
 
         buffer.grow_buffer(device, 20);
         assert_eq!(buffer.capacity, 40, "max(16, 20) * 2 = 40");
