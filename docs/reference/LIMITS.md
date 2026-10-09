@@ -841,9 +841,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** a polygon's vertices: `Shape::Polygon`'s fixed arrays and the GPU record's 24 slots
 - **Derived from:** none. "24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12), callouts
   (7), stars (up to 12-pointed), and most practical UI shapes." (audit L31)
-- **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`; `regular_polygon` (24 sides) and
-  `star` (12 points) clamp silently; `polyline` panics at 13 points, writing `vertices[24]` (audit L1).
-- **Tested by:** `test_polygon_validation`, `test_regular_polygon_vertices`, `test_star_vertices`
+- **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline` past 12 points
+  (its outline takes two vertices a point); `regular_polygon` (24 sides) and `star` (12 points) clamp
+  silently.
+- **Tested by:** `test_polygon_validation`, `test_regular_polygon_vertices`, `test_star_vertices`,
+  `polyline_holds_twelve_points_and_refuses_thirteen`
 
 ### `CALLOUT_POSITION_MAX`
 
@@ -1064,9 +1066,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** undo steps `UndoManager::default()` keeps
 - **Derived from:** any value is safe: it bounds the stack's memory, overflow drops only the oldest
   step, and `UndoManager::new` and `TextField::with_undo` take the caller's own.
-- **Past it:** the 101st step drops the oldest (`Vec::remove(0)`), which can no longer be undone. The
-  same trim loop panics on an empty stack when the limit is 0 (audit L3).
-- **Tested by:** `test_history_limit`
+- **Past it:** the 101st step drops the oldest (`Vec::remove(0)`), which can no longer be undone. A
+  limit of 0 keeps no step: edits apply and nothing can be undone.
+- **Tested by:** `test_history_limit`, `zero_history_applies_edits_and_keeps_no_steps`
 
 ## Layout and input
 
@@ -1242,6 +1244,18 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** a step longer than ≈ 67 ms counts as 67 ms, so a change ending an idle gap is judged a
   jump; smooth motion across a longer stall reads faster than it moved and can be reported too.
 - **Tested by:** `a_jump_on_the_first_frame_after_idling_is_a_jump`
+
+### `TEXT_PREVIEW_MAX_GRAPHEMES`
+
+`src/tools/inspector.rs`
+
+- **Value:** `80`
+- **Unit:** count (grapheme clusters)
+- **Bounds:** the copy of an element's text the F12 inspector's info panel shows, elision mark included
+- **Derived from:** any value draws correctly: the panel's row wraps to its 320 px width, and the
+  element's full text stays in the tree; the cap only keeps a long paragraph from growing the panel.
+- **Past it:** the row shows the first 77 clusters and `...`, cut between clusters, never inside one.
+- **Tested by:** `text_preview_keeps_text_that_fits`, `text_preview_elides_between_grapheme_clusters`
 
 ### `MAX_SPRINGS`
 

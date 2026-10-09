@@ -103,7 +103,7 @@ impl UndoManager {
     /// # Arguments
     ///
     /// * `max_history` - Maximum number of undo steps to keep. Older commands
-    ///   are discarded when this limit is exceeded.
+    ///   are discarded when this limit is exceeded; 0 keeps none.
     ///
     /// # Example
     ///
@@ -173,6 +173,12 @@ impl UndoManager {
         self.redo_stack.clear();
 
         let inverse = command.apply(text, cursor);
+
+        // The pending action counts as a step, so a history of zero cannot
+        // hold even that.
+        if self.max_history == 0 {
+            return;
+        }
 
         // Try to merge with pending action if group is open
         if !self.group_closed
@@ -640,6 +646,23 @@ mod tests {
 
         // Only last 3 kept
         assert_eq!(undo.undo_count(), 3);
+    }
+
+    #[test]
+    fn zero_history_applies_edits_and_keeps_no_steps() {
+        let mut text = String::new();
+        let mut cursor = 0;
+        let mut undo = UndoManager::new(0);
+
+        undo.execute(InsertText::new(0, "a"), &mut text, &mut cursor);
+        undo.break_group();
+        undo.execute(InsertText::new(1, "b"), &mut text, &mut cursor);
+
+        assert_eq!(text, "ab");
+        assert_eq!(undo.undo_count(), 0);
+        assert!(!undo.can_undo());
+        assert!(!undo.undo(&mut text, &mut cursor));
+        assert_eq!(text, "ab");
     }
 
     #[test]

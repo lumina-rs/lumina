@@ -157,7 +157,7 @@ impl TextField {
     /// # Arguments
     ///
     /// * `max_history` - Maximum number of undo steps to keep. Older steps are
-    ///   discarded when this limit is exceeded.
+    ///   discarded when this limit is exceeded; 0 keeps none.
     ///
     /// # Example
     ///

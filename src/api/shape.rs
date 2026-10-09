@@ -1824,7 +1824,8 @@ impl Shape {
     /// Create a polyline from connected points.
     ///
     /// The polyline is rendered as a polygon with proper joins between segments.
-    /// Maximum 12 segments (13 points) due to the 24-vertex polygon limit.
+    /// Its outline takes two vertices per point, one on each side, so it holds
+    /// up to `MAX_POLYGON_VERTICES / 2` points: 12 points, 11 segments.
     ///
     /// # Arguments
     ///
@@ -1835,7 +1836,8 @@ impl Shape {
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 2 points
-    /// - `ShapeError::TooManyVertices` if more than 13 points (12 segments)
+    /// - `ShapeError::TooManyVertices` if the outline needs more than
+    ///   `MAX_POLYGON_VERTICES` vertices (more than 12 points)
     ///
     /// # Example
     ///
@@ -1857,13 +1859,11 @@ impl Shape {
                 count: points.len(),
             });
         }
-        // 12 segments = 13 points, each segment needs 2 vertices on each side
-        // But with joins, we share vertices: N points → 2N polygon vertices
-        let max_points = MAX_POLYGON_VERTICES / 2 + 1; // 13 points max
-        if points.len() > max_points {
+        let outline_vertices = points.len() * 2;
+        if outline_vertices > MAX_POLYGON_VERTICES {
             return Err(ShapeError::TooManyVertices {
-                count: points.len(),
-                max: max_points,
+                count: outline_vertices,
+                max: MAX_POLYGON_VERTICES,
             });
         }
 
@@ -2367,11 +2367,27 @@ mod tests {
             result,
             Err(ShapeError::TooFewVertices { count: 1 })
         ));
+    }
 
-        // Too many points (max is 13)
-        let points: Vec<_> = (0..20).map(|i| (i as f32 * 0.05, 0.5)).collect();
-        let result = Shape::polyline(&points, 0.05, JoinStyle::Miter);
-        assert!(matches!(result, Err(ShapeError::TooManyVertices { .. })));
+    /// Each point puts one outline vertex on either side, so the last point a
+    /// polygon holds is its 12th; a 13th is refused, never written past the
+    /// vertex array.
+    #[test]
+    fn polyline_holds_twelve_points_and_refuses_thirteen() {
+        let points =
+            |n: usize| -> Vec<(f32, f32)> { (0..n).map(|i| (i as f32 / n as f32, 0.5)).collect() };
+
+        let twelve = Shape::polyline(&points(12), 0.05, JoinStyle::Miter)
+            .expect("12 points fill the 24 vertices exactly");
+        assert_eq!(twelve.vertex_count(), MAX_POLYGON_VERTICES);
+
+        assert_eq!(
+            Shape::polyline(&points(13), 0.05, JoinStyle::Miter),
+            Err(ShapeError::TooManyVertices {
+                count: 26,
+                max: MAX_POLYGON_VERTICES
+            })
+        );
     }
 
     #[test]

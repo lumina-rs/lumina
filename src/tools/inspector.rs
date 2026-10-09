@@ -38,11 +38,12 @@ use crate::api::{
 use crate::backend::buffers::RenderLayer;
 use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
 use tracing::info;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Text properties for an inspected element.
 #[derive(Debug, Clone)]
 pub struct TextInspectorData {
-    /// The text content (truncated to 80 chars)
+    /// The text content, elided past the panel's preview length
     pub content: String,
     /// Font size in logical pixels
     pub font_size: f32,
@@ -412,18 +413,36 @@ struct InspectorDataStyle {
     texture_mix: Option<f32>,
 }
 
+/// User-perceived characters (grapheme clusters) of an element's text the
+/// info panel shows, the elision mark included.
+const TEXT_PREVIEW_MAX_GRAPHEMES: usize = 80;
+
+/// The info panel's copy of `text`: whole if it fits the preview, else its
+/// first clusters and an elision mark. Cuts between grapheme clusters, so no
+/// character or combining sequence is split.
+fn text_preview(text: &str) -> String {
+    const ELISION: &str = "...";
+    if text
+        .graphemes(true)
+        .nth(TEXT_PREVIEW_MAX_GRAPHEMES)
+        .is_none()
+    {
+        return text.to_owned();
+    }
+    let mut preview: String = text
+        .graphemes(true)
+        .take(TEXT_PREVIEW_MAX_GRAPHEMES - ELISION.len())
+        .collect();
+    preview.push_str(ELISION);
+    preview
+}
+
 /// Extracts text inspector data from a [`View`].
 fn extract_text_data(view: &View) -> Option<TextInspectorData> {
     let tc = view.text_content()?;
-    let content = &tc.text;
-    let truncated = if content.len() > 80 {
-        format!("{}...", &content[..77])
-    } else {
-        content.clone()
-    };
 
     Some(TextInspectorData {
-        content: truncated,
+        content: text_preview(&tc.text),
         font_size: tc.font_size,
         color: tc.color.unwrap_or(Color::WHITE),
         font_family: tc.font_family.clone(),
@@ -2619,6 +2638,22 @@ mod tests {
             assert_eq!(ti.font_size, 16.0);
         }
         // Note: text_info might be on root or child depending on hit test
+    }
+
+    #[test]
+    fn text_preview_keeps_text_that_fits() {
+        let fits = "é".repeat(TEXT_PREVIEW_MAX_GRAPHEMES);
+        assert_eq!(text_preview(&fits), fits);
+    }
+
+    /// Each unit is four clusters in twelve bytes, so byte 77 falls inside
+    /// `本` and a code-point count would see five characters a unit.
+    #[test]
+    fn text_preview_elides_between_grapheme_clusters() {
+        let unit = "日本語e\u{301}";
+        let preview = text_preview(&unit.repeat(30));
+        assert_eq!(preview, format!("{}日...", unit.repeat(19)));
+        assert_eq!(preview.graphemes(true).count(), TEXT_PREVIEW_MAX_GRAPHEMES);
     }
 
     // === Step 2: Info panel extended properties ===

@@ -42,7 +42,7 @@
 //! recorder.save_to_file(None).ok();
 //! ```
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Maximum springs that can be tracked simultaneously.
 pub const MAX_SPRINGS: usize = 64;
@@ -53,7 +53,9 @@ const MAX_FRAMES: usize = 2400;
 /// Recorder configuration.
 #[derive(Debug, Clone)]
 pub struct RecorderConfig {
-    /// Sample rate in Hz (default: 60)
+    /// Most samples a second (default: 60): a `record` call sooner than
+    /// `1 / sample_rate` after the last sample is skipped. 0 removes the cap,
+    /// and every call samples.
     pub sample_rate: u32,
 }
 
@@ -404,12 +406,13 @@ impl PhysicsRecorder {
             return;
         }
 
-        // Rate limiting
         let now = Instant::now();
-        let sample_interval_ns = 1_000_000_000 / self.config.sample_rate as u64;
+        let min_interval = Duration::from_secs(1)
+            .checked_div(self.config.sample_rate)
+            .unwrap_or(Duration::ZERO);
 
         if let Some(last) = self.last_sample
-            && now.duration_since(last).as_nanos() < sample_interval_ns as u128
+            && now.duration_since(last) < min_interval
         {
             return;
         }
@@ -888,6 +891,20 @@ mod tests {
         recorder.record(0.5, |_| SpringSnapshot::from_1d(1.0, 0.0, 1.0, false));
 
         assert!(recorder.frame_count() >= 1);
+    }
+
+    #[test]
+    fn zero_sample_rate_samples_every_call() {
+        let mut recorder = PhysicsRecorder::new();
+        recorder.register_1d("test", 180.0, 1.0);
+        recorder.toggle();
+        recorder.config_mut().sample_rate = 0;
+
+        for _ in 0..3 {
+            recorder.record(0.5, |_| SpringSnapshot::from_1d(1.0, 0.0, 1.0, false));
+        }
+
+        assert_eq!(recorder.frame_count(), 3);
     }
 
     // === Playback tests ===
