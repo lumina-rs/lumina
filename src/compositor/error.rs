@@ -107,18 +107,6 @@ pub enum CompositorError {
     /// Call [`ViewTree::compute_layout`] before rendering.
     #[error("Layout not computed - call compute_layout() on the ViewTree first")]
     LayoutNotComputed,
-
-    /// Resource pool is exhausted.
-    ///
-    /// Too many render targets requested. The default limit is 4 concurrent
-    /// RTT ViewTrees per frame. Options:
-    /// - Reduce the number of ViewTrees with active render transforms
-    /// - Call `reset_view_tree_targets()` between render groups
-    /// - Increase the limit with `set_max_view_tree_targets(n)`
-    #[error(
-        "Resource pool exhausted - too many offscreen render targets. Use set_max_view_tree_targets() to increase limit"
-    )]
-    ResourcePoolExhausted,
 }
 
 impl CompositorError {

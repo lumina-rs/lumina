@@ -12,9 +12,10 @@ use std::borrow::Cow;
 use crate::CursorPosition;
 use crate::api::{CursorStyle, Quad, Style, TextureId};
 use crate::backend::textures::TextureManager;
-use crate::compositor::transformed_tree::TransformedTree;
+use crate::compositor::transformed_tree::{TransformedTree, image_texels};
 use crate::compositor::{
-    AutoBackdropRequest, Compositor, CompositorError, Dropped, OpaqueRegion, ScreenComposite,
+    AutoBackdropRequest, Compositor, CompositorError, Degraded, Dropped, OpaqueRegion,
+    ScreenComposite,
 };
 use crate::layout::{
     ClippedQuadGroup, FocusedIme, InteractionContext, LayerTransform, OverlayLayer, PositionedText,
@@ -40,6 +41,9 @@ pub(crate) struct FrameScene<'r> {
     /// draws — each with how many flat quads came before it, so its image
     /// keeps its call order among equal-z content.
     transformed_trees: Vec<(usize, TransformedTree)>,
+    /// Texels those trees' images take, against
+    /// [`Compositor::transformed_tree_budget`].
+    image_texels: u64,
     /// A clipped frame's content; when set, the frame draws on the clipped
     /// path.
     clipped: Option<ClippedScene>,
@@ -137,8 +141,9 @@ impl<'r> FrameScene<'r> {
 
     /// Adds a laid-out tree to the flat scene: its content, then its screen
     /// transition, shared-element morphs and overlays above it — or, when its
-    /// transform draws it as one image, that image. With `animated`, content
-    /// carries the hover, press and focus styles of `interaction`.
+    /// transform draws it as one image and the image fits the frame's budget,
+    /// that image. With `animated`, content carries the hover, press and focus
+    /// styles of `interaction`.
     pub(crate) fn add_tree(
         &mut self,
         compositor: &mut Compositor,
@@ -148,20 +153,14 @@ impl<'r> FrameScene<'r> {
     ) {
         self.note_platform_state(tree, interaction);
 
-        if let Some(transformed) = TransformedTree::capture(tree, animated.then_some(interaction)) {
-            let quads_before = self.flat_len();
-            self.transformed_trees.push((quads_before, transformed));
-            let overlay_draws =
-                crate::layout::overlay_poses(tree, compositor.logical_size(), OVERLAY_Z_STEP)
-                    .iter()
-                    .any(draws);
-            if tree.screen_transition().is_some()
-                || tree.shared_transition().is_some()
-                || overlay_draws
-            {
-                compositor.note_dropped(Dropped::TransformedTreeOverlays, 1);
+        if tree.needs_rtt() {
+            let texels = image_texels(tree, compositor.scale_factor());
+            if self.image_texels + texels > compositor.transformed_tree_budget() {
+                compositor.note_degraded(Degraded::TransformedTree, 1);
+            } else {
+                self.add_tree_image(compositor, interaction, tree, animated, texels);
+                return;
             }
-            return;
         }
 
         let scene = tree.flat_scene(animated.then_some(interaction));
@@ -203,6 +202,29 @@ impl<'r> FrameScene<'r> {
             }));
             queue_text(compositor, posed_text(scene.text, &pose));
             self.note_overlay_cursor(&overlay.tree, interaction);
+        }
+    }
+
+    /// Adds `tree` as one image of `texels` texels, rendered when the frame
+    /// draws. The image is the tree's content alone.
+    fn add_tree_image(
+        &mut self,
+        compositor: &mut Compositor,
+        interaction: &InteractionContext,
+        tree: &ViewTree,
+        animated: bool,
+        texels: u64,
+    ) {
+        self.image_texels += texels;
+        let transformed = TransformedTree::capture(tree, animated.then_some(interaction));
+        self.transformed_trees.push((self.flat_len(), transformed));
+        let overlay_draws =
+            crate::layout::overlay_poses(tree, compositor.logical_size(), OVERLAY_Z_STEP)
+                .iter()
+                .any(draws);
+        if tree.screen_transition().is_some() || tree.shared_transition().is_some() || overlay_draws
+        {
+            compositor.note_dropped(Dropped::TransformedTreeOverlays, 1);
         }
     }
 
@@ -383,22 +405,14 @@ impl<'r> FrameScene<'r> {
 
         compositor.note_dropped(Dropped::Image, textures.take_failed_images());
 
-        // A tree that cannot be drawn (every pooled target taken) is left out
-        // rather than failing the whole frame.
-        let mut inserted = 0;
-        for (quads_before, tree) in std::mem::take(&mut self.transformed_trees) {
-            match compositor.transformed_tree_quad(device, queue, encoder, textures, &tree) {
-                Ok(quad) => {
-                    let accumulated = self.accumulated_mut();
-                    let index = (quads_before + inserted).min(accumulated.len());
-                    accumulated.insert(index, quad);
-                    inserted += 1;
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "transformed view tree not drawn");
-                    compositor.note_dropped(Dropped::TransformedTree, 1);
-                }
-            }
+        for (inserted, (quads_before, tree)) in std::mem::take(&mut self.transformed_trees)
+            .into_iter()
+            .enumerate()
+        {
+            let quad = compositor.transformed_tree_quad(device, queue, encoder, textures, &tree)?;
+            let accumulated = self.accumulated_mut();
+            let index = (quads_before + inserted).min(accumulated.len());
+            accumulated.insert(index, quad);
         }
 
         if let Some(mut clipped) = self.clipped {

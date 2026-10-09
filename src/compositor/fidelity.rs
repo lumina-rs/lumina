@@ -19,9 +19,6 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Dropped {
-    /// A transformed tree left out of the frame: every pooled target was
-    /// taken, so its image could not be rendered.
-    TransformedTree,
     /// A transformed tree's screen transition, shared-element morphs and
     /// overlays: a tree drawn as one image renders its content alone.
     TransformedTreeOverlays,
@@ -55,8 +52,7 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 12] = [
-        Self::TransformedTree,
+    pub const ALL: [Self; 11] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
@@ -73,7 +69,6 @@ impl Dropped {
     /// What one is, what several are, and why it was dropped.
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::TransformedTree => ("transformed tree", "transformed trees", "target pool full"),
             Self::TransformedTreeOverlays => (
                 "transformed tree's overlays",
                 "transformed trees' overlays",
@@ -120,11 +115,16 @@ pub enum Degraded {
     /// A backdrop blur whose σ is past the deepest DualFilter chain, drawn at
     /// that chain's σ.
     BlurReach,
+    /// A transformed tree past the frame's image budget, drawn primitive by
+    /// primitive rather than as one image: its opacity applies to each
+    /// primitive, so translucent content shows through itself, and its text
+    /// rasterizes at the scaled size.
+    TransformedTree,
 }
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 1] = [Self::BlurReach];
+    pub const ALL: [Self; 2] = [Self::BlurReach, Self::TransformedTree];
 
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -132,6 +132,11 @@ impl Degraded {
                 "backdrop blur",
                 "backdrop blurs",
                 "clamped to the blur chain's reach",
+            ),
+            Self::TransformedTree => (
+                "transformed tree",
+                "transformed trees",
+                "drawn primitive by primitive, past the frame's image budget",
             ),
         }
     }
@@ -321,12 +326,15 @@ mod tests {
         let mut report = FidelityReport::default();
         assert_eq!(report.to_string(), "nothing dropped or approximated");
         report.note_dropped(Dropped::Glyph, 3);
-        report.note_dropped(Dropped::TransformedTree, 1);
+        report.note_dropped(Dropped::TextInstance, 1);
+        report.note_degraded(Degraded::TransformedTree, 1);
         report.note_degraded(Degraded::BlurReach, 2);
         assert_eq!(
             report.to_string(),
-            "1 transformed tree (target pool full); 3 glyphs (glyph atlas full); \
-             2 backdrop blurs approximated (clamped to the blur chain's reach)"
+            "1 text instance (text buffer full); 3 glyphs (glyph atlas full); \
+             2 backdrop blurs approximated (clamped to the blur chain's reach); \
+             1 transformed tree approximated \
+             (drawn primitive by primitive, past the frame's image budget)"
         );
     }
 

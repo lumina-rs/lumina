@@ -707,7 +707,7 @@ impl Compositor {
                     .contains(Pipeline::ColorMatrix)
                     .then(|| ColorMatrixPipeline::new(&device, surface_format)),
                 output_filter_target: None,
-                view_tree_targets: ViewTreeTargetPool::new(surface_format),
+                view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
             })
         } else {
             None
@@ -895,7 +895,7 @@ impl Compositor {
                 feedback_view_b: None,
                 color_matrix_pipeline: None,
                 output_filter_target: None,
-                view_tree_targets: ViewTreeTargetPool::new(format),
+                view_tree_targets: ViewTreeTargetPool::unbounded(format),
             });
         }
 
@@ -1231,7 +1231,7 @@ impl Compositor {
             feedback_view_b: None,
             color_matrix_pipeline: None,
             output_filter_target: None,
-            view_tree_targets: ViewTreeTargetPool::new(format),
+            view_tree_targets: ViewTreeTargetPool::unbounded(format),
         };
 
         #[cfg(feature = "gpu-profiler")]
@@ -1467,6 +1467,11 @@ impl Compositor {
     /// Counts `count` of `kind` as dropped from the current frame.
     pub(crate) fn note_dropped(&mut self, kind: super::Dropped, count: usize) {
         self.state.fidelity.note_dropped(kind, count);
+    }
+
+    /// Counts `count` of `kind` as drawn approximately in the current frame.
+    pub(crate) fn note_degraded(&mut self, kind: super::Degraded, count: usize) {
+        self.state.fidelity.note_degraded(kind, count);
     }
 
     /// Finalizes the active frame capture tracker.
@@ -1822,7 +1827,7 @@ impl Compositor {
             feedback_view_b: None,
             color_matrix_pipeline: None,
             output_filter_target: None,
-            view_tree_targets: ViewTreeTargetPool::new(surface_format),
+            view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
         });
 
         Ok(())
@@ -3809,7 +3814,7 @@ impl Compositor {
 
     /// Texels in the window: the unit layer memory is budgeted in, since it
     /// tracks both the device and how much filtered content can show.
-    fn screen_texels(&self) -> u64 {
+    pub(super) fn screen_texels(&self) -> u64 {
         let (width, height) = self.state.physical_size;
         u64::from(width) * u64::from(height)
     }
@@ -7020,12 +7025,11 @@ impl Compositor {
                         })?;
                         pool.release_active();
                         let mut acquire = || {
-                            pool.acquire_exact(&device, layer_w, layer_h, 1)
-                                .ok_or_else(|| {
-                                    CompositorError::RenderFailed(
-                                        "isolation pool holds fewer targets than one sum".into(),
-                                    )
-                                })
+                            pool.acquire(&device, layer_w, layer_h, 1).ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "isolation pool holds fewer targets than one sum".into(),
+                                )
+                            })
                         };
                         let scratch = acquire()?;
                         let accumulation = if layer.last { None } else { Some(acquire()?) };
@@ -7383,7 +7387,7 @@ impl Compositor {
                         // run in recording order: its scratch is this layer's.
                         pool.release_active();
                         (0..target_count)
-                            .map(|_| pool.acquire_exact(&device, rtt_w, rtt_h, mip_levels))
+                            .map(|_| pool.acquire(&device, rtt_w, rtt_h, mip_levels))
                             .collect::<Option<_>>()
                             .ok_or_else(|| {
                                 CompositorError::RenderFailed(
@@ -10161,8 +10165,10 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
         let target_index = resources
             .view_tree_targets
-            .acquire(device, width, height)
-            .ok_or(CompositorError::ResourcePoolExhausted)?;
+            .acquire(device, width, height, 1)
+            .ok_or_else(|| {
+                CompositorError::RenderFailed("the transformed-tree pool refused a target".into())
+            })?;
 
         // Convert Quad -> QuadInstance, translating to RTT texture coordinates.
         // The quads have positions in ViewTree's coordinate space (starting at bounds.x, bounds.y),
@@ -10878,37 +10884,6 @@ impl Compositor {
             .rtt_sdf_text_append_cursor = rtt_base + rtt_count;
 
         Ok(())
-    }
-
-    /// Sets the maximum number of concurrent ViewTree render targets.
-    ///
-    /// The default is 4, which is sufficient for most UIs with modals and
-    /// overlays. Increase this if you have many ViewTrees with active
-    /// render transforms (scale animations, opacity fades) visible simultaneously.
-    ///
-    /// # Memory Impact
-    ///
-    /// Each target uses approximately `width × height × 4` bytes. At 1080p,
-    /// that's ~8MB per target. Setting this to 8 would allow ~64MB of RTT memory.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Allow up to 8 concurrent RTT ViewTrees
-    /// compositor.set_max_view_tree_targets(8);
-    /// ```
-    pub fn set_max_view_tree_targets(&mut self, max: usize) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.view_tree_targets.set_max_active(max);
-        }
-    }
-
-    /// Returns the current maximum number of concurrent ViewTree render targets.
-    pub fn max_view_tree_targets(&self) -> usize {
-        self.resources
-            .as_ref()
-            .map(|r| r.view_tree_targets.max_active())
-            .unwrap_or(crate::compositor::resources::DEFAULT_MAX_ACTIVE_TARGETS)
     }
 
     /// Blits one finished screen into the scene at where it has slid to.
@@ -11761,10 +11736,14 @@ impl Compositor {
     ///
     /// Call at the end of each frame to return all acquired targets to the pool.
     /// This must be called after all rendering is complete but before starting
-    /// the next frame.
+    /// the next frame. Released images wait for reuse up to the frame's image
+    /// budget, so the next frame's trees find theirs.
     pub fn reset_view_tree_targets(&mut self) {
+        let idle = crate::compositor::resources::IdleLimit::Texels(self.transformed_tree_budget());
         if let Some(resources) = self.resources.as_mut() {
-            resources.view_tree_targets.end_frame();
+            let pool = &mut resources.view_tree_targets;
+            pool.set_idle_limit(idle);
+            pool.end_frame();
         }
     }
 }

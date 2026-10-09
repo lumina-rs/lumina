@@ -109,11 +109,6 @@ impl ViewTreeTarget {
         }
     }
 
-    /// Returns true if this target can accommodate the requested dimensions.
-    fn fits(&self, width: u32, height: u32) -> bool {
-        self.width >= width && self.height >= height
-    }
-
     /// Texels the target holds, every mip level counted: its memory, in
     /// units of its format's texel size.
     pub fn texels(&self) -> u64 {
@@ -121,24 +116,16 @@ impl ViewTreeTarget {
     }
 }
 
-/// Pool of reusable offscreen render targets for RTT ViewTrees.
-///
-/// ViewTrees with non-identity transforms are rendered to offscreen textures
-/// at 100% scale, then composited with the transform applied. This avoids
-/// font atlas exhaustion during scale animations.
-///
-/// # Sizing Strategy
-///
-/// Targets are sized to powers of 2 to improve reuse across different ViewTrees.
-/// A 380×290 modal gets a 512×512 target. The blit source rect handles actual bounds.
+/// Pool of reusable offscreen render targets, each acquired at an exact size:
+/// transformed trees' images, filter layers' scratch, morph sums.
 ///
 /// # Memory Budget
 ///
 /// Each target holds width × height texels of the pool's format (more with
-/// a mip chain). At most `max_active` targets are out at once, and released
-/// targets wait for reuse within the pool's [`IdleLimit`], each for at most
-/// [`MAX_IDLE_FRAMES`] frames — so a size seen once does not hold its texture
-/// for the pool's lifetime.
+/// a mip chain). At most `max_active` targets are out at once, when the pool
+/// has a cap, and released targets wait for reuse within the pool's
+/// [`IdleLimit`], each for at most [`MAX_IDLE_FRAMES`] frames — so a size
+/// seen once does not hold its texture for the pool's lifetime.
 pub struct ViewTreeTargetPool {
     /// Targets waiting for reuse, least recently released first.
     idle: Vec<IdleTarget>,
@@ -146,8 +133,9 @@ pub struct ViewTreeTargetPool {
     active: Vec<ViewTreeTarget>,
     /// Target format (matches swapchain).
     format: wgpu::TextureFormat,
-    /// Maximum number of targets out at once.
-    max_active: usize,
+    /// Maximum number of targets out at once; `None` when the caller bounds
+    /// what it acquires.
+    max_active: Option<usize>,
     /// How much of what it released the pool keeps for reuse.
     idle_limit: IdleLimit,
     /// Frames ended since the pool was created: the clock idle targets age by.
@@ -183,10 +171,6 @@ struct IdleTarget {
     released: u64,
 }
 
-/// Default maximum number of active RTT targets per frame.
-/// 4 targets × ~2MB each = ~8MB max for typical modals.
-pub const DEFAULT_MAX_ACTIVE_TARGETS: usize = 4;
-
 /// Frames an idle target is kept unused before its texture is dropped.
 pub const MAX_IDLE_FRAMES: u64 = 4;
 
@@ -200,11 +184,6 @@ fn pooled_target_size(n: u32) -> u32 {
 }
 
 impl ViewTreeTargetPool {
-    /// Creates a new empty pool with the default capacity.
-    pub fn new(format: wgpu::TextureFormat) -> Self {
-        Self::with_capacity(format, DEFAULT_MAX_ACTIVE_TARGETS)
-    }
-
     /// Creates a new empty pool with the specified maximum active targets,
     /// keeping as many idle.
     ///
@@ -216,8 +195,22 @@ impl ViewTreeTargetPool {
             idle: Vec::new(),
             active: Vec::new(),
             format,
-            max_active,
+            max_active: Some(max_active),
             idle_limit: IdleLimit::Targets(max_active),
+            frame: 0,
+        }
+    }
+
+    /// Creates a new empty pool that refuses no acquisition, for a caller
+    /// that bounds what it acquires. Until [`set_idle_limit`](Self::set_idle_limit),
+    /// it keeps only the targets each release returns.
+    pub fn unbounded(format: wgpu::TextureFormat) -> Self {
+        Self {
+            idle: Vec::new(),
+            active: Vec::new(),
+            format,
+            max_active: None,
+            idle_limit: IdleLimit::Targets(0),
             frame: 0,
         }
     }
@@ -228,72 +221,26 @@ impl ViewTreeTargetPool {
         self.idle_limit = limit;
     }
 
-    /// Returns the maximum number of active targets allowed.
-    pub fn max_active(&self) -> usize {
-        self.max_active
-    }
-
-    /// Sets the maximum number of active targets.
+    /// Acquires a render target of exactly `width` × `height` with
+    /// `mip_levels` levels, and returns its index among the active targets;
+    /// `None` when the pool's cap is reached.
     ///
-    /// This only affects future `acquire()` calls. Existing active targets
-    /// are not affected.
-    pub fn set_max_active(&mut self, max: usize) {
-        self.max_active = max;
-    }
-
-    /// Acquires a render target for a ViewTree with the given dimensions.
-    ///
-    /// Reuses existing targets when possible, creates new ones as needed.
-    /// Returns the index into the active targets array.
-    ///
-    /// # Arguments
-    ///
-    /// * `device` - wgpu device for texture creation
-    /// * `width` - Required width in physical pixels
-    /// * `height` - Required height in physical pixels
-    ///
-    /// # Returns
-    ///
-    /// Index into active targets, or `None` if max_active limit reached.
-    pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
-        if self.active.len() >= self.max_active {
-            tracing::warn!(
-                max_active = self.max_active,
-                "ViewTreeTargetPool: max active targets reached, skipping RTT"
-            );
-            return None;
-        }
-
-        let target_width = pooled_target_size(width);
-        let target_height = pooled_target_size(height);
-        let target = self
-            .take_idle(|t| t.fits(target_width, target_height))
-            .unwrap_or_else(|| {
-                ViewTreeTarget::new(device, self.format, target_width, target_height)
-            });
-
-        let index = self.active.len();
-        self.active.push(target);
-        Some(index)
-    }
-
-    /// Acquires a render target at the exact requested dimensions (no power-of-2
-    /// rounding) with exactly `mip_levels` levels.
-    ///
-    /// Use this when the render target must match the viewport exactly — e.g., content
-    /// layers where the SDF shader's viewport uniform must agree with the texture size,
-    /// or the layer-filter arm's subtree RTT and blur ping-pongs. A layer whose chain
-    /// holds a progressive blur asks for a mip chain; everything else passes `1`.
-    pub fn acquire_exact(
+    /// The size is exact so a pass's viewport uniform agrees with its target:
+    /// a tree's image, a filter layer's subtree and ping-pongs, a morph sum.
+    /// A layer whose chain holds a progressive blur asks for a mip chain;
+    /// everything else passes `1`.
+    pub fn acquire(
         &mut self,
         device: &wgpu::Device,
         width: u32,
         height: u32,
         mip_levels: u32,
     ) -> Option<usize> {
-        if self.active.len() >= self.max_active {
+        if let Some(max_active) = self.max_active
+            && self.active.len() >= max_active
+        {
             tracing::warn!(
-                max_active = self.max_active,
+                max_active,
                 active = self.active.len(),
                 "ViewTreeTargetPool: max active targets reached, skipping RTT"
             );
@@ -362,7 +309,7 @@ impl ViewTreeTargetPool {
     /// Gets the full target info for an active target.
     ///
     /// Only valid for indices returned by [`acquire`](Self::acquire) or
-    /// [`acquire_exact`](Self::acquire_exact) since the last release.
+    /// [`acquire`](Self::acquire) since the last release.
     ///
     /// For cross-frame caching, use `Arc<ViewTreeTarget>` directly instead of
     /// pool indices — see [`ContentLayerEntry`](super::content_layer::ContentLayerEntry).
@@ -1302,7 +1249,7 @@ pub struct CompositorResources {
     /// Pool of `Rgba16Float`/render-format targets for the layer-filter arm.
     /// Each filtered element needs three exact-size targets (the subtree RTT plus
     /// two blur ping-pongs), so this is a `ViewTreeTargetPool` (which hands out
-    /// exact-size targets via `acquire_exact`, matching each RTT viewport to its
+    /// exact-size targets via `acquire`, matching each RTT viewport to its
     /// texture). Lazily created in the filter dispatch arm at the compositor
     /// render format — the format the SDF/text pipelines already target, so the
     /// subtree pass validates and the premult composite reads it back correctly.
@@ -1343,7 +1290,7 @@ pub struct CompositorResources {
     /// Pool of render-format targets for the isolation arm. An
     /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum needs two exact-size
     /// targets: one scratch the layers flatten into one at a time, and one
-    /// accumulation the weighted results add up in. Sized with `acquire_exact`
+    /// accumulation the weighted results add up in. Sized with `acquire`
     /// for the same reason the filter pool is — each target *is* a viewport.
     pub isolation_pool: Option<ViewTreeTargetPool>,
 
@@ -1711,13 +1658,13 @@ mod tests {
 
     #[test]
     fn pool_starts_empty() {
-        let pool = ViewTreeTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        let pool = ViewTreeTargetPool::unbounded(wgpu::TextureFormat::Bgra8Unorm);
         assert_eq!(pool.idle_count(), 0);
     }
 
     /// Acquires one exact `size` target and releases it.
     fn cycle(pool: &mut ViewTreeTargetPool, device: &wgpu::Device, size: u32) {
-        pool.acquire_exact(device, size, size, 1).expect("a target");
+        pool.acquire(device, size, size, 1).expect("a target");
         pool.release_active();
     }
 
@@ -1728,15 +1675,14 @@ mod tests {
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 3);
         pool.set_idle_limit(IdleLimit::Targets(12));
         for _ in 0..3 {
-            pool.acquire_exact(device, 100, 50, 1).expect("a target");
+            pool.acquire(device, 100, 50, 1).expect("a target");
         }
-        assert!(pool.acquire_exact(device, 100, 50, 1).is_none());
+        assert!(pool.acquire(device, 100, 50, 1).is_none());
         pool.release_active();
         assert_eq!(pool.idle_count(), 3);
 
         for _ in 0..3 {
-            pool.acquire_exact(device, 100, 50, 1)
-                .expect("a released target");
+            pool.acquire(device, 100, 50, 1).expect("a released target");
         }
         assert_eq!(pool.idle_count(), 0, "the released targets were reused");
         pool.release_active();
@@ -1754,10 +1700,10 @@ mod tests {
         }
         assert_eq!(pool.idle_count(), 2);
 
-        pool.acquire_exact(device, 20, 20, 1).expect("a target");
+        pool.acquire(device, 20, 20, 1).expect("a target");
         assert_eq!(pool.idle_count(), 1, "the 20 px target was kept");
         pool.release_active();
-        pool.acquire_exact(device, 10, 10, 1).expect("a target");
+        pool.acquire(device, 10, 10, 1).expect("a target");
         assert_eq!(pool.idle_count(), 2, "the 10 px target was dropped");
     }
 
@@ -1793,7 +1739,7 @@ mod tests {
         pool.set_idle_limit(IdleLimit::Texels(1_000));
         cycle(&mut pool, device, 10);
         for _ in 0..3 {
-            pool.acquire_exact(device, 40, 40, 1).expect("a target");
+            pool.acquire(device, 40, 40, 1).expect("a target");
         }
         pool.release_active();
         assert_eq!(
@@ -1802,8 +1748,7 @@ mod tests {
             "the set just released stays whole; the older target goes"
         );
 
-        pool.acquire_exact(device, 40, 40, 1)
-            .expect("a released target");
+        pool.acquire(device, 40, 40, 1).expect("a released target");
         assert_eq!(pool.idle_count(), 2, "and serves the next acquisition");
     }
 
@@ -1813,7 +1758,7 @@ mod tests {
         let device = ctx.device();
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
         pool.set_idle_limit(IdleLimit::Texels(16 + 4));
-        pool.acquire_exact(device, 4, 4, 3).expect("a target");
+        pool.acquire(device, 4, 4, 3).expect("a target");
         pool.release_active();
         cycle(&mut pool, device, 1);
         assert_eq!(
@@ -1828,7 +1773,7 @@ mod tests {
         let ctx = test_context();
         let device = ctx.device();
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
-        pool.acquire_exact(device, 10, 10, 1).expect("a target");
+        pool.acquire(device, 10, 10, 1).expect("a target");
         for _ in 0..MAX_IDLE_FRAMES {
             pool.end_frame();
         }

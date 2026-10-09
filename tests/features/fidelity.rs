@@ -81,42 +81,90 @@ fn refused(frame: Result<Vec<u8>, HeadlessError>) -> FidelityReport {
     }
 }
 
+/// `tree` drawn as one image, moved by `offset`: a tree's root ignores its
+/// own insets, so the transform places it.
+fn as_image(mut tree: ViewTree, (x, y): (f32, f32)) -> ViewTree {
+    tree.set_transform(RenderTransform {
+        force_rtt: true,
+        ..RenderTransform::with_offset(x, y)
+    });
+    tree
+}
+
+/// Draws `trees` in one frame.
+fn draw_trees(ctx: &mut HeadlessContext, trees: &[ViewTree]) -> Result<Vec<u8>, HeadlessError> {
+    trees
+        .iter()
+        .fold(ctx.frame(CLEAR), |frame, tree| frame.view_tree(tree))
+        .render()
+}
+
+/// The indices of `boxes` (their top-left corners) whose centre is not red.
+fn unred(pixels: &[u8], boxes: &[(f32, f32)]) -> Vec<usize> {
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, (left, top))| {
+            let (x, y) = (*left as u32 + 40, *top as u32 + 30);
+            let at = ((y * W + x) * 4) as usize;
+            !(pixels[at] > 240 && pixels[at + 1] < 16 && pixels[at + 2] < 16)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_fifth_transformed_tree_is_reported_dropped() {
+fn twelve_small_transformed_trees_all_draw_as_images() {
     let mut ctx = text_context();
-    let trees: Vec<ViewTree> = (0..5)
-        .map(|i| {
-            let mut tree = laid_out(
-                &mut ctx,
-                boxed(10.0 + 70.0 * i as f32, 20.0, Color::RED, None),
-            );
-            tree.set_transform(RenderTransform {
-                force_rtt: true,
-                ..RenderTransform::new()
-            });
-            tree
+    let boxes: Vec<(f32, f32)> = (0..12)
+        .map(|i| (10.0 + 76.0 * (i % 5) as f32, 10.0 + 90.0 * (i / 5) as f32))
+        .collect();
+    let trees: Vec<ViewTree> = boxes
+        .iter()
+        .map(|&offset| {
+            as_image(
+                laid_out(&mut ctx, boxed(0.0, 0.0, Color::RED, None)),
+                offset,
+            )
         })
         .collect();
-    let draw = |ctx: &mut HeadlessContext| {
-        trees
-            .iter()
-            .fold(ctx.frame(CLEAR), |frame, tree| frame.view_tree(tree))
-            .render()
-    };
 
-    let report = refused(draw(&mut ctx));
-    assert_eq!(report.dropped(Dropped::TransformedTree), 1, "{report}");
-
-    ctx.allow_dropped(
-        Dropped::TransformedTree,
-        "five trees drawn as images, one past the transformed-tree target pool",
-    );
-    draw(&mut ctx).expect("an allowed drop returns the frame");
+    let pixels = draw_trees(&mut ctx, &trees).expect("every tree draws");
     assert_eq!(
-        ctx.last_fidelity_report().dropped(Dropped::TransformedTree),
-        1
+        ctx.last_fidelity_report()
+            .degraded(Degraded::TransformedTree),
+        0,
+        "twelve small images fit the frame's budget"
     );
+    assert_eq!(unred(&pixels, &boxes), Vec::<usize>::new());
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_transformed_tree_past_the_image_budget_draws_primitive_by_primitive() {
+    let mut ctx = text_context();
+    // Window-sized trees: the budget holds four screens of images.
+    let boxes: Vec<(f32, f32)> = (0..5).map(|i| (10.0 + 76.0 * i as f32, 20.0)).collect();
+    let trees: Vec<ViewTree> = boxes
+        .iter()
+        .map(|&(left, top)| {
+            as_image(
+                laid_out(&mut ctx, window(vec![boxed(left, top, Color::RED, None)])),
+                (0.0, 0.0),
+            )
+        })
+        .collect();
+
+    let pixels = draw_trees(&mut ctx, &trees).expect("an approximated tree still draws");
+    assert_eq!(
+        ctx.last_fidelity_report()
+            .degraded(Degraded::TransformedTree),
+        1,
+        "{}",
+        ctx.last_fidelity_report()
+    );
+    assert_eq!(unred(&pixels, &boxes), Vec::<usize>::new());
 }
 
 #[test]

@@ -10,12 +10,25 @@
 //!
 //! The quad is an ordinary quad, so it composites by the rules every quad
 //! does: z-sorted among the flat path's quads, or drawn in a clipped frame's
-//! unclipped group.
+//! unclipped group. That is why a frame's images are all alive at once: each
+//! is sampled by the main pass, after every tree has rendered. They share a
+//! budget of [`TRANSFORMED_TREE_SCREENS`], and a tree past it draws primitive
+//! by primitive instead.
 
 use crate::api::{ImageFit, Quad, Style, TextureId};
 use crate::backend::textures::TextureManager;
 use crate::compositor::{Compositor, CompositorError};
 use crate::layout::{InteractionContext, PositionedText, Rect, RenderTransform, ViewTree};
+
+/// Screens of texels (physical window width × height) the images of one
+/// frame's transformed trees take together.
+///
+/// Any value draws every tree: past it a tree draws primitive by primitive,
+/// which applies its opacity to each primitive, so translucent content shows
+/// through itself, and rasterizes its text at the scaled size. Four holds a
+/// cross-fade between two window-sized trees with a window-sized sheet fading
+/// over each, at no more memory than the layer cache's budget.
+pub(crate) const TRANSFORMED_TREE_SCREENS: u64 = 4;
 
 /// A tree's content captured untransformed, and the transform to draw it by.
 #[derive(Debug)]
@@ -27,24 +40,24 @@ pub(crate) struct TransformedTree {
 }
 
 impl TransformedTree {
-    /// Captures `tree` to draw as one image, or `None` when its transform
-    /// does not call for one ([`ViewTree::needs_rtt`]). With `interaction`,
-    /// the content carries the tree's hover, press and focus styles.
-    pub(crate) fn capture(
-        tree: &ViewTree,
-        interaction: Option<&InteractionContext>,
-    ) -> Option<Self> {
-        if !tree.needs_rtt() {
-            return None;
-        }
+    /// Captures `tree`, whose transform calls for an image
+    /// ([`ViewTree::needs_rtt`]), to draw as one. With `interaction`, the
+    /// content carries the tree's hover, press and focus styles.
+    pub(crate) fn capture(tree: &ViewTree, interaction: Option<&InteractionContext>) -> Self {
         let (quads, text) = tree.generate_render_data_untransformed(interaction);
-        Some(Self {
+        Self {
             quads,
             text,
             bounds: tree.cached_bounds().unwrap_or_default(),
             transform: tree.transform().copied().unwrap_or_default(),
-        })
+        }
     }
+}
+
+/// The texels `tree`'s image takes at `scale`.
+pub(crate) fn image_texels(tree: &ViewTree, scale: f32) -> u64 {
+    let (width, height) = physical_extent(tree.cached_bounds().unwrap_or_default(), scale);
+    u64::from(width) * u64::from(height)
 }
 
 /// The physical pixels a tree of logical `bounds` renders into at `scale`.
@@ -54,6 +67,11 @@ pub(crate) fn physical_extent(bounds: Rect, scale: f32) -> (u32, u32) {
 }
 
 impl Compositor {
+    /// Texels the images of one frame's transformed trees may take together.
+    pub(crate) fn transformed_tree_budget(&self) -> u64 {
+        TRANSFORMED_TREE_SCREENS * self.screen_texels()
+    }
+
     /// Renders `tree` into a pooled target and returns the quad that shows
     /// it. The target stays bound in `textures` until
     /// [`TextureManager::release_frame_targets`], which the caller runs once
@@ -62,9 +80,7 @@ impl Compositor {
     ///
     /// # Errors
     ///
-    /// [`CompositorError::ResourcePoolExhausted`] when every pooled target is
-    /// taken this frame, or [`CompositorError::NotInitialized`] without GPU
-    /// resources.
+    /// [`CompositorError::NotInitialized`] without GPU resources.
     pub(crate) fn transformed_tree_quad(
         &mut self,
         device: &wgpu::Device,
@@ -102,10 +118,9 @@ impl Compositor {
 
 /// The quad showing `tree` rendered at `scale` into a `target`-sized texture.
 ///
-/// The content fills the texture's top-left corner (the pool rounds targets
-/// up), so the texture scale picks out that corner: its exact extent, not the
-/// whole pixels around it, or a fractional width would shrink the image by
-/// up to a pixel. The quad takes the tree's lowest z, where its root would
+/// The target's sides are the content's rounded up to whole pixels, so the
+/// texture scale picks out the content's exact extent, not the whole pixels
+/// around it, or a fractional width would shrink the image by up to a pixel. The quad takes the tree's lowest z, where its root would
 /// draw: the image orders among other content as the tree's own quads would.
 fn composite_quad(
     texture: TextureId,

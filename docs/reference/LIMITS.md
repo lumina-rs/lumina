@@ -164,17 +164,23 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the frame (`RenderFailed`), and a frame holds any number of morphs
 - **Tested by:** `every_morph_fragment_draws_however_many_morphs`
 
-### `DEFAULT_MAX_ACTIVE_TARGETS`
+### `TRANSFORMED_TREE_SCREENS`
 
-`src/compositor/resources.rs`
+`src/compositor/transformed_tree.rs`
 
 - **Value:** `4`
-- **Unit:** count (transformed-tree targets alive at once, held to frame end)
-- **Bounds:** transformed trees drawn in one frame, one `view_tree_targets` target each
-- **Derived from:** none. "4 targets × ~2MB each = ~8MB max for typical modals" (audit L8)
-- **Past it:** the fifth transformed tree in a frame is not drawn (`ResourcePoolExhausted`,
-  `Dropped::TransformedTree`); `Compositor::set_max_view_tree_targets` raises it
-- **Tested by:** `a_fifth_transformed_tree_is_reported_dropped`
+- **Unit:** screens of texels (physical window width × height)
+- **Bounds:** texels the images of one frame's transformed trees take together; they stay alive
+  until the main pass samples them, so they cannot share targets as filter layers do. The pool
+  keeps as much again of released images for the next frame
+- **Derived from:** any value draws every tree, since past it a tree draws primitive by primitive;
+  four holds a cross-fade between two window-sized trees with a window-sized sheet fading over
+  each, at the layer cache's budget (audit: reasoned)
+- **Past it:** the tree draws primitive by primitive (`Degraded::TransformedTree`): its opacity
+  applies to each primitive, so translucent content shows through itself, and its text rasterizes
+  at the scaled size. Its transition, morphs and overlays draw, which an image leaves out
+- **Tested by:** `a_transformed_tree_past_the_image_budget_draws_primitive_by_primitive`,
+  `twelve_small_transformed_trees_all_draw_as_images`
 
 ### `MAX_IDLE_FRAMES`
 
@@ -196,9 +202,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** texels (target side)
-- **Bounds:** the smallest side `ViewTreeTargetPool::acquire` and `AlphaMaskTargetPool` allocate
-- **Derived from:** any value draws the same frame: both pools round sides up to a power of two and
-  sample only the content's corner (`texture_scale`, `texture_dims_for`) (audit: harmless)
+- **Bounds:** the smallest side `AlphaMaskTargetPool` allocates
+- **Derived from:** any value draws the same frame: the pool rounds sides up to a power of two and
+  samples only the content's corner (`texture_dims_for`) (audit: harmless)
 - **Past it:** below it, a side is raised to 64 before power-of-two rounding
 - **Tested by:** `pooled_target_size_has_a_minimum`
 
