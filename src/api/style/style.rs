@@ -3384,19 +3384,15 @@ fn adjust_brightness(color: &mut Color, adj: f32) {
     color.b = lerp_f32(color.b, target, amount);
 }
 
-/// Brightness-adjusts a gradient's live stops toward white (`adj > 0`) or
-/// black (`adj < 0`), the multi-stop counterpart of [`adjust_brightness`].
+/// Brightness-adjusts a gradient's stops toward white (`adj > 0`) or black
+/// (`adj < 0`), the multi-stop counterpart of [`adjust_brightness`]: stops
+/// hold straight alpha, as a flat fill does.
 fn adjust_gradient_brightness(
     gradient: &mut crate::backend::gradients::GradientDefinition,
     adj: f32,
 ) {
     for stop in &mut gradient.stops {
-        // Stops are premultiplied: white is (a, a, a, a).
-        let color = &mut stop.color;
-        let target = if adj > 0.0 { color.a } else { 0.0 };
-        for channel in [&mut color.r, &mut color.g, &mut color.b] {
-            *channel = lerp_f32(*channel, target, adj.abs());
-        }
+        adjust_brightness(&mut stop.color, adj);
     }
 }
 

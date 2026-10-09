@@ -1059,26 +1059,33 @@ fn style_apply_override_brightness_darkens_inline_gradient_stops() {
     assert_eq!(gradient.stops[0].color.a, 1.0);
 }
 
+/// Gradient stops hold straight alpha, so a translucent stop lightens toward
+/// white exactly as a translucent background does, its alpha untouched.
 #[test]
-fn style_apply_override_brightness_lightens_premultiplied_stops_toward_alpha() {
-    // A 50%-alpha mid-gray stop: premultiplied channels are 0.25. Full
-    // lighten must move rgb toward the premultiplied white (= alpha), not
-    // toward 1.0, or translucent stops would gain energy.
-    let base = Style::new().inline_gradient(
-        crate::Gradient::linear(90.0)
-            .stop(Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5), 0.0)
-            .stop(Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5), 1.0)
-            .build(),
-    );
-    let so = StyleOverride::new().brightness(1.0);
+fn style_apply_override_brightness_lightens_translucent_stops_like_a_flat_fill() {
+    let grey = Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5);
+    let so = StyleOverride::new().brightness(0.5);
 
-    let result = base.apply_override(&so, 1.0);
-    let gradient = result.inline_gradient.expect("inline gradient preserved");
-    let stop = gradient.stops[0].color;
-    assert!(
-        (stop.r - stop.a).abs() < 1e-6,
-        "rgb capped at alpha, got {stop:?}"
-    );
+    let flat = Style::new()
+        .background(grey)
+        .apply_override(&so, 1.0)
+        .background;
+    assert_eq!(flat, Color::linear_rgb(0.75, 0.75, 0.75).with_alpha(0.5));
+
+    let gradient = crate::Gradient::linear(90.0)
+        .stop(grey, 0.0)
+        .stop(grey, 1.0)
+        .build();
+    let result = Style::new()
+        .inline_gradient(gradient.clone())
+        .border_gradient(1.0, gradient)
+        .apply_override(&so, 1.0);
+    for stops in [result.inline_gradient, result.border_gradient] {
+        let stops = stops.expect("gradient preserved");
+        for stop in &stops.stops {
+            assert_eq!(stop.color, flat);
+        }
+    }
 }
 
 #[test]

@@ -689,6 +689,55 @@ fn promoted_style_gradient_matches_browser_midpoint() {
     );
 }
 
+/// Gradient stops hold straight alpha, as a flat fill does, so a brightness
+/// override lightens a translucent stop toward white exactly as it lightens a
+/// translucent background, and the two draw the same pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn brightened_translucent_stops_draw_like_a_brightened_flat_fill() {
+    use lumina::api::{Quad, Style, StyleOverride};
+
+    let mut harness =
+        pollster::block_on(GradientTestHarness::new(128, 64)).expect("Failed to create harness");
+
+    let grey = Color::linear_rgb(0.5, 0.5, 0.5).with_alpha(0.5);
+    let lighten = StyleOverride::new().brightness(0.5);
+    let flat = Style::new().background(grey);
+    let gradient = Style::new().inline_gradient(
+        Gradient::linear(0.0)
+            .stop(grey, 0.0)
+            .stop(grey, 1.0)
+            .build(),
+    );
+    let instances: Vec<_> = [(0.0, flat), (64.0, gradient)]
+        .into_iter()
+        .map(|(x, style)| {
+            Quad::new()
+                .at(x, 0.0)
+                .size(64.0, 64.0)
+                .with_style(style.apply_override(&lighten, 1.0))
+                .to_instance(harness.context.compositor_mut())
+        })
+        .collect();
+
+    harness
+        .context
+        .render(&instances, wgpu::Color::BLACK)
+        .expect("frame renders");
+    let pixels = harness.context.read_pixels().expect("read pixels");
+    let flat = crate::common::pixel_at(&pixels, 32, 32, 128).expect("flat quad in bounds");
+    let stops = crate::common::pixel_at(&pixels, 96, 32, 128).expect("gradient quad in bounds");
+
+    let off = (0..3)
+        .map(|c| flat[c].abs_diff(stops[c]))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        off <= 1,
+        "flat fill drew {flat:?}, gradient stops drew {stops:?}"
+    );
+}
+
 /// Golden: the same red→blue gradient in all three interpolation spaces,
 /// labelled, driven entirely through the Style API (the srgb and oklab strips
 /// exercise the simple-gradient promotion through real scene generation).
