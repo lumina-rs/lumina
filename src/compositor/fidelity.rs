@@ -25,9 +25,6 @@ pub enum Dropped {
     /// A transformed tree's screen transition, shared-element morphs and
     /// overlays: a tree drawn as one image renders its content alone.
     TransformedTreeOverlays,
-    /// A shared-element morph fragment skipped because the isolation pool
-    /// was exhausted.
-    MorphFragment,
     /// Text instances cut off at the end of the text instance buffer.
     TextInstance,
     /// Glyphs with no room in a full glyph atlas.
@@ -58,10 +55,9 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::TransformedTree,
         Self::TransformedTreeOverlays,
-        Self::MorphFragment,
         Self::TextInstance,
         Self::Glyph,
         Self::BackdropBlur,
@@ -83,7 +79,6 @@ impl Dropped {
                 "transformed trees' overlays",
                 "a tree drawn as one image renders its content alone",
             ),
-            Self::MorphFragment => ("morph fragment", "morph fragments", "isolation pool full"),
             Self::TextInstance => ("text instance", "text instances", "text buffer full"),
             Self::Glyph => ("glyph", "glyphs", "glyph atlas full"),
             Self::BackdropBlur => ("backdrop blur", "backdrop blurs", "over the blur budget"),
@@ -223,7 +218,7 @@ impl FidelityReport {
     }
 }
 
-/// `3 morph fragments (isolation pool full); 1 backdrop blur degraded (…)`.
+/// `3 glyphs (glyph atlas full); 1 backdrop blur approximated (…)`.
 impl fmt::Display for FidelityReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
@@ -325,12 +320,12 @@ mod tests {
     fn display_names_each_kind_once_with_its_cause() {
         let mut report = FidelityReport::default();
         assert_eq!(report.to_string(), "nothing dropped or approximated");
-        report.note_dropped(Dropped::MorphFragment, 3);
+        report.note_dropped(Dropped::Glyph, 3);
         report.note_dropped(Dropped::TransformedTree, 1);
         report.note_degraded(Degraded::BlurReach, 2);
         assert_eq!(
             report.to_string(),
-            "1 transformed tree (target pool full); 3 morph fragments (isolation pool full); \
+            "1 transformed tree (target pool full); 3 glyphs (glyph atlas full); \
              2 backdrop blurs approximated (clamped to the blur chain's reach)"
         );
     }

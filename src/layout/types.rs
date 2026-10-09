@@ -376,14 +376,16 @@ impl ClippedQuadGroup {
 pub struct IsolatedLayer {
     /// Identity of the accumulation this layer adds into. Layers sharing it
     /// are summed; the compositor keeps one accumulation buffer open at a
-    /// time, so a sum's layers must be consecutive in paint order.
+    /// time, so a sum's layers must be consecutive in paint order and share
+    /// their [`bounds`](Self::bounds).
     pub sum: u64,
     /// Routing identity for this layer's own text, mirroring
     /// [`FilterRegion::identity`]'s role: glyphs tagged with it render into
     /// this layer's offscreen target instead of the normal text phases.
     pub id: u64,
     /// The layer's extent in logical pixels `[x, y, width, height]` — what
-    /// the offscreen target covers, and where the sum composites to.
+    /// the offscreen target covers, and where the sum composites to. Every
+    /// layer of a sum has the same bounds.
     pub bounds: [f32; 4],
     /// Corner radii of the rounded clip applied when the sum composites into
     /// the scene. Content is *not* clipped inside the layer: isolation first,

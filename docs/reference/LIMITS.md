@@ -141,26 +141,28 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `1`
 - **Unit:** screens of texels (physical window width × height)
-- **Bounds:** texels of released scratch the layer-filter pool keeps for reuse (`IdleLimit::Texels`)
+- **Bounds:** texels of released scratch the layer-filter pool and the isolation pool each keep for
+  reuse (`IdleLimit::Texels`)
 - **Derived from:** idle scratch saves only an allocation, and `release_active` never drops the set
-  it just released, so a layer drawn every frame keeps its own targets (audit: reasoned)
+  it just released, so a layer or morph sum drawn every frame keeps its own targets (audit:
+  reasoned)
 - **Past it:** idle targets past one screen are dropped, least recently released first, never the
-  set just released; a later layer of a dropped size allocates anew. Nothing drawn changes
+  set just released; a later layer or sum of a dropped size allocates anew. Nothing drawn changes
 - **Tested by:** `a_texel_limit_drops_the_least_recently_released_first`,
   `the_targets_just_released_are_kept_past_any_limit`
 
-### `Compositor::render_clipped_quad_groups::POOL_CAPACITY`
+### `TARGETS_PER_SUM`
 
 `src/compositor/compositor.rs`
 
-- **Value:** `24`
-- **Unit:** count (isolation targets alive at once, held to frame end)
-- **Bounds:** shared-element morph sums in a frame: a target per one-layer sum, two per larger sum
-- **Derived from:** none. "for the ten concurrent morphs the shared-element band allows, plus
-  slack" (audit L5; false: `morph_z_base` clamps the index, and morphs past ten still render)
-- **Past it:** the 25th acquisition is refused and that morph fragment is not drawn
-  (`Dropped::MorphFragment`); two-layer cross-fades reach it at the thirteenth morph
-- **Tested by:** `morph_fragments_past_the_isolation_pool_are_reported_dropped`
+- **Value:** `2`
+- **Unit:** count (isolation targets one morph sum holds at once)
+- **Bounds:** targets the isolation pool hands out between two `release_active` calls: one sum
+- **Derived from:** a sum's add samples a layer's flattened scratch while writing the accumulation,
+  and a pass cannot sample its own target; each sum releases the previous one's before acquiring
+- **Past it:** unreachable: a sum asks for one target (a single layer) or two; a refusal would fail
+  the frame (`RenderFailed`), and a frame holds any number of morphs
+- **Tested by:** `every_morph_fragment_draws_however_many_morphs`
 
 ### `DEFAULT_MAX_ACTIVE_TARGETS`
 

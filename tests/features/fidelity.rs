@@ -186,7 +186,7 @@ fn hero_route(count: usize, size: f32, label: &str) -> View {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn morph_fragments_past_the_isolation_pool_are_reported_dropped() {
+fn every_morph_fragment_draws_however_many_morphs() {
     const HEROES: usize = 16;
     let mut ctx = text_context();
     let mut tree = laid_out(&mut ctx, hero_route(HEROES, 30.0, "a"));
@@ -206,8 +206,8 @@ fn morph_fragments_past_the_isolation_pool_are_reported_dropped() {
         1.0,
         &std::collections::HashSet::new(),
     );
-    // Mid-flight both endpoints show, and each morph's sum holds a scratch
-    // and an accumulation target to the end of the frame.
+    // Mid-flight both endpoints show, and each morph's sum flattens them
+    // through a scratch and an accumulation target.
     for _ in 0..240 {
         if tree.shared_transition().expect("morphing").progress >= 0.5 {
             break;
@@ -219,17 +219,25 @@ fn morph_fragments_past_the_isolation_pool_are_reported_dropped() {
         HEROES
     );
 
-    // Twelve sums fill the pool's 24 targets; the last four lose both of
-    // their fragments.
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
-    assert_eq!(report.dropped(Dropped::MorphFragment), 8, "{report}");
-
-    ctx.allow_dropped(
-        Dropped::MorphFragment,
-        "sixteen cross-fading morphs, past the isolation pool's twelve",
+    // A sum's targets are the next sum's once its composite is recorded, so
+    // sixteen sums need no more targets than one.
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("every fragment draws");
+    // Each hero's white corner is fragment content; the interpolated
+    // container beneath it is blue.
+    let undrawn: Vec<usize> = (0..HEROES)
+        .filter(|i| {
+            let x = 15 + (i % 6) as u32 * 64;
+            let y = 15 + (i / 6) as u32 * 64;
+            let at = ((y * W + x) * 4) as usize;
+            pixels[at..at + 3].iter().any(|&channel| channel < 240)
+        })
+        .collect();
+    assert!(
+        undrawn.is_empty(),
+        "heroes drawn without their fragments: {undrawn:?}"
     );
-    ctx.render_clipped_view_tree(&tree, CLEAR)
-        .expect("an allowed drop returns the frame");
 }
 
 #[test]

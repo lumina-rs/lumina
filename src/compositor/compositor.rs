@@ -93,6 +93,13 @@ fn apply_load_op(
 /// layer draws into the same targets and a frame holds any number of layers.
 const TARGETS_PER_FILTER: usize = 3;
 
+/// Targets a shared-element morph's sum takes: a scratch each layer flattens
+/// into, and the accumulation the add writes while sampling it. A sum of one
+/// layer takes the scratch alone. Like a filter layer's, they are scratch:
+/// once the sum's composite is recorded the next sum draws into them, so a
+/// frame holds any number of morphs.
+const TARGETS_PER_SUM: usize = 2;
+
 /// Screens of texels the layer cache holds. Layers are mostly what shows, so
 /// together they rarely pass a screen or two however many there are; four
 /// holds a screen of them and their reach, a screen-sized layer on each side
@@ -100,9 +107,10 @@ const TARGETS_PER_FILTER: usize = 3;
 /// while they fit.
 const CACHED_LAYER_SCREENS: u64 = 4;
 
-/// Screens of texels the layer pool keeps of released scratch, for layers
-/// that render every frame. Scratch saves only an allocation, and the set
-/// just released is kept past the limit, so one screen is enough.
+/// Screens of texels the layer-filter and isolation pools each keep of
+/// released scratch, for layers and morph sums that render every frame.
+/// Scratch saves only an allocation, and the set just released is kept past
+/// the limit, so one screen is enough.
 const IDLE_SCRATCH_SCREENS: u64 = 1;
 
 /// The compositor orchestrates rendering passes.
@@ -5888,25 +5896,20 @@ impl Compositor {
             pool.reset();
         }
 
-        // Each layer returned its scratch as the next one began; the last
-        // layer's goes back here. Every frame, filtered or not: idle targets
-        // age by frames, so a frame without filters still lets go of the
-        // scratch a finished filter animation left behind.
-        if let Some(resources) = self.resources.as_mut()
-            && let Some(pool) = resources.layer_filter_pool.as_mut()
-        {
-            pool.end_frame();
-        }
-
-        // The same for this frame's isolation targets (each sum's scratch and
-        // accumulation). Not gated on a `needs_` flag: an isolated layer is
-        // discovered inside the draw loop, and a pool that is never returned
-        // fills up over a handful of frames and then starts refusing targets
-        // mid-flight — the morph silently loses a fragment.
-        if let Some(resources) = self.resources.as_mut()
-            && let Some(pool) = resources.isolation_pool.as_mut()
-        {
-            pool.end_frame();
+        // Each filter layer and morph sum returned the previous one's scratch
+        // as it began; the last one's goes back here. Every frame, filtered or
+        // not: idle targets age by frames, so a frame without filters or
+        // morphs still lets go of the scratch a finished animation left behind.
+        if let Some(resources) = self.resources.as_mut() {
+            for pool in [
+                resources.layer_filter_pool.as_mut(),
+                resources.isolation_pool.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                pool.end_frame();
+            }
         }
 
         // Free filter layers not drawn for a few frames: a layer that left the
@@ -6953,17 +6956,17 @@ impl Compositor {
             std::collections::HashSet::new();
         let mut gi = 0;
 
-        /// The isolation accumulation currently open: the target its layers add
-        /// into, the scratch they flatten through, and the extent both share.
-        /// At most one is open at a time — a sum's layers are consecutive in
-        /// paint order and land in one band, so nothing interleaves between
-        /// them (see the band-unification pass in `render_clipped_quads`).
+        /// The isolation sum currently open: the scratch its layers flatten
+        /// through and, when it has more than one layer, the accumulation they
+        /// add into, both at the extent its layers share. At most one is open
+        /// at a time — a sum's layers are consecutive in paint order and land
+        /// in one band, so nothing interleaves between them (see the
+        /// band-unification pass in `render_clipped_quads`).
+        #[derive(Clone, Copy)]
         struct OpenSum {
             sum: u64,
-            accumulation: usize,
             scratch: usize,
-            width: u32,
-            height: u32,
+            accumulation: Option<usize>,
         }
         let mut open_sum: Option<OpenSum> = None;
 
@@ -6992,11 +6995,6 @@ impl Compositor {
                 // the same arithmetic, one target and one pass cheaper. That is
                 // the common case at both ends of a morph's flight.
 
-                // Two exact-size targets per concurrent sum (scratch +
-                // accumulation), for the ten concurrent morphs the
-                // shared-element band allows, plus slack.
-                const POOL_CAPACITY: usize = 24;
-
                 let device = self
                     .state
                     .stored_device
@@ -7020,19 +7018,25 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     resources.sdf_pipeline.surface_format()
                 };
+                // A morph's extent moves every frame of its flight but settles
+                // in its tail, where last frame's targets fit again.
+                let idle_scratch = crate::compositor::resources::IdleLimit::Texels(
+                    IDLE_SCRATCH_SCREENS * self.screen_texels(),
+                );
                 {
                     let resources = self
                         .resources
                         .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    if resources.isolation_pool.is_none() {
-                        resources.isolation_pool = Some(
+                    resources
+                        .isolation_pool
+                        .get_or_insert_with(|| {
                             crate::compositor::resources::ViewTreeTargetPool::with_capacity(
                                 format,
-                                POOL_CAPACITY,
-                            ),
-                        );
-                    }
+                                TARGETS_PER_SUM,
+                            )
+                        })
+                        .set_idle_limit(idle_scratch);
                     if resources.isolation_add.is_none() {
                         resources.isolation_add = Some(
                             resources
@@ -7049,37 +7053,40 @@ impl Compositor {
                     }
                 }
 
-                // A sum's layers share an extent; reuse the open scratch rather
-                // than holding a second identical target for the frame.
-                let reuse = open_sum
-                    .as_ref()
-                    .filter(|s| s.sum == layer.sum && s.width == layer_w && s.height == layer_h)
-                    .map(|s| s.scratch);
-                let scratch_idx = match reuse {
-                    Some(idx) => Some(idx),
-                    None => {
+                // A sum's first layer takes the sum's targets; the rest
+                // flatten through its scratch. The previous sum's composite is
+                // recorded, and passes run in recording order, so its targets
+                // are this sum's.
+                let (sum, opening) = match open_sum {
+                    Some(open) if open.sum == layer.sum => (open, false),
+                    _ => {
                         let resources = self
                             .resources
                             .as_mut()
                             .ok_or(CompositorError::NotInitialized)?;
-                        resources
-                            .isolation_pool
-                            .as_mut()
-                            .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h, 1))
+                        let pool = resources.isolation_pool.as_mut().ok_or_else(|| {
+                            CompositorError::RenderFailed("isolation pool not available".into())
+                        })?;
+                        pool.release_active();
+                        let mut acquire = || {
+                            pool.acquire_exact(&device, layer_w, layer_h, 1)
+                                .ok_or_else(|| {
+                                    CompositorError::RenderFailed(
+                                        "isolation pool holds fewer targets than one sum".into(),
+                                    )
+                                })
+                        };
+                        let scratch = acquire()?;
+                        let accumulation = if layer.last { None } else { Some(acquire()?) };
+                        let open = OpenSum {
+                            sum: layer.sum,
+                            scratch,
+                            accumulation,
+                        };
+                        (open, true)
                     }
                 };
-                let Some(scratch_idx) = scratch_idx else {
-                    tracing::debug!(
-                        sum = layer.sum,
-                        "isolation pool exhausted; skipping a morph fragment"
-                    );
-                    self.state
-                        .fidelity
-                        .note_dropped(super::Dropped::MorphFragment, 1);
-                    gi += 1;
-                    continue;
-                };
-                let scratch_view = {
+                let (scratch_view, accumulation_view) = {
                     let resources = self
                         .resources
                         .as_ref()
@@ -7087,7 +7094,10 @@ impl Compositor {
                     let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
                         CompositorError::RenderFailed("isolation pool not available".into())
                     })?;
-                    pool.get(scratch_idx).view.clone()
+                    (
+                        pool.get(sum.scratch).view.clone(),
+                        sum.accumulation.map(|index| pool.get(index).view.clone()),
+                    )
                 };
 
                 // Flatten this layer: quads source-over into a cleared target,
@@ -7172,55 +7182,13 @@ impl Compositor {
                     )?;
                 }
 
-                // Where the flattened layer goes: straight to the scene when it
-                // is the whole sum, otherwise added into the accumulation.
-                let alone = layer.last && open_sum.is_none();
-                if !alone {
-                    let opening = open_sum.is_none();
-                    if opening {
-                        let accumulation = {
-                            let resources = self
-                                .resources
-                                .as_mut()
-                                .ok_or(CompositorError::NotInitialized)?;
-                            resources
-                                .isolation_pool
-                                .as_mut()
-                                .and_then(|pool| pool.acquire_exact(&device, layer_w, layer_h, 1))
-                        };
-                        let Some(accumulation) = accumulation else {
-                            tracing::debug!(
-                                sum = layer.sum,
-                                "isolation pool exhausted; skipping a morph fragment"
-                            );
-                            self.state
-                                .fidelity
-                                .note_dropped(super::Dropped::MorphFragment, 1);
-                            gi += 1;
-                            continue;
-                        };
-                        open_sum = Some(OpenSum {
-                            sum: layer.sum,
-                            accumulation,
-                            scratch: scratch_idx,
-                            width: layer_w,
-                            height: layer_h,
-                        });
-                    }
-                    let Some(state) = open_sum.as_ref() else {
-                        gi += 1;
-                        continue;
-                    };
-                    let (accumulation_view, resources) = {
-                        let resources = self
-                            .resources
-                            .as_ref()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
-                            CompositorError::RenderFailed("isolation pool not available".into())
-                        })?;
-                        (pool.get(state.accumulation).view.clone(), resources)
-                    };
+                // Where the flattened layer goes: added into the accumulation
+                // when the sum has one, otherwise straight to the scene.
+                if let Some(accumulation_view) = &accumulation_view {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
                     let add = resources.isolation_add.as_ref().ok_or_else(|| {
                         CompositorError::RenderFailed("isolation add not initialized".into())
                     })?;
@@ -7229,10 +7197,10 @@ impl Compositor {
                         &device,
                         &crate::backend::pipelines::PremultCompositeParams {
                             source: &scratch_view,
-                            target: &accumulation_view,
+                            target: accumulation_view,
                             source_rect: [0.0, 0.0, 1.0, 1.0],
-                            dest_rect: [0.0, 0.0, state.width as f32, state.height as f32],
-                            viewport_size: [state.width as f32, state.height as f32],
+                            dest_rect: [0.0, 0.0, layer_w as f32, layer_h as f32],
+                            viewport_size: [layer_w as f32, layer_h as f32],
                             opacity: layer.weight,
                             clip_rect: [0.0; 4],
                             clip_corner_radii: [0.0; 4],
@@ -7246,18 +7214,9 @@ impl Compositor {
                 }
 
                 if layer.last {
-                    let (source_view, opacity) = match open_sum.take() {
-                        Some(state) => {
-                            let resources = self
-                                .resources
-                                .as_ref()
-                                .ok_or(CompositorError::NotInitialized)?;
-                            let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
-                                CompositorError::RenderFailed("isolation pool not available".into())
-                            })?;
-                            (pool.get(state.accumulation).view.clone(), 1.0)
-                        }
-                        None => (scratch_view.clone(), layer.weight),
+                    let (source_view, opacity) = match &accumulation_view {
+                        Some(accumulation_view) => (accumulation_view, 1.0),
+                        None => (&scratch_view, layer.weight),
                     };
 
                     // Isolation first, clip second — the same order the filter
@@ -7299,7 +7258,7 @@ impl Compositor {
                             encoder,
                             &device,
                             &crate::backend::pipelines::PremultCompositeParams {
-                                source: &source_view,
+                                source: source_view,
                                 target,
                                 source_rect: [0.0, 0.0, 1.0, 1.0],
                                 dest_rect: [origin_x, origin_y, layer_w as f32, layer_h as f32],
@@ -7319,6 +7278,7 @@ impl Compositor {
                     }
                 }
 
+                open_sum = (!layer.last).then_some(sum);
                 gi += 1;
             } else if let Some(FilterLayer {
                 region: filter_region,
