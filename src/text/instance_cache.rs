@@ -9,8 +9,19 @@
 //! # Invalidation
 //!
 //! Cached instances store UV coordinates into the glyph atlas. When the atlas
-//! grows or evicts shelves, these UVs become stale. Each cache entry records
-//! the atlas generation at creation time; mismatches trigger regeneration.
+//! evicts shelves, these UVs may name another glyph's texels. Each cache entry
+//! records the atlas generation at creation time; mismatches trigger
+//! regeneration. Growth keeps every UV, which is in texels.
+//!
+//! # Residency
+//!
+//! A hit draws glyphs without looking them up in the atlas, so the atlas
+//! cannot see that the frame uses them. Each entry carries the
+//! [`AtlasRows`] its glyphs sit on; a caller drawing a hit keeps those rows in
+//! the atlas first, or a full atlas may evict them and write another glyph
+//! over texels the same frame samples. Only complete runs are cached: a run
+//! that lost glyphs to a full atlas must try again, and report the loss, the
+//! next frame.
 //!
 //! Entries also record the text renderer's font generation. Loading a font at
 //! runtime bumps it, which invalidates every entry shaped before the load —
@@ -21,6 +32,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
+use crate::text::shelf_packer::AtlasRows;
 
 /// Maximum number of entries before LRU eviction kicks in.
 const MAX_ENTRIES: usize = 512;
@@ -37,6 +49,20 @@ pub(crate) enum CachedInstances {
     Styled(Vec<StyledTextInstance>),
 }
 
+impl CachedInstances {
+    /// The atlas rows the glyphs sit on: a plain glyph's own UV rectangle, a
+    /// styled glyph's bounds (its UV rectangle is widened for the outline and
+    /// shadow).
+    fn atlas_rows(&self) -> AtlasRows {
+        match self {
+            Self::Plain(instances) => AtlasRows::of(instances.iter().map(|glyph| glyph.uv)),
+            Self::Styled(instances) => {
+                AtlasRows::of(instances.iter().map(|glyph| glyph.glyph_uv_bounds))
+            }
+        }
+    }
+}
+
 /// A single cache entry storing generated text instances.
 #[derive(Debug, Clone)]
 struct TextInstanceCacheEntry {
@@ -44,6 +70,8 @@ struct TextInstanceCacheEntry {
     instances: CachedInstances,
     /// Position at which instances were generated (for delta computation).
     base_position: [f32; 2],
+    /// The atlas rows the glyphs sit on, kept resident on every hit.
+    rows: AtlasRows,
     /// Atlas generation when instances were created.
     atlas_generation: u64,
     /// Text renderer font generation when instances were created.
@@ -101,7 +129,8 @@ impl TextInstanceCache {
         self.evict_stale();
     }
 
-    /// Looks up cached instances by content hash.
+    /// Looks up cached instances by content hash, with the position they were
+    /// made at and the atlas rows a caller drawing them must keep resident.
     ///
     /// Returns `None` if:
     /// - No entry exists for this hash
@@ -113,7 +142,7 @@ impl TextInstanceCache {
         content_hash: u64,
         atlas_generation: u64,
         font_generation: u64,
-    ) -> Option<(&CachedInstances, [f32; 2])> {
+    ) -> Option<(&CachedInstances, [f32; 2], &AtlasRows)> {
         // Check generations first to decide hit vs stale
         let generations_match = self.entries.get(&content_hash).is_some_and(|e| {
             e.atlas_generation == atlas_generation && e.font_generation == font_generation
@@ -139,14 +168,15 @@ impl TextInstanceCache {
         if let Some(entry) = self.entries.get_mut(&content_hash) {
             entry.last_access_frame = current_frame;
             self.frame_hits += 1;
-            Some((&entry.instances, entry.base_position))
+            Some((&entry.instances, entry.base_position, &entry.rows))
         } else {
             self.frame_misses += 1;
             None
         }
     }
 
-    /// Inserts generated instances into the cache.
+    /// Inserts generated instances into the cache: a complete run, every
+    /// glyph of it in the atlas.
     pub fn insert(
         &mut self,
         content_hash: u64,
@@ -158,6 +188,7 @@ impl TextInstanceCache {
         self.entries.insert(
             content_hash,
             TextInstanceCacheEntry {
+                rows: instances.atlas_rows(),
                 instances,
                 base_position,
                 atlas_generation,
@@ -528,7 +559,7 @@ mod tests {
 
         let result = cache.get(hash, atlas_gen, 0);
         assert!(result.is_some());
-        let (cached, base_pos) = result.unwrap();
+        let (cached, base_pos, _) = result.unwrap();
         assert_eq!(base_pos, [100.0, 200.0]);
         match cached {
             CachedInstances::Plain(insts) => assert_eq!(insts.len(), 1),
@@ -580,7 +611,7 @@ mod tests {
         ];
         cache.insert(42, CachedInstances::Plain(instances), [100.0, 200.0], 0, 0);
 
-        let (cached, base_pos) = cache.get(42, 0, 0).unwrap();
+        let (cached, base_pos, _) = cache.get(42, 0, 0).unwrap();
         let new_pos = [150.0, 300.0];
         let delta = [new_pos[0] - base_pos[0], new_pos[1] - base_pos[1]];
 
@@ -666,6 +697,51 @@ mod tests {
         cache.clear();
         assert_eq!(cache.entries.len(), 0);
         assert!(cache.get(42, 0, 0).is_none());
+    }
+
+    #[test]
+    fn a_hit_names_the_rows_its_glyphs_sit_on() {
+        let mut cache = TextInstanceCache::new();
+        let mut low = make_test_instance(0.0, 0.0);
+        low.uv = [40.0, 64.0, 52.0, 80.0];
+        let mut high = make_test_instance(12.0, 0.0);
+        high.uv = [0.0, 0.0, 9.0, 14.0];
+        let mut beside = make_test_instance(24.0, 0.0);
+        beside.uv = [53.0, 64.0, 60.0, 79.0];
+        cache.insert(
+            42,
+            CachedInstances::Plain(vec![low, high, beside]),
+            [0.0, 0.0],
+            0,
+            0,
+        );
+        let (_, _, rows) = cache.get(42, 0, 0).expect("hit");
+        assert_eq!(
+            *rows,
+            AtlasRows::of([[0.0, 0.0, 0.0, 0.0], [0.0, 64.0, 0.0, 0.0]])
+        );
+    }
+
+    #[test]
+    fn a_styled_hit_names_its_glyph_bounds_rows_not_its_widened_uv() {
+        let mut cache = TextInstanceCache::new();
+        let mut glyph = StyledTextInstance::with_style(
+            [0.0, 0.0],
+            [10.0, 10.0],
+            [8.0, 28.0, 30.0, 50.0],
+            [1.0; 4],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0],
+            [0.0; 4],
+            1.0,
+            [0.0; 4],
+            [0.0, 0.0],
+            0.0,
+        );
+        glyph.glyph_uv_bounds = [10.0, 32.0, 28.0, 46.0];
+        cache.insert(42, CachedInstances::Styled(vec![glyph]), [0.0, 0.0], 0, 0);
+        let (_, _, rows) = cache.get(42, 0, 0).expect("hit");
+        assert_eq!(*rows, AtlasRows::of([[0.0, 32.0, 0.0, 0.0]]));
     }
 
     #[test]

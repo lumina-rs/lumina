@@ -59,7 +59,7 @@ struct InstanceInput {
     @location(8) inst_outline_color: vec4<f32>,
     @location(9) inst_outline_params: vec4<f32>,  // [width, _, _, _]
     @location(10) inst_shadow_color: vec4<f32>,
-    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (UV units)
+    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (atlas texels)
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
     @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
@@ -163,20 +163,22 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
-    // Interpolate UV coordinates
+    // Instance UVs are atlas texels, which survive the atlas growing
+    // mid-frame; normalize them by the size of the atlas bound now.
+    let atlas_texels = vec2<f32>(textureDimensions(sdf_atlas));
     out.uv = mix(
         instance.inst_uv.xy,
         instance.inst_uv.zw,
         vertex.uv
-    );
+    ) / atlas_texels;
 
     out.color = instance.inst_color;
     out.outline_color = instance.inst_outline_color;
     out.outline_width = instance.inst_outline_params.x;
     out.shadow_color = instance.inst_shadow_color;
-    out.shadow_offset = instance.inst_shadow_params.xy;
+    out.shadow_offset = instance.inst_shadow_params.xy / atlas_texels;
     out.screen_px_range = screen_px_range;
-    out.glyph_uv_bounds = instance.inst_glyph_uv_bounds;
+    out.glyph_uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
 
     return out;

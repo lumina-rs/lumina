@@ -97,6 +97,9 @@ pub struct HeadlessConfig {
     pub with_text: bool,
     /// Enable vibrant (backdrop-adaptive) text pipeline
     pub with_vibrant_text: bool,
+    /// The glyph atlas's starting and largest side, in texels; `None` keeps
+    /// [`CompositorBuilder`]'s. See [`glyph_atlas`](Self::glyph_atlas).
+    pub glyph_atlas: Option<(u32, u32)>,
     /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
     /// mapping) on readback for a display of this encoding, the way the
     /// windowed renderer presents.
@@ -117,6 +120,7 @@ impl Default for HeadlessConfig {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
             with_vibrant_text: false,
+            glyph_atlas: None,
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
@@ -194,6 +198,17 @@ impl HeadlessConfig {
     pub fn with_vibrant_text(mut self) -> Self {
         self.with_text = true;
         self.with_vibrant_text = true;
+        self
+    }
+
+    /// Starts the glyph atlas `size` texels a side and lets it grow to
+    /// `max_size`, as [`CompositorBuilder::glyph_atlas_size`] and
+    /// [`glyph_atlas_max_size`](CompositorBuilder::glyph_atlas_max_size) do.
+    ///
+    /// A small atlas puts a scene under atlas pressure with a few lines of
+    /// text.
+    pub fn glyph_atlas(mut self, size: u32, max_size: u32) -> Self {
+        self.glyph_atlas = Some((size, max_size));
         self
     }
 
@@ -426,6 +441,11 @@ impl HeadlessContext {
 
         if config.with_text {
             builder = builder.with_text();
+        }
+        if let Some((size, max_size)) = config.glyph_atlas {
+            builder = builder
+                .glyph_atlas_size(size)
+                .glyph_atlas_max_size(max_size);
         }
 
         if config.with_vibrant_text {

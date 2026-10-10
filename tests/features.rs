@@ -96,3 +96,6 @@ mod pass_uniforms;
 
 #[path = "features/frame_text.rs"]
 mod frame_text;
+
+#[path = "features/glyph_atlas.rs"]
+mod glyph_atlas;

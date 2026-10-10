@@ -34,7 +34,8 @@ fn blit_pipeline_bind_group_caching() {
     assert_eq!(pipeline.cached_bind_group_count(), 0);
 }
 
-/// Test that TextPipeline caches atlas bind groups correctly
+/// TextPipeline caches the atlas bind group for the view it binds, and builds
+/// a new one for a new view — the atlas growing into a new texture.
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn text_pipeline_bind_group_caching() {
@@ -45,40 +46,37 @@ fn text_pipeline_bind_group_caching() {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let pipeline = TextPipeline::new(ctx.device(), ctx.queue(), wgpu::TextureFormat::Rgba8Unorm);
-
-    // Initially, cache should be empty
     assert_eq!(pipeline.cached_bind_group_count(), 0);
 
-    // Create a test atlas texture
-    let atlas_texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Test Atlas"),
-        size: wgpu::Extent3d {
-            width: 512,
-            height: 512,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let atlas_view = |side: u32| {
+        ctx.device()
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Test Atlas"),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
 
-    // Create bind group
-    let key = pipeline.ensure_atlas_bind_group_cached(ctx.device(), &atlas_view);
-
-    // Verify it was cached
+    let small = atlas_view(512);
+    let first = pipeline.atlas_bind_group(ctx.device(), &small);
     assert_eq!(pipeline.cached_bind_group_count(), 1);
-    assert!(pipeline.get_cached_atlas_bind_group(key).is_some());
+    assert_eq!(pipeline.atlas_bind_group(ctx.device(), &small), first);
 
-    // Ensuring the same view again should reuse the entry, not add one
-    let key2 = pipeline.ensure_atlas_bind_group_cached(ctx.device(), &atlas_view);
-    assert_eq!(key, key2);
+    let grown = atlas_view(1024);
+    let second = pipeline.atlas_bind_group(ctx.device(), &grown);
+    assert_ne!(second, first, "a new view gets a bind group of its own");
     assert_eq!(pipeline.cached_bind_group_count(), 1);
 
-    // Clear should reset
     pipeline.clear_bind_group_cache();
     assert_eq!(pipeline.cached_bind_group_count(), 0);
 }

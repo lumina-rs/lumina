@@ -360,7 +360,7 @@ pub use backend::pipelines::{SdfTextPipeline, SdfTextUniforms};
 #[cfg(feature = "text-sdf")]
 pub use text::{
     GeneratedSdfGlyph, SdfAtlas, SdfCacheKey, SdfGenerator, SdfGeneratorConfig, SdfGlyphLocation,
-    SdfGlyphMetrics, SdfGlyphUv,
+    SdfGlyphMetrics,
 };
 
 // Platform integration re-exports (Linux DRM/KMS only)

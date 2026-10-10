@@ -71,6 +71,7 @@ mod field;
 pub(crate) mod instance_cache;
 mod renderer;
 mod selection;
+pub(crate) mod shelf_packer;
 mod shortcuts;
 pub(crate) mod snap;
 mod style;
@@ -84,7 +85,7 @@ mod sdf_atlas;
 mod sdf_generator;
 
 // Re-exports
-pub use atlas::{AtlasStats, GlyphAtlas, GlyphLocation, GlyphUv};
+pub use atlas::{AtlasError, AtlasStats, GlyphAtlas, GlyphLocation};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use fallback::{
@@ -106,7 +107,7 @@ pub use transform::TextTransform;
 pub use undo::{DEFAULT_GROUP_TIMEOUT_MS, DEFAULT_MAX_HISTORY, UndoManager};
 
 #[cfg(feature = "text-sdf")]
-pub use sdf_atlas::{SdfAtlas, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics, SdfGlyphUv};
+pub use sdf_atlas::{SdfAtlas, SdfAtlasError, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics};
 
 #[cfg(feature = "text-sdf")]
 pub use sdf_generator::{GeneratedSdfGlyph, SdfGenerator, SdfGeneratorConfig};

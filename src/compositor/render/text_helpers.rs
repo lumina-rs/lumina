@@ -46,7 +46,6 @@ pub(crate) fn accumulate_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let scale_factor = text_renderer.scale_factor();
-    let atlas_gen = glyph_atlas.generation();
     let font_gen = text_renderer.font_generation();
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
@@ -71,13 +70,9 @@ pub(crate) fn accumulate_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = snapped.position;
 
-    // Check cache — clone data to release borrow before extending buffers
-    let cached = state
-        .text_instance_cache
-        .get(content_hash, atlas_gen, font_gen)
-        .map(|(instances, base_pos)| (instances.clone(), base_pos));
-
-    if let Some((cached_instances, base_pos)) = cached {
+    if let Some((cached_instances, base_pos)) =
+        cached_run(state, glyph_atlas, content_hash, font_gen)
+    {
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
         let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
@@ -111,26 +106,27 @@ pub(crate) fn accumulate_text_instances(
         content = %truncate_for_log(&text.content),
         font_size = text.font_size,
         hash = content_hash,
-        atlas_gen = atlas_gen,
         "text cache miss"
     );
     state.text_upload_needed = true;
 
     let buffer = create_text_buffer(text_renderer, text);
 
+    let skipped_before = text_renderer.skipped_glyphs();
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
         let instances =
             text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, origin, style);
 
-        // Cache the raw instances
-        state.text_instance_cache.insert(
-            content_hash,
-            CachedInstances::Styled(instances.clone()),
-            origin,
-            atlas_gen,
-            font_gen,
-        );
+        if text_renderer.skipped_glyphs() == skipped_before {
+            state.text_instance_cache.insert(
+                content_hash,
+                CachedInstances::Styled(instances.clone()),
+                origin,
+                glyph_atlas.generation(),
+                font_gen,
+            );
+        }
 
         let params = TextTransformParams {
             delta: None,
@@ -151,14 +147,15 @@ pub(crate) fn accumulate_text_instances(
             text.letter_spacing,
         );
 
-        // Cache the raw instances
-        state.text_instance_cache.insert(
-            content_hash,
-            CachedInstances::Plain(instances.clone()),
-            origin,
-            atlas_gen,
-            font_gen,
-        );
+        if text_renderer.skipped_glyphs() == skipped_before {
+            state.text_instance_cache.insert(
+                content_hash,
+                CachedInstances::Plain(instances.clone()),
+                origin,
+                glyph_atlas.generation(),
+                font_gen,
+            );
+        }
 
         let params = TextTransformParams {
             delta: None,
@@ -205,7 +202,6 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let scale_factor = text_renderer.scale_factor();
-    let atlas_gen = glyph_atlas.generation();
     let font_gen = text_renderer.font_generation();
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
@@ -230,13 +226,9 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = snapped.position;
 
-    // Check cache
-    let cached = state
-        .text_instance_cache
-        .get(content_hash, atlas_gen, font_gen)
-        .map(|(instances, base_pos)| (instances.clone(), base_pos));
-
-    if let Some((cached_instances, base_pos)) = cached {
+    if let Some((cached_instances, base_pos)) =
+        cached_run(state, glyph_atlas, content_hash, font_gen)
+    {
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
         let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
@@ -265,6 +257,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
 
     let buffer = create_text_buffer(text_renderer, text);
 
+    let skipped_before = text_renderer.skipped_glyphs();
     let instances = text_renderer.prepare_buffer_spaced(
         &buffer,
         glyph_atlas,
@@ -274,14 +267,15 @@ pub(crate) fn accumulate_vibrant_text_instances(
         text.letter_spacing,
     );
 
-    // Cache the raw instances
-    state.text_instance_cache.insert(
-        content_hash,
-        CachedInstances::Plain(instances.clone()),
-        origin,
-        atlas_gen,
-        font_gen,
-    );
+    if text_renderer.skipped_glyphs() == skipped_before {
+        state.text_instance_cache.insert(
+            content_hash,
+            CachedInstances::Plain(instances.clone()),
+            origin,
+            glyph_atlas.generation(),
+            font_gen,
+        );
+    }
 
     let params = TextTransformParams {
         delta: None,
@@ -294,6 +288,28 @@ pub(crate) fn accumulate_vibrant_text_instances(
     append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
 
     Ok(())
+}
+
+/// A run's cached instances and the position they were made at, their glyphs
+/// kept resident for this frame: a hit draws them without looking them up, so
+/// the atlas would otherwise see them as unused and could evict them while
+/// this frame samples them.
+///
+/// Runs reach the cache only whole, so a miss is also how a run that lost
+/// glyphs to a full atlas retries them — and reports the loss — every frame.
+#[cfg(feature = "text")]
+fn cached_run(
+    state: &mut CompositorState,
+    glyph_atlas: &mut crate::text::GlyphAtlas,
+    content_hash: u64,
+    font_generation: u64,
+) -> Option<(CachedInstances, [f32; 2])> {
+    let (instances, base_position, rows) =
+        state
+            .text_instance_cache
+            .get(content_hash, glyph_atlas.generation(), font_generation)?;
+    glyph_atlas.keep(rows);
+    Some((instances.clone(), base_position))
 }
 
 /// Transform parameters applied to cached text instances.

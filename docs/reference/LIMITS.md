@@ -349,8 +349,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   device is known
 - **Derived from:** V3DV on Raspberry Pi reports `max_texture_dimension_2d` 4096, below WebGPU's
   default of 8192; `device_limits` takes texture limits from the adapter for the same reason
-- **Past it:** atlases stop doubling at 4096²; a full atlas evicts stale shelves, then skips glyphs
-  (audit L11). A larger requested maximum is kept up to the device's limit, clamped with a warning
+- **Past it:** atlases stop doubling at 4096²; a full atlas evicts what the frame does not draw, and
+  skips only glyphs the frame's own cannot make room for (audit L11). A larger requested maximum is
+  kept up to the device's limit, clamped with a warning
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`
 
 ### `MAX_FRAME_LATENCY`
@@ -836,36 +837,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** how far the R8 glyph atlas grows by doubling: 4096², 16 MiB
 - **Derived from:** `PORTABLE_TEXTURE_LIMIT`, 4096: V3DV on Raspberry Pi caps 2D textures there, below
   WebGPU's default 8192. `GlyphAtlas::new` also clamps to the device's own limit, with a warning.
-- **Past it:** growth stops; a full atlas evicts shelves unused for 300 frames, and when none is that
-  old the glyph is skipped (`EVICTION_MIN_AGE_FRAMES`).
+- **Past it:** growth stops, and a full atlas evicts the least recently used shelves the frame does
+  not draw. Only when the glyphs one frame draws fill the atlas — packed in shelves, which are
+  evicted whole — is a glyph skipped, counted as `Dropped::Glyph` every frame it is missing (audit
+  L11).
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
-  `growth_doubles_up_to_the_max`
-
-### `EVICTION_MIN_AGE_FRAMES`
-
-`src/text/atlas.rs`
-
-- **Value:** `300`
-- **Unit:** frames (compositor render calls)
-- **Bounds:** how long a glyph-atlas shelf must go unused before a full atlas may evict it
-- **Derived from:** none. "Minimum number of frames a shelf must be unused before it can be evicted."
-  A frame count standing in for time: 5 s at 60 Hz, 1.25 s at 240 Hz (audit L11, L21).
-- **Past it:** at full size with every shelf used within 300 frames, a new glyph is skipped
-  (`Dropped::Glyph`); the run's partial instances stay cached until the atlas generation moves.
-- **Tested by:** untested
-
-### `GlyphAtlas::try_evict_and_allocate::MAX_EVICTION_ROUNDS`
-
-`src/text/atlas.rs`
-
-- **Value:** `2`
-- **Unit:** count (shelf evictions per insert)
-- **Bounds:** shelves a full glyph atlas evicts to place one glyph
-- **Derived from:** none. "Tries up to 2 eviction rounds (in case the first evicted shelf is too short
-  for the requested glyph)."; a second shelf can be too short as well (audit L11).
-- **Past it:** if neither evicted shelf fits, the glyph is skipped, counted but not warned, after both
-  shelves' glyphs were dropped; the generation bump makes the next frame retry and evict two more.
-- **Tested by:** untested
+  `growth_doubles_up_to_the_max`, `the_previous_frames_glyphs_make_room_for_this_frames`,
+  `still_text_draws_as_itself_while_the_atlas_evicts`, `glyphs_past_the_atlas_are_reported_dropped`
 
 ### `SdfAtlas::DEFAULT_MAX_SIZE`
 
@@ -876,36 +854,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** how far the RGBA8 SDF glyph atlas grows by doubling: 4096², 64 MiB
 - **Derived from:** `PORTABLE_TEXTURE_LIMIT`, 4096: V3DV on Raspberry Pi caps 2D textures there, below
   WebGPU's default 8192. `SdfAtlas::new` also clamps to the device's own limit, with a warning.
-- **Past it:** growth stops; a full atlas evicts shelves unused for 300 frames, and when none is that
-  old the glyph is skipped and retried next frame (`EVICTION_MIN_AGE_FRAMES`).
+- **Past it:** as `GlyphAtlas::DEFAULT_MAX_SIZE`: both atlases evict through one shelf packer. Only
+  when the glyphs one frame draws fill the atlas is a glyph skipped, counted as `Dropped::Glyph`
+  every frame it is missing (audit L11).
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
-  `growth_doubles_up_to_the_max`
-
-### `EVICTION_MIN_AGE_FRAMES`
-
-`src/text/sdf_atlas.rs`
-
-- **Value:** `300`
-- **Unit:** frames (compositor render calls)
-- **Bounds:** how long an SDF-atlas shelf must go unused before a full atlas may evict it
-- **Derived from:** none. "Minimum number of frames a shelf must be unused before it can be evicted."
-  Pasted from the glyph atlas; 5 s at 60 Hz, 1.25 s at 240 Hz (audit L11, L21).
-- **Past it:** at full size with every shelf used within 300 frames, a new glyph is skipped
-  (`Dropped::Glyph`); SDF runs are not instance-cached, so it retries every frame.
-- **Tested by:** untested
-
-### `SdfAtlas::try_evict_and_allocate::MAX_EVICTION_ROUNDS`
-
-`src/text/sdf_atlas.rs`
-
-- **Value:** `2`
-- **Unit:** count (shelf evictions per insert)
-- **Bounds:** shelves a full SDF atlas evicts to place one glyph
-- **Derived from:** none. "A second round covers a first evicted shelf too short for the glyph."; a
-  second shelf can be too short as well (audit L11).
-- **Past it:** if neither evicted shelf fits, the glyph is skipped, counted but not warned, after both
-  shelves' glyphs were dropped; it retries next frame and evicts two more.
-- **Tested by:** untested
+  `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
+  `a_shelf_the_frame_uses_is_never_evicted`
 
 ### `MAX_ENTRIES`
 

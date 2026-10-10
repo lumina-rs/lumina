@@ -797,6 +797,13 @@ impl TextRenderer {
             .collect()
     }
 
+    /// Glyphs left out since the last [`take_skipped_glyphs`], left counted.
+    ///
+    /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
+    pub(crate) fn skipped_glyphs(&self) -> usize {
+        self.skipped_glyphs
+    }
+
     /// Glyphs left out since the last call because a full atlas had no room
     /// for them.
     pub(crate) fn take_skipped_glyphs(&mut self) -> usize {
@@ -1419,15 +1426,18 @@ impl TextRenderer {
     /// * `position` - Base position [x, y] in logical pixels
     /// * `color` - Text color [r, g, b, a]
     ///
-    /// # Atlas Exhaustion
+    /// # Atlas Residency
     ///
-    /// If the glyph atlas is full, glyphs that cannot be cached will be silently
-    /// skipped, causing text to appear incomplete. The atlas will log a warning
-    /// to stderr when this occurs. To prevent this:
+    /// The instances hold their glyphs' places in `atlas`, which keeps them
+    /// only through the frame they were prepared in: after
+    /// [`GlyphAtlas::end_frame`], which the compositor calls at the end of each
+    /// render call, a full atlas may give those places to another frame's
+    /// glyphs. Prepare instances in each frame that draws them.
     ///
-    /// - Use fixed font sizes (see [`create_buffer`](Self::create_buffer) documentation)
-    /// - Monitor atlas usage via [`GlyphAtlas::fill_percentage()`]
-    /// - Use [`TextTransform::scaled()`] for size animation instead of changing font size
+    /// A glyph is left out only when the glyphs one frame draws fill the atlas
+    /// at its maximum size; the compositor counts it as
+    /// [`Dropped::Glyph`](crate::Dropped::Glyph). Animating size with
+    /// [`TextTransform::scaled()`] rather than font size keeps that set small.
     pub fn prepare_buffer(
         &mut self,
         buffer: &Buffer,
@@ -1481,8 +1491,8 @@ impl TextRenderer {
                 }
 
                 // Get or insert glyph into atlas
-                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
-                    uv
+                let uv = if let Some(location) = atlas.get(&cache_key) {
+                    location.uv()
                 } else {
                     // Convert to grayscale if needed
                     let data: Vec<u8> = match image.content {
@@ -1504,7 +1514,7 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(uv) => uv,
+                        Ok(location) => location.uv(),
                         Err(_) => {
                             self.skipped_glyphs += 1;
                             continue;
@@ -1522,7 +1532,7 @@ impl TextRenderer {
                 instances.push(TextInstance::new(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
-                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    uv,
                     color,
                 ));
                 glyph_index += 1;
@@ -1591,8 +1601,8 @@ impl TextRenderer {
                     continue;
                 }
 
-                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
-                    uv
+                let uv = if let Some(location) = atlas.get(&cache_key) {
+                    location.uv()
                 } else {
                     let data: Vec<u8> = match image.content {
                         cosmic_text::SwashContent::Mask => image.data.clone(),
@@ -1607,7 +1617,7 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(uv) => uv,
+                        Ok(location) => location.uv(),
                         Err(_) => {
                             self.skipped_glyphs += 1;
                             continue;
@@ -1637,7 +1647,7 @@ impl TextRenderer {
                 instances.push(TextInstance::with_transform(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
-                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    uv,
                     color,
                     [transform.skew, transform.rotation, 1.0, 1.0], // Scale already applied
                     origin,
@@ -1749,8 +1759,8 @@ impl TextRenderer {
                     continue;
                 }
 
-                let uv = if let Some(uv) = atlas.get_uv(&cache_key) {
-                    uv
+                let uv = if let Some(location) = atlas.get(&cache_key) {
+                    location.uv()
                 } else {
                     let data: Vec<u8> = match image.content {
                         cosmic_text::SwashContent::Mask => image.data.clone(),
@@ -1765,7 +1775,7 @@ impl TextRenderer {
                     };
 
                     match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(uv) => uv,
+                        Ok(location) => location.uv(),
                         Err(_) => {
                             self.skipped_glyphs += 1;
                             continue;
@@ -1796,15 +1806,16 @@ impl TextRenderer {
 
                 // Calculate expanded UV coordinates
                 // UV per pixel for the original glyph
-                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
-                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+                let [u0, v0, u1, v1] = uv;
+                let uv_per_px_x = (u1 - u0) / glyph_w;
+                let uv_per_px_y = (v1 - v0) / glyph_h;
 
                 // Expand UV range (these may go "outside" the glyph, which is fine -
                 // the shader will return 0 when sampling outside glyph_uv_bounds)
-                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
-                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
-                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
-                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+                let expanded_u0 = u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = v1 + pad_y * uv_per_px_y;
 
                 let origin = if transform.origin == (0.0, 0.0) {
                     // Adjust origin to account for padding
@@ -1830,7 +1841,7 @@ impl TextRenderer {
                     style.shadow_blur,
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
-                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instance.glyph_uv_bounds = uv;
                 instances.push(instance);
                 glyph_index += 1;
             }
@@ -2756,8 +2767,8 @@ impl TextRenderer {
                 let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
 
                 // Try to get from SDF atlas or generate
-                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
-                    Some(result) => result,
+                let location = match sdf_atlas.get(&sdf_key) {
+                    Some(location) => location,
                     None => {
                         // Need to generate - get font data
                         let font_data = match self.get_font_data(cache_key.font_id) {
@@ -2792,7 +2803,7 @@ impl TextRenderer {
                             &generated.data,
                             metrics,
                         ) {
-                            Ok(result) => result,
+                            Ok(location) => location,
                             Err(_) => {
                                 self.skipped_glyphs += 1;
                                 continue;
@@ -2800,6 +2811,7 @@ impl TextRenderer {
                         }
                     }
                 };
+                let (uv, metrics) = (location.uv(), location.metrics);
 
                 // Calculate glyph position using plane_bounds.
                 //
@@ -2824,7 +2836,7 @@ impl TextRenderer {
                 instances.push(SdfTextInstance::new(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
-                    [uv.u0, uv.v0, uv.u1, uv.v1],
+                    uv,
                     color,
                     screen_px_range,
                 ));
@@ -2877,8 +2889,8 @@ impl TextRenderer {
                 let cache_key = physical_glyph.cache_key;
                 let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
 
-                let (uv, metrics) = match sdf_atlas.get_uv_and_metrics(&sdf_key) {
-                    Some(result) => result,
+                let location = match sdf_atlas.get(&sdf_key) {
+                    Some(location) => location,
                     None => {
                         let font_data = match self.get_font_data(cache_key.font_id) {
                             Some(data) => data,
@@ -2907,7 +2919,7 @@ impl TextRenderer {
                             &generated.data,
                             metrics,
                         ) {
-                            Ok(result) => result,
+                            Ok(location) => location,
                             Err(_) => {
                                 self.skipped_glyphs += 1;
                                 continue;
@@ -2915,6 +2927,7 @@ impl TextRenderer {
                         }
                     }
                 };
+                let (uv, metrics) = (location.uv(), location.metrics);
 
                 // Calculate glyph position using plane_bounds.
                 // See prepare_buffer_sdf for detailed explanation.
@@ -2954,15 +2967,16 @@ impl TextRenderer {
 
                 // Calculate expanded UV coordinates
                 // UV per pixel for the original glyph
-                let uv_per_px_x = (uv.u1 - uv.u0) / glyph_w;
-                let uv_per_px_y = (uv.v1 - uv.v0) / glyph_h;
+                let [u0, v0, u1, v1] = uv;
+                let uv_per_px_x = (u1 - u0) / glyph_w;
+                let uv_per_px_y = (v1 - v0) / glyph_h;
 
-                let expanded_u0 = uv.u0 - pad_x * uv_per_px_x;
-                let expanded_v0 = uv.v0 - pad_y * uv_per_px_y;
-                let expanded_u1 = uv.u1 + pad_x * uv_per_px_x;
-                let expanded_v1 = uv.v1 + pad_y * uv_per_px_y;
+                let expanded_u0 = u0 - pad_x * uv_per_px_x;
+                let expanded_v0 = v0 - pad_y * uv_per_px_y;
+                let expanded_u1 = u1 + pad_x * uv_per_px_x;
+                let expanded_v1 = v1 + pad_y * uv_per_px_y;
 
-                // Convert shadow offset to UV units
+                // Convert shadow offset to atlas texels
                 let shadow_uv_offset_x = style.shadow_offset[0] * uv_per_px_x;
                 let shadow_uv_offset_y = style.shadow_offset[1] * uv_per_px_y;
 
@@ -2989,7 +3003,7 @@ impl TextRenderer {
                     [shadow_uv_offset_x, shadow_uv_offset_y],
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
-                instance.glyph_uv_bounds = [uv.u0, uv.v0, uv.u1, uv.v1];
+                instance.glyph_uv_bounds = uv;
                 instances.push(instance);
             }
         }

@@ -2443,9 +2443,24 @@ impl Compositor {
     ///     time,
     /// )?;
     /// ```
+    pub fn render_to_view(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        quads: &[QuadInstance],
+        clear_color: Option<Color>,
+        time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
+    ) -> Result<(), CompositorError> {
+        let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
+        self.end_glyph_frame();
+        recorded
+    }
+
+    /// [`render_to_view`](Self::render_to_view), short of ending the glyph atlases' frame.
     // `textures` and `scale` feed the text passes, gated inside.
     #[cfg_attr(not(feature = "text"), allow(unused_variables))]
-    pub fn render_to_view(
+    fn record_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -2486,34 +2501,6 @@ impl Compositor {
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
-
-        // Advance LRU clock and perform deferred atlas/buffer growth before any text work
-        #[cfg(feature = "text")]
-        {
-            let device = self
-                .state
-                .stored_device
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            let queue = self
-                .state
-                .stored_queue
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            if let Some(ref mut resources) = self.resources {
-                let mut atlas_grew = false;
-                if let Some(ref mut atlas) = resources.glyph_atlas {
-                    atlas_grew |= atlas.begin_frame(self.frame_number, &device, &queue);
-                }
-                #[cfg(feature = "text-sdf")]
-                if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                    atlas_grew |= sdf_atlas.begin_frame(self.frame_number, &device, &queue);
-                }
-                if atlas_grew {
-                    Self::clear_text_bind_group_caches(resources);
-                }
-            }
-        }
 
         // Convert clear_color to wgpu::Color. Clear values are linear-light
         // at the API; the blend space decides what the pass must write (a
@@ -3303,14 +3290,7 @@ impl Compositor {
         let text_uniform_bind_group =
             text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-        // Ensure atlas bind group is ready
-        let atlas_bind_group_key =
-            text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        let Some(atlas_bind_group) =
-            text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        else {
-            return Ok(());
-        };
+        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
         // Create render pass
         let load_op = if is_first {
@@ -3357,7 +3337,7 @@ impl Compositor {
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
@@ -3422,14 +3402,7 @@ impl Compositor {
         let text_uniform_bind_group =
             styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-        // Ensure atlas bind group is ready
-        let atlas_bind_group_key =
-            styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        let Some(atlas_bind_group) =
-            styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        else {
-            return Ok(());
-        };
+        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
         // Create render pass
         let load_op = if is_first {
@@ -3476,7 +3449,7 @@ impl Compositor {
 
         render_pass.set_pipeline(styled_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
@@ -3614,15 +3587,10 @@ impl Compositor {
             vibrant_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // Create bind groups for atlas and backdrop
-        let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-        let atlas_bind_group = vibrant_pipeline
-            .get_cached_atlas_bind_group(atlas_key)
-            .ok_or(CompositorError::NotInitialized)?;
+        let atlas_bind_group =
+            vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-        let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-        let backdrop_bind_group = vibrant_pipeline
-            .get_cached_backdrop_bind_group(backdrop_key)
-            .ok_or(CompositorError::NotInitialized)?;
+        let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, scene_view);
 
         // Create render pass
         let load_op = if is_first {
@@ -3669,8 +3637,8 @@ impl Compositor {
 
         render_pass.set_pipeline(vibrant_pipeline.pipeline());
         render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
         render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
         render_pass.draw(0..6, start..start + count);
@@ -3870,6 +3838,36 @@ impl Compositor {
         screen_composites: &[ScreenComposite],
         quiescent: bool,
     ) -> Result<(), CompositorError> {
+        let recorded = self.record_clipped_quads(
+            encoder,
+            target,
+            groups,
+            clear_color,
+            time,
+            textures,
+            rebuild_counter,
+            scroll_containers,
+            screen_composites,
+            quiescent,
+        );
+        self.end_glyph_frame();
+        recorded
+    }
+
+    /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the glyph atlases' frame.
+    fn record_clipped_quads(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        groups: &[crate::layout::ClippedQuadGroup],
+        clear_color: Option<Color>,
+        time: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        rebuild_counter: u64,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        screen_composites: &[ScreenComposite],
+        quiescent: bool,
+    ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
 
@@ -3885,33 +3883,6 @@ impl Compositor {
         use crate::backend::pipelines::StencilMode;
         use crate::backend::render_targets::DepthStencilMode;
 
-        // Advance LRU clock and perform deferred atlas/buffer growth before any text work
-        #[cfg(feature = "text")]
-        {
-            let device = self
-                .state
-                .stored_device
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            let queue = self
-                .state
-                .stored_queue
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            if let Some(ref mut resources) = self.resources {
-                let mut atlas_grew = false;
-                if let Some(ref mut atlas) = resources.glyph_atlas {
-                    atlas_grew |= atlas.begin_frame(self.frame_number, &device, &queue);
-                }
-                #[cfg(feature = "text-sdf")]
-                if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                    atlas_grew |= sdf_atlas.begin_frame(self.frame_number, &device, &queue);
-                }
-                if atlas_grew {
-                    Self::clear_text_bind_group_caches(resources);
-                }
-            }
-        }
         self.frame_number += 1;
 
         // Begin the frame's buffers, and its registry epoch if no RTT prep
@@ -8853,62 +8824,59 @@ impl Compositor {
             let text_uniform_bind_group =
                 text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-            let atlas_bind_group_key =
-                text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-            if let Some(atlas_bind_group) =
-                text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-            {
-                #[cfg(feature = "gpu-profiler")]
-                let query = self
-                    .gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("clipped_text", encoder));
-                #[cfg(feature = "gpu-profiler")]
-                let timestamp_writes = query
-                    .as_ref()
-                    .and_then(|q| q.render_pass_timestamp_writes());
+            let atlas_bind_group =
+                text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clipped Text Phase"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: {
-                        #[cfg(feature = "gpu-profiler")]
-                        {
-                            timestamp_writes
-                        }
-                        #[cfg(not(feature = "gpu-profiler"))]
-                        {
-                            None
-                        }
+            #[cfg(feature = "gpu-profiler")]
+            let query = self
+                .gpu_timestamps
+                .as_ref()
+                .map(|ts| ts.begin_pass_query("clipped_text", encoder));
+            #[cfg(feature = "gpu-profiler")]
+            let timestamp_writes = query
+                .as_ref()
+                .and_then(|q| q.render_pass_timestamp_writes());
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Clipped Text Phase"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
                     },
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: {
+                    #[cfg(feature = "gpu-profiler")]
+                    {
+                        timestamp_writes
+                    }
+                    #[cfg(not(feature = "gpu-profiler"))]
+                    {
+                        None
+                    }
+                },
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-                render_pass.set_pipeline(text_pipeline.pipeline());
-                render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
+            render_pass.set_pipeline(text_pipeline.pipeline());
+            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
-                for &(_clip_bounds, start, count) in plain_groups {
-                    render_pass.draw(0..6, start..start + count);
-                }
-                drop(render_pass);
+            for &(_clip_bounds, start, count) in plain_groups {
+                render_pass.draw(0..6, start..start + count);
+            }
+            drop(render_pass);
 
-                #[cfg(feature = "gpu-profiler")]
-                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                    ts.end_query(encoder, query);
-                }
+            #[cfg(feature = "gpu-profiler")]
+            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                ts.end_query(encoder, query);
             }
         }
 
@@ -8934,62 +8902,59 @@ impl Compositor {
             let text_uniform_bind_group =
                 styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-            let atlas_bind_group_key =
-                styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-            if let Some(atlas_bind_group) =
-                styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-            {
-                #[cfg(feature = "gpu-profiler")]
-                let query = self
-                    .gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("clipped_styled_text", encoder));
-                #[cfg(feature = "gpu-profiler")]
-                let timestamp_writes = query
-                    .as_ref()
-                    .and_then(|q| q.render_pass_timestamp_writes());
+            let atlas_bind_group =
+                styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clipped Styled Text Phase"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: {
-                        #[cfg(feature = "gpu-profiler")]
-                        {
-                            timestamp_writes
-                        }
-                        #[cfg(not(feature = "gpu-profiler"))]
-                        {
-                            None
-                        }
+            #[cfg(feature = "gpu-profiler")]
+            let query = self
+                .gpu_timestamps
+                .as_ref()
+                .map(|ts| ts.begin_pass_query("clipped_styled_text", encoder));
+            #[cfg(feature = "gpu-profiler")]
+            let timestamp_writes = query
+                .as_ref()
+                .and_then(|q| q.render_pass_timestamp_writes());
+
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Clipped Styled Text Phase"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
                     },
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: {
+                    #[cfg(feature = "gpu-profiler")]
+                    {
+                        timestamp_writes
+                    }
+                    #[cfg(not(feature = "gpu-profiler"))]
+                    {
+                        None
+                    }
+                },
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-                render_pass.set_pipeline(styled_pipeline.pipeline());
-                render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
+            render_pass.set_pipeline(styled_pipeline.pipeline());
+            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
-                for &(_clip_bounds, start, count) in styled_groups {
-                    render_pass.draw(0..6, start..start + count);
-                }
-                drop(render_pass);
+            for &(_clip_bounds, start, count) in styled_groups {
+                render_pass.draw(0..6, start..start + count);
+            }
+            drop(render_pass);
 
-                #[cfg(feature = "gpu-profiler")]
-                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                    ts.end_query(encoder, query);
-                }
+            #[cfg(feature = "gpu-profiler")]
+            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                ts.end_query(encoder, query);
             }
         }
 
@@ -9020,37 +8985,34 @@ impl Compositor {
             let sdf_text_uniform_bind_group =
                 sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
-            let atlas_bind_group_key =
-                sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
-            if let Some(atlas_bind_group) =
-                sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-            {
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clipped SDF Text Phase"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+            let atlas_bind_group =
+                sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
 
-                render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-                render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-                render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Clipped SDF Text Phase"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-                for &(_clip_bounds, start, count) in sdf_groups {
-                    render_pass.draw(0..6, start..start + count);
-                }
+            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+            render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+
+            for &(_clip_bounds, start, count) in sdf_groups {
+                render_pass.draw(0..6, start..start + count);
             }
         }
 
@@ -9542,7 +9504,7 @@ impl Compositor {
         }
 
         // Ensure atlas bind group is cached (returns key for lookup)
-        let cache_key = text_pipeline.ensure_atlas_bind_group_cached(device, atlas_view);
+        let atlas_bind_group = text_pipeline.atlas_bind_group(device, atlas_view);
 
         // Render pass
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -9577,10 +9539,7 @@ impl Compositor {
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         // Borrow cache for reading during render pass
-        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
-            return Ok(());
-        };
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
         render_pass.draw(0..6, 0..count as u32);
@@ -9642,8 +9601,7 @@ impl Compositor {
         let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // Ensure atlas bind group is cached
-        let cache_key =
-            text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
+        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
         // Render pass
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -9665,10 +9623,7 @@ impl Compositor {
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(cache_key) else {
-            return Ok(());
-        };
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, instance_buffer.slice());
         render_pass.draw(0..6, 0..count);
@@ -9676,25 +9631,25 @@ impl Compositor {
         Ok(())
     }
 
-    /// Clears text pipeline bind group caches.
+    /// Ends the glyph atlases' frame once a render call has recorded its
+    /// draws: the glyphs it drew may be evicted from the next frame on.
     ///
-    /// Call this after glyph atlas growth to invalidate stale bind groups
-    /// that reference the old (pre-growth) texture. Only clears caches for
-    /// pipelines that bind the glyph or SDF atlas texture.
-    #[cfg(feature = "text")]
-    pub(crate) fn clear_text_bind_group_caches(resources: &CompositorResources) {
-        if let Some(ref text) = resources.text_pipeline {
-            text.clear_bind_group_cache();
-        }
-        if let Some(ref styled) = resources.styled_text_pipeline {
-            styled.clear_bind_group_cache();
-        }
-        if let Some(ref vibrant) = resources.vibrant_text_pipeline {
-            vibrant.clear_bind_group_cache();
-        }
-        #[cfg(feature = "text-sdf")]
-        if let Some(ref sdf) = resources.sdf_text_pipeline {
-            sdf.clear_bind_group_cache();
+    /// Every caller submits a render call's encoder before the next compositor
+    /// entry prepares text — the contract the frame's style epoch already
+    /// rests on ([`prepare_frame_styles`](Self::prepare_frame_styles)) — so no
+    /// later insert can overwrite texels ahead of the draws that sample them.
+    /// Text prepared before the render call (a transformed tree's prep pass,
+    /// a caller's own instances) belongs to the same frame.
+    pub(crate) fn end_glyph_frame(&mut self) {
+        #[cfg(feature = "text")]
+        if let Some(resources) = self.resources.as_mut() {
+            if let Some(atlas) = resources.glyph_atlas.as_mut() {
+                atlas.end_frame();
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(atlas) = resources.sdf_atlas.as_mut() {
+                atlas.end_frame();
+            }
         }
     }
 
@@ -10348,9 +10303,7 @@ impl Compositor {
             .with_blend_space(self.blend_space());
         let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(&device, &uniforms);
 
-        // Ensure atlas bind group is ready
-        let atlas_bind_group_key =
-            text_pipeline.ensure_atlas_bind_group_cached(&device, glyph_atlas.texture_view());
+        let atlas_bind_group = text_pipeline.atlas_bind_group(&device, glyph_atlas.texture_view());
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(wgpu::Color {
@@ -10385,12 +10338,7 @@ impl Compositor {
 
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        let Some(atlas_bind_group) =
-            text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        else {
-            return Ok(());
-        };
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice());
         render_pass.draw(0..6, rtt_instances);
@@ -10534,8 +10482,8 @@ impl Compositor {
         let sdf_text_uniform_bind_group =
             sdf_text_pipeline.create_uniform_bind_group(&device, &sdf_uniforms);
 
-        let atlas_bind_group_key =
-            sdf_text_pipeline.ensure_atlas_bind_group_cached(&device, sdf_atlas.texture_view());
+        let atlas_bind_group =
+            sdf_text_pipeline.atlas_bind_group(&device, sdf_atlas.texture_view());
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(wgpu::Color {
@@ -10568,12 +10516,7 @@ impl Compositor {
         });
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-        let Some(atlas_bind_group) =
-            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        else {
-            return Ok(());
-        };
-        render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice());
         render_pass.draw(0..6, rtt_instances);
@@ -11487,37 +11430,33 @@ fn render_text_groups_to_target(
         let text_uniform_bind_group =
             text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-        let atlas_bind_group_key =
-            text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Content Layer Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-            render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Content Layer Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
 
-            for &(_clip_bounds, start, count) in plain_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
+
+        for &(_clip_bounds, start, count) in plain_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 
@@ -11544,37 +11483,33 @@ fn render_text_groups_to_target(
         let text_uniform_bind_group =
             styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-        let atlas_bind_group_key =
-            styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Content Layer Styled Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-            render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Content Layer Styled Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
 
-            for &(_clip_bounds, start, count) in styled_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        render_pass.set_pipeline(styled_pipeline.pipeline());
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
+
+        for &(_clip_bounds, start, count) in styled_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 
@@ -11606,37 +11541,33 @@ fn render_text_groups_to_target(
         let sdf_text_uniform_bind_group =
             sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
-        let atlas_bind_group_key =
-            sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Content Layer SDF Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
 
-            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Content Layer SDF Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
 
-            for &(_clip_bounds, start, count) in sdf_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+        render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+
+        for &(_clip_bounds, start, count) in sdf_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 
@@ -11750,37 +11681,33 @@ fn render_text_ranges_to_rtt(
 
         let uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
-        let atlas_bind_group_key =
-            text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Layer Filter Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
+        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-            for &(_clip, start, count) in plain_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Layer Filter Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        render_pass.set_pipeline(text_pipeline.pipeline());
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
+
+        for &(_clip, start, count) in plain_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 
@@ -11801,37 +11728,33 @@ fn render_text_ranges_to_rtt(
 
         let uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &uniforms);
 
-        let atlas_bind_group_key =
-            styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Layer Filter Styled Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
+        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-            for &(_clip, start, count) in styled_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Layer Filter Styled Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        render_pass.set_pipeline(styled_pipeline.pipeline());
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
+
+        for &(_clip, start, count) in styled_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 
@@ -11862,37 +11785,33 @@ fn render_text_ranges_to_rtt(
         ));
         let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
 
-        let atlas_bind_group_key =
-            sdf_text_pipeline.ensure_atlas_bind_group_cached(device, sdf_atlas.texture_view());
-        if let Some(atlas_bind_group) =
-            sdf_text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Layer Filter SDF Text RTT"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
 
-            for &(_clip, start, count) in sdf_groups {
-                render_pass.draw(0..6, start..start + count);
-            }
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Layer Filter SDF Text RTT"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
+
+        for &(_clip, start, count) in sdf_groups {
+            render_pass.draw(0..6, start..start + count);
         }
     }
 

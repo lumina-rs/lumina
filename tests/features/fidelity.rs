@@ -510,8 +510,15 @@ fn glyphs_past_the_atlas_are_reported_dropped() {
         .collect();
     let tree = laid_out(&mut ctx, window(runs));
 
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
-    assert!(report.dropped(Dropped::Glyph) > 0, "{report}");
+    // Every frame that draws short says so, not only the one that first
+    // found the atlas full.
+    for frame in 0..5 {
+        let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+        assert!(
+            report.dropped(Dropped::Glyph) > 0,
+            "frame {frame}: {report}"
+        );
+    }
 
     ctx.allow_dropped(Dropped::Glyph, "more glyph area than the atlas's maximum");
     ctx.render_clipped_view_tree(&tree, CLEAR)

@@ -15,11 +15,11 @@
 //! | Memory | ~1MB for 1024² | ~16MB for 2048² |
 //! | Best for | Body text at fixed size | Headlines, animated text, zoom |
 //!
-//! # Auto-Growth
+//! # Growth and Eviction
 //!
-//! Like the raster atlas, the SDF atlas starts at an initial size and
-//! automatically doubles when full, up to a configurable maximum. See
-//! [`GlyphAtlas`](super::GlyphAtlas) for details on the growth mechanism.
+//! Both atlases share one [`ShelfPacker`](super::shelf_packer): the SDF atlas
+//! grows mid-frame and evicts only what the current frame does not use, as the
+//! [raster atlas](super::GlyphAtlas) describes.
 //!
 //! # Resolution Independence
 //!
@@ -27,22 +27,8 @@
 //! at any size without blur. The `screen_px_range` parameter in the shader
 //! ensures consistent anti-aliasing thickness regardless of render scale.
 
-use std::collections::HashMap;
-
-use super::atlas::{atlas_extent, grown_size};
-
-/// UV coordinates for a cached SDF glyph in the atlas.
-#[derive(Debug, Clone, Copy)]
-pub struct SdfGlyphUv {
-    /// Top-left U coordinate (0.0-1.0)
-    pub u0: f32,
-    /// Top-left V coordinate (0.0-1.0)
-    pub v0: f32,
-    /// Bottom-right U coordinate (0.0-1.0)
-    pub u1: f32,
-    /// Bottom-right V coordinate (0.0-1.0)
-    pub v1: f32,
-}
+use super::atlas::{GlyphLocation, atlas_extent, clear_rows, grow_texture};
+use super::shelf_packer::{Full, ShelfPacker};
 
 /// Metrics for an SDF glyph, used to properly position and scale during rendering.
 #[derive(Debug, Clone, Copy)]
@@ -76,27 +62,35 @@ pub struct SdfGlyphLocation {
     pub y: u32,
     /// Glyph metrics
     pub metrics: SdfGlyphMetrics,
-    /// Index of the shelf this glyph is on (for LRU tracking)
-    pub(crate) shelf_index: usize,
 }
 
 impl SdfGlyphLocation {
-    /// Converts pixel location to UV coordinates.
-    pub fn to_uv(&self, atlas_size: u32) -> SdfGlyphUv {
-        let size = atlas_size as f32;
-        SdfGlyphUv {
-            u0: self.x as f32 / size,
-            v0: self.y as f32 / size,
-            u1: (self.x + self.metrics.width) as f32 / size,
-            v1: (self.y + self.metrics.height) as f32 / size,
+    fn new(location: GlyphLocation, metrics: SdfGlyphMetrics) -> Self {
+        Self {
+            x: location.x,
+            y: location.y,
+            metrics,
         }
+    }
+
+    /// The glyph's UV rectangle `[u0, v0, u1, v1]`, in atlas texels — see
+    /// [`GlyphLocation::uv`].
+    pub fn uv(&self) -> [f32; 4] {
+        GlyphLocation {
+            x: self.x,
+            y: self.y,
+            width: self.metrics.width,
+            height: self.metrics.height,
+        }
+        .uv()
     }
 }
 
 /// Error when SDF atlas operations fail.
 #[derive(Debug, Clone)]
 pub enum SdfAtlasError {
-    /// Atlas is full at its maximum size and cannot accept more glyphs.
+    /// The glyphs the current frame draws fill the atlas at its maximum size,
+    /// or the glyph alone is larger than it.
     Full {
         /// Current number of glyphs cached
         cached_glyphs: usize,
@@ -114,8 +108,8 @@ impl std::fmt::Display for SdfAtlasError {
             } => {
                 write!(
                     f,
-                    "SDF glyph atlas full: {} glyphs cached in {}x{} atlas",
-                    cached_glyphs, atlas_size, atlas_size
+                    "SDF glyph atlas full: the frame's glyphs need more than a \
+                     {atlas_size}x{atlas_size} atlas ({cached_glyphs} glyphs cached)"
                 )
             }
         }
@@ -143,28 +137,11 @@ impl SdfCacheKey {
     }
 }
 
-/// Minimum number of frames a shelf must be unused before it can be evicted.
-const EVICTION_MIN_AGE_FRAMES: u64 = 300;
-
-/// A shelf in the bin packing algorithm.
-#[derive(Debug)]
-struct Shelf {
-    /// Y position of this shelf
-    y: u32,
-    /// Height of this shelf (tallest glyph placed)
-    height: u32,
-    /// Current X cursor position
-    x_cursor: u32,
-    /// Frame number when this shelf was last accessed (for LRU eviction)
-    last_used: u64,
-}
-
 /// SDF glyph atlas for caching MTSDF glyphs on the GPU.
 ///
-/// Uses shelf-based bin packing similar to [`GlyphAtlas`](super::GlyphAtlas),
-/// with automatic growth when the atlas fills up. The atlas stores RGBA8 MTSDF
-/// data where RGB channels contain the multi-channel SDF for sharp corners,
-/// and the A channel contains the true SDF for effects.
+/// Packs glyphs like [`GlyphAtlas`](super::GlyphAtlas), into an RGBA8 texture
+/// whose RGB channels hold the multi-channel SDF for sharp corners and whose A
+/// channel holds the true SDF for effects.
 ///
 /// # Usage
 ///
@@ -181,42 +158,15 @@ struct Shelf {
 ///     metrics,
 /// )?;
 ///
-/// // Get UV coordinates for rendering
-/// let uv = sdf_atlas.get_uv(&cache_key);
+/// // The glyph's rectangle in texels, for its instance
+/// let uv = location.uv();
 /// ```
 pub struct SdfAtlas {
-    /// The GPU texture (RGBA8)
+    /// Kept to replace the texture when the atlas grows mid-frame.
+    device: wgpu::Device,
     texture: wgpu::Texture,
-    /// Texture view for binding
     texture_view: wgpu::TextureView,
-    /// Current atlas size (square texture)
-    size: u32,
-    /// Maximum atlas size for auto-growth
-    max_size: u32,
-    /// Cached glyph locations
-    cache: HashMap<SdfCacheKey, SdfGlyphLocation>,
-    /// Current shelves for bin packing
-    shelves: Vec<Shelf>,
-    /// Padding between glyphs (larger than raster due to SDF spread)
-    padding: u32,
-    /// Total pixels used (for usage tracking)
-    pixels_used: u64,
-    /// Whether we've logged the 80% warning
-    warned_80_percent: bool,
-    /// Whether the atlas needs to grow on the next insert
-    needs_growth: bool,
-    /// Number of times the atlas has grown
-    growth_events: u32,
-    /// Generation counter — increments on any UV-invalidating event (growth, eviction).
-    generation: u64,
-    /// Current frame number (set by begin_frame)
-    current_frame: u64,
-    /// Number of shelf eviction events
-    eviction_events: u32,
-    /// Total shelves evicted
-    shelves_evicted_total: u64,
-    /// Total glyphs evicted
-    glyphs_evicted_total: u64,
+    packer: ShelfPacker<SdfCacheKey, SdfGlyphMetrics>,
 }
 
 impl SdfAtlas {
@@ -251,22 +201,10 @@ impl SdfAtlas {
         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Self {
+            device: device.clone(),
             texture,
             texture_view,
-            size,
-            max_size,
-            cache: HashMap::new(),
-            shelves: Vec::new(),
-            padding: Self::DEFAULT_PADDING,
-            pixels_used: 0,
-            warned_80_percent: false,
-            needs_growth: false,
-            growth_events: 0,
-            generation: 0,
-            current_frame: 0,
-            eviction_events: 0,
-            shelves_evicted_total: 0,
-            glyphs_evicted_total: 0,
+            packer: ShelfPacker::new(size, max_size, Self::DEFAULT_PADDING),
         }
     }
 
@@ -298,10 +236,13 @@ impl SdfAtlas {
     /// Returns the maximum atlas size.
     #[inline]
     pub fn max_size(&self) -> u32 {
-        self.max_size
+        self.packer.max_side()
     }
 
     /// Returns the atlas texture view.
+    ///
+    /// Growth replaces the texture, so take the view when binding it, not
+    /// before the frame's text is prepared.
     #[inline]
     pub fn texture_view(&self) -> &wgpu::TextureView {
         &self.texture_view
@@ -310,324 +251,34 @@ impl SdfAtlas {
     /// Returns the atlas size.
     #[inline]
     pub fn size(&self) -> u32 {
-        self.size
+        self.texture.width()
     }
 
-    /// Advances the LRU clock and performs deferred atlas growth.
-    ///
-    /// Call at the start of each frame before text preparation. Growth is
-    /// performed here (not during `insert()`) so that all UV coordinates
-    /// computed during the frame are consistent with the current atlas size.
-    ///
-    /// Returns `true` if the atlas grew this frame. Callers should invalidate
-    /// any cached bind groups that reference the atlas texture view, since
-    /// growth replaces the underlying GPU texture.
-    pub fn begin_frame(&mut self, frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        self.current_frame = frame;
-        let old_size = self.size;
-        self.grow_if_needed(device, queue);
-        self.size != old_size
-    }
-
-    /// Looks up a cached glyph by its cache key.
-    ///
-    /// Updates the shelf's LRU timestamp on hit.
+    /// Looks up a cached glyph, keeping it resident for the current frame.
     pub fn get(&mut self, key: &SdfCacheKey) -> Option<SdfGlyphLocation> {
-        if let Some(location) = self.cache.get(key).copied() {
-            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
-                shelf.last_used = self.current_frame;
-            }
-            Some(location)
-        } else {
-            None
-        }
+        self.packer
+            .get(key)
+            .map(|(location, &metrics)| SdfGlyphLocation::new(location, metrics))
     }
 
-    /// Looks up a cached glyph and returns UV coordinates.
-    ///
-    /// Updates the shelf's LRU timestamp on hit.
-    pub fn get_uv(&mut self, key: &SdfCacheKey) -> Option<SdfGlyphUv> {
-        if let Some(location) = self.cache.get(key).copied() {
-            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
-                shelf.last_used = self.current_frame;
-            }
-            Some(location.to_uv(self.size))
-        } else {
-            None
-        }
-    }
-
-    /// Looks up a cached glyph and returns both UV and metrics.
-    ///
-    /// Updates the shelf's LRU timestamp on hit.
-    pub fn get_uv_and_metrics(
-        &mut self,
-        key: &SdfCacheKey,
-    ) -> Option<(SdfGlyphUv, SdfGlyphMetrics)> {
-        if let Some(location) = self.cache.get(key).copied() {
-            if let Some(shelf) = self.shelves.get_mut(location.shelf_index) {
-                shelf.last_used = self.current_frame;
-            }
-            Some((location.to_uv(self.size), location.metrics))
-        } else {
-            None
-        }
-    }
-
-    /// Allocates space for a glyph and returns (x, y, shelf_index).
-    ///
-    /// Returns `None` if the atlas is full.
-    fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32, usize)> {
-        if width == 0 || height == 0 {
-            return Some((0, 0, 0));
-        }
-
-        let padded_width = width + self.padding;
-        let padded_height = height + self.padding;
-
-        // Try to find an existing shelf that fits
-        for (idx, shelf) in self.shelves.iter_mut().enumerate() {
-            if shelf.height >= padded_height && shelf.x_cursor + padded_width <= self.size {
-                let x = shelf.x_cursor;
-                let y = shelf.y;
-                shelf.x_cursor += padded_width;
-                shelf.last_used = self.current_frame;
-
-                // Track pixel usage
-                self.pixels_used += width as u64 * height as u64;
-                self.check_usage_warning();
-
-                return Some((x, y, idx));
-            }
-        }
-
-        // Need a new shelf
-        let y = self.shelves.last().map(|s| s.y + s.height).unwrap_or(0);
-
-        if y + padded_height > self.size {
-            // Atlas is full
-            return None;
-        }
-
-        let shelf_index = self.shelves.len();
-        self.shelves.push(Shelf {
-            y,
-            height: padded_height,
-            x_cursor: padded_width,
-            last_used: self.current_frame,
-        });
-
-        // Track pixel usage
-        self.pixels_used += width as u64 * height as u64;
-        self.check_usage_warning();
-
-        Some((0, y, shelf_index))
-    }
-
-    /// Checks if we should emit a usage warning (80% threshold).
-    fn check_usage_warning(&mut self) {
-        if !self.warned_80_percent && self.fill_percentage() > 80.0 {
-            self.warned_80_percent = true;
-            eprintln!(
-                "[lumina::text::sdf] WARNING: SDF atlas is {:.1}% full ({} glyphs cached). \
-                Consider using a larger atlas size or clearing unused glyphs.",
-                self.fill_percentage(),
-                self.cache.len()
-            );
-        }
-    }
-
-    /// Performs atlas growth if flagged by a previous failed allocation.
-    ///
-    /// Doubles the atlas size (up to `max_size`), copies existing content via
-    /// GPU blit, and replaces the texture.
-    fn grow_if_needed(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if !self.needs_growth {
-            return;
-        }
-        self.needs_growth = false;
-
-        let new_size = grown_size(self.size, self.max_size);
-        if new_size == self.size {
-            return;
-        }
-
-        tracing::info!(
-            old_size = self.size,
-            new_size,
-            cached_glyphs = self.cache.len(),
-            "Growing SDF atlas"
-        );
-
-        let new_texture = Self::create_texture(device, new_size);
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("SDF Atlas Growth Copy"),
-        });
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &new_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: self.size,
-                height: self.size,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit(std::iter::once(encoder.finish()));
-
-        self.texture = new_texture;
-        self.texture_view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        self.size = new_size;
-        self.growth_events += 1;
-        self.generation += 1;
-        self.warned_80_percent = false;
-    }
-
-    /// Evicts the oldest shelf that hasn't been used recently.
-    ///
-    /// Returns `true` if a shelf was evicted, `false` if all shelves are
-    /// too recently used.
-    fn evict_oldest_shelf(&mut self) -> bool {
-        if self.shelves.is_empty() {
-            return false;
-        }
-
-        let mut oldest_idx = None;
-        let mut oldest_frame = u64::MAX;
-
-        for (idx, shelf) in self.shelves.iter().enumerate() {
-            if shelf.x_cursor == 0 {
-                continue;
-            }
-            let age = self.current_frame.saturating_sub(shelf.last_used);
-            if age < EVICTION_MIN_AGE_FRAMES {
-                continue;
-            }
-            if shelf.last_used < oldest_frame {
-                oldest_frame = shelf.last_used;
-                oldest_idx = Some(idx);
-            }
-        }
-
-        let Some(evict_idx) = oldest_idx else {
-            return false;
-        };
-
-        let shelf_y = self.shelves[evict_idx].y;
-        let shelf_height = self.shelves[evict_idx].height;
-        let mut glyphs_removed: u64 = 0;
-        let mut pixels_removed: u64 = 0;
-
-        self.cache.retain(|_key, loc| {
-            if loc.shelf_index == evict_idx {
-                pixels_removed += loc.metrics.width as u64 * loc.metrics.height as u64;
-                glyphs_removed += 1;
-                false
-            } else {
-                true
-            }
-        });
-
-        self.shelves[evict_idx].x_cursor = 0;
-        self.shelves[evict_idx].last_used = self.current_frame;
-        self.pixels_used = self.pixels_used.saturating_sub(pixels_removed);
-
-        self.merge_empty_shelves();
-
-        self.eviction_events += 1;
-        self.generation += 1;
-        self.shelves_evicted_total += 1;
-        self.glyphs_evicted_total += glyphs_removed;
-
-        tracing::debug!(
-            evict_idx,
-            shelf_y,
-            shelf_height,
-            glyphs_removed,
-            "Evicted shelf from SDF atlas"
-        );
-
-        true
-    }
-
-    /// Merges adjacent empty shelves into larger contiguous bands.
-    fn merge_empty_shelves(&mut self) {
-        if self.shelves.len() < 2 {
-            return;
-        }
-
-        let mut i = 0;
-        while i + 1 < self.shelves.len() {
-            if self.shelves[i].x_cursor == 0 && self.shelves[i + 1].x_cursor == 0 {
-                let merged_height = self.shelves[i].height + self.shelves[i + 1].height;
-                self.shelves[i].height = merged_height;
-                self.shelves.remove(i + 1);
-
-                for loc in self.cache.values_mut() {
-                    if loc.shelf_index > i {
-                        loc.shelf_index -= 1;
-                    }
-                }
-            } else {
-                i += 1;
-            }
-        }
-    }
-
-    /// Attempts eviction and re-allocation when the atlas is at max size.
-    fn try_evict_and_allocate(
-        &mut self,
-        width: u32,
-        height: u32,
-    ) -> Result<(u32, u32, usize), SdfAtlasError> {
-        // A second round covers a first evicted shelf too short for the glyph.
-        const MAX_EVICTION_ROUNDS: usize = 2;
-        for _ in 0..MAX_EVICTION_ROUNDS {
-            if !self.evict_oldest_shelf() {
-                tracing::debug!(
-                    cached_glyphs = self.cache.len(),
-                    atlas_size = self.size,
-                    "SDF atlas full at max size, all shelves recently used"
-                );
-                return Err(SdfAtlasError::Full {
-                    cached_glyphs: self.cache.len(),
-                    atlas_size: self.size,
-                });
-            }
-            if let Some(result) = self.allocate(width, height) {
-                return Ok(result);
-            }
-        }
-        Err(SdfAtlasError::Full {
-            cached_glyphs: self.cache.len(),
-            atlas_size: self.size,
-        })
+    /// Ends the frame: glyphs it drew may be evicted from the next one on.
+    /// See [`GlyphAtlas::end_frame`](super::GlyphAtlas::end_frame).
+    pub fn end_frame(&mut self) {
+        self.packer.end_frame();
     }
 
     /// Inserts an MTSDF glyph into the atlas.
     ///
-    /// The glyph data should be RGBA8 format (4 bytes per pixel).
-    /// Returns the UV coordinates and metrics if successful.
+    /// The glyph data should be RGBA8 format (4 bytes per pixel). A glyph
+    /// already cached returns its location.
     ///
-    /// If the atlas was previously full and can still grow, this call will
-    /// trigger a growth event before attempting allocation.
+    /// When nothing fits, the atlas grows, and at its maximum evicts what the
+    /// current frame does not use.
     ///
     /// # Errors
     ///
-    /// Returns [`SdfAtlasError::Full`] if the atlas is at its maximum size
-    /// and cannot accommodate the glyph.
+    /// Returns [`SdfAtlasError::Full`] when the glyphs the current frame uses
+    /// fill the atlas at its maximum size.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -636,40 +287,44 @@ impl SdfAtlas {
         height: u32,
         data: &[u8],
         metrics: SdfGlyphMetrics,
-    ) -> Result<(SdfGlyphUv, SdfGlyphMetrics), SdfAtlasError> {
-        // Check if already cached — update shelf LRU on hit
-        if let Some(loc) = self.cache.get(&key).copied() {
-            if let Some(shelf) = self.shelves.get_mut(loc.shelf_index) {
-                shelf.last_used = self.current_frame;
-            }
-            return Ok((loc.to_uv(self.size), loc.metrics));
+    ) -> Result<SdfGlyphLocation, SdfAtlasError> {
+        if let Some(location) = self.get(&key) {
+            return Ok(location);
         }
+        let placed = self.packer.insert(key, width, height, metrics);
+        if let Some(grown) = grow_texture(
+            &self.device,
+            queue,
+            &self.texture,
+            self.packer.side(),
+            Self::create_texture,
+        ) {
+            tracing::info!(
+                new_size = self.packer.side(),
+                cached_glyphs = self.packer.len(),
+                "Grew SDF atlas"
+            );
+            self.texture_view = grown.create_view(&wgpu::TextureViewDescriptor::default());
+            self.texture = grown;
+        }
+        for rows in self.packer.take_freed_rows() {
+            clear_rows(queue, &self.texture, rows, 4);
+        }
+        let location = placed.map_err(|Full| SdfAtlasError::Full {
+            cached_glyphs: self.packer.len(),
+            atlas_size: self.size(),
+        })?;
 
-        // Allocate space — try eviction if at max size
-        let (x, y, shelf_index) = match self.allocate(width, height) {
-            Some(result) => result,
-            None if self.size < self.max_size => {
-                self.needs_growth = true;
-                tracing::debug!(
-                    atlas_size = self.size,
-                    max_size = self.max_size,
-                    "SDF atlas full — growth scheduled for next insert"
-                );
-                return Err(SdfAtlasError::Full {
-                    cached_glyphs: self.cache.len(),
-                    atlas_size: self.size,
-                });
-            }
-            None => self.try_evict_and_allocate(width, height)?,
-        };
-
-        // Upload pixel data if non-empty
-        if width > 0 && height > 0 && !data.is_empty() {
+        if !location.is_empty() && !data.is_empty() {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    origin: wgpu::Origin3d {
+                        x: location.x,
+                        y: location.y,
+                        z: 0,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 data,
@@ -685,65 +340,35 @@ impl SdfAtlas {
                 },
             );
         }
-
-        let location = SdfGlyphLocation {
-            x,
-            y,
-            metrics,
-            shelf_index,
-        };
-        let uv = location.to_uv(self.size);
-        self.cache.insert(key, location);
-
-        Ok((uv, metrics))
-    }
-
-    /// Clears the atlas cache (does not clear GPU texture).
-    ///
-    /// The atlas size is not reduced — use this when text content changes
-    /// significantly to reclaim shelf space.
-    pub fn clear(&mut self) {
-        self.cache.clear();
-        self.shelves.clear();
-        self.pixels_used = 0;
-        self.warned_80_percent = false;
-        self.needs_growth = false;
-        self.generation += 1;
-        // Note: current_frame, eviction totals, and growth_events are NOT reset
+        Ok(SdfGlyphLocation::new(location, metrics))
     }
 
     /// Returns the number of cached glyphs.
     #[inline]
     pub fn glyph_count(&self) -> usize {
-        self.cache.len()
+        self.packer.len()
     }
 
     /// Returns true if the atlas has no cached glyphs.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.cache.is_empty()
+        self.packer.len() == 0
     }
 
-    /// Returns atlas usage statistics.
-    ///
-    /// Returns a tuple of (pixels_used, total_pixels).
+    /// Returns `(texels covered by glyphs, texels in the atlas)`.
     #[inline]
     pub fn usage(&self) -> (u64, u64) {
-        let total = self.size as u64 * self.size as u64;
-        (self.pixels_used, total)
+        let side = u64::from(self.size());
+        (self.packer.texels_used(), side * side)
     }
 
     /// Returns the atlas fill percentage (0.0 to 100.0).
     #[inline]
     pub fn fill_percentage(&self) -> f32 {
-        let total = self.size as u64 * self.size as u64;
-        if total == 0 {
-            return 0.0;
-        }
-        (self.pixels_used as f64 / total as f64 * 100.0) as f32
+        self.packer.fill_percentage()
     }
 
-    /// Returns true if the atlas is nearly full (>80% capacity).
+    /// Returns true if the atlas is more than 80% full.
     #[inline]
     pub fn is_nearly_full(&self) -> bool {
         self.fill_percentage() > 80.0
@@ -751,18 +376,7 @@ impl SdfAtlas {
 
     /// Returns atlas statistics for monitoring.
     pub fn stats(&self) -> super::AtlasStats {
-        super::AtlasStats {
-            current_size: self.size,
-            max_size: self.max_size,
-            glyph_count: self.cache.len(),
-            shelf_count: self.shelves.len(),
-            fill_percentage: self.fill_percentage(),
-            growth_events: self.growth_events,
-            eviction_events: self.eviction_events,
-            generation: self.generation,
-            shelves_evicted_total: self.shelves_evicted_total,
-            glyphs_evicted_total: self.glyphs_evicted_total,
-        }
+        self.packer.stats()
     }
 }
 
@@ -770,116 +384,8 @@ impl SdfAtlas {
 mod tests {
     use super::*;
 
-    // =========================================================================
-    // SdfGlyphUv Tests
-    // =========================================================================
-
     #[test]
-    fn sdf_glyph_uv_struct_fields() {
-        let uv = SdfGlyphUv {
-            u0: 0.1,
-            v0: 0.2,
-            u1: 0.3,
-            v1: 0.4,
-        };
-        assert!((uv.u0 - 0.1).abs() < 0.001);
-        assert!((uv.v0 - 0.2).abs() < 0.001);
-        assert!((uv.u1 - 0.3).abs() < 0.001);
-        assert!((uv.v1 - 0.4).abs() < 0.001);
-    }
-
-    #[test]
-    fn sdf_glyph_uv_copy_clone() {
-        let uv = SdfGlyphUv {
-            u0: 0.1,
-            v0: 0.2,
-            u1: 0.3,
-            v1: 0.4,
-        };
-        let copied = uv;
-        assert_eq!(copied.u0, uv.u0);
-        assert_eq!(copied.v0, uv.v0);
-    }
-
-    // =========================================================================
-    // SdfGlyphMetrics Tests
-    // =========================================================================
-
-    #[test]
-    fn sdf_glyph_metrics_struct_fields() {
-        let metrics = SdfGlyphMetrics {
-            width: 48,
-            height: 64,
-            sdf_size: 48.0,
-            range: 4.0,
-            plane_bounds: fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8),
-        };
-        assert_eq!(metrics.width, 48);
-        assert_eq!(metrics.height, 64);
-        assert!((metrics.sdf_size - 48.0).abs() < 0.001);
-        assert!((metrics.range - 4.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn sdf_glyph_metrics_copy_clone() {
-        let metrics = SdfGlyphMetrics {
-            width: 48,
-            height: 64,
-            sdf_size: 48.0,
-            range: 4.0,
-            plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
-        };
-        let copied = metrics;
-        assert_eq!(copied.width, metrics.width);
-        assert_eq!(copied.height, metrics.height);
-    }
-
-    // =========================================================================
-    // SdfGlyphLocation Tests
-    // =========================================================================
-
-    #[test]
-    fn sdf_glyph_location_struct_fields() {
-        let location = SdfGlyphLocation {
-            x: 100,
-            y: 200,
-            metrics: SdfGlyphMetrics {
-                width: 48,
-                height: 64,
-                sdf_size: 48.0,
-                range: 4.0,
-                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
-            },
-            shelf_index: 0,
-        };
-        assert_eq!(location.x, 100);
-        assert_eq!(location.y, 200);
-        assert_eq!(location.metrics.width, 48);
-    }
-
-    #[test]
-    fn sdf_glyph_location_to_uv_origin() {
-        let location = SdfGlyphLocation {
-            x: 0,
-            y: 0,
-            metrics: SdfGlyphMetrics {
-                width: 512,
-                height: 256,
-                sdf_size: 48.0,
-                range: 4.0,
-                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
-            },
-            shelf_index: 0,
-        };
-        let uv = location.to_uv(1024);
-        assert_eq!(uv.u0, 0.0);
-        assert_eq!(uv.v0, 0.0);
-        assert_eq!(uv.u1, 0.5);
-        assert_eq!(uv.v1, 0.25);
-    }
-
-    #[test]
-    fn sdf_glyph_location_to_uv_offset() {
+    fn a_location_reads_as_its_texel_rectangle() {
         let location = SdfGlyphLocation {
             x: 512,
             y: 256,
@@ -890,37 +396,9 @@ mod tests {
                 range: 4.0,
                 plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
-            shelf_index: 0,
         };
-        let uv = location.to_uv(1024);
-        assert_eq!(uv.u0, 0.5);
-        assert_eq!(uv.v0, 0.25);
-        assert_eq!(uv.u1, 0.75); // (512 + 256) / 1024
-        assert_eq!(uv.v1, 0.375); // (256 + 128) / 1024
+        assert_eq!(location.uv(), [512.0, 256.0, 768.0, 384.0]);
     }
-
-    #[test]
-    fn sdf_glyph_location_copy_clone() {
-        let location = SdfGlyphLocation {
-            x: 100,
-            y: 200,
-            metrics: SdfGlyphMetrics {
-                width: 48,
-                height: 64,
-                sdf_size: 48.0,
-                range: 4.0,
-                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
-            },
-            shelf_index: 0,
-        };
-        let copied = location;
-        assert_eq!(copied.x, location.x);
-        assert_eq!(copied.y, location.y);
-    }
-
-    // =========================================================================
-    // SdfCacheKey Tests
-    // =========================================================================
 
     #[test]
     fn sdf_cache_key_new() {
@@ -937,113 +415,5 @@ mod tests {
 
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);
-    }
-
-    #[test]
-    fn sdf_cache_key_hash() {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let key1 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-        let key2 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-
-        let mut hasher1 = DefaultHasher::new();
-        let mut hasher2 = DefaultHasher::new();
-        key1.hash(&mut hasher1);
-        key2.hash(&mut hasher2);
-
-        assert_eq!(hasher1.finish(), hasher2.finish());
-    }
-
-    #[test]
-    fn sdf_cache_key_copy_clone() {
-        let key = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-        let copied = key;
-        assert_eq!(copied.glyph_id, key.glyph_id);
-        assert_eq!(copied.font_id, key.font_id);
-    }
-
-    // =========================================================================
-    // SdfAtlas Constants Tests
-    // =========================================================================
-
-    #[test]
-    fn sdf_atlas_default_size_constant() {
-        assert_eq!(SdfAtlas::DEFAULT_SIZE, 2048);
-    }
-
-    #[test]
-    fn sdf_atlas_default_padding_constant() {
-        assert_eq!(SdfAtlas::DEFAULT_PADDING, 2);
-    }
-
-    // =========================================================================
-    // Usage Calculation Tests
-    // =========================================================================
-
-    #[test]
-    fn fill_percentage_calculation_50_percent() {
-        let used: u64 = 2097152; // 50% of 2048^2
-        let total: u64 = 4194304;
-        let percentage = (used as f64 / total as f64 * 100.0) as f32;
-        assert!((percentage - 50.0).abs() < 0.1);
-    }
-
-    #[test]
-    fn fill_percentage_calculation_80_percent() {
-        let total: u64 = 4194304; // 2048^2
-        let used: u64 = (total as f64 * 0.8) as u64;
-        let percentage = (used as f64 / total as f64 * 100.0) as f32;
-        assert!((percentage - 80.0).abs() < 0.1);
-    }
-
-    #[test]
-    fn usage_returns_correct_total_pixels() {
-        let size: u64 = 2048;
-        let total = size * size;
-        assert_eq!(total, 4194304); // 2048^2
-    }
-
-    #[test]
-    fn is_nearly_full_threshold() {
-        // Test the 80% threshold logic
-        let threshold = 80.0_f32;
-
-        // 79% should not be nearly full
-        assert!(79.0 <= threshold);
-
-        // 81% should be nearly full
-        assert!(81.0 > threshold);
-    }
-
-    // =========================================================================
-    // Auto-Growth Logic Tests
-    // =========================================================================
-
-    #[test]
-    fn sdf_uv_coordinates_change_after_size_increase() {
-        let loc = SdfGlyphLocation {
-            x: 512,
-            y: 256,
-            metrics: SdfGlyphMetrics {
-                width: 64,
-                height: 32,
-                sdf_size: 48.0,
-                range: 4.0,
-                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
-            },
-            shelf_index: 0,
-        };
-
-        let uv_2048 = loc.to_uv(2048);
-        let uv_4096 = loc.to_uv(4096);
-
-        // At 2048: 512/2048 = 0.25
-        assert_eq!(uv_2048.u0, 0.25);
-        // At 4096: 512/4096 = 0.125
-        assert_eq!(uv_4096.u0, 0.125);
-
-        // After growth, UVs are half
-        assert!((uv_4096.u0 - uv_2048.u0 / 2.0).abs() < 0.001);
     }
 }

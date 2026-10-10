@@ -294,6 +294,18 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
+        let recorded = self.record_request(device, queue, request);
+        self.end_glyph_frame();
+        recorded
+    }
+
+    /// [`render`](Self::render), short of ending the glyph atlases' frame.
+    fn record_request(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: RenderRequest,
+    ) -> Result<(), CompositorError> {
         // NOTE: We do NOT clear materials here. MaterialCache has proper deduplication
         // via content hashing - identical materials return the same ID across frames.
         // Pre-registered materials (e.g., in resumed()) remain valid throughout the
@@ -378,6 +390,18 @@ impl Compositor {
     /// })?;
     /// ```
     pub fn render_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: InstanceRenderRequest,
+    ) -> Result<(), CompositorError> {
+        let recorded = self.record_instances(device, queue, request);
+        self.end_glyph_frame();
+        recorded
+    }
+
+    /// [`render_instances`](Self::render_instances), short of ending the glyph atlases' frame.
+    fn record_instances(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -471,6 +495,18 @@ impl Compositor {
         queue: &wgpu::Queue,
         request: AutoBackdropRequest,
     ) -> Result<(), CompositorError> {
+        let recorded = self.record_with_auto_backdrop(device, queue, request);
+        self.end_glyph_frame();
+        recorded
+    }
+
+    /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop), short of ending the glyph atlases' frame.
+    fn record_with_auto_backdrop(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: AutoBackdropRequest,
+    ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
         // Start frame capture tracker
@@ -478,21 +514,6 @@ impl Compositor {
             self.frame_number + 1,
         ));
 
-        // Advance LRU clock and perform deferred atlas/buffer growth before any text work
-        #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources {
-            let mut atlas_grew = false;
-            if let Some(ref mut atlas) = resources.glyph_atlas {
-                atlas_grew |= atlas.begin_frame(self.frame_number, device, queue);
-            }
-            #[cfg(feature = "text-sdf")]
-            if let Some(ref mut sdf_atlas) = resources.sdf_atlas {
-                atlas_grew |= sdf_atlas.begin_frame(self.frame_number, device, queue);
-            }
-            if atlas_grew {
-                Self::clear_text_bind_group_caches(resources);
-            }
-        }
         self.frame_number += 1;
 
         // Begin the frame's style epoch if no prep pass already did, then

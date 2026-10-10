@@ -47,6 +47,7 @@ mod registry;
 mod sdf;
 mod text;
 mod vibrant_text;
+mod view_bind_group;
 
 #[cfg(feature = "hdr")]
 mod bloom;

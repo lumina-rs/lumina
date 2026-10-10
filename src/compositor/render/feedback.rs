@@ -185,12 +185,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
             ));
     let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-    let atlas_bind_group_key =
-        text_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let Some(atlas_bind_group) = text_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-    else {
-        return Ok(());
-    };
+    let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
     draw_to_feedback_target(
         encoder,
@@ -203,7 +198,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         |render_pass| {
             render_pass.set_pipeline(text_pipeline.pipeline());
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);
@@ -254,12 +249,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
             ));
     let text_uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
-    let atlas_bind_group_key =
-        styled_pipeline.ensure_atlas_bind_group_cached(device, glyph_atlas.texture_view());
-    let Some(atlas_bind_group) = styled_pipeline.get_cached_atlas_bind_group(atlas_bind_group_key)
-    else {
-        return Ok(());
-    };
+    let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
     draw_to_feedback_target(
         encoder,
@@ -272,7 +262,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         |render_pass| {
             render_pass.set_pipeline(styled_pipeline.pipeline());
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             render_pass.set_vertex_buffer(1, styled_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);
@@ -338,15 +328,9 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     let vibrant_uniform_bind_group = vibrant_pipeline.create_uniform_bind_group(device, &uniforms);
 
     // Create bind groups
-    let atlas_key = vibrant_pipeline.get_atlas_bind_group(device, glyph_atlas.texture_view());
-    let atlas_bind_group = vibrant_pipeline
-        .get_cached_atlas_bind_group(atlas_key)
-        .ok_or(CompositorError::NotInitialized)?;
+    let atlas_bind_group = vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-    let backdrop_key = vibrant_pipeline.get_backdrop_bind_group(device, scene_view);
-    let backdrop_bind_group = vibrant_pipeline
-        .get_cached_backdrop_bind_group(backdrop_key)
-        .ok_or(CompositorError::NotInitialized)?;
+    let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, scene_view);
 
     draw_to_feedback_target(
         encoder,
@@ -359,8 +343,8 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         |render_pass| {
             render_pass.set_pipeline(vibrant_pipeline.pipeline());
             render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &*atlas_bind_group, &[]);
-            render_pass.set_bind_group(2, &*backdrop_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
             render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
             render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
             render_pass.draw(0..6, range.start..range.start + count);

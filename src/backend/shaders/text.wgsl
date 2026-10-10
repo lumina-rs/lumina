@@ -138,12 +138,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
-    // Interpolate UV coordinates within the glyph's atlas region
+    // Instance UVs are atlas texels, which survive the atlas growing
+    // mid-frame; normalize them by the size of the atlas bound now.
+    let atlas_texels = vec2<f32>(textureDimensions(glyph_atlas));
     out.uv = mix(
-        instance.inst_uv.xy,  // u0, v0
-        instance.inst_uv.zw,  // u1, v1
+        instance.inst_uv.xy,
+        instance.inst_uv.zw,
         vertex.uv
-    );
+    ) / atlas_texels;
 
     out.color = instance.inst_color;
     out.clip_rect = instance.inst_clip_rect;

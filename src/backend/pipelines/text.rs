@@ -4,8 +4,7 @@
 //! - [`TextPipeline`] - Basic text rendering from glyph atlas
 //! - [`StyledTextPipeline`] - Extended with outline and shadow effects
 
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
+use super::view_bind_group::ViewBindGroup;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -78,10 +77,9 @@ impl Default for TextUniforms {
 ///
 /// # Performance: Bind Group Caching
 ///
-/// This pipeline caches atlas bind groups keyed by texture view pointer address.
-/// This eliminates per-frame bind group allocations during text rendering.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when the
-/// atlas texture is recreated (e.g., after growing the atlas).
+/// The atlas bind group is cached for the atlas view it binds, so text passes
+/// allocate none while the atlas keeps its texture; see
+/// [`atlas_bind_group`](Self::atlas_bind_group).
 pub struct TextPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -90,9 +88,7 @@ pub struct TextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached atlas bind groups keyed by texture view pointer address.
-    /// Uses RefCell for interior mutability to allow caching with &self.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    atlas_bind_group: ViewBindGroup,
 }
 
 impl TextPipeline {
@@ -137,7 +133,8 @@ impl TextPipeline {
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        // The vertex stage reads the atlas's size to normalize texel UVs.
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
@@ -228,14 +225,13 @@ impl TextPipeline {
             uniform_bind_group_layout,
             atlas_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
+            atlas_bind_group: ViewBindGroup::default(),
         }
     }
 
     /// Creates a bind group for a glyph atlas texture.
     ///
-    /// Note: Prefer [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached)
-    /// for cached access.
+    /// [`atlas_bind_group`](Self::atlas_bind_group) caches one.
     pub fn create_atlas_bind_group(
         &self,
         device: &wgpu::Device,
@@ -257,66 +253,26 @@ impl TextPipeline {
         })
     }
 
-    /// Ensures a bind group for the atlas view is cached, creating one if needed.
-    ///
-    /// This avoids per-frame bind group allocations by caching based on the
-    /// texture view pointer address. The atlas texture rarely changes, so
-    /// cache hit rate is very high. Uses interior mutability for ergonomic API.
-    ///
-    /// Returns a cache key that can be passed to [`get_cached_atlas_bind_group`].
-    pub fn ensure_atlas_bind_group_cached(
+    /// The bind group for an atlas view, cached until a different view is
+    /// asked for — as when the atlas grows into a new texture.
+    pub fn atlas_bind_group(
         &self,
         device: &wgpu::Device,
         atlas_view: &wgpu::TextureView,
-    ) -> usize {
-        let key = atlas_view as *const _ as usize;
-        let mut cache = self.cached_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Text Atlas Bind Group (Cached)"),
-                layout: &self.atlas_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(atlas_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
-    }
-
-    /// Returns a borrowed reference to a cached bind group.
-    ///
-    /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
-    /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(
-        &self,
-        cache_key: usize,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&cache_key)
+    ) -> wgpu::BindGroup {
+        self.atlas_bind_group.get(atlas_view, || {
+            self.create_atlas_bind_group(device, atlas_view)
         })
-        .ok()
     }
 
-    /// Clears the bind group cache.
-    ///
-    /// Call this when the atlas texture is recreated (e.g., after growing
-    /// the atlas) to avoid holding references to stale texture views.
+    /// Drops the cached atlas bind group and the view it holds.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
+        self.atlas_bind_group.clear();
     }
 
-    /// Returns the number of cached bind groups.
-    ///
-    /// Useful for debugging and performance monitoring.
+    /// Returns the number of cached bind groups: one or none.
     pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
+        self.atlas_bind_group.len()
     }
 
     /// Returns a reference to the render pipeline.
@@ -356,10 +312,9 @@ impl TextPipeline {
 ///
 /// # Performance: Bind Group Caching
 ///
-/// This pipeline caches atlas bind groups keyed by texture view pointer address.
-/// This eliminates per-frame bind group allocations during text rendering.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when the
-/// atlas texture is recreated (e.g., after growing the atlas).
+/// The atlas bind group is cached for the atlas view it binds, so text passes
+/// allocate none while the atlas keeps its texture; see
+/// [`atlas_bind_group`](Self::atlas_bind_group).
 pub struct StyledTextPipeline {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
@@ -368,9 +323,7 @@ pub struct StyledTextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached atlas bind groups keyed by texture view pointer address.
-    /// Uses RefCell for interior mutability to allow caching with &self.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    atlas_bind_group: ViewBindGroup,
 }
 
 impl StyledTextPipeline {
@@ -416,7 +369,8 @@ impl StyledTextPipeline {
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        // The vertex stage reads the atlas's size to normalize texel UVs.
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
@@ -507,14 +461,13 @@ impl StyledTextPipeline {
             uniform_bind_group_layout,
             atlas_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
+            atlas_bind_group: ViewBindGroup::default(),
         }
     }
 
     /// Creates a bind group for a glyph atlas texture.
     ///
-    /// Note: Prefer [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached)
-    /// for cached access.
+    /// [`atlas_bind_group`](Self::atlas_bind_group) caches one.
     pub fn create_atlas_bind_group(
         &self,
         device: &wgpu::Device,
@@ -536,66 +489,26 @@ impl StyledTextPipeline {
         })
     }
 
-    /// Ensures a bind group for the atlas view is cached, creating one if needed.
-    ///
-    /// This avoids per-frame bind group allocations by caching based on the
-    /// texture view pointer address. The atlas texture rarely changes, so
-    /// cache hit rate is very high. Uses interior mutability for ergonomic API.
-    ///
-    /// Returns a cache key that can be passed to [`get_cached_atlas_bind_group`].
-    pub fn ensure_atlas_bind_group_cached(
+    /// The bind group for an atlas view, cached until a different view is
+    /// asked for — as when the atlas grows into a new texture.
+    pub fn atlas_bind_group(
         &self,
         device: &wgpu::Device,
         atlas_view: &wgpu::TextureView,
-    ) -> usize {
-        let key = atlas_view as *const _ as usize;
-        let mut cache = self.cached_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Styled Text Atlas Bind Group (Cached)"),
-                layout: &self.atlas_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(atlas_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
-    }
-
-    /// Returns a borrowed reference to a cached bind group.
-    ///
-    /// Call [`ensure_atlas_bind_group_cached`](Self::ensure_atlas_bind_group_cached) first
-    /// to ensure the bind group exists in the cache.
-    pub fn get_cached_atlas_bind_group(
-        &self,
-        cache_key: usize,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| {
-            cache.get(&cache_key)
+    ) -> wgpu::BindGroup {
+        self.atlas_bind_group.get(atlas_view, || {
+            self.create_atlas_bind_group(device, atlas_view)
         })
-        .ok()
     }
 
-    /// Clears the bind group cache.
-    ///
-    /// Call this when the atlas texture is recreated (e.g., after growing
-    /// the atlas) to avoid holding references to stale texture views.
+    /// Drops the cached atlas bind group and the view it holds.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
+        self.atlas_bind_group.clear();
     }
 
-    /// Returns the number of cached bind groups.
-    ///
-    /// Useful for debugging and performance monitoring.
+    /// Returns the number of cached bind groups: one or none.
     pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
+        self.atlas_bind_group.len()
     }
 
     /// Returns a reference to the render pipeline.

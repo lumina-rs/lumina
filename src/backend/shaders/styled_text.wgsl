@@ -166,12 +166,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
-    // Interpolate UV coordinates
+    // Instance UVs are atlas texels, which survive the atlas growing
+    // mid-frame; normalize them by the size of the atlas bound now.
+    let atlas_texels = vec2<f32>(textureDimensions(glyph_atlas));
     out.uv = mix(
         instance.inst_uv.xy,
         instance.inst_uv.zw,
         vertex.uv
-    );
+    ) / atlas_texels;
 
     // Pass through styling parameters
     out.color = instance.inst_color;
@@ -181,14 +183,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.shadow_offset = instance.inst_shadow_params.xy;
     out.shadow_blur = instance.inst_shadow_params.z;
 
-    // Calculate UV scale for pixel-accurate offsets
-    // UV range / pixel size = texels per UV unit
-    let uv_range = instance.inst_uv.zw - instance.inst_uv.xy;
+    // UV per pixel of the quad, for offsets measured in pixels
+    let uv_range = (instance.inst_uv.zw - instance.inst_uv.xy) / atlas_texels;
     out.uv_scale = uv_range / instance.inst_size;
 
     // Pass original glyph UV bounds for sampling bounds checking
     // (This is the actual glyph region, not the expanded quad region)
-    out.uv_bounds = instance.inst_glyph_uv_bounds;
+    out.uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
 
     return out;

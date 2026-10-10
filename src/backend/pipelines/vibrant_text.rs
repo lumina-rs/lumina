@@ -11,8 +11,7 @@
 //! - Contrast boost for readability
 //! - Support for primary and secondary text colors
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use super::view_bind_group::ViewBindGroup;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -109,10 +108,8 @@ pub struct VibrantTextPipeline {
     sampler: wgpu::Sampler,
     /// Unit quad vertex buffer (shared with other text pipelines)
     vertex_buffer: wgpu::Buffer,
-    /// Cached bind groups for text atlas textures
-    cached_atlas_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
-    /// Cached bind groups for backdrop textures
-    cached_backdrop_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    atlas_bind_group: ViewBindGroup,
+    backdrop_bind_group: ViewBindGroup,
 }
 
 impl VibrantTextPipeline {
@@ -152,7 +149,8 @@ impl VibrantTextPipeline {
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        // The vertex stage reads the atlas's size to normalize texel UVs.
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
@@ -313,8 +311,8 @@ impl VibrantTextPipeline {
             backdrop_bind_group_layout,
             sampler,
             vertex_buffer,
-            cached_atlas_bind_groups: RefCell::new(HashMap::new()),
-            cached_backdrop_bind_groups: RefCell::new(HashMap::new()),
+            atlas_bind_group: ViewBindGroup::default(),
+            backdrop_bind_group: ViewBindGroup::default(),
         }
     }
 
@@ -329,80 +327,67 @@ impl VibrantTextPipeline {
         );
     }
 
-    /// Creates or retrieves a cached bind group for a text atlas texture.
-    pub fn get_atlas_bind_group(
+    /// The bind group for a glyph atlas view, cached until a different view is
+    /// asked for — as when the atlas grows into a new texture.
+    pub fn atlas_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> usize {
-        let key = texture_view as *const _ as usize;
-        let mut cache = self.cached_atlas_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Vibrant Text Atlas Bind Group (Cached)"),
-                layout: &self.atlas_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
+    ) -> wgpu::BindGroup {
+        self.atlas_bind_group.get(texture_view, || {
+            self.texture_bind_group(
+                device,
+                "Vibrant Text Atlas Bind Group",
+                &self.atlas_bind_group_layout,
+                texture_view,
+            )
+        })
     }
 
-    /// Creates or retrieves a cached bind group for a backdrop texture.
-    pub fn get_backdrop_bind_group(
+    /// The bind group for a backdrop view, cached until a different view is
+    /// asked for — as when the scene target is recreated.
+    pub fn backdrop_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> usize {
-        let key = texture_view as *const _ as usize;
-        let mut cache = self.cached_backdrop_bind_groups.borrow_mut();
-        cache.entry(key).or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Vibrant Text Backdrop Bind Group (Cached)"),
-                layout: &self.backdrop_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            })
-        });
-        key
+    ) -> wgpu::BindGroup {
+        self.backdrop_bind_group.get(texture_view, || {
+            self.texture_bind_group(
+                device,
+                "Vibrant Text Backdrop Bind Group",
+                &self.backdrop_bind_group_layout,
+                texture_view,
+            )
+        })
     }
 
-    /// Gets a cached atlas bind group by key.
-    pub fn get_cached_atlas_bind_group(
+    fn texture_bind_group(
         &self,
-        key: usize,
-    ) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
-        std::cell::Ref::filter_map(self.cached_atlas_bind_groups.borrow(), |c| c.get(&key)).ok()
+        device: &wgpu::Device,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        texture_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
     }
 
-    /// Gets a cached backdrop bind group by key.
-    pub fn get_cached_backdrop_bind_group(
-        &self,
-        key: usize,
-    ) -> Option<std::cell::Ref<'_, wgpu::BindGroup>> {
-        std::cell::Ref::filter_map(self.cached_backdrop_bind_groups.borrow(), |c| c.get(&key)).ok()
-    }
-
-    /// Clears all cached bind groups.
+    /// Drops the cached bind groups and the views they hold.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_atlas_bind_groups.borrow_mut().clear();
-        self.cached_backdrop_bind_groups.borrow_mut().clear();
+        self.atlas_bind_group.clear();
+        self.backdrop_bind_group.clear();
     }
 
     /// Returns a reference to the main vibrant text pipeline.

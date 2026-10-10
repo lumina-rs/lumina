@@ -111,7 +111,8 @@ pub struct TextInstance {
     pub position: [f32; 2],
     /// Size [width, height] in pixels
     pub size: [f32; 2],
-    /// UV coordinates [u0, v0, u1, v1] for atlas sampling
+    /// UV rectangle [u0, v0, u1, v1] in glyph atlas texels; the shader
+    /// divides by the atlas's size, so it survives the atlas growing
     pub uv: [f32; 4],
     /// Text color [r, g, b, a]
     pub color: [f32; 4],
@@ -152,7 +153,7 @@ pub struct StyledTextInstance {
     pub position: [f32; 2],
     /// Size [width, height] in pixels
     pub size: [f32; 2],
-    /// UV coordinates [u0, v0, u1, v1] for atlas sampling (may be expanded for outline/shadow)
+    /// UV rectangle [u0, v0, u1, v1] in glyph atlas texels (may be expanded for outline/shadow)
     pub uv: [f32; 4],
     /// Text fill color [r, g, b, a]
     pub color: [f32; 4],
@@ -171,7 +172,7 @@ pub struct StyledTextInstance {
     /// - offset_x/y: Shadow displacement in pixels
     /// - blur: Shadow softness (0 = hard edge)
     pub shadow_params: [f32; 4],
-    /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
+    /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
     /// This is the actual glyph region in the atlas (before any expansion for outline/shadow).
     pub glyph_uv_bounds: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
@@ -1604,7 +1605,7 @@ pub struct SdfTextInstance {
     pub position: [f32; 2],
     /// Size [width, height] in pixels
     pub size: [f32; 2],
-    /// UV coordinates [u0, v0, u1, v1] for MTSDF atlas sampling
+    /// UV rectangle [u0, v0, u1, v1] in MTSDF atlas texels
     pub uv: [f32; 4],
     /// Text fill color [r, g, b, a]
     pub color: [f32; 4],
@@ -1622,9 +1623,9 @@ pub struct SdfTextInstance {
     /// Shadow color [r, g, b, a]
     pub shadow_color: [f32; 4],
     /// Shadow parameters [offset_x, offset_y, _, _]
-    /// - offset_x/y: Shadow displacement in pixels
+    /// - offset_x/y: Shadow displacement in atlas texels
     pub shadow_params: [f32; 4],
-    /// Original glyph UV bounds [u0, v0, u1, v1] for sampling bounds
+    /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
     pub glyph_uv_bounds: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
     /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
