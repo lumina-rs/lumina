@@ -59,6 +59,15 @@ pub trait TextMeasurer {
         font_weight: Option<u16>,
         font_family: Option<&str>,
     ) -> (f32, f32);
+
+    /// Identifies the fonts this measurer measures with. It must change
+    /// whenever they change (a font is loaded): layout caches every text
+    /// run's size, and a different value tells it those sizes were measured
+    /// against other fonts. A measurer whose fonts never change keeps the
+    /// default.
+    fn font_generation(&self) -> u64 {
+        0
+    }
 }
 
 /// Delegating impl allowing measurer references (including `&mut dyn
@@ -85,6 +94,10 @@ impl<M: TextMeasurer + ?Sized> TextMeasurer for &mut M {
             font_family,
         )
     }
+
+    fn font_generation(&self) -> u64 {
+        (**self).font_generation()
+    }
 }
 
 /// Delegating impl for boxed measurers, so an owned `Box<dyn TextMeasurer>`
@@ -108,5 +121,9 @@ impl<M: TextMeasurer + ?Sized> TextMeasurer for Box<M> {
             font_weight,
             font_family,
         )
+    }
+
+    fn font_generation(&self) -> u64 {
+        (**self).font_generation()
     }
 }

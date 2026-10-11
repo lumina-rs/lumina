@@ -2694,6 +2694,10 @@ impl TextMeasurer for TextRenderer {
         entry.measured.insert(width, size);
         size
     }
+
+    fn font_generation(&self) -> u64 {
+        self.font_generation
+    }
 }
 
 // =============================================================================

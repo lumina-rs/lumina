@@ -7049,6 +7049,115 @@ mod relayout_gate {
             "the patched run's intrinsic width reaches taffy"
         );
     }
+
+    /// Measures like [`LengthMeasurer`] until a font loads, then twice as
+    /// wide: a run first shaped to narrow missing-glyph boxes, then to the
+    /// glyphs of the font that arrived.
+    struct FontLoadingMeasurer {
+        generation: u64,
+        calls: usize,
+    }
+    impl TextMeasurer for FontLoadingMeasurer {
+        fn measure_text(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            self.calls += 1;
+            let advance = if self.generation == 0 { 0.5 } else { 1.0 };
+            (text.len() as f32 * font_size * advance, line_height)
+        }
+
+        fn font_generation(&self) -> u64 {
+            self.generation
+        }
+    }
+
+    #[test]
+    fn a_font_load_remeasures_text_on_a_relayout_frame() {
+        let mut m = FontLoadingMeasurer {
+            generation: 0,
+            calls: 0,
+        };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        let label = tree.find_view_by_key("label").expect("label");
+        assert_eq!(tree.get_bounds(label).expect("bounds").width, 25.0);
+
+        m.generation = 1;
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(
+            tree.get_bounds(label).expect("bounds").width,
+            50.0,
+            "the run measured against the old fonts is measured again"
+        );
+
+        m.calls = 0;
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(m.calls, 0, "fonts unchanged since: a relayout again");
+    }
+
+    #[test]
+    fn a_font_load_misses_the_keyed_measurement_cache() {
+        let mut m = FontLoadingMeasurer {
+            generation: 0,
+            calls: 0,
+        };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+
+        m.generation = 1;
+        tree.set_root(build("hello")).expect("rebuild");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        let label = tree.find_view_by_key("label").expect("label");
+        assert_eq!(
+            tree.get_bounds(label).expect("bounds").width,
+            50.0,
+            "an unchanged run's cached size was measured against the old fonts"
+        );
+    }
+
+    #[test]
+    fn a_font_load_drops_the_scene_fragments_the_old_sizes_placed() {
+        let mut m = FontLoadingMeasurer {
+            generation: 0,
+            calls: 0,
+        };
+        let mut tree = ViewTree::new(build("hello")).expect("tree");
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        let state = InteractionContext::new();
+        let none_dirty = std::collections::HashSet::new();
+        let _ = tree.generate_clipped_scene_with_cache(&state, 0.0, &none_dirty);
+        let cached = tree.scene_cache().cached_count();
+        assert!(cached > 0, "the frame cached its fragments");
+
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(
+            tree.scene_cache().cached_count(),
+            cached,
+            "unchanged fonts keep the fragments"
+        );
+
+        m.generation = 1;
+        tree.compute_layout_with_text(400.0, 300.0, &mut m)
+            .expect("layout");
+        assert_eq!(
+            tree.scene_cache().cached_count(),
+            0,
+            "fragments bake positions laid out from the old fonts' sizes"
+        );
+    }
 }
 
 // =============================================================================

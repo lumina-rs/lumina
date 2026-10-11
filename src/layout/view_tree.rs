@@ -361,6 +361,10 @@ pub struct ViewTree {
     /// already holds. Set by `compute_layout_with_text_internal`; cleared
     /// where a view's layout style changes without a rebuild.
     layout_synced_at: Option<u64>,
+    /// The measurer's [`font_generation`](TextMeasurer::font_generation) at
+    /// the latest text layout: the fonts every cached text size, and every
+    /// scene fragment positioned by one, was measured against.
+    measured_with_fonts: Option<u64>,
 
     /// The viewport of the latest main-tree layout, and whether it differed
     /// from the one before. Size transitions read it: a size that changed
@@ -560,6 +564,7 @@ impl ViewTree {
             rebuild_counter: 0,
             reveal_request: None,
             layout_synced_at: None,
+            measured_with_fonts: None,
             layout_viewport: None,
             viewport_changed: false,
             size_springs: HashMap::new(),
@@ -1656,6 +1661,19 @@ impl ViewTree {
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         self.scene_cache
             .invalidate_if_viewport_changed(width, height);
+        // New fonts (a fallback font arriving) reshape text the tree has not
+        // changed: every cached size, the sizes baked into taffy, and the
+        // positions fragments baked from them are the old fonts'.
+        let fonts = text_measurer.font_generation();
+        if self
+            .measured_with_fonts
+            .replace(fonts)
+            .is_some_and(|measured| measured != fonts)
+        {
+            self.text_measurement_cache.clear();
+            self.scene_cache.clear_fragments();
+            self.layout_synced_at = None;
+        }
         // A tree unchanged since the last text layout already has every
         // intrinsic size baked into its taffy styles: this frame is a
         // relayout (resize, animation, scroll), not a rebuild.
