@@ -7,8 +7,9 @@
 //!
 //! 1. **Frame start** — [`apply_arrived`](WebFontFallback::apply_arrived)
 //!    feeds completed fetches to the engine, loading font bytes into the
-//!    compositor so text renders with the new coverage in the same frame,
-//!    and starts the retries that have come due.
+//!    compositor before the frame measures text, so its layout and glyphs
+//!    render with the new coverage, and starts the retries that have come
+//!    due.
 //! 2. **Frame end** — [`request_missing`](WebFontFallback::request_missing)
 //!    turns the codepoints that just shaped to `.notdef` into fetches.
 //!

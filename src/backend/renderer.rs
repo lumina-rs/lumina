@@ -2079,13 +2079,15 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Loads fonts that finished fetching since the last frame. Called at
-    /// frame start so this frame already renders with the new coverage.
+    /// Loads fonts that finished fetching since the last call, and says
+    /// whether any did. Called before a frame measures text
+    /// ([`layout_view_tree`](Self::layout_view_tree)), so its layout and its
+    /// glyphs use the same fonts, and again as the frame presents.
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
-    fn apply_arrived_fallback_fonts(&mut self) {
-        if let Some(fallback) = &mut self.font_fallback {
-            fallback.apply_arrived(&mut self.compositor);
-        }
+    fn apply_arrived_fallback_fonts(&mut self) -> bool {
+        self.font_fallback
+            .as_mut()
+            .is_some_and(|fallback| fallback.apply_arrived(&mut self.compositor))
     }
 
     /// Turns codepoints that shaped to `.notdef` this frame into slice
@@ -2578,6 +2580,11 @@ impl<'window> Renderer<'window> {
         // Text tiers resolve against the app's tokens before text is measured,
         // and their motion profile is the ambient spring.
         tree.set_design_tokens(self.design_tokens);
+        // A fallback font that arrived since the last frame must be loaded
+        // before text is measured: loaded at present instead, it would draw
+        // its glyphs into boxes laid out for the missing ones.
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        self.apply_arrived_fallback_fonts();
 
         #[cfg(feature = "text")]
         {
@@ -3312,10 +3319,17 @@ impl<'r, 'window> Frame<'r, 'window> {
     pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
         let _span = tracing::trace_span!("Frame::present").entered();
 
-        // Load fallback fonts that finished fetching since the last frame,
-        // before any shaping — this frame renders with the new coverage.
+        // Fallback fonts that finished fetching since the last frame load
+        // before any shaping, so this frame renders with the new coverage.
+        // `layout_view_tree` has already loaded them for a tree it laid out;
+        // one loading only now missed whatever layout this frame did, so the
+        // next frame lays out again with it.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
-        self.renderer.apply_arrived_fallback_fonts();
+        if self.renderer.apply_arrived_fallback_fonts()
+            && let Some(window) = &self.renderer.window
+        {
+            window.request_redraw();
+        }
 
         // Begin profiler frame
         #[cfg(feature = "profiler")]
