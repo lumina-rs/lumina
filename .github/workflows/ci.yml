@@ -59,6 +59,8 @@ jobs:
       # Clippy before the test build: a lint failure then aborts after the
       # cheap metadata pass instead of after the ~19-minute cold test build.
       - run: cargo clippy --all-features --all-targets -- -D warnings
+      # `--all-targets` leaves out `test = false` targets: the glass fit jobs.
+      - run: cargo clippy --all-features --test glass_fit -- -D warnings
       - run: cargo test --features testing --lib
       # evdev decoding and ViewTree dispatch; needs no display or input device.
       - run: cargo test --features testing,platform-drm --test platform

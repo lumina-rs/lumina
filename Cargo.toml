@@ -609,11 +609,20 @@ required-features = ["testing", "platform-drm"]
 name = "headless"
 required-features = ["testing"]
 
-# Glass probe mirror: a GPU check of the renderer, and the `--ignored` fit
-# report against a reference set named by GLASS_REFERENCE_DIR.
+# Glass probe mirror: GPU checks that what the glass fit jobs render through
+# matches what an app renders.
+[[test]]
+name = "glass_mirror"
+required-features = ["testing"]
+
+# Glass fit jobs, run one at a time by name against a reference set
+# (GLASS_REFERENCE_DIR) that exists only on the machine that captured it.
+# `test = false` keeps them out of every `cargo test` sweep and out of
+# `--all-targets`, so CI lints this target by name.
 [[test]]
 name = "glass_fit"
 required-features = ["testing"]
+test = false
 
 [[test]]
 name = "performance"
