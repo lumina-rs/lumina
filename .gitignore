@@ -43,3 +43,4 @@ callgrind.out.*
 
 # Compiled scripts
 scripts/.build/
+scripts/__pycache__/

@@ -121,8 +121,20 @@ that trade is yours to make.
 
 ## First-paint behavior
 
-Until coverage arrives, missing glyphs render as `.notdef` tofu — honest
-and layout-stable, exactly like a browser's `font-display: swap`. There are
-no invisible-text phases and no layout shifts when the real glyphs land
-(metrics can differ slightly between tofu and real glyphs; lines may
-rewrap, as they would with any webfont swap).
+Until coverage arrives, missing glyphs render as `.notdef` tofu, exactly
+like a browser's `font-display: swap`; there is no invisible-text phase.
+Tofu is rarely as wide as the glyphs that replace it (a CJK glyph is a
+full em, wider than the box standing in for it), so when the font lands the
+text is measured again and the layout reflows around it in that same frame,
+as it would with any webfont swap.
+
+## Checking it in a browser
+
+`python3 scripts/web_font_fallback.py` serves lumina-ui's form demo, built
+against this checkout, in headless Chrome and types 你好 with Google Fonts
+unreachable for 18 s, then lets them through. It checks that the family
+manifest was retried on the backoff schedule and that the font loaded,
+reports the frames the idle page drew, and saves screenshots to
+`target/web-font-fallback/out/` to confirm the glyphs drew whole.
+`--offline 0` skips the outage. It needs trunk, the `wasm32-unknown-unknown`
+target, Chrome, and network access to Google Fonts.
