@@ -2036,7 +2036,9 @@ impl<'window> Renderer<'window> {
     /// Same behavior, but every fetchable URL comes from `manifest`, so no
     /// third party is contacted. Slices may be TTF, OTF, or WOFF2 (files
     /// straight from google-webfonts-helper serve unmodified). Each slice
-    /// is fetched at most once, with capped retries on failure.
+    /// is fetched once. A fetch that fails for want of a network (or on a
+    /// 408, 429 or 5xx) is retried with a backoff for as long as it keeps
+    /// failing; one the server refuses, such as a 404, is not repeated.
     ///
     /// Returns `Err(CompositorError::TextNotEnabled)` when the renderer was
     /// built without text support.

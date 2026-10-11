@@ -89,7 +89,8 @@ pub use atlas::{AtlasError, AtlasStats, GlyphAtlas, GlyphLocation};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use fallback::{
-    CssFetch, FallbackEngine, FallbackResolver, FetchPlan, FontFetch, FontSlice, FontSliceManifest,
+    CssFetch, FallbackEngine, FallbackResolver, FetchFailure, FetchPlan, FontFetch, FontSlice,
+    FontSliceManifest,
 };
 pub use field::TextField;
 pub use instance_cache::TextInstanceCacheStats;

@@ -913,18 +913,43 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   buffer out again (the `relayouts` stat). Results stay exact.
 - **Tested by:** `measure_memo_evicts_oldest_width_first`
 
-### `MAX_FETCH_ATTEMPTS`
+### `FIRST_RETRY_DELAY`
 
 `src/text/fallback/mod.rs`
 
-- **Value:** `3`
-- **Unit:** count (fetches per resource)
-- **Bounds:** fetches of one font slice or one family's CSS (web font fallback) before it is given up
-- **Derived from:** none. "Fetch attempts per resource (slice or family CSS) before it is permanently
-  skipped." (audit L12)
-- **Past it:** the resource is skipped for the session and its codepoints draw as missing glyphs. CSS
-  retries fire inside the failure callback, slices on the next missing report; there is no backoff.
-- **Tested by:** `failed_slice_retries_up_to_cap_then_stops`, `css_failure_retries_then_exhausts`
+- **Value:** `Duration::from_secs(1)`
+- **Unit:** seconds
+- **Bounds:** wait before the first retry of a font slice or family CSS whose fetch failed transiently
+  (web font fallback: no connection, a dropped body, HTTP 408, 425, 429 or 5xx); each further
+  consecutive failure doubles it, up to `MAX_RETRY_DELAY`
+- **Derived from:** any value keeps fallback correct: a transient failure is retried until it
+  succeeds. The value trades how soon a momentary drop (a network handoff) is retried against how
+  hard a server answering 429 or 503 is pressed.
+- **Past it:** the resource is fetched again once the delay has passed, at the next frame start
+  (`FallbackEngine::poll`); a timer wakes an idle page for it. Its codepoints draw as missing glyphs
+  until a retry succeeds.
+- **Tested by:** `transient_failure_waits_its_backoff_then_retries`,
+  `css_network_failure_is_retried_when_due_without_a_rereport`,
+  `retry_delay_doubles_from_the_first_delay_to_its_ceiling`
+
+### `MAX_RETRY_DELAY`
+
+`src/text/fallback/mod.rs`
+
+- **Value:** `Duration::from_secs(30)`
+- **Unit:** seconds
+- **Bounds:** longest wait between retries of a font slice or family CSS that keeps failing
+  transiently (web font fallback)
+- **Derived from:** any value keeps fallback correct: retries never stop while failures are
+  transient. The value trades recovery against load: glyphs appear at most 30 s after the network
+  returns, and an outage costs two requests a minute per waiting resource.
+- **Past it:** from the sixth consecutive failure (whose doubling would be 32 s) every retry waits
+  30 s, for as long as the outage lasts. A refusal (any other HTTP error, such as 404, or a body that
+  is no font or manifest) is never retried, and its codepoints draw as missing glyphs.
+- **Tested by:** `transient_failures_back_off_to_the_ceiling_and_never_give_up`,
+  `css_outage_is_retried_at_the_ceiling_for_as_long_as_it_lasts`,
+  `retry_delay_doubles_from_the_first_delay_to_its_ceiling`,
+  `refused_slice_is_never_fetched_again`
 
 ### `DEFAULT_GROUP_TIMEOUT_MS`
 

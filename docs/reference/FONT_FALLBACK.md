@@ -62,7 +62,11 @@ behavior as a CSS webfont. Costs and behavior:
 - A user who never types a script never downloads it.
 - First miss per family fetches one small CSS manifest (~30 KB) plus the
   covering slice (~15–120 KB); everything is HTTP-cached across sessions.
-- Each resource is fetched at most once, with capped retries on failure.
+- Each resource is fetched once. A fetch that fails for want of a network
+  (or on a 408, 429 or 5xx) is retried after 1 s, then 2, 4, 8 and 16 s,
+  then every 30 s for as long as it keeps failing, so glyphs appear within
+  30 s of the network returning. One the server refuses (a 404, any other
+  4xx, or a body that is no font or manifest) is never fetched again.
 - Han unification follows the shaping locale: set
   `CompositorBuilder::locale("ja-JP")` (etc.) to pin the CJK variant;
   the default is the browser's `navigator.language`.

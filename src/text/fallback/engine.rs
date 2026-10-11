@@ -9,18 +9,25 @@
 //! performs `fetch()`.
 //!
 //! Codepoint lifecycle: a reported codepoint sits in `pending` while its
-//! family's CSS is idle or in flight. Once the family is *settled* — CSS
-//! parsed into slices, permanently failed, or no family covers the
-//! codepoint at all — the codepoint is handed to the [`FallbackResolver`]
-//! exactly once, which owns its fate from then on (slice fetch states, or
-//! the unresolvable set). Re-reports of a handed-over codepoint are safely
-//! re-absorbed by the resolver's dedup.
+//! family's CSS is idle, in flight, or waiting out a transient failure.
+//! Once the family is *settled* — CSS parsed into slices, refused, or no
+//! family covers the codepoint at all — the codepoint is handed to the
+//! [`FallbackResolver`] exactly once, which owns its fate from then on
+//! (slice fetch states, or the unresolvable set). Re-reports of a
+//! handed-over codepoint are safely re-absorbed by the resolver's dedup.
+//!
+//! Time enters only as the `now` each call is given, so retries are tested
+//! natively by passing instants. [`poll`](FallbackEngine::poll) starts the
+//! retries that have come due; [`next_retry`](FallbackEngine::next_retry)
+//! says when the caller must wake to poll again.
 
 use std::collections::{BTreeSet, HashSet};
 
+use web_time::Instant;
+
 use super::css::{css2_url, parse_css2_slices};
 use super::families::{DEFAULT_FAMILIES, FallbackFamily, family_for};
-use super::{FallbackResolver, FetchState, FontSliceManifest, MAX_FETCH_ATTEMPTS};
+use super::{FallbackResolver, FetchFailure, FetchState, FontSlice, FontSliceManifest};
 
 /// A family CSS manifest to fetch (expect UTF-8 CSS text).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +47,15 @@ pub struct FontFetch {
     pub family: String,
     /// The slice URL — echo it back in [`FallbackEngine::font_arrived`].
     pub url: String,
+}
+
+impl FontFetch {
+    fn of(slice: &FontSlice) -> Self {
+        Self {
+            family: slice.family.clone(),
+            url: slice.url.clone(),
+        }
+    }
 }
 
 /// What the caller should fetch right now. Both lists are deduplicated and
@@ -102,49 +118,69 @@ impl FallbackEngine {
         }
     }
 
-    /// Feeds codepoints that shaped to `.notdef`; returns what to fetch.
-    pub fn report_missing(&mut self, chars: &[char]) -> FetchPlan {
+    /// Feeds codepoints that shaped to `.notdef`; returns what to fetch at
+    /// `now`.
+    pub fn report_missing(&mut self, chars: &[char], now: Instant) -> FetchPlan {
         self.pending.extend(chars.iter().copied());
-        self.process()
+        self.process(now)
     }
 
-    /// Records a family CSS fetch outcome. `css` is `None` on network
-    /// failure; a response that parses to zero slices also counts as a
-    /// failure (retried up to the cap). Unknown family names are ignored.
-    pub fn css_arrived(&mut self, family: &str, css: Option<&str>) -> FetchPlan {
+    /// Records a family CSS fetch outcome at `now`. A response that parses
+    /// to zero slices is the server's answer, so it is refused like a 404;
+    /// a transient failure is retried by [`poll`](Self::poll) once its
+    /// backoff passes. Unknown family names and families not in flight are
+    /// ignored.
+    pub fn css_arrived(
+        &mut self,
+        family: &str,
+        css: Result<&str, FetchFailure>,
+        now: Instant,
+    ) -> FetchPlan {
         let Some(index) = self.families.iter().position(|f| f.name == family) else {
             return FetchPlan::default();
         };
-        let FetchState::InFlight { attempts } = self.family_states[index] else {
+        if !matches!(self.family_states[index], FetchState::InFlight { .. }) {
             return FetchPlan::default();
-        };
+        }
 
-        let slices = css.map(|css| {
+        let outcome = css.and_then(|css| {
             let family = &self.families[index];
             let locales: Vec<String> = family.locales.iter().map(|s| s.to_string()).collect();
-            parse_css2_slices(css, family.name, &locales)
+            let slices = parse_css2_slices(css, family.name, &locales);
+            if slices.is_empty() {
+                return Err(FetchFailure::Refused);
+            }
+            self.resolver.extend_manifest(slices);
+            Ok(())
         });
-
-        match slices {
-            Some(slices) if !slices.is_empty() => {
-                self.resolver.extend_manifest(slices);
-                self.family_states[index] = FetchState::Loaded;
-            }
-            _ => {
-                self.family_states[index] = FetchState::Failed { attempts };
-            }
-        }
-        self.process()
+        self.family_states[index] = self.family_states[index].finish(outcome, now);
+        self.process(now)
     }
 
-    /// Records a slice fetch outcome: `loaded` is whether the bytes were
+    /// Records a slice fetch outcome at `now`: `Ok` when the bytes were
     /// fetched *and* accepted by `load_font`.
-    pub fn font_arrived(&mut self, url: &str, loaded: bool) {
-        self.resolver.complete(url, loaded);
+    pub fn font_arrived(&mut self, url: &str, outcome: Result<(), FetchFailure>, now: Instant) {
+        self.resolver.complete(url, outcome, now);
     }
 
-    /// Advances every pending codepoint as far as current state allows.
-    fn process(&mut self) -> FetchPlan {
+    /// Starts every fetch whose retry has come due by `now`: the CSS of
+    /// families whose codepoints still wait on it, and slices.
+    pub fn poll(&mut self, now: Instant) -> FetchPlan {
+        let mut plan = self.process(now);
+        plan.fonts
+            .extend(self.resolver.poll(now).into_iter().map(FontFetch::of));
+        plan
+    }
+
+    /// When the earliest family CSS or slice waiting out a transient failure
+    /// is due, or `None` when nothing waits. The caller polls no later.
+    pub fn next_retry(&self) -> Option<Instant> {
+        let families = self.family_states.iter().filter_map(|s| s.retry_at());
+        families.chain(self.resolver.next_retry()).min()
+    }
+
+    /// Advances every pending codepoint as far as the state at `now` allows.
+    fn process(&mut self, now: Instant) -> FetchPlan {
         let mut plan = FetchPlan::default();
         let mut settled: Vec<char> = Vec::new();
         let mut families_to_start: Vec<usize> = Vec::new();
@@ -155,14 +191,10 @@ impl FallbackEngine {
                 // (a manifest slice, or unresolvable).
                 None => settled.push(ch),
                 Some(index) => match self.family_states[index] {
-                    FetchState::Loaded => settled.push(ch),
-                    FetchState::Failed { attempts } if attempts >= MAX_FETCH_ATTEMPTS => {
-                        settled.push(ch);
-                    }
-                    FetchState::Idle | FetchState::Failed { .. } => {
-                        families_to_start.push(index);
-                    }
-                    FetchState::InFlight { .. } => {}
+                    FetchState::Loaded | FetchState::Refused => settled.push(ch),
+                    state if state.startable(now) => families_to_start.push(index),
+                    // In flight, or waiting out a transient failure.
+                    _ => {}
                 },
             }
         }
@@ -172,11 +204,7 @@ impl FallbackEngine {
             if !started.insert(index) {
                 continue;
             }
-            let attempts = match self.family_states[index] {
-                FetchState::Failed { attempts } => attempts + 1,
-                _ => 1,
-            };
-            self.family_states[index] = FetchState::InFlight { attempts };
+            self.family_states[index] = self.family_states[index].start();
             let family = &self.families[index];
             plan.css.push(CssFetch {
                 family: family.name,
@@ -187,12 +215,12 @@ impl FallbackEngine {
         for ch in &settled {
             self.pending.remove(ch);
         }
-        for slice in self.resolver.resolve(&settled) {
-            plan.fonts.push(FontFetch {
-                family: slice.family.clone(),
-                url: slice.url.clone(),
-            });
-        }
+        plan.fonts.extend(
+            self.resolver
+                .resolve(&settled, now)
+                .into_iter()
+                .map(FontFetch::of),
+        );
 
         plan
     }
@@ -201,18 +229,24 @@ impl FallbackEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::fallback::FontSlice;
+    use crate::text::fallback::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
+    use std::time::Duration;
 
     fn sc_css(url: &str) -> String {
         format!("@font-face {{ src: url({url}) format('woff2'); unicode-range: U+4E00-9FFF; }}")
     }
 
+    fn hebrew_css(url: &str) -> String {
+        format!("@font-face {{ src: url({url}) format('woff2'); unicode-range: U+0590-05FF; }}")
+    }
+
     #[test]
     fn two_stage_flow_css_then_slice() {
+        let now = Instant::now();
         let mut engine = FallbackEngine::with_default_families("en-US");
 
         // Stage 1: missing Han codepoint → fetch the SC family CSS.
-        let plan = engine.report_missing(&['你']);
+        let plan = engine.report_missing(&['你'], now);
         assert_eq!(plan.css.len(), 1);
         assert_eq!(plan.css[0].family, "Noto Sans SC");
         assert_eq!(
@@ -222,23 +256,25 @@ mod tests {
         assert!(plan.fonts.is_empty(), "no slices known yet");
 
         // Re-report while CSS is in flight: nothing new.
-        assert!(engine.report_missing(&['你']).is_empty());
+        assert!(engine.report_missing(&['你'], now).is_empty());
 
         // Stage 2: CSS arrives → the covering slice is fetched.
-        let plan = engine.css_arrived("Noto Sans SC", Some(&sc_css("https://g/sc.0.woff2")));
+        let css = sc_css("https://g/sc.0.woff2");
+        let plan = engine.css_arrived("Noto Sans SC", Ok(&css), now);
         assert!(plan.css.is_empty());
         assert_eq!(plan.fonts.len(), 1);
         assert_eq!(plan.fonts[0].url, "https://g/sc.0.woff2");
 
         // Font arrives and loads: the codepoint is done — silence.
-        engine.font_arrived("https://g/sc.0.woff2", true);
-        assert!(engine.report_missing(&['你']).is_empty());
+        engine.font_arrived("https://g/sc.0.woff2", Ok(()), now);
+        assert!(engine.report_missing(&['你'], now).is_empty());
+        assert_eq!(engine.next_retry(), None);
     }
 
     #[test]
     fn locale_routes_han_to_the_right_family() {
         let mut engine = FallbackEngine::with_default_families("ja-JP");
-        let plan = engine.report_missing(&['你']);
+        let plan = engine.report_missing(&['你'], Instant::now());
         assert_eq!(plan.css[0].family, "Noto Sans JP");
     }
 
@@ -247,60 +283,139 @@ mod tests {
         // A zh-CN user typing Han + kana: Han → SC, kana → JP (kana blocks
         // exist only under JP), in one plan.
         let mut engine = FallbackEngine::with_default_families("zh-CN");
-        let plan = engine.report_missing(&['你', 'あ']);
+        let plan = engine.report_missing(&['你', 'あ'], Instant::now());
         let mut families: Vec<_> = plan.css.iter().map(|c| c.family).collect();
         families.sort_unstable();
         assert_eq!(families, ["Noto Sans JP", "Noto Sans SC"]);
     }
 
     #[test]
-    fn css_failure_retries_then_exhausts() {
+    fn css_network_failure_is_retried_when_due_without_a_rereport() {
+        let now = Instant::now();
         let mut engine = FallbackEngine::with_default_families("en-US");
-        assert_eq!(engine.report_missing(&['你']).css.len(), 1);
+        assert_eq!(engine.report_missing(&['你'], now).css.len(), 1);
 
-        // Failures 1 and 2 auto-retry in the returned plan.
-        assert_eq!(engine.css_arrived("Noto Sans SC", None).css.len(), 1);
-        assert_eq!(engine.css_arrived("Noto Sans SC", None).css.len(), 1);
-        // Third failure exhausts the family; the codepoint drops through to
-        // the (empty) resolver and resolves to nothing.
-        let plan = engine.css_arrived("Noto Sans SC", None);
-        assert!(plan.is_empty());
-        // And stays silent — no fetch storm.
-        assert!(engine.report_missing(&['你']).is_empty());
-    }
-
-    #[test]
-    fn empty_css_counts_as_failure() {
-        let mut engine = FallbackEngine::with_default_families("en-US");
-        let _ = engine.report_missing(&['你']);
-        let plan = engine.css_arrived("Noto Sans SC", Some("/* no faces */"));
-        assert_eq!(plan.css.len(), 1, "unusable CSS retries like a failure");
-    }
-
-    #[test]
-    fn unknown_or_idle_family_css_is_ignored() {
-        let mut engine = FallbackEngine::with_default_families("en-US");
-        assert!(engine.css_arrived("Nonsense", Some("x")).is_empty());
-        // Never requested → ignored even though the family exists.
         assert!(
             engine
-                .css_arrived("Noto Sans SC", Some(&sc_css("https://g/a.woff2")))
+                .css_arrived("Noto Sans SC", Err(FetchFailure::Transient), now)
+                .is_empty(),
+            "a failure is not retried inside its own callback"
+        );
+        let due = now + FIRST_RETRY_DELAY;
+        assert_eq!(engine.next_retry(), Some(due));
+        assert!(
+            engine.report_missing(&['你'], now).is_empty(),
+            "a re-report while the family waits starts nothing"
+        );
+        assert!(engine.poll(due - Duration::from_millis(1)).is_empty());
+
+        let plan = engine.poll(due);
+        assert_eq!(plan.css.len(), 1);
+        assert_eq!(plan.css[0].family, "Noto Sans SC");
+    }
+
+    #[test]
+    fn css_outage_is_retried_at_the_ceiling_for_as_long_as_it_lasts() {
+        let mut now = Instant::now();
+        let mut engine = FallbackEngine::with_default_families("en-US");
+        let _ = engine.report_missing(&['你'], now);
+        for _ in 0..20 {
+            let _ = engine.css_arrived("Noto Sans SC", Err(FetchFailure::Transient), now);
+            now = engine
+                .next_retry()
+                .expect("an outage never exhausts a family");
+            assert_eq!(engine.poll(now).css.len(), 1);
+        }
+        let _ = engine.css_arrived("Noto Sans SC", Err(FetchFailure::Transient), now);
+        assert_eq!(engine.next_retry(), Some(now + MAX_RETRY_DELAY));
+
+        // The network returns: the next retry lands, and the slice follows.
+        now += MAX_RETRY_DELAY;
+        assert_eq!(engine.poll(now).css.len(), 1);
+        let css = sc_css("https://g/sc.0.woff2");
+        let plan = engine.css_arrived("Noto Sans SC", Ok(&css), now);
+        assert_eq!(plan.fonts.len(), 1);
+    }
+
+    #[test]
+    fn refused_css_settles_its_codepoints_for_good() {
+        let now = Instant::now();
+        let mut engine = FallbackEngine::with_default_families("en-US");
+        let _ = engine.report_missing(&['你'], now);
+        // The family drops through to the (empty) resolver and resolves to
+        // nothing.
+        assert!(
+            engine
+                .css_arrived("Noto Sans SC", Err(FetchFailure::Refused), now)
                 .is_empty()
+        );
+        assert_eq!(engine.next_retry(), None);
+        let much_later = now + MAX_RETRY_DELAY * 10;
+        assert!(engine.poll(much_later).is_empty());
+        assert!(
+            engine.report_missing(&['你'], much_later).is_empty(),
+            "no fetch storm"
         );
     }
 
     #[test]
-    fn slice_load_failure_is_retried_on_rereport() {
+    fn css_without_faces_is_refused() {
+        let now = Instant::now();
         let mut engine = FallbackEngine::with_default_families("en-US");
-        let _ = engine.report_missing(&['你']);
-        let plan = engine.css_arrived("Noto Sans SC", Some(&sc_css("https://g/sc.0.woff2")));
+        let _ = engine.report_missing(&['你'], now);
+        let plan = engine.css_arrived("Noto Sans SC", Ok("/* no faces */"), now);
+        assert!(plan.is_empty(), "the same request would get the same CSS");
+        assert_eq!(engine.next_retry(), None);
+    }
+
+    #[test]
+    fn unknown_or_idle_family_css_is_ignored() {
+        let now = Instant::now();
+        let mut engine = FallbackEngine::with_default_families("en-US");
+        assert!(engine.css_arrived("Nonsense", Ok("x"), now).is_empty());
+        // Never requested → ignored even though the family exists.
+        let css = sc_css("https://g/a.woff2");
+        assert!(engine.css_arrived("Noto Sans SC", Ok(&css), now).is_empty());
+    }
+
+    #[test]
+    fn failed_slice_is_retried_when_due_without_a_rereport() {
+        let now = Instant::now();
+        let mut engine = FallbackEngine::with_default_families("en-US");
+        let _ = engine.report_missing(&['你'], now);
+        let css = sc_css("https://g/sc.0.woff2");
+        let plan = engine.css_arrived("Noto Sans SC", Ok(&css), now);
         assert_eq!(plan.fonts.len(), 1);
 
-        engine.font_arrived("https://g/sc.0.woff2", false);
-        // The codepoint was handed to the resolver; a re-report retries the
-        // failed slice through the resolver's own cap.
-        let plan = engine.report_missing(&['你']);
+        engine.font_arrived("https://g/sc.0.woff2", Err(FetchFailure::Transient), now);
+        let plan = engine.poll(now + FIRST_RETRY_DELAY);
+        assert!(plan.css.is_empty());
         assert_eq!(plan.fonts.len(), 1);
+        assert_eq!(plan.fonts[0].url, "https://g/sc.0.woff2");
+    }
+
+    #[test]
+    fn next_retry_is_the_earliest_across_families_and_slices() {
+        let now = Instant::now();
+        let mut engine = FallbackEngine::with_default_families("en-US");
+        assert_eq!(engine.report_missing(&['你', 'א'], now).css.len(), 2);
+
+        let css = hebrew_css("https://g/he.0.woff2");
+        let plan = engine.css_arrived("Noto Sans Hebrew", Ok(&css), now);
+        assert_eq!(plan.fonts.len(), 1);
+        engine.font_arrived("https://g/he.0.woff2", Err(FetchFailure::Transient), now);
+
+        let later = now + Duration::from_millis(500);
+        let _ = engine.css_arrived("Noto Sans SC", Err(FetchFailure::Transient), later);
+        assert_eq!(
+            engine.next_retry(),
+            Some(now + FIRST_RETRY_DELAY),
+            "the slice, which failed first, is due first"
+        );
+
+        let plan = engine.poll(now + FIRST_RETRY_DELAY);
+        assert_eq!((plan.css.len(), plan.fonts.len()), (0, 1));
+        assert_eq!(engine.next_retry(), Some(later + FIRST_RETRY_DELAY));
     }
 
     const HAN: std::ops::RangeInclusive<u32> = 0x4E00..=0x9FFF;
@@ -314,7 +429,7 @@ mod tests {
             url: "https://self.hosted/han.woff2".to_string(),
         }]);
         let mut engine = FallbackEngine::with_manifest(manifest, "en-US");
-        let plan = engine.report_missing(&['你']);
+        let plan = engine.report_missing(&['你'], Instant::now());
         assert!(plan.css.is_empty());
         assert_eq!(plan.fonts.len(), 1);
         assert_eq!(plan.fonts[0].url, "https://self.hosted/han.woff2");
@@ -322,15 +437,16 @@ mod tests {
 
     #[test]
     fn uncovered_codepoint_resolves_to_nothing_quietly() {
+        let now = Instant::now();
         let mut engine = FallbackEngine::with_default_families("en-US");
-        assert!(engine.report_missing(&['\u{E000}']).is_empty());
-        assert!(engine.report_missing(&['\u{E000}']).is_empty());
+        assert!(engine.report_missing(&['\u{E000}'], now).is_empty());
+        assert!(engine.report_missing(&['\u{E000}'], now).is_empty());
     }
 
     #[test]
     fn one_css_fetch_covers_many_codepoints() {
         let mut engine = FallbackEngine::with_default_families("en-US");
-        let plan = engine.report_missing(&['你', '好', '世', '界']);
+        let plan = engine.report_missing(&['你', '好', '世', '界'], Instant::now());
         assert_eq!(plan.css.len(), 1, "four Han codepoints, one SC CSS fetch");
     }
 }
