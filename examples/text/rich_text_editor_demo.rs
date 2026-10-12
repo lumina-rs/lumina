@@ -65,7 +65,8 @@ use lumina::text::{
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
 use lumina::{
-    Clipboard, Color, Quad, RichText, Space, SpanStyle, TextOverflow, TextSpan, TextTier, View,
+    Clipboard, Color, Quad, Radius, RichText, Space, SpanStyle, TextOverflow, TextSpan, TextTier,
+    View,
 };
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -74,11 +75,21 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 const WINDOW_WIDTH: u32 = 1000;
 const WINDOW_HEIGHT: u32 = 700;
 
-// Text area dimensions
-const TEXT_AREA_X: f32 = 60.0;
-const TEXT_AREA_Y: f32 = 180.0;
+// Text area dimensions. Layout positions it: its card is the last view in
+// `build_ui`'s column, so it sits below the header however tall that is.
 const TEXT_AREA_WIDTH: f32 = 880.0;
 const TEXT_AREA_HEIGHT: f32 = 300.0;
+/// Space between the card's edge and the text area inside it.
+const TEXT_AREA_INSET: f32 = 20.0;
+const TEXT_AREA_KEY: &str = "text-area";
+
+/// Where layout put the text area: the top-left of its text, in window
+/// coordinates.
+#[derive(Clone, Copy)]
+struct TextArea {
+    x: f32,
+    y: f32,
+}
 
 // ============================================================================
 // Sample Text Content
@@ -442,23 +453,22 @@ fn build_ui(state: &EditorState, w: f32, _h: f32) -> View {
                 .text_tier(TextTier::Caption)
                 .text_color(Color::srgba(0.5, 0.5, 0.6, 1.0)),
         )
+        // The editor's card; `draw` puts the text, selection and caret in it.
+        .child(View::new().key(TEXT_AREA_KEY).with_style(|s| {
+            s.width(TEXT_AREA_WIDTH + 2.0 * TEXT_AREA_INSET)
+                .height(TEXT_AREA_HEIGHT + 2.0 * TEXT_AREA_INSET)
+                .background(Color::srgba(0.12, 0.12, 0.16, 1.0))
+                .corner_radius(Radius::Xl)
+                .border(1.0, Color::srgba(0.25, 0.25, 0.3, 1.0))
+        }))
 }
 
-fn build_text_area_background() -> Quad {
-    Quad::new()
-        .at(TEXT_AREA_X - 20.0, TEXT_AREA_Y - 20.0)
-        .size(TEXT_AREA_WIDTH + 40.0, TEXT_AREA_HEIGHT + 40.0)
-        .color(Color::srgba(0.12, 0.12, 0.16, 1.0))
-        .corner_radius(12.0)
-        .border(1.0, Color::srgba(0.25, 0.25, 0.3, 1.0))
-}
-
-fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)]) -> Vec<Quad> {
+fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)], area: TextArea) -> Vec<Quad> {
     selection_rects
         .iter()
         .map(|(x, y, w, h)| {
             Quad::new()
-                .at(TEXT_AREA_X + x, TEXT_AREA_Y + y)
+                .at(area.x + x, area.y + y)
                 .size(*w, *h)
                 .color(Color::srgba(0.3, 0.5, 0.8, 0.4))
         })
@@ -476,16 +486,17 @@ fn cursor_blink_alpha(last_activity: Instant) -> f32 {
     }
 }
 
-fn build_cursor_quad(cursor_pos: Option<(f32, f32, f32)>, last_activity: Instant) -> Option<Quad> {
+fn build_cursor_quad(
+    cursor_pos: Option<(f32, f32, f32)>,
+    last_activity: Instant,
+    area: TextArea,
+) -> Option<Quad> {
     const CARET_WIDTH: f32 = 2.0;
     const CARET_PADDING: f32 = 1.0;
     cursor_pos.map(|(x, y, height)| {
         let alpha = cursor_blink_alpha(last_activity);
         Quad::new()
-            .at(
-                TEXT_AREA_X + x - CARET_WIDTH / 2.0,
-                TEXT_AREA_Y + y - CARET_PADDING,
-            )
+            .at(area.x + x - CARET_WIDTH / 2.0, area.y + y - CARET_PADDING)
             .size(CARET_WIDTH, height + 2.0 * CARET_PADDING)
             .corner_radius(CARET_WIDTH / 2.0)
             .color(Color::srgba(0.4, 0.8, 1.0, alpha))
@@ -539,6 +550,7 @@ fn clip_rect_to_bounds(
 fn build_selection_quads_clipped(
     selection_rects: &[(f32, f32, f32, f32)],
     scroll_offset: f32,
+    area: TextArea,
 ) -> Vec<Quad> {
     selection_rects
         .iter()
@@ -546,7 +558,7 @@ fn build_selection_quads_clipped(
             clip_rect_to_bounds(*x, *y, *w, *h, scroll_offset, TEXT_AREA_HEIGHT).map(
                 |(cx, cy, cw, ch)| {
                     Quad::new()
-                        .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
+                        .at(area.x + cx, area.y + cy)
                         .size(cw, ch)
                         .color(Color::srgba(0.3, 0.5, 0.8, 0.4))
                 },
@@ -560,6 +572,7 @@ fn build_cursor_quad_clipped(
     cursor_pos: Option<(f32, f32, f32)>,
     last_activity: Instant,
     scroll_offset: f32,
+    area: TextArea,
 ) -> Option<Quad> {
     const CARET_WIDTH: f32 = 2.0;
     const CARET_PADDING: f32 = 1.0;
@@ -576,7 +589,7 @@ fn build_cursor_quad_clipped(
         .map(|(cx, cy, cw, ch)| {
             let alpha = cursor_blink_alpha(last_activity);
             Quad::new()
-                .at(TEXT_AREA_X + cx, TEXT_AREA_Y + cy)
+                .at(area.x + cx, area.y + cy)
                 .size(cw, ch)
                 .corner_radius(CARET_WIDTH / 2.0)
                 .color(Color::srgba(0.4, 0.8, 1.0, alpha))
@@ -585,7 +598,7 @@ fn build_cursor_quad_clipped(
 }
 
 /// Build scroll indicator showing current scroll position.
-fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Quad> {
+fn build_scroll_indicator(scroll_offset: f32, content_height: f32, area: TextArea) -> Option<Quad> {
     if content_height <= TEXT_AREA_HEIGHT {
         return None; // No scrollbar needed
     }
@@ -602,8 +615,8 @@ fn build_scroll_indicator(scroll_offset: f32, content_height: f32) -> Option<Qua
     Some(
         Quad::new()
             .at(
-                TEXT_AREA_X + TEXT_AREA_WIDTH - scrollbar_width - margin,
-                TEXT_AREA_Y + thumb_y,
+                area.x + TEXT_AREA_WIDTH - scrollbar_width - margin,
+                area.y + thumb_y,
             )
             .size(scrollbar_width, thumb_height)
             .color(Color::srgba(0.4, 0.4, 0.5, 0.6))
@@ -715,6 +728,9 @@ struct RichTextEditorApp {
     clipboard: Option<Clipboard>,
     /// Feedback message to show (e.g., "Copied!")
     feedback_message: Option<(String, Instant)>,
+    /// Where the last frame's layout put the text area; `None` until the
+    /// first frame.
+    text_area: Option<TextArea>,
 }
 
 impl RichTextEditorApp {
@@ -730,6 +746,7 @@ impl RichTextEditorApp {
             cursor_pos: (0.0, 0.0),
             clipboard,
             feedback_message: None,
+            text_area: None,
         }
     }
 
@@ -888,6 +905,14 @@ impl RichTextEditorApp {
             .expect("compositor should have text support");
         tree.compute_layout_with_text(w, h, text_renderer)
             .expect("layout computation failed");
+        let (_, card) = tree
+            .view_by_key(TEXT_AREA_KEY)
+            .expect("build_ui lays out the text area");
+        let area = TextArea {
+            x: card.x + TEXT_AREA_INSET,
+            y: card.y + TEXT_AREA_INSET,
+        };
+        self.text_area = Some(area);
 
         // Generate quads and text from ViewTree
         let ui_quads = tree.generate_quads();
@@ -914,9 +939,6 @@ impl RichTextEditorApp {
         // Add UI quads
         all_quads.extend(ui_quads);
 
-        // Text area background
-        all_quads.push(build_text_area_background());
-
         // Now handle sample-specific rendering
         let text_renderer = renderer
             .compositor_mut()
@@ -940,12 +962,14 @@ impl RichTextEditorApp {
                         self.state.selection.start(),
                         self.state.selection.end(),
                     );
-                    all_quads.extend(build_selection_quads(&rects));
+                    all_quads.extend(build_selection_quads(&rects, area));
                 }
 
                 // Get cursor position
                 let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
-                if let Some(cursor_quad) = build_cursor_quad(cursor_pos, self.state.last_activity) {
+                if let Some(cursor_quad) =
+                    build_cursor_quad(cursor_pos, self.state.last_activity, area)
+                {
                     all_quads.push(cursor_quad);
                 }
 
@@ -953,7 +977,7 @@ impl RichTextEditorApp {
                 renderer
                     .compositor_mut()
                     .text(&self.state.plain_text)
-                    .at(TEXT_AREA_X, TEXT_AREA_Y)
+                    .at(area.x, area.y)
                     .size(16.0)
                     .line_height(24.0)
                     .max_width(TEXT_AREA_WIDTH)
@@ -980,13 +1004,13 @@ impl RichTextEditorApp {
                 // Offset the path quads to text area position
                 for quad in path_quads {
                     let (x, y) = (quad.position[0], quad.position[1]);
-                    all_quads.push(quad.at(TEXT_AREA_X + x, TEXT_AREA_Y + y));
+                    all_quads.push(quad.at(area.x + x, area.y + y));
                 }
 
                 renderer.compositor_mut().queue_positioned_text_offset(
                     path_text.to_vec(),
-                    TEXT_AREA_X,
-                    TEXT_AREA_Y,
+                    area.x,
+                    area.y,
                 );
             }
             TextSample::Scrollable(_) => {
@@ -1019,6 +1043,7 @@ impl RichTextEditorApp {
                     all_quads.extend(build_selection_quads_clipped(
                         &rects,
                         self.state.scroll_offset,
+                        area,
                     ));
                 }
 
@@ -1029,14 +1054,17 @@ impl RichTextEditorApp {
                     cursor_pos,
                     self.state.last_activity,
                     self.state.scroll_offset,
+                    area,
                 ) {
                     all_quads.push(cursor_quad);
                 }
 
                 // Add scroll indicator
-                if let Some(scrollbar) =
-                    build_scroll_indicator(self.state.scroll_offset, self.state.content_height)
-                {
+                if let Some(scrollbar) = build_scroll_indicator(
+                    self.state.scroll_offset,
+                    self.state.content_height,
+                    area,
+                ) {
                     all_quads.push(scrollbar);
                 }
 
@@ -1044,12 +1072,12 @@ impl RichTextEditorApp {
                 renderer
                     .compositor_mut()
                     .text(&self.state.plain_text)
-                    .at(TEXT_AREA_X, TEXT_AREA_Y - self.state.scroll_offset)
+                    .at(area.x, area.y - self.state.scroll_offset)
                     .size(16.0)
                     .line_height(24.0)
                     .max_width(TEXT_AREA_WIDTH - 20.0)
                     .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
-                    .clip_bounds(TEXT_AREA_X, TEXT_AREA_Y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
+                    .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
                     .queue();
             }
         }
@@ -1072,13 +1100,13 @@ impl RichTextEditorApp {
         // Offset stats to bottom of text area
         for quad in stats_quads {
             let (x, y) = (quad.position[0], quad.position[1]);
-            all_quads.push(quad.at(TEXT_AREA_X + x, TEXT_AREA_Y + TEXT_AREA_HEIGHT + y));
+            all_quads.push(quad.at(area.x + x, area.y + TEXT_AREA_HEIGHT + y));
         }
 
         renderer.compositor_mut().queue_positioned_text_offset(
             stats_text.to_vec(),
-            TEXT_AREA_X,
-            TEXT_AREA_Y + TEXT_AREA_HEIGHT,
+            area.x,
+            area.y + TEXT_AREA_HEIGHT,
         );
 
         // Show clipboard feedback message (fades out after 1 second)
@@ -1091,7 +1119,7 @@ impl RichTextEditorApp {
                 let pill_width = 100.0;
                 let pill_height = 36.0;
                 let pill_x = w / 2.0 - pill_width / 2.0;
-                let pill_y = TEXT_AREA_Y - 60.0;
+                let pill_y = area.y - 60.0;
 
                 all_quads.push(
                     Quad::new()
@@ -1199,19 +1227,20 @@ impl RichTextEditorApp {
     }
 
     fn handle_mouse_at(&self, x: f32, y: f32, renderer: &mut Renderer) -> Option<TextCursor> {
+        let area = self.text_area?;
         // Check if inside text area
-        if !(TEXT_AREA_X..=TEXT_AREA_X + TEXT_AREA_WIDTH).contains(&x)
-            || !(TEXT_AREA_Y..=TEXT_AREA_Y + TEXT_AREA_HEIGHT).contains(&y)
+        if !(area.x..=area.x + TEXT_AREA_WIDTH).contains(&x)
+            || !(area.y..=area.y + TEXT_AREA_HEIGHT).contains(&y)
         {
             return None;
         }
 
-        let local_x = x - TEXT_AREA_X;
+        let local_x = x - area.x;
         // For scrollable samples, add scroll offset to get content-space y coordinate
         let local_y = if self.state.is_scrollable() {
-            (y - TEXT_AREA_Y) + self.state.scroll_offset
+            (y - area.y) + self.state.scroll_offset
         } else {
-            y - TEXT_AREA_Y
+            y - area.y
         };
 
         // Hit test using text renderer - buffer MUST match displayed text's max_width
