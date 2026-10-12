@@ -834,23 +834,23 @@ pub struct QueuedText {
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
 }
 
-/// Cached grapheme boundary positions for text hit testing.
+/// The laid-out grapheme boundaries of an edited text, for hit testing and
+/// caret placement.
 ///
 /// Populated during edit decoration quad generation for text items
-/// with [`TextEditInfo`]. Enables click-to-position by mapping window
-/// coordinates to byte offsets in the text string.
-///
-/// Positions are stored per-line so the y coordinate selects the correct
-/// line before binary-searching x within it.
+/// with [`TextEditInfo`]. Boundaries are stored per visual row — a line that
+/// wraps contributes one row per wrap — so the y coordinate selects the row
+/// before x is searched within it.
 #[cfg(feature = "text")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextHitCache {
     /// Absolute screen position of the text origin [x, y].
     pub text_origin: [f32; 2],
-    /// Per-line grapheme boundary x-positions (logical px, relative to text
-    /// origin) paired with byte offsets. Each inner Vec is sorted by x.
-    pub lines: Vec<Vec<(f32, usize)>>,
-    /// Line height in logical pixels (for y-axis hit testing in multiline text).
+    /// Visual rows, top to bottom. Each holds grapheme boundary x-positions
+    /// (logical px, relative to the text origin) paired with byte offsets,
+    /// sorted by x. An empty line's row holds its start offset at x = 0.
+    pub rows: Vec<Vec<(f32, usize)>>,
+    /// Row height in logical pixels; every row is one line tall.
     pub line_height: f32,
 }
 
@@ -858,67 +858,58 @@ pub struct TextHitCache {
 impl TextHitCache {
     /// Maps window coordinates to a byte offset in the text string.
     ///
-    /// Uses the y coordinate to select the line, then binary search on
-    /// grapheme boundary x-positions within that line. Returns `None` if
-    /// the cache is empty.
+    /// The y coordinate selects the visual row, clamped to the first and
+    /// last; the boundary in that row nearest to x wins. Returns `None` if
+    /// the cache holds no rows.
     pub fn hit_test(&self, window_x: f32, window_y: f32) -> Option<usize> {
-        if self.lines.is_empty() {
-            return None;
-        }
-
-        let rel_x = window_x - self.text_origin[0];
+        let last_row = self.rows.len().checked_sub(1)?;
         let rel_y = window_y - self.text_origin[1];
-
-        // Determine which line was clicked
-        let line_idx = if self.line_height > 0.0 {
+        let row = if self.line_height > 0.0 {
             (rel_y / self.line_height).floor().max(0.0) as usize
         } else {
             0
         };
-        let line_idx = line_idx.min(self.lines.len() - 1);
+        self.offset_in_row(row.min(last_row), window_x - self.text_origin[0])
+    }
 
-        let positions = &self.lines[line_idx];
-        if positions.is_empty() {
-            // Empty line — return the byte offset at the start of the next
-            // non-empty line, or the last offset of the previous line.
-            for after in (line_idx + 1)..self.lines.len() {
-                if let Some(&(_, byte)) = self.lines[after].first() {
-                    return Some(byte);
-                }
+    /// The byte offset in visual row `row` nearest to `x`, which is relative
+    /// to the text origin. A point midway between two boundaries takes the
+    /// earlier one. Returns `None` if there is no such row.
+    pub fn offset_in_row(&self, row: usize, x: f32) -> Option<usize> {
+        let boundaries = self.rows.get(row)?;
+        let right_i = boundaries.partition_point(|&(bx, _)| bx < x);
+        let left = right_i.checked_sub(1).and_then(|i| boundaries.get(i));
+        match (left, boundaries.get(right_i)) {
+            (Some(&(lx, left)), Some(&(rx, right))) => {
+                Some(if x - lx <= rx - x { left } else { right })
             }
-            // Fall back to last known position
-            for before in (0..line_idx).rev() {
-                if let Some(&(_, byte)) = self.lines[before].last() {
-                    return Some(byte);
-                }
-            }
-            return None;
+            (Some(&(_, byte)), None) | (None, Some(&(_, byte))) => Some(byte),
+            (None, None) => None,
         }
+    }
 
-        // Binary search for the nearest grapheme boundary within this line
-        let result = positions.binary_search_by(|(gx, _)| {
-            gx.partial_cmp(&rel_x).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        match result {
-            Ok(idx) => Some(positions[idx].1),
-            Err(idx) => {
-                if idx == 0 {
-                    Some(positions[0].1)
-                } else if idx >= positions.len() {
-                    Some(positions.last().map(|(_, b)| *b).unwrap_or(0))
-                } else {
-                    // Pick the closer of the two neighboring boundaries
-                    let (left_x, left_byte) = positions[idx - 1];
-                    let (right_x, right_byte) = positions[idx];
-                    if (rel_x - left_x).abs() <= (right_x - rel_x).abs() {
-                        Some(left_byte)
-                    } else {
-                        Some(right_byte)
-                    }
+    /// The visual row a caret at `byte_offset` is drawn on, and its x
+    /// relative to the text origin.
+    ///
+    /// Where a line wraps, the offset that ends one row also starts the next;
+    /// the caret belongs to the first, as
+    /// [`TextRenderer::get_cursor_pos`](crate::text::TextRenderer::get_cursor_pos)
+    /// draws it. An offset between boundaries — inside a ligature, or past
+    /// the end of the text — takes the boundary before it. Returns `None` if
+    /// no boundary is at or before the offset.
+    pub fn caret_position(&self, byte_offset: usize) -> Option<(usize, f32)> {
+        let mut before: Option<(usize, f32, usize)> = None;
+        for (row, boundaries) in self.rows.iter().enumerate() {
+            for &(x, byte) in boundaries {
+                if byte == byte_offset {
+                    return Some((row, x));
+                }
+                if byte < byte_offset && before.is_none_or(|(_, _, best)| byte > best) {
+                    before = Some((row, x, byte));
                 }
             }
         }
+        before.map(|(row, x, _)| (row, x))
     }
 }
 
@@ -930,7 +921,7 @@ mod text_hit_cache_tests {
         // "Hello" — 5 grapheme boundaries at x=0,10,20,30,40 + end at 50
         TextHitCache {
             text_origin: [100.0, 200.0],
-            lines: vec![vec![
+            rows: vec![vec![
                 (0.0, 0),
                 (10.0, 1),
                 (20.0, 2),
@@ -946,7 +937,7 @@ mod text_hit_cache_tests {
         // Line 0: "Hi" — bytes 0..2, line 1: "World" — bytes 3..8
         TextHitCache {
             text_origin: [50.0, 100.0],
-            lines: vec![
+            rows: vec![
                 vec![(0.0, 0), (10.0, 1), (20.0, 2)],
                 vec![
                     (0.0, 3),
@@ -958,6 +949,19 @@ mod text_hit_cache_tests {
                 ],
             ],
             line_height: 18.0,
+        }
+    }
+
+    /// "ab cd" wrapped after the space: row 0 is "ab " (bytes 0..3), row 1
+    /// is "cd" (bytes 3..5). Byte 3 ends row 0 and starts row 1.
+    fn wrapped_cache() -> TextHitCache {
+        TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: vec![
+                vec![(0.0, 0), (10.0, 1), (20.0, 2), (25.0, 3)],
+                vec![(0.0, 3), (10.0, 4), (20.0, 5)],
+            ],
+            line_height: 20.0,
         }
     }
 
@@ -975,19 +979,19 @@ mod text_hit_cache_tests {
         assert_eq!(cache.hit_test(114.0, 210.0), Some(1));
         // Click at x=16 — closer to 20 (byte 2)
         assert_eq!(cache.hit_test(116.0, 210.0), Some(2));
+        // Midway takes the earlier boundary
+        assert_eq!(cache.hit_test(115.0, 210.0), Some(1));
     }
 
     #[test]
     fn hit_test_single_line_before_start() {
         let cache = single_line_cache();
-        // Click before first boundary
         assert_eq!(cache.hit_test(90.0, 210.0), Some(0));
     }
 
     #[test]
     fn hit_test_single_line_after_end() {
         let cache = single_line_cache();
-        // Click after last boundary
         assert_eq!(cache.hit_test(200.0, 210.0), Some(5));
     }
 
@@ -1005,9 +1009,8 @@ mod text_hit_cache_tests {
         let cache = multi_line_cache();
         // x=10 on line 0 → byte 1 ("i" in "Hi")
         assert_eq!(cache.hit_test(60.0, 108.0), Some(1));
-        // x=10 on line 1 → byte 3 or 4 (between "W" and "o")
-        let result = cache.hit_test(60.0, 120.0);
-        assert!(result == Some(3) || result == Some(4));
+        // x=10 on line 1 → byte 4, whose boundary is 2 px away (byte 3 is 10 px)
+        assert_eq!(cache.hit_test(60.0, 120.0), Some(4));
     }
 
     #[test]
@@ -1018,29 +1021,77 @@ mod text_hit_cache_tests {
     }
 
     #[test]
-    fn hit_test_empty_cache() {
-        let cache = TextHitCache {
-            text_origin: [0.0, 0.0],
-            lines: vec![],
-            line_height: 20.0,
-        };
-        assert_eq!(cache.hit_test(10.0, 10.0), None);
+    fn hit_test_above_text_clamps_to_first_row() {
+        let cache = multi_line_cache();
+        assert_eq!(cache.hit_test(70.0, 0.0), Some(2));
     }
 
     #[test]
-    fn hit_test_empty_line_falls_through() {
-        // Line 0 has content, line 1 is empty, line 2 has content
+    fn hit_test_empty_cache() {
         let cache = TextHitCache {
             text_origin: [0.0, 0.0],
-            lines: vec![
+            rows: vec![],
+            line_height: 20.0,
+        };
+        assert_eq!(cache.hit_test(10.0, 10.0), None);
+        assert_eq!(cache.caret_position(0), None);
+    }
+
+    #[test]
+    fn hit_test_on_an_empty_line_lands_on_it() {
+        // "hello\n\nworld": the blank line is its own row, holding its start.
+        let cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: vec![
                 vec![(0.0, 0), (10.0, 5)],
-                vec![], // empty line (e.g., blank line in text)
+                vec![(0.0, 6)],
                 vec![(0.0, 7), (10.0, 12)],
             ],
             line_height: 20.0,
         };
-        // Click on empty line 1 → should get byte offset from next non-empty line
-        assert_eq!(cache.hit_test(5.0, 25.0), Some(7));
+        assert_eq!(cache.hit_test(5.0, 25.0), Some(6));
+        assert_eq!(cache.hit_test(80.0, 25.0), Some(6));
+    }
+
+    #[test]
+    fn hit_test_on_a_wrapped_row_resolves_within_that_row() {
+        let cache = wrapped_cache();
+        // The second visual row of the same line, not the first.
+        assert_eq!(cache.hit_test(11.0, 30.0), Some(4));
+        assert_eq!(cache.hit_test(100.0, 30.0), Some(5));
+        assert_eq!(cache.hit_test(100.0, 10.0), Some(3));
+    }
+
+    #[test]
+    fn offset_in_row_rejects_a_missing_row() {
+        assert_eq!(wrapped_cache().offset_in_row(2, 0.0), None);
+        assert_eq!(wrapped_cache().offset_in_row(1, 0.0), Some(3));
+    }
+
+    #[test]
+    fn caret_position_finds_row_and_x() {
+        let cache = multi_line_cache();
+        assert_eq!(cache.caret_position(0), Some((0, 0.0)));
+        assert_eq!(cache.caret_position(2), Some((0, 20.0)));
+        assert_eq!(cache.caret_position(5), Some((1, 24.0)));
+    }
+
+    #[test]
+    fn caret_position_at_a_wrap_is_on_the_earlier_row() {
+        assert_eq!(wrapped_cache().caret_position(3), Some((0, 25.0)));
+        assert_eq!(wrapped_cache().caret_position(4), Some((1, 10.0)));
+    }
+
+    #[test]
+    fn caret_position_between_boundaries_takes_the_one_before() {
+        // A two-byte cluster: no boundary at byte 1.
+        let cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: vec![vec![(0.0, 0), (10.0, 2), (20.0, 3)]],
+            line_height: 20.0,
+        };
+        assert_eq!(cache.caret_position(1), Some((0, 0.0)));
+        assert_eq!(cache.caret_position(99), Some((0, 20.0)));
     }
 }
 

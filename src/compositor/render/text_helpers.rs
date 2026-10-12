@@ -613,30 +613,7 @@ pub(crate) fn generate_edit_decoration_quads(
 
         let buffer = create_text_buffer(text_renderer, text);
 
-        // Populate hit-test cache from grapheme boundaries (per-line)
-        let inv_scale = 1.0 / text_renderer.scale_factor();
-        let mut cumulative_offset = 0usize;
-        let mut line_byte_offsets: Vec<usize> = Vec::new();
-        for line in buffer.lines.iter() {
-            line_byte_offsets.push(cumulative_offset);
-            cumulative_offset += line.text().len() + 1;
-        }
-        let num_lines = buffer.lines.len().max(1);
-        let mut line_positions: Vec<Vec<(f32, usize)>> = vec![Vec::new(); num_lines];
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let line = &mut line_positions[run.line_i.min(num_lines - 1)];
-            for glyph in run.glyphs.iter() {
-                line.push((glyph.x * inv_scale, line_offset + glyph.start));
-            }
-            if let Some(last) = run.glyphs.last() {
-                line.push(((last.x + last.w) * inv_scale, line_offset + last.end));
-            }
-        }
-        for line in &mut line_positions {
-            line.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            line.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
-        }
+        let rows = hit_rows(&buffer, 1.0 / text_renderer.scale_factor());
 
         // Use the view's own key if set (widgets assign a stable key for hit-test
         // lookups), otherwise fall back to scroll container key or position-based.
@@ -650,7 +627,7 @@ pub(crate) fn generate_edit_decoration_quads(
             cache_key,
             TextHitCache {
                 text_origin: text.position,
-                lines: line_positions,
+                rows,
                 line_height: text.line_height,
             },
         );
@@ -745,4 +722,124 @@ pub(crate) fn convert_batch_ranges(
 fn truncate_for_log(s: &str) -> &str {
     let end = s.char_indices().nth(40).map_or(s.len(), |(i, _)| i);
     &s[..end]
+}
+
+/// The grapheme boundaries of a shaped buffer, one row per visual row, in
+/// logical pixels for [`TextHitCache::rows`].
+///
+/// A line that wraps lays out as one run per visual row and an empty line as
+/// a run with no glyphs, so each run is a row; an empty one holds its line's
+/// start offset at x = 0. Byte offsets count each line ending as one byte, as
+/// `TextRenderer::get_cursor_pos` does.
+#[cfg(feature = "text")]
+fn hit_rows(buffer: &cosmic_text::Buffer, inv_scale: f32) -> Vec<Vec<(f32, usize)>> {
+    let mut next_line_start = 0usize;
+    let line_starts: Vec<usize> = buffer
+        .lines
+        .iter()
+        .map(|line| {
+            let start = next_line_start;
+            next_line_start += line.text().len() + 1;
+            start
+        })
+        .collect();
+    buffer
+        .layout_runs()
+        .map(|run| {
+            let line_start = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let mut row: Vec<(f32, usize)> = run
+                .glyphs
+                .iter()
+                .map(|glyph| (glyph.x * inv_scale, line_start + glyph.start))
+                .collect();
+            row.push(match run.glyphs.last() {
+                Some(last) => ((last.x + last.w) * inv_scale, line_start + last.end),
+                None => (0.0, line_start),
+            });
+            row.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+            row.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+            row
+        })
+        .collect()
+}
+
+#[cfg(all(test, feature = "text"))]
+mod hit_rows_tests {
+    use super::hit_rows;
+    use crate::compositor::state::TextHitCache;
+    use crate::text::TextRenderer;
+
+    const FONT_SIZE: f32 = 16.0;
+    const LINE_HEIGHT: f32 = 20.0;
+
+    fn cache_for(renderer: &mut TextRenderer, text: &str, width: f32) -> TextHitCache {
+        let buffer = renderer.create_buffer_with_width(text, FONT_SIZE, LINE_HEIGHT, width);
+        TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: hit_rows(&buffer, 1.0 / renderer.scale_factor()),
+            line_height: LINE_HEIGHT,
+        }
+    }
+
+    #[test]
+    fn a_wrapped_line_gives_one_row_per_visual_row() {
+        let mut renderer = TextRenderer::new();
+        let text = "one two three four five six";
+        let cache = cache_for(&mut renderer, text, 60.0);
+
+        assert!(cache.rows.len() > 2, "{} rows at 60 px", cache.rows.len());
+        // Each row continues where the previous one ended, past the space
+        // the wrap swallowed.
+        for pair in cache.rows.windows(2) {
+            let ended = pair[0].iter().map(|&(_, byte)| byte).max().unwrap_or(0);
+            let started = pair[1].iter().map(|&(_, byte)| byte).min().unwrap_or(0);
+            assert!(
+                text.get(ended..started)
+                    .is_some_and(|gap| gap.trim().is_empty())
+            );
+        }
+        assert_eq!(
+            cache.caret_position(text.len()).map(|(row, _)| row),
+            Some(cache.rows.len() - 1)
+        );
+        // A point on the second visual row lands in that row's bytes.
+        let second_row: Vec<usize> = cache.rows[1].iter().map(|&(_, byte)| byte).collect();
+        let hit = cache.hit_test(1.0, LINE_HEIGHT * 1.5);
+        assert!(
+            hit.is_some_and(|byte| second_row.contains(&byte)),
+            "{hit:?} not in {second_row:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_line_is_a_row_holding_its_start() {
+        let mut renderer = TextRenderer::new();
+        let cache = cache_for(&mut renderer, "a\n\nb", 200.0);
+        assert_eq!(cache.rows.len(), 3);
+        assert_eq!(cache.rows[1], vec![(0.0, 2)]);
+        assert_eq!(cache.caret_position(2), Some((1, 0.0)));
+    }
+
+    #[test]
+    fn caret_rows_agree_with_the_drawn_caret() {
+        let mut renderer = TextRenderer::new();
+        let text = "wrap this sentence\nover a few rows\n\nand an empty line";
+        let buffer = renderer.create_buffer_with_width(text, FONT_SIZE, LINE_HEIGHT, 70.0);
+        let cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: hit_rows(&buffer, 1.0 / renderer.scale_factor()),
+            line_height: LINE_HEIGHT,
+        };
+        for byte in (0..=text.len()).filter(|&b| text.is_char_boundary(b)) {
+            let Some((_, drawn_y, _)) = renderer.get_cursor_pos(&buffer, byte) else {
+                continue;
+            };
+            let drawn_row = (drawn_y / LINE_HEIGHT).round() as usize;
+            assert_eq!(
+                cache.caret_position(byte).map(|(row, _)| row),
+                Some(drawn_row),
+                "byte {byte}"
+            );
+        }
+    }
 }
