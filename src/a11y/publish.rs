@@ -251,6 +251,11 @@ fn walk<'a>(
 /// Derived rather than declared, as `editable` and `multiline` are: a second
 /// way to say a thing is a second way to get it wrong. A view that gives
 /// itself a role or a name has said what it is, and keeps it.
+///
+/// Text that carries edit state is a field's own text, which the field
+/// publishes as its value — or, for a password, withholds. Publishing it
+/// again as a caption would announce it twice, and would hand a password to
+/// every reader of the tree.
 pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
     let attrs = view.a11y();
     if attrs.role != Role::GenericContainer || attrs.label.is_some() {
@@ -258,6 +263,7 @@ pub fn published_attrs(view: &View) -> Cow<'_, AccessibilityAttrs> {
     }
     let text = view
         .text_content()
+        .filter(|content| content.edit_info.is_none())
         .map(|content| content.text.as_str())
         .filter(|text| !text.is_empty());
     match text {
@@ -505,6 +511,34 @@ mod tests {
         assert_eq!(caption.attrs.label.as_deref(), Some("Temperature"));
         let named = node(&trees, "named");
         assert_eq!(named.attrs.role, Role::GenericContainer, "said what it is");
+    }
+
+    /// A field's own text is its value, not a caption: published again it
+    /// would be announced twice, and a password's would reach every reader.
+    #[test]
+    fn a_fields_own_text_is_not_published_as_a_caption() {
+        let edit = crate::api::text_content::TextEditInfo {
+            caret: None,
+            selection: None,
+        };
+        let root = View::new().key("app").child(
+            View::new()
+                .key("field")
+                .role(Role::TextField)
+                .a11y_value("hunter2")
+                .child(
+                    View::new()
+                        .key("field-text")
+                        .text("hunter2")
+                        .text_edit_info(Some(edit)),
+                ),
+        );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let text = node(&trees, "field-text");
+        assert_eq!(text.attrs.role, Role::GenericContainer);
+        assert_eq!(text.attrs.label, None);
     }
 
     /// A control that names itself would shadow its caption, so the caption
