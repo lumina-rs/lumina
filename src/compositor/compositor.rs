@@ -2453,7 +2453,7 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
-        self.end_glyph_frame();
+        self.end_text_frame();
         recorded
     }
 
@@ -3850,7 +3850,7 @@ impl Compositor {
             screen_composites,
             quiescent,
         );
-        self.end_glyph_frame();
+        self.end_text_frame();
         recorded
     }
 
@@ -9627,20 +9627,24 @@ impl Compositor {
         Ok(())
     }
 
-    /// Ends the glyph atlases' frame once a render call has recorded its
-    /// draws: the glyphs it drew may be evicted from the next frame on.
+    /// Ends the text caches' frame once a render call has recorded its
+    /// draws: the glyphs it drew and the runs it shaped may be evicted from
+    /// the next frame on.
     ///
     /// Every caller submits a render call's encoder before the next compositor
     /// entry prepares text — the contract the frame's style epoch already
     /// rests on ([`prepare_frame_styles`](Self::prepare_frame_styles)) — so no
     /// later insert can overwrite texels ahead of the draws that sample them.
-    /// Text prepared before the render call (a transformed tree's prep pass,
-    /// a caller's own instances) belongs to the same frame.
-    pub(crate) fn end_glyph_frame(&mut self) {
+    /// Text prepared or measured before the render call (a transformed tree's
+    /// prep pass, a caller's own instances, layout) belongs to the same frame.
+    pub(crate) fn end_text_frame(&mut self) {
         #[cfg(feature = "text")]
         if let Some(resources) = self.resources.as_mut() {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
+            }
+            if let Some(text_renderer) = resources.text_renderer.as_mut() {
+                text_renderer.end_frame();
             }
             #[cfg(feature = "text-sdf")]
             if let Some(atlas) = resources.sdf_atlas.as_mut() {

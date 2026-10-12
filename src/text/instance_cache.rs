@@ -32,13 +32,12 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
+use crate::text::frame_cache::{FrameStamped, SCREEN_GLYPHS, evict_unused};
 use crate::text::shelf_packer::AtlasRows;
 
-/// Maximum number of entries before LRU eviction kicks in.
-const MAX_ENTRIES: usize = 512;
-
-/// Number of frames after which an unaccessed entry is eligible for eviction.
-const STALE_FRAME_THRESHOLD: u64 = 120;
+/// Bytes of instances kept for runs the last frame did not draw: a screen of
+/// glyphs at the larger instance size, the styled one.
+const UNUSED_INSTANCE_BUDGET: usize = SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>();
 
 /// Cached text instances — either plain or styled.
 #[derive(Debug, Clone)]
@@ -50,6 +49,14 @@ pub(crate) enum CachedInstances {
 }
 
 impl CachedInstances {
+    /// Bytes of the glyph instances.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Plain(instances) => std::mem::size_of_val(instances.as_slice()),
+            Self::Styled(instances) => std::mem::size_of_val(instances.as_slice()),
+        }
+    }
+
     /// The atlas rows the glyphs sit on: a plain glyph's own UV rectangle, a
     /// styled glyph's bounds (its UV rectangle is widened for the outline and
     /// shadow).
@@ -80,6 +87,18 @@ struct TextInstanceCacheEntry {
     last_access_frame: u64,
 }
 
+impl FrameStamped for TextInstanceCacheEntry {
+    fn last_used(&self) -> u64 {
+        self.last_access_frame
+    }
+
+    /// The instances and the entry's slot in the map; the rows are a few
+    /// shelves' offsets, left out.
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<(u64, Self)>() + self.instances.bytes()
+    }
+}
+
 /// Per-frame cache statistics.
 #[derive(Debug, Clone, Default)]
 pub struct TextInstanceCacheStats {
@@ -99,9 +118,16 @@ pub struct TextInstanceCacheStats {
 /// Keyed by content hash (a hash of all fields that affect the generated
 /// `TextInstance` values — text content, font parameters, color, etc.).
 /// Position is excluded from the hash and handled via delta adjustment.
+///
+/// Runs a frame draws are kept however many there are; runs it did not draw
+/// are held to [`UNUSED_INSTANCE_BUDGET`] (see [`frame_cache`]).
+///
+/// [`frame_cache`]: crate::text::frame_cache
 #[derive(Debug)]
 pub(crate) struct TextInstanceCache {
     entries: HashMap<u64, TextInstanceCacheEntry>,
+    /// Bytes kept for runs the last frame did not draw.
+    unused_budget: usize,
     current_frame: u64,
     frame_hits: u64,
     frame_misses: u64,
@@ -111,8 +137,13 @@ pub(crate) struct TextInstanceCache {
 impl TextInstanceCache {
     /// Creates a new empty cache.
     pub fn new() -> Self {
+        Self::with_unused_budget(UNUSED_INSTANCE_BUDGET)
+    }
+
+    fn with_unused_budget(unused_budget: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            unused_budget,
             current_frame: 0,
             frame_hits: 0,
             frame_misses: 0,
@@ -120,13 +151,15 @@ impl TextInstanceCache {
         }
     }
 
-    /// Advances to the next frame. Resets per-frame stats and evicts stale entries.
+    /// Starts the next frame: runs the frame that ended did not draw are
+    /// evicted, least recently drawn first, until their bytes fit the budget,
+    /// and the per-frame stats reset.
     pub fn advance_frame(&mut self) {
+        evict_unused(&mut self.entries, self.current_frame, self.unused_budget);
         self.current_frame += 1;
         self.frame_hits = 0;
         self.frame_misses = 0;
         self.frame_stale_misses = 0;
-        self.evict_stale();
     }
 
     /// Looks up cached instances by content hash, with the position they were
@@ -196,11 +229,6 @@ impl TextInstanceCache {
                 last_access_frame: self.current_frame,
             },
         );
-
-        // Evict if over capacity
-        if self.entries.len() > MAX_ENTRIES {
-            self.evict_lru();
-        }
     }
 
     /// Returns per-frame statistics.
@@ -211,33 +239,6 @@ impl TextInstanceCache {
             stale_misses: self.frame_stale_misses,
             entries: self.entries.len(),
         }
-    }
-
-    /// Evicts entries not accessed within the stale threshold.
-    fn evict_stale(&mut self) {
-        if self.current_frame < STALE_FRAME_THRESHOLD {
-            return;
-        }
-        let cutoff = self.current_frame - STALE_FRAME_THRESHOLD;
-        self.entries
-            .retain(|_, entry| entry.last_access_frame >= cutoff);
-    }
-
-    /// Evicts the least-recently-used entry to bring the cache under capacity.
-    fn evict_lru(&mut self) {
-        if let Some((&oldest_key, _)) = self
-            .entries
-            .iter()
-            .min_by_key(|(_, entry)| entry.last_access_frame)
-        {
-            self.entries.remove(&oldest_key);
-        }
-    }
-
-    /// Clears all cached entries.
-    #[allow(dead_code)]
-    pub fn clear(&mut self) {
-        self.entries.clear();
     }
 }
 
@@ -636,39 +637,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cache_lru_eviction() {
-        let mut cache = TextInstanceCache::new();
-        let instances = vec![make_test_instance(0.0, 0.0)];
+    /// The bytes of a cached run of one plain glyph.
+    fn one_glyph_run_bytes() -> usize {
+        std::mem::size_of::<(u64, TextInstanceCacheEntry)>() + std::mem::size_of::<TextInstance>()
+    }
 
-        // Fill beyond capacity
-        for i in 0..=MAX_ENTRIES as u64 {
-            cache.insert(
-                i,
-                CachedInstances::Plain(instances.clone()),
-                [0.0, 0.0],
-                0,
-                0,
-            );
-        }
-
-        // Should have evicted the oldest
-        assert!(cache.entries.len() <= MAX_ENTRIES);
+    fn insert_one_glyph_run(cache: &mut TextInstanceCache, hash: u64) {
+        let instances = CachedInstances::Plain(vec![make_test_instance(0.0, 0.0)]);
+        cache.insert(hash, instances, [0.0, 0.0], 0, 0);
     }
 
     #[test]
-    fn cache_stale_eviction() {
-        let mut cache = TextInstanceCache::new();
-        let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
+    fn a_frame_keeps_every_run_it_draws_however_many() {
+        let mut cache = TextInstanceCache::with_unused_budget(0);
+        let runs = 600;
+        for hash in 0..runs {
+            insert_one_glyph_run(&mut cache, hash);
+        }
+        cache.advance_frame();
+        for hash in 0..runs {
+            assert!(cache.get(hash, 0, 0).is_some(), "run {hash} was evicted");
+        }
+        assert_eq!(cache.frame_stats().misses, 0);
+    }
 
-        // Advance past stale threshold
-        for _ in 0..STALE_FRAME_THRESHOLD + 1 {
+    #[test]
+    fn runs_a_frame_did_not_draw_are_held_to_the_budget_oldest_first() {
+        let mut cache = TextInstanceCache::with_unused_budget(2 * one_glyph_run_bytes());
+        for hash in 0..4 {
+            insert_one_glyph_run(&mut cache, hash);
             cache.advance_frame();
         }
+        assert!(cache.get(0, 0, 0).is_none());
+        for hash in 1..4 {
+            assert!(cache.get(hash, 0, 0).is_some(), "run {hash} was evicted");
+        }
+    }
 
-        // Entry should have been evicted
-        assert!(cache.get(42, 0, 0).is_none());
+    #[test]
+    fn a_run_within_the_budget_is_kept_however_long_it_goes_undrawn() {
+        let mut cache = TextInstanceCache::with_unused_budget(one_glyph_run_bytes());
+        insert_one_glyph_run(&mut cache, 42);
+        for _ in 0..1000 {
+            cache.advance_frame();
+        }
+        assert!(cache.get(42, 0, 0).is_some());
     }
 
     #[test]
@@ -685,18 +698,6 @@ mod tests {
         assert_eq!(stats.hits, 1);
         assert_eq!(stats.misses, 1);
         assert_eq!(stats.entries, 1);
-    }
-
-    #[test]
-    fn cache_clear() {
-        let mut cache = TextInstanceCache::new();
-        let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
-        assert_eq!(cache.entries.len(), 1);
-
-        cache.clear();
-        assert_eq!(cache.entries.len(), 0);
-        assert!(cache.get(42, 0, 0).is_none());
     }
 
     #[test]

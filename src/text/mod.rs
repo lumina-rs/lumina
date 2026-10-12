@@ -68,6 +68,7 @@ mod clipboard;
 mod commands;
 mod fallback;
 mod field;
+mod frame_cache;
 pub(crate) mod instance_cache;
 mod renderer;
 mod selection;

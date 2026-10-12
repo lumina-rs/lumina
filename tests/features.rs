@@ -99,3 +99,6 @@ mod frame_text;
 
 #[path = "features/glyph_atlas.rs"]
 mod glyph_atlas;
+
+#[path = "features/text_caches.rs"]
+mod text_caches;

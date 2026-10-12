@@ -295,7 +295,7 @@ impl Compositor {
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_request(device, queue, request);
-        self.end_glyph_frame();
+        self.end_text_frame();
         recorded
     }
 
@@ -396,7 +396,7 @@ impl Compositor {
         request: InstanceRenderRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_instances(device, queue, request);
-        self.end_glyph_frame();
+        self.end_text_frame();
         recorded
     }
 
@@ -496,7 +496,7 @@ impl Compositor {
         request: AutoBackdropRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_with_auto_backdrop(device, queue, request);
-        self.end_glyph_frame();
+        self.end_text_frame();
         recorded
     }
 

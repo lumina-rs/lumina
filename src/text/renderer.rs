@@ -7,11 +7,16 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, Wrap,
+    Attrs, Buffer, BufferLine, Family, FontSystem, LayoutGlyph, LayoutLine, Metrics, ShapeGlyph,
+    ShapeSpan, ShapeWord, Shaping, Style, SwashCache, Weight, Wrap,
 };
 
-/// Maximum number of cached text buffers before LRU eviction kicks in.
-const BUFFER_CACHE_MAX_ENTRIES: usize = 512;
+use super::frame_cache::{FrameStamped, SCREEN_GLYPHS, evict_unused};
+
+/// Bytes of shaped buffers kept for runs the last frame did not use: a screen
+/// of glyphs, each shaped and laid out.
+const UNUSED_BUFFER_BUDGET: usize =
+    SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>());
 
 /// The browser's UI language (`navigator.language`), if available.
 #[cfg(target_arch = "wasm32")]
@@ -238,6 +243,18 @@ struct BufferCacheEntry {
     measured: MeasureMemo,
     /// Frame number when this entry was last accessed.
     last_access_frame: u64,
+    /// [`buffer_bytes`] of the buffer as last laid out.
+    bytes: usize,
+}
+
+impl FrameStamped for BufferCacheEntry {
+    fn last_used(&self) -> u64 {
+        self.last_access_frame
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<(BufferCacheKey, Self)>() + self.bytes
+    }
 }
 
 impl BufferCacheEntry {
@@ -252,8 +269,47 @@ impl BufferCacheEntry {
         self.buffer.set_size(width.map(f32::from_bits), None);
         self.buffer.shape_until_scroll(font_system, false);
         self.laid_out_width = width;
+        self.bytes = buffer_bytes(&self.buffer);
         true
     }
+}
+
+/// The heap a shaped buffer holds, in bytes: its text and its shaped and
+/// laid-out glyphs, the parts that grow with the run. Attribute spans and
+/// spare capacity are left out.
+fn buffer_bytes(buffer: &Buffer) -> usize {
+    use std::mem::size_of;
+    buffer
+        .lines
+        .iter()
+        .map(|line| {
+            let shaped = line.shape_opt().map_or(0, |shape| {
+                shape
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        let words: usize = span
+                            .words
+                            .iter()
+                            .map(|word| {
+                                size_of::<ShapeWord>() + word.glyphs.len() * size_of::<ShapeGlyph>()
+                            })
+                            .sum();
+                        size_of::<ShapeSpan>() + words
+                    })
+                    .sum()
+            });
+            let laid_out = line.layout_opt().map_or(0, |lines| {
+                lines
+                    .iter()
+                    .map(|line| {
+                        size_of::<LayoutLine>() + line.glyphs.len() * size_of::<LayoutGlyph>()
+                    })
+                    .sum()
+            });
+            size_of::<BufferLine>() + line.text().len() + shaped + laid_out
+        })
+        .sum()
 }
 
 /// Statistics for buffer cache performance monitoring.
@@ -267,7 +323,11 @@ pub struct BufferCacheStats {
     pub relayouts: u64,
     /// Current number of cached buffers.
     pub entries: usize,
-    /// Number of entries evicted due to LRU.
+    /// Bytes the cache holds: each run's text, its shaped and laid-out
+    /// glyphs, and its slot in the cache.
+    pub bytes: usize,
+    /// Buffers dropped because runs no frame used outgrew the budget for them
+    /// ([`TextRenderer::set_unused_buffer_budget`]).
     pub evictions: u64,
 }
 
@@ -445,9 +505,12 @@ use crate::backend::buffers::SdfTextInstance;
 /// keyed by content hash, font size, line height, and max width. Cache hits return
 /// cloned buffers without re-shaping.
 ///
-/// The cache uses LRU eviction when it exceeds 512 entries. Call `advance_frame()`
-/// each frame to enable proper LRU tracking, or use `trim_buffer_cache()` to
-/// manually evict old entries.
+/// Every run a frame shapes, measures or draws stays cached however many there
+/// are. Runs a frame did not use are kept up to a budget in bytes
+/// ([`set_unused_buffer_budget`](Self::set_unused_buffer_budget)) and evicted
+/// least recently used first past it. A frame ends at
+/// [`end_frame`](Self::end_frame), which the compositor calls after each render
+/// call; without it every run belongs to one frame and none is evicted.
 pub struct TextRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -457,7 +520,9 @@ pub struct TextRenderer {
     /// different width is asked for. A drag-resize therefore costs line
     /// breaking per run per frame, never shaping.
     buffer_cache: HashMap<BufferCacheKey, BufferCacheEntry>,
-    /// Current frame number for LRU tracking.
+    /// Bytes of shaped buffers kept for runs the last frame did not use.
+    unused_buffer_budget: usize,
+    /// The frame runs are stamped with when used.
     current_frame: u64,
     /// Cache statistics.
     cache_stats: BufferCacheStats,
@@ -601,6 +666,7 @@ impl TextRenderer {
             swash_cache: SwashCache::new(),
             scale_factor: 1.0,
             buffer_cache: HashMap::new(),
+            unused_buffer_budget: UNUSED_BUFFER_BUDGET,
             current_frame: 0,
             cache_stats: BufferCacheStats::default(),
             known_families,
@@ -829,22 +895,40 @@ impl TextRenderer {
         }
     }
 
-    /// Advances the frame counter for LRU cache tracking.
+    /// Ends the frame: runs it did not use are evicted, least recently used
+    /// first, until their bytes fit the
+    /// [unused budget](Self::set_unused_buffer_budget). Runs it used are kept.
     ///
-    /// Call this once per frame to enable proper cache eviction based on
-    /// access recency. Entries not accessed for several frames will be
-    /// evicted when the cache is full.
-    pub fn advance_frame(&mut self) {
+    /// Call once per frame, after its text is measured and drawn. The
+    /// compositor calls it at the end of each render call.
+    pub fn end_frame(&mut self) {
+        let evicted = evict_unused(
+            &mut self.buffer_cache,
+            self.current_frame,
+            self.unused_buffer_budget,
+        );
+        self.cache_stats.evictions += evicted as u64;
         self.current_frame += 1;
+    }
+
+    /// Sets how many bytes of shaped buffers are kept for runs a frame did
+    /// not use; past it they are evicted at [`end_frame`](Self::end_frame).
+    ///
+    /// The default holds a screen of glyphs: 548 columns of 135 lines, a
+    /// 3840 × 2160 display at scale 1 filled with 12 px text. Evicted runs
+    /// are shaped again when next used.
+    pub fn set_unused_buffer_budget(&mut self, bytes: usize) {
+        self.unused_buffer_budget = bytes;
     }
 
     /// Returns buffer cache statistics for performance monitoring.
     ///
     /// Use this to verify caching is working (high hit rate) and monitor
-    /// memory usage (entry count).
+    /// memory usage.
     pub fn buffer_cache_stats(&self) -> BufferCacheStats {
         BufferCacheStats {
             entries: self.buffer_cache.len(),
+            bytes: self.buffer_cache.values().map(FrameStamped::bytes).sum(),
             ..self.cache_stats
         }
     }
@@ -856,24 +940,6 @@ impl TextRenderer {
     pub fn clear_buffer_cache(&mut self) {
         self.buffer_cache.clear();
         self.cache_stats = BufferCacheStats::default();
-    }
-
-    /// Trims buffer cache entries older than the specified number of frames.
-    ///
-    /// Similar to cosmic-text's shape run cache trimming. Call periodically
-    /// (e.g., every 60 frames) to prevent unbounded cache growth for
-    /// dynamic text content.
-    ///
-    /// # Arguments
-    /// * `max_age` - Maximum frame age. Entries not accessed within this
-    ///   many frames will be evicted.
-    pub fn trim_buffer_cache(&mut self, max_age: u64) {
-        let threshold = self.current_frame.saturating_sub(max_age);
-        let before = self.buffer_cache.len();
-        self.buffer_cache
-            .retain(|_, entry| entry.last_access_frame >= threshold);
-        let evicted = before - self.buffer_cache.len();
-        self.cache_stats.evictions += evicted as u64;
     }
 
     /// Internal: Get or create a cached buffer.
@@ -948,12 +1014,10 @@ impl TextRenderer {
         }
         self.cache_stats.misses += 1;
         let buffer = self.shape_buffer(run, width);
-        if self.buffer_cache.len() >= BUFFER_CACHE_MAX_ENTRIES {
-            self.evict_lru_entries();
-        }
         self.buffer_cache.insert(
             key.clone(),
             BufferCacheEntry {
+                bytes: buffer_bytes(&buffer),
                 buffer,
                 laid_out_width: width,
                 measured: MeasureMemo::default(),
@@ -1019,24 +1083,6 @@ impl TextRenderer {
         buffer.shape_until_scroll(&mut self.font_system, false);
         self.record_missing_coverage(&buffer);
         buffer
-    }
-
-    /// Evict least recently used entries to make room for new ones.
-    fn evict_lru_entries(&mut self) {
-        // Evict ~25% of entries (oldest by last_access_frame)
-        let target_size = BUFFER_CACHE_MAX_ENTRIES * 3 / 4;
-        let mut entries: Vec<_> = self
-            .buffer_cache
-            .iter()
-            .map(|(k, v)| (k.clone(), v.last_access_frame))
-            .collect();
-        entries.sort_by_key(|(_, frame)| *frame);
-
-        let to_remove = self.buffer_cache.len().saturating_sub(target_size);
-        for (key, _) in entries.into_iter().take(to_remove) {
-            self.buffer_cache.remove(&key);
-            self.cache_stats.evictions += 1;
-        }
     }
 
     /// Sets the display scale factor for HiDPI rendering.
@@ -3758,42 +3804,58 @@ mod tests {
     }
 
     #[test]
-    fn buffer_cache_trim() {
+    fn a_frame_keeps_every_run_it_shapes_however_many() {
         let mut renderer = TextRenderer::new();
-
-        // Create buffers on frame 0
-        let _ = renderer.create_buffer("Frame0", 16.0, 20.0);
-        renderer.advance_frame();
-
-        // Create buffer on frame 1
-        let _ = renderer.create_buffer("Frame1", 16.0, 20.0);
-        renderer.advance_frame();
-        renderer.advance_frame();
-        renderer.advance_frame();
-
-        // Now at frame 4, trim entries older than 2 frames
-        // Frame0 was created at frame 0, Frame1 at frame 1
-        // Trim threshold: frame 4 - 2 = 2, so Frame0 (0) and Frame1 (1) should be trimmed
-        renderer.trim_buffer_cache(2);
-
-        // Both should be evicted
-        assert_eq!(renderer.buffer_cache_stats().entries, 0);
+        renderer.set_unused_buffer_budget(0);
+        let cells: Vec<String> = (0..600).map(|i| format!("cell {i}")).collect();
+        for cell in &cells {
+            let _ = renderer.create_buffer(cell, 14.0, 18.0);
+        }
+        renderer.end_frame();
+        for cell in &cells {
+            let _ = renderer.create_buffer(cell, 14.0, 18.0);
+        }
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!(stats.misses, 600, "the second frame shaped runs again");
+        assert_eq!(stats.evictions, 0);
     }
 
     #[test]
-    fn buffer_cache_advance_frame() {
+    fn runs_no_frame_uses_are_held_to_the_budget_oldest_first() {
         let mut renderer = TextRenderer::new();
+        let _ = renderer.create_buffer("run 1", 16.0, 20.0);
+        let run_bytes = renderer.buffer_cache_stats().bytes;
+        renderer.set_unused_buffer_budget(2 * run_bytes);
+        renderer.end_frame();
+        for text in ["run 2", "run 3", "run 4"] {
+            let _ = renderer.create_buffer(text, 16.0, 20.0);
+            renderer.end_frame();
+        }
+        let stats = renderer.buffer_cache_stats();
+        assert_eq!((stats.entries, stats.evictions), (3, 1));
+        assert_eq!(stats.bytes, 3 * run_bytes);
 
-        renderer.advance_frame();
-        renderer.advance_frame();
+        let misses = stats.misses;
+        for text in ["run 2", "run 3", "run 4"] {
+            let _ = renderer.create_buffer(text, 16.0, 20.0);
+        }
+        assert_eq!(renderer.buffer_cache_stats().misses, misses);
+        let _ = renderer.create_buffer("run 1", 16.0, 20.0);
+        assert_eq!(renderer.buffer_cache_stats().misses, misses + 1);
+    }
 
-        // Current frame should be 2
-        // Create a buffer and verify it uses current frame for LRU
-        let _ = renderer.create_buffer("Test", 16.0, 20.0);
+    #[test]
+    fn a_relayout_recounts_the_bytes_of_a_run() {
+        let mut renderer = TextRenderer::new();
+        let text = "a run long enough to wrap onto several lines at a narrow width";
+        let one_line = renderer.create_buffer(text, 16.0, 20.0);
+        let wrapped = renderer.create_buffer_with_width(text, 16.0, 20.0, 60.0);
+        assert_ne!(buffer_bytes(&wrapped), buffer_bytes(&one_line));
 
-        // Access again on same frame - still a hit
-        let _ = renderer.create_buffer("Test", 16.0, 20.0);
-        assert_eq!(renderer.buffer_cache_stats().hits, 1);
+        let stats = renderer.buffer_cache_stats();
+        let slot = std::mem::size_of::<(BufferCacheKey, BufferCacheEntry)>();
+        assert_eq!((stats.entries, stats.relayouts), (1, 1));
+        assert_eq!(stats.bytes, slot + buffer_bytes(&wrapped));
     }
 
     // =========================================================================

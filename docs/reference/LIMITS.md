@@ -861,44 +861,45 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
   `a_shelf_the_frame_uses_is_never_evicted`
 
-### `MAX_ENTRIES`
+### `UNUSED_INSTANCE_BUDGET`
 
 `src/text/instance_cache.rs`
 
-- **Value:** `512`
-- **Unit:** count (cached text runs)
-- **Bounds:** text runs whose glyph instances are kept between frames
-- **Derived from:** none. "Maximum number of entries before LRU eviction kicks in."; the number and
-  wording were copied from `BUFFER_CACHE_MAX_ENTRIES` (audit L23).
-- **Past it:** each insert past 512 evicts one entry found by an O(n) scan; entries touched this frame
-  tie, so with over 512 runs on screen, runs in use are evicted and regenerated every frame.
-- **Tested by:** `cache_lru_eviction`
+- **Value:** `SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()`
+- **Unit:** bytes (CPU memory: glyph instances and their cache slots)
+- **Bounds:** text instance cache entries kept for runs the last frame did not draw; runs it drew
+  are kept however many there are
+- **Derived from:** a screen of the densest text, so a screen that leaves (a page scrolled past, a
+  closed panel, the route navigated away from) draws again without regenerating:
+  `SCREEN_GLYPHS` = 548 columns × 135 lines = 73,980 glyphs, a 3840 × 2160 display at scale 1
+  filled with 12 px text (7 px advance, 16 px lines), at the larger instance size, 192 bytes
+  styled: 13.5 MiB
+- **Past it:** at the start of each frame's text, runs the previous frame did not draw are evicted,
+  least recently drawn first, until their bytes fit; an evicted run regenerates its instances
+  (glyph iteration and atlas lookups) when next drawn. Nothing drawn changes
+- **Tested by:** `a_frame_keeps_every_run_it_draws_however_many`,
+  `runs_a_frame_did_not_draw_are_held_to_the_budget_oldest_first`,
+  `a_run_within_the_budget_is_kept_however_long_it_goes_undrawn`,
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_flat_path`,
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_clipped_path`
 
-### `STALE_FRAME_THRESHOLD`
-
-`src/text/instance_cache.rs`
-
-- **Value:** `120`
-- **Unit:** frames (compositor render calls)
-- **Bounds:** how long an unused text-instance cache entry is kept
-- **Derived from:** any value is safe: an evicted entry costs one regeneration (glyph iteration and
-  atlas lookups) on its next use, and `MAX_ENTRIES` bounds the memory regardless.
-- **Past it:** an entry unused for 120 frames (2 s at 60 Hz, 0.5 s at 240 Hz) is dropped at the next
-  `advance_frame`; text that comes back regenerates its instances once.
-- **Tested by:** `cache_stale_eviction`
-
-### `BUFFER_CACHE_MAX_ENTRIES`
+### `UNUSED_BUFFER_BUDGET`
 
 `src/text/renderer.rs`
 
-- **Value:** `512`
-- **Unit:** count (shaped text runs)
-- **Bounds:** shaped cosmic-text buffers the text renderer keeps
-- **Derived from:** none. "Maximum number of cached text buffers before LRU eviction kicks in."
-  (audit L22)
-- **Past it:** the 513th run evicts 128 entries. Nothing calls `TextRenderer::advance_frame`, so all
-  share frame 0 and the choice is arbitrary: on-screen runs are evicted and reshaped on next use.
-- **Tested by:** untested
+- **Value:** `SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>())`
+- **Unit:** bytes (CPU memory: each run's text, shaped and laid-out glyphs, and cache slot)
+- **Bounds:** shaped buffers kept for runs the last frame did not shape, measure or draw; runs it
+  used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it
+- **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 73,980 glyphs, each
+  shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 13.0 MiB
+- **Past it:** at the end of each render call (`Compositor::end_text_frame`), runs the frame did not
+  use are evicted, least recently used first, until their bytes fit; an evicted run is shaped
+  again when next measured or drawn. Nothing drawn changes
+- **Tested by:** `a_frame_keeps_every_run_it_shapes_however_many`,
+  `runs_no_frame_uses_are_held_to_the_budget_oldest_first`, `a_relayout_recounts_the_bytes_of_a_run`,
+  `a_run_the_last_frame_did_not_use_is_held_to_the_budget`,
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_flat_path`
 
 ### `MEASURE_MEMO_SLOTS`
 
