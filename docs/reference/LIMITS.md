@@ -979,19 +979,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ## Layout and input
 
-### `MAX_SAMPLES`
-
-`src/layout/pan.rs`
-
-- **Value:** `16`
-- **Unit:** count (pointer samples)
-- **Bounds:** samples a pan keeps for its release velocity
-- **Derived from:** the 50 ms `VELOCITY_WINDOW` at 240 Hz input: 16 samples span 15 intervals, 62.5 ms,
-  so the window stays covered up to 300 Hz input. The doc's "~67 ms" counts 16 intervals.
-- **Past it:** the oldest sample is dropped. Above 300 Hz input the samples span under 50 ms, and the
-  fling velocity is measured over that shorter span, so it is noisier.
-- **Tested by:** `sample_buffer_is_bounded`
-
 ### `MAX_MOMENTUM_VELOCITY`
 
 `src/layout/scroll.rs`

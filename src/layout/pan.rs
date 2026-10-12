@@ -29,10 +29,6 @@ pub(crate) const VELOCITY_WINDOW: Duration = Duration::from_millis(50);
 /// quotient would amplify noise into huge velocities; report zero instead.
 const MIN_VELOCITY_DT: f32 = 0.004;
 
-/// Samples kept for velocity estimation. At 240 Hz input, 16 samples span
-/// ~67 ms — comfortably more than [`VELOCITY_WINDOW`].
-const MAX_SAMPLES: usize = 16;
-
 /// Internal state machine for one armed pan sequence.
 pub(crate) struct PanInteraction {
     /// The view whose pan config owns this gesture (the handler target).
@@ -48,7 +44,9 @@ pub(crate) struct PanInteraction {
     /// recognizers; the pan cannot cross below it however small its own
     /// threshold is. See [`PanInteraction::with_threshold_floor`].
     threshold_floor: f32,
-    /// Recent `(x, y, t)` samples for release-velocity estimation.
+    /// `(x, y, t)` samples from the trailing [`VELOCITY_WINDOW`], oldest
+    /// first. Kept by age, not count, so the window is whole at any input
+    /// rate.
     samples: VecDeque<(f32, f32, Instant)>,
 }
 
@@ -95,7 +93,7 @@ impl PanInteraction {
     /// Arms a pending pan at the press point. The edge filter has already been
     /// checked by the dispatch layer against the pan view's bounds.
     pub(crate) fn new(pan_view: ViewId, gesture: PanGesture, x: f32, y: f32, now: Instant) -> Self {
-        let mut samples = VecDeque::with_capacity(MAX_SAMPLES);
+        let mut samples = VecDeque::new();
         samples.push_back((x, y, now));
         Self {
             pan_view,
@@ -236,8 +234,14 @@ impl PanInteraction {
         }
     }
 
+    /// Records a sample for the release velocity, dropping those that have
+    /// aged out of [`VELOCITY_WINDOW`].
     fn push_sample(&mut self, x: f32, y: f32, now: Instant) {
-        if self.samples.len() == MAX_SAMPLES {
+        while self
+            .samples
+            .front()
+            .is_some_and(|&(_, _, t)| now.duration_since(t) > VELOCITY_WINDOW)
+        {
             self.samples.pop_front();
         }
         self.samples.push_back((x, y, now));
@@ -429,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_buffer_is_bounded() {
+    fn samples_are_kept_for_the_window_only() {
         let mut pan = horizontal();
         let base = Instant::now();
         pan.handle_move(106.0, 100.0, base);
@@ -437,7 +441,51 @@ mod tests {
         for i in 0..100 {
             pan.handle_move(106.0 + i as f32, 100.0, t(base, i));
         }
-        assert!(pan.samples.len() <= MAX_SAMPLES);
+        let last = t(base, 99);
+        assert!(
+            pan.samples
+                .iter()
+                .all(|&(_, _, at)| last.duration_since(at) <= VELOCITY_WINDOW),
+            "a sample older than the velocity window was kept"
+        );
+        assert_eq!(pan.samples.len(), 51, "1 ms samples over a 50 ms window");
+    }
+
+    /// The release velocity of a horizontal pan moving at 1000 px/s that
+    /// slows to 200 px/s for the last 20 ms before the lift, sampled every
+    /// `interval`.
+    fn release_velocity(interval: Duration) -> f32 {
+        let base = Instant::now();
+        let mut pan = horizontal();
+        pan.activate();
+        let fast = Duration::from_millis(200);
+        let lift = fast + Duration::from_millis(20);
+
+        let mut elapsed = Duration::ZERO;
+        let mut x = 100.0;
+        while elapsed < lift {
+            elapsed += interval;
+            let speed = if elapsed <= fast { 1000.0 } else { 200.0 };
+            x += speed * interval.as_secs_f32();
+            pan.handle_move(x, 100.0, base + elapsed);
+        }
+        let action = pan.handle_up(x, 100.0, base + elapsed);
+        let PanAction::End { velocity_x, .. } = action else {
+            panic!("expected End, got {action:?}");
+        };
+        velocity_x
+    }
+
+    #[test]
+    fn release_velocity_spans_the_window_at_any_input_rate() {
+        // The trailing 50 ms: 30 ms at 1000 px/s and 20 ms at 200 px/s, 34 px.
+        for hz in [200, 500, 1000] {
+            let released = release_velocity(Duration::from_secs(1) / hz);
+            assert!(
+                (released - 680.0).abs() < 1.0,
+                "{hz} Hz input releases at {released} px/s, not the window's 680"
+            );
+        }
     }
 
     #[test]
