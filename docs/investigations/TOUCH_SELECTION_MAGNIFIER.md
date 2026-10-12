@@ -54,9 +54,9 @@ on a DPR-3 phone the softness is tolerable; on DPR 1–2 it is visible).
 - Geometry: `TextRenderer::get_cursor_pos(buffer, index) -> (x, y, h)`
   (`src/text/renderer.rs:2001`) and `get_selection_rects(buffer, start, end)`
   (`:2366`) give handle anchor points. Per frame the compositor publishes
-  `TextHitCache { text_origin, lines: Vec<Vec<(x, byte)>>, line_height }`
-  (`src/compositor/state.rs:1004`) — forward hit test only, but the data suffices for
-  the inverse (byte → caret x/y) with a small helper.
+  `TextHitCache { text_origin, rows: Vec<Vec<(x, byte)>>, line_height }`, one row per
+  visual row (`src/compositor/state.rs`), with both directions: `hit_test` (point →
+  byte) and `caret_position` (byte → row and x).
 - Only the **caret** rect reaches window coordinates
   (`Compositor::ime_caret_rect`, `compositor.rs:1557` → `PlatformOutput::ime_cursor_rect`).
   Selection endpoint rects are computed in `generate_edit_decoration_quads`
