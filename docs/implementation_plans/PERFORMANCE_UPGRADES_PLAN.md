@@ -1956,7 +1956,7 @@ if elapsed_after_scene_gen > budget.total * 0.8 {
 
 After a missed frame (GC spike on WASM, OS scheduling hiccup, GPU driver stall):
 
-1. **Reset the tick accumulator.** Don't try to "catch up" with accumulated physics ticks. The current engine caps at 4 ticks/frame, but even 4 ticks of spring physics in one frame can produce a visible jump. After a hitch, accept the discontinuity — springs will converge to the correct target regardless.
+1. **Keep the tick accumulator.** A missed frame is time the animations owe: the engine simulates a frame's whole time up to `Engine::MAX_FRAME_TIME` (100 ms) and drops only the excess, so after a hitch animations stand where wall-clock time puts them, as CSS and Core Animation do. Resetting the accumulator after a missed frame would slow every animation on a display that misses frames regularly, the defect the old four-tick cap had below 60 Hz (limits audit L20).
 
 2. **Skip one frame of damage propagation.** The damage from the hitched frame may be stale. Produce a full-damage frame (full redraw) for the recovery frame, then resume incremental damage on the following frame.
 
@@ -1977,7 +1977,7 @@ After a missed frame (GC spike on WASM, OS scheduling hiccup, GPU driver stall):
 2. **Instrument stage boundaries** with elapsed checks.
 3. **Add quality reduction logic** to compositor. Reduce blur iterations and skip secondary effects when over budget.
 4. **Add frame repetition** path in the render loop. Gate GPU submission on budget check after scene gen.
-5. **Add hitch recovery** — accumulator reset + full-damage frame.
+5. **Add hitch recovery** — full-damage frame.
 6. **Integrate with Phase 17** — use GPU timestamps from previous frame to estimate GPU budget for current frame.
 7. **Benchmark:** Inject artificial CPU stalls during animation, measure P99 frame time with and without budget management.
 

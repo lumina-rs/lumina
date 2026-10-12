@@ -67,6 +67,21 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The longest frame time the simulation keeps.
+    ///
+    /// A frame up to this long is simulated in full, so animations run in
+    /// real time at any frame rate. A longer frame simulates this much and
+    /// drops the rest: animations fall behind wall-clock time by the excess.
+    ///
+    /// 100 ms is twice the 50 ms frame of the 20 fps floor springs are tested
+    /// to, so every supported rate keeps its time with a whole frame of slack
+    /// for jitter or a missed vsync. Past 0.1 s a response no longer reads as
+    /// immediate, so a longer frame is a stall the user has already seen.
+    /// Bounding what one frame simulates bounds its work, so a simulation
+    /// slower than real time settles at a fixed frame time instead of
+    /// lengthening every frame.
+    pub const MAX_FRAME_TIME: Duration = Duration::from_millis(100);
+
     /// Creates a new engine with the specified tick rate.
     ///
     /// The engine starts with a scale factor of 1.0. Call [`set_scale_factor`](Self::set_scale_factor)
@@ -81,42 +96,29 @@ impl Engine {
         }
     }
 
-    /// Updates the engine, returning the interpolation factor for rendering.
+    /// Updates the engine, returning the ticks to simulate this frame and the
+    /// interpolation factor for rendering.
     ///
-    /// Call this at the start of each frame. The returned alpha value (0.0-1.0)
-    /// should be used to interpolate between the previous and current simulation state.
+    /// Call this at the start of each frame, run the simulation once per
+    /// tick, and use the returned alpha (0.0-1.0) to interpolate between the
+    /// previous and current simulation state.
     ///
     /// # Timing Behavior
     ///
-    /// When display and simulation rates are similar (e.g., both 240Hz), timing jitter
-    /// can cause inconsistent tick counts (0, 1, or 2 ticks per frame). To prevent
-    /// visual discontinuities:
-    /// - The accumulator is capped to prevent runaway values
-    /// - Alpha is clamped to [0, 1] for consistent interpolation
+    /// The ticks cover the wall time since the last update, up to
+    /// [`MAX_FRAME_TIME`](Self::MAX_FRAME_TIME): at 30 Hz a 240 Hz engine
+    /// runs eight ticks a frame. When display and simulation rates are similar
+    /// (e.g., both 240Hz), timing jitter gives a frame 0, 1 or 2 ticks, and
+    /// the alpha carries the remainder so motion stays continuous.
     pub fn update(&mut self) -> (u32, f32) {
         let _span = tracing::trace_span!("Engine::update").entered();
-        let now = Instant::now();
-        let frame_time = now - self.last_tick;
-        self.last_tick = now;
-        self.accumulator += frame_time;
-
-        // Cap accumulator to prevent spiral when frames are slow.
-        // Allow at most 4 ticks per frame to handle brief hitches gracefully
-        // while preventing unbounded accumulation.
-        let max_accumulator = self.tick_rate * 4;
-        if self.accumulator > max_accumulator {
-            self.accumulator = max_accumulator;
-        }
+        let frame_time = self.advance_clock(Instant::now());
 
         let mut ticks = 0u32;
-        while self.accumulator >= self.tick_rate {
-            self.accumulator -= self.tick_rate;
+        while self.consume_tick() {
             ticks += 1;
         }
-
-        // Calculate interpolation factor, clamped to [0, 1]
-        // Due to timing precision, alpha can occasionally exceed 1.0
-        let alpha = (self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()).clamp(0.0, 1.0);
+        let alpha = self.interpolation_alpha();
 
         tracing::trace!(
             ticks,
@@ -124,6 +126,22 @@ impl Engine {
             frame_time_ms = frame_time.as_secs_f32() * 1000.0
         );
         (ticks, alpha)
+    }
+
+    /// Adds the wall time since the last update to the accumulator, keeping at
+    /// most [`MAX_FRAME_TIME`](Self::MAX_FRAME_TIME) of it, and returns the
+    /// whole frame time.
+    fn advance_clock(&mut self, now: Instant) -> Duration {
+        let frame_time = now.saturating_duration_since(self.last_tick);
+        self.last_tick = now;
+        if frame_time > Self::MAX_FRAME_TIME {
+            tracing::debug!(
+                frame_time_ms = frame_time.as_secs_f32() * 1000.0,
+                "frame longer than Engine::MAX_FRAME_TIME: animations fall behind by the excess"
+            );
+        }
+        self.accumulator += frame_time.min(Self::MAX_FRAME_TIME);
+        frame_time
     }
 
     /// Returns the configured tick rate.
@@ -180,23 +198,14 @@ impl Engine {
         }
     }
 
-    /// Updates timing and returns the interpolation alpha without consuming ticks.
+    /// Updates timing without consuming ticks, for manual control over tick
+    /// consumption: call [`consume_tick`](Self::consume_tick) until it returns
+    /// `false`, then read [`interpolation_alpha`](Self::interpolation_alpha).
     ///
-    /// Use this when you want manual control over tick consumption.
-    /// The accumulator is capped to prevent death spirals after long pauses.
-    pub fn update_timing(&mut self) -> f32 {
-        let now = Instant::now();
-        let frame_time = now - self.last_tick;
-        self.last_tick = now;
-        self.accumulator += frame_time;
-
-        // Cap accumulator to prevent spiral when frames are slow (same as update())
-        let max_accumulator = self.tick_rate * 4;
-        if self.accumulator > max_accumulator {
-            self.accumulator = max_accumulator;
-        }
-
-        self.accumulator.as_secs_f32() / self.tick_rate.as_secs_f32()
+    /// Like [`update`](Self::update), it keeps at most
+    /// [`MAX_FRAME_TIME`](Self::MAX_FRAME_TIME) of a frame.
+    pub fn update_timing(&mut self) {
+        self.advance_clock(Instant::now());
     }
 
     /// Returns the current interpolation alpha (0.0-1.0).
@@ -409,6 +418,78 @@ mod tests {
         // Should have at least 1 tick after 20ms at 60Hz (16.67ms/tick)
         assert!(ticks >= 1);
         assert!((0.0..=1.0).contains(&alpha));
+    }
+
+    /// Drives a hovered view's hover spring through frames of the given
+    /// lengths as lumina-ui's runner does, `update_timing` and then a tick
+    /// loop, returning its progress and the time simulated.
+    fn hover_through(frames: impl IntoIterator<Item = Duration>) -> (f32, Duration) {
+        use crate::layout::{InteractionContext, ViewAnimationState};
+
+        let mut engine = Engine::new(240);
+        let mut state = InteractionContext::new();
+        state.get_or_create_animation("card", ViewAnimationState::default);
+        state.set_hovered(Some("card"));
+
+        let mut now = engine.last_tick;
+        let mut simulated = Duration::ZERO;
+        for frame in frames {
+            now += frame;
+            engine.advance_clock(now);
+            while engine.consume_tick() {
+                engine.tick_animations(&mut state);
+                simulated += engine.tick_rate();
+            }
+        }
+        let hover = state
+            .get_animation("card")
+            .expect("the hovered view animates")
+            .hover
+            .current;
+        (hover, simulated)
+    }
+
+    #[test]
+    fn frames_up_to_the_cap_keep_all_their_time() {
+        let tick = Engine::new(240).tick_rate();
+        // Each rate's frame is a whole number of 240 Hz ticks, so every rate
+        // reaches the same instant: 48 ticks, 200 ms.
+        let (at_240_hz, _) = hover_through(vec![tick; 48]);
+        assert!(
+            at_240_hz > 0.0 && (at_240_hz - 1.0).abs() > 0.01,
+            "the hover transition should be mid-flight at 200 ms, is at {at_240_hz}"
+        );
+        for ticks_per_frame in [4, 6, 8, 12] {
+            let hz = 240 / ticks_per_frame;
+            let (hover, simulated) =
+                hover_through(vec![tick * ticks_per_frame; 48 / ticks_per_frame as usize]);
+            assert_eq!(simulated, tick * 48, "{hz} Hz frames lost time");
+            assert_eq!(hover, at_240_hz, "{hz} Hz frames animate unlike 240 Hz");
+        }
+    }
+
+    #[test]
+    fn jittered_60hz_frames_keep_all_their_time() {
+        let tick = Engine::new(240).tick_rate();
+        // 60 Hz with jitter: frames either side of 16.7 ms.
+        let frames = [Duration::from_micros(15_000), Duration::from_micros(18_400)].repeat(30);
+        let elapsed: Duration = frames.iter().sum();
+        let (_, simulated) = hover_through(frames);
+        assert!(
+            elapsed - simulated < tick,
+            "simulated {simulated:?} of {elapsed:?}: more than the tick still pending was lost"
+        );
+    }
+
+    #[test]
+    fn a_frame_past_the_cap_keeps_only_the_cap() {
+        let tick = Engine::new(240).tick_rate();
+        let (_, simulated) = hover_through([Duration::from_secs(3), tick * 4]);
+        let kept = Engine::MAX_FRAME_TIME + tick * 4;
+        assert!(
+            simulated <= kept && kept - simulated < tick,
+            "a 3 s stall and a 60 Hz frame simulated {simulated:?}, not the {kept:?} kept"
+        );
     }
 
     #[test]

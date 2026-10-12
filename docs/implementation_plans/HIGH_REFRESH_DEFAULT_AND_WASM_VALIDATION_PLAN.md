@@ -130,7 +130,7 @@ The Engine lives inside the Renderer. The interpolation alpha is computed inside
 
 - **Spring init order**: `init_animations_from_tree` walks the tree. If the user mutates the tree between `attach_view_tree` and the first `animated_view_tree`, new views have no animation state and snap. Fix: re-walk on every `animated_view_tree` call, gated by tree generation counter (cheap — it's a `u64` comparison).
 - **Double-init**: if the user calls both `attach_view_tree` and passes external state, last-writer wins silently. Fix: `attach_view_tree` is a one-shot; calling it twice panics in debug, logs in release.
-- **Dt snapshot at frame start vs. tick**: `engine.update_timing()` reads `Instant::now()`. If there's long work between `frame()` and `animated_view_tree()`, the tick count spikes. Cap at `max_accumulator = tick_rate * 4` (already implemented — verify it's not bypassed).
+- **Dt snapshot at frame start vs. tick**: `engine.update_timing()` reads `Instant::now()`. If there's long work between `frame()` and `animated_view_tree()`, the tick count spikes. `Engine::MAX_FRAME_TIME` (100 ms) bounds a frame's simulated time (already implemented — verify it's not bypassed).
 
 ### Completion criteria
 

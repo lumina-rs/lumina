@@ -1100,6 +1100,25 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ## Engine and tools
 
+### `Engine::MAX_FRAME_TIME`
+
+`src/engine/mod.rs`
+
+- **Value:** `Duration::from_millis(100)`
+- **Unit:** milliseconds (wall time per frame)
+- **Bounds:** the wall time one `Engine::update`/`update_timing` adds to the simulation, and with it
+  the ticks one frame runs (24 at 240 Hz)
+- **Derived from:** twice the 50 ms frame at the 20 fps floor springs are tested to
+  (`spring_step_converges`), so every supported rate keeps its time with a whole frame of slack for
+  jitter or a missed vsync; past 0.1 s a response no longer reads as immediate, so a longer frame is
+  a stall already seen. Bounding a frame's simulated time bounds its work: a simulation slower than
+  real time settles at a fixed frame time instead of lengthening every frame. Replaces a cap of four
+  ticks, 16.7 ms at 240 Hz, which slowed every animation below 60 Hz (audit L20).
+- **Past it:** the frame simulates 100 ms and drops the rest; animations resume from 100 ms past
+  where the stall caught them, behind wall-clock time by the excess (logged at debug).
+- **Tested by:** `frames_up_to_the_cap_keep_all_their_time`,
+  `jittered_60hz_frames_keep_all_their_time`, `a_frame_past_the_cap_keeps_only_the_cap`
+
 ### `HIDDEN_PROBE_INTERVAL`
 
 `src/engine/pacer.rs`
