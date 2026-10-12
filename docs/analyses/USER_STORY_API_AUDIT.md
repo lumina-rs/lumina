@@ -164,7 +164,6 @@ For each user story, extract **concrete UI requirements** (not abstract goals) a
 | **Diamond markers** | quest/waypoint icons | **Missing** | Shape primitives (planned) |
 | **Circular progress (ability cooldowns)** | HUD element | **Missing** | Need ellipse + masking |
 | **Inventory grid** | item management | **Implemented** | Grid layout (Taffy) |
-| Bevy integration crate | ecosystem | **Planned** | Phase 12: `lumina-bevy` |
 
 ### Gaps Identified
 

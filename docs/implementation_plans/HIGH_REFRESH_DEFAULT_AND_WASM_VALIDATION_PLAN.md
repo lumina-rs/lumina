@@ -188,7 +188,7 @@ The largest wins are for *other* Renderer consumers (examples, future framework 
 ### Risks
 
 - **Cross-repo coordination.** lumina-ui depends on `lumina` via `path = "../lumina"`. The Part 1 Renderer changes must land in lumina first; lumina-ui migration is a follow-up PR against a pinned commit.
-- **Hidden consumers.** Other sibling projects (`lumina-bevy`, `lumina-builder`, `lumina-orbital`, `lumina-devtools`) may also instantiate `Engine` directly. Audit with `grep -r "Engine::new" <workspace>/lumina-*` before declaring Part 1c done.
+- **Hidden consumers.** Other sibling projects (`lumina-builder`, `lumina-devtools`) may also instantiate `Engine` directly. Audit with `grep -r "Engine::new" <workspace>/lumina-*` before declaring Part 1c done.
 
 ### Completion criteria
 
