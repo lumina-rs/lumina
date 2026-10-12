@@ -463,29 +463,18 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let app_id = self.config.app_id.clone().or_else(executable_name);
         let attrs =
             crate::platform::winit::apply_desktop_identity(attrs, event_loop, app_id.as_deref());
-        let window = match event_loop.create_window(attrs) {
-            Ok(window) => Arc::new(window),
-            Err(err) => {
-                self.error = Some(err.into());
-                event_loop.exit();
-                return;
-            }
-        };
-        let size = window.inner_size();
-
-        let mut renderer = match pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        )) {
-            Ok(renderer) => renderer,
-            Err(err) => {
-                self.error = Some(err.into());
-                event_loop.exit();
-                return;
-            }
-        };
+        let (mut renderer, window) =
+            match pollster::block_on(Renderer::create_window(attrs, event_loop)) {
+                Ok(created) => created,
+                Err(err) => {
+                    self.error = Some(match err {
+                        RenderError::WindowCreation(err) => AppLoopError::WindowCreation(err),
+                        err => err.into(),
+                    });
+                    event_loop.exit();
+                    return;
+                }
+            };
 
         if let Err(err) = self.app.on_ready(&mut renderer) {
             self.error = Some(err.into());
