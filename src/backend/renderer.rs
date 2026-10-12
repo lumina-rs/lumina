@@ -2736,7 +2736,8 @@ impl Renderer<'static> {
     /// This is the recommended way to create a renderer for desktop applications.
     /// It creates the window invisibly, initialises the GPU and accessibility
     /// bridge, then shows the window — guaranteeing the correct initialisation
-    /// order for AccessKit / VoiceOver.
+    /// order for AccessKit / VoiceOver. A window `attrs` asks to be hidden
+    /// (`with_visible(false)`) stays hidden until the caller shows it.
     ///
     /// # Errors
     /// Returns an error if window creation or GPU initialization fails.
@@ -2764,6 +2765,7 @@ impl Renderer<'static> {
         // window: `Window::title()` is empty on X11 and Wayland.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         let window_title = attrs.title.clone();
+        let visible = attrs.visible;
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
 
         let size = window.inner_size();
@@ -2781,13 +2783,15 @@ impl Renderer<'static> {
             ));
         }
 
-        window.set_visible(true);
-        // Reconfigure the surface now that the window is visible.
-        // On macOS, configuring a surface on an invisible window sets
-        // drawableSize on the CAMetalLayer, but the layer may not apply
-        // it until the view has a backing store (i.e., is visible).
-        let visible_size = window.inner_size();
-        renderer.resize(visible_size.width, visible_size.height);
+        if visible {
+            window.set_visible(true);
+            // Reconfigure the surface now that the window is visible.
+            // On macOS, configuring a surface on an invisible window sets
+            // drawableSize on the CAMetalLayer, but the layer may not apply
+            // it until the view has a backing store (i.e., is visible).
+            let visible_size = window.inner_size();
+            renderer.resize(visible_size.width, visible_size.height);
+        }
         renderer.set_window(Arc::clone(&window));
         Ok((renderer, window))
     }

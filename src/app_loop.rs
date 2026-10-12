@@ -87,6 +87,52 @@
 //!     .run(Demo { quads: build_quads() })
 //!     .expect("event loop failed");
 //! ```
+//!
+//! # Window
+//!
+//! [`AppLoop::window_attributes`] shapes the window before it exists, and
+//! [`EventCx::window`] reaches it afterwards. A borderless panel that floats
+//! above other windows and moves when dragged by its body:
+//!
+//! ```no_run
+//! use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+//! use lumina::backend::RenderError;
+//! use winit::event::{ElementState, MouseButton, WindowEvent};
+//! use winit::window::WindowLevel;
+//!
+//! struct Panel;
+//!
+//! impl App for Panel {
+//!     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+//!         if let WindowEvent::MouseInput {
+//!             state: ElementState::Pressed,
+//!             button: MouseButton::Left,
+//!             ..
+//!         } = event
+//!         {
+//!             // Fails only where the platform cannot move windows for an
+//!             // app; the panel then stays where it is.
+//!             let _ = cx.window.drag_window();
+//!         }
+//!     }
+//!
+//!     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+//!         let clear = wgpu::Color { r: 0.1, g: 0.1, b: 0.12, a: 1.0 };
+//!         frame.renderer.frame(clear, frame.time)?.present()?;
+//!         Ok(())
+//!     }
+//! }
+//!
+//! AppLoop::new("Panel")
+//!     .size(780, 56)
+//!     .window_attributes(|attrs| {
+//!         attrs
+//!             .with_decorations(false)
+//!             .with_window_level(WindowLevel::AlwaysOnTop)
+//!     })
+//!     .run(Panel)
+//!     .expect("event loop failed");
+//! ```
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -94,6 +140,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -205,9 +252,17 @@ pub struct FrameCx<'a, 'window> {
     pub height: f32,
 }
 
-/// What an event callback can do to the loop: read the renderer, ask to
-/// quit, or force a redraw for state the pacer can't observe.
+/// What an event callback can do to the loop: reach the window and the
+/// renderer, ask to quit, or force a redraw for state the pacer can't observe.
 pub struct EventCx<'a, 'window> {
+    /// The window, for what the renderer does not cover: moving a borderless
+    /// window ([`Window::drag_window`]), showing and hiding it, changing its
+    /// level.
+    ///
+    /// Ask for frames with [`request_frame`](Self::request_frame), not
+    /// [`Window::request_redraw`]: the pacer decides when to draw, and a
+    /// redraw requested past it renders even while the window is hidden.
+    pub window: &'a Window,
     /// The renderer, for queries like [`Renderer::size`].
     pub renderer: &'a mut Renderer<'window>,
     exit: &'a mut bool,
@@ -298,9 +353,7 @@ pub trait App {
 /// Builder for a native, occlusion-aware event loop. See the
 /// [module docs](self).
 pub struct AppLoop {
-    title: String,
-    width: u32,
-    height: u32,
+    window: WindowAttributes,
     app_id: Option<String>,
 }
 
@@ -309,17 +362,37 @@ impl AppLoop {
     /// 1280×800 size.
     pub fn new(title: impl Into<String>) -> Self {
         Self {
-            title: title.into(),
-            width: 1280,
-            height: 800,
+            window: WindowAttributes::default()
+                .with_title(title)
+                .with_inner_size(LogicalSize::new(1280, 800)),
             app_id: None,
         }
     }
 
     /// Sets the initial logical window size.
     pub fn size(mut self, width: u32, height: u32) -> Self {
-        self.width = width;
-        self.height = height;
+        self.window = self.window.with_inner_size(LogicalSize::new(width, height));
+        self
+    }
+
+    /// Shapes the window before it is created: decorations, level, resize
+    /// limits, position, and the per-platform extensions such as
+    /// `WindowAttributesExtMacOS`.
+    ///
+    /// `configure` receives the attributes as the builder has them so far —
+    /// the title and size — and returns the ones the window is created
+    /// with, so it and [`size`](Self::size) apply in the order they are
+    /// called. On X11 and Wayland the runner then sets the application id
+    /// and startup activation token over them; name the id with
+    /// [`app_id`](Self::app_id).
+    ///
+    /// The renderer presents an opaque surface, so `with_transparent` has no
+    /// visible effect.
+    pub fn window_attributes(
+        mut self,
+        configure: impl FnOnce(WindowAttributes) -> WindowAttributes,
+    ) -> Self {
+        self.window = configure(self.window);
         self
     }
 
@@ -454,38 +527,24 @@ impl<A: App> ApplicationHandler for Runner<A> {
             return;
         }
 
-        let attrs = WindowAttributes::default()
-            .with_title(self.config.title.clone())
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                self.config.width,
-                self.config.height,
-            ));
         let app_id = self.config.app_id.clone().or_else(executable_name);
-        let attrs =
-            crate::platform::winit::apply_desktop_identity(attrs, event_loop, app_id.as_deref());
-        let window = match event_loop.create_window(attrs) {
-            Ok(window) => Arc::new(window),
-            Err(err) => {
-                self.error = Some(err.into());
-                event_loop.exit();
-                return;
-            }
-        };
-        let size = window.inner_size();
-
-        let mut renderer = match pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
+        let attrs = crate::platform::winit::apply_desktop_identity(
+            self.config.window.clone(),
             event_loop,
-        )) {
-            Ok(renderer) => renderer,
-            Err(err) => {
-                self.error = Some(err.into());
-                event_loop.exit();
-                return;
-            }
-        };
+            app_id.as_deref(),
+        );
+        let (mut renderer, window) =
+            match pollster::block_on(Renderer::create_window(attrs, event_loop)) {
+                Ok(created) => created,
+                Err(err) => {
+                    self.error = Some(match err {
+                        RenderError::WindowCreation(err) => AppLoopError::WindowCreation(err),
+                        err => err.into(),
+                    });
+                    event_loop.exit();
+                    return;
+                }
+            };
 
         if let Err(err) = self.app.on_ready(&mut renderer) {
             self.error = Some(err.into());
@@ -521,7 +580,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             return;
         }
 
-        let (Some(renderer), Some(pacer)) = (self.renderer.as_mut(), self.pacer.as_mut()) else {
+        let (Some(window), Some(renderer), Some(pacer)) = (
+            self.window.as_deref(),
+            self.renderer.as_mut(),
+            self.pacer.as_mut(),
+        ) else {
             return;
         };
 
@@ -545,6 +608,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let mut exit = false;
         let mut frame_requested = false;
         let mut cx = EventCx {
+            window,
             renderer,
             exit: &mut exit,
             activity_frame_requested: &mut frame_requested,
@@ -671,6 +735,7 @@ impl<A: App> Runner<A> {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use winit::dpi::Size;
 
     #[test]
     fn render_requests_redraw_and_waits() {
@@ -743,5 +808,43 @@ mod tests {
             after: Duration::ZERO,
         };
         assert!(matches!(request.write(b"x"), Err(AppLoopError::Capture(_))));
+    }
+
+    fn logical(width: f64, height: f64) -> Option<Size> {
+        Some(Size::Logical(LogicalSize::new(width, height)))
+    }
+
+    #[test]
+    fn builder_titles_and_sizes_the_window_by_default() {
+        let window = AppLoop::new("Demo").window;
+        assert_eq!(window.title, "Demo");
+        assert_eq!(window.inner_size, logical(1280.0, 800.0));
+        assert!(window.decorations);
+    }
+
+    #[test]
+    fn window_attributes_build_on_the_title_and_size() {
+        let window = AppLoop::new("Panel")
+            .size(780, 56)
+            .window_attributes(|attrs| attrs.with_decorations(false))
+            .window;
+        assert_eq!(window.title, "Panel");
+        assert_eq!(window.inner_size, logical(780.0, 56.0));
+        assert!(!window.decorations);
+    }
+
+    #[test]
+    fn size_and_window_attributes_apply_in_call_order() {
+        let sized_last = AppLoop::new("Demo")
+            .window_attributes(|attrs| attrs.with_inner_size(LogicalSize::new(10, 10)))
+            .size(780, 56)
+            .window;
+        assert_eq!(sized_last.inner_size, logical(780.0, 56.0));
+
+        let configured_last = AppLoop::new("Demo")
+            .size(780, 56)
+            .window_attributes(|attrs| attrs.with_inner_size(LogicalSize::new(10, 10)))
+            .window;
+        assert_eq!(configured_last.inner_size, logical(10.0, 10.0));
     }
 }
