@@ -84,12 +84,22 @@ impl Engine {
 
     /// Creates a new engine with the specified tick rate.
     ///
+    /// The rate saturates to the periods a [`Duration`] can hold: 0 Hz, which
+    /// has no period, runs at 1 Hz (and logs a warning), and rates past 1 GHz
+    /// tick every nanosecond.
+    ///
     /// The engine starts with a scale factor of 1.0. Call [`set_scale_factor`](Self::set_scale_factor)
     /// after window creation to set the correct HiDPI scale.
     pub fn new(tick_rate_hz: u32) -> Self {
+        if tick_rate_hz == 0 {
+            tracing::warn!("Engine::new(0): a tick rate of 0 Hz has no period; running at 1 Hz");
+        }
+        // A zero period would never drain the accumulator: `consume_tick`
+        // would loop forever.
+        let tick_rate = (Duration::from_secs(1) / tick_rate_hz.max(1)).max(Duration::from_nanos(1));
         Self {
             last_tick: Instant::now(),
-            tick_rate: Duration::from_secs_f64(1.0 / tick_rate_hz as f64),
+            tick_rate,
             accumulator: Duration::ZERO,
             cursor: CursorPosition::new(),
             scale_factor: AtomicU32::new(1.0_f32.to_bits()),
@@ -447,6 +457,25 @@ mod tests {
             .hover
             .current;
         (hover, simulated)
+    }
+
+    #[test]
+    fn every_tick_rate_has_a_period() {
+        let slowest = Engine::new(0);
+        assert_eq!(slowest.tick_rate(), Duration::from_secs(1));
+        assert_eq!(slowest.tick_rate_hz(), 1);
+
+        // Past 1 GHz the period would round to zero, and the tick loop below
+        // would never end.
+        let mut fastest = Engine::new(u32::MAX);
+        assert_eq!(fastest.tick_rate(), Duration::from_nanos(1));
+        let start = fastest.last_tick;
+        fastest.advance_clock(start + Duration::from_micros(1));
+        let mut ticks = 0;
+        while fastest.consume_tick() {
+            ticks += 1;
+        }
+        assert_eq!(ticks, 1000);
     }
 
     #[test]
