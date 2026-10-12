@@ -600,7 +600,10 @@ impl<'c> TextBuilder<'c> {
             font_style: self.font_style,
             font_features: self.font_features,
             text_scale: 1.0,
-            overflow: crate::api::TextOverflow::Clip,
+            // `max_width` is the builder's wrap width. Shaping honours a width
+            // only for `Wrap`, and with no width there is nothing to wrap
+            // against, so the run stays on one line.
+            overflow: crate::api::TextOverflow::Wrap { max_lines: None },
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
@@ -679,14 +682,46 @@ mod tests {
         assert_eq!(queued.color, Color::linear_rgb(1.0, 0.0, 0.0));
     }
 
+    #[cfg(feature = "text")]
     #[test]
-    fn text_builder_max_width_sets_wrapping() {
+    fn text_builder_max_width_wraps() {
         let mut compositor = Compositor::create_empty(800, 600, 1.0);
+        compositor
+            .text("The quick brown fox jumps over the lazy dog, and over it again.")
+            .max_width(200.0)
+            .queue();
 
-        compositor.text("Test").max_width(200.0).queue();
+        // Shaped the way a frame shapes queued text.
+        let mut renderer = crate::text::TextRenderer::new();
+        let buffer = crate::compositor::render::text_helpers::create_text_buffer(
+            &mut renderer,
+            &compositor.state.queued_text[0],
+        );
+        let line_widths: Vec<f32> = buffer.layout_runs().map(|run| run.line_w).collect();
+        assert!(
+            line_widths.len() > 1,
+            "text wider than its max_width stayed on one line: {line_widths:?}"
+        );
+        assert!(
+            line_widths.iter().all(|&w| w <= 200.0),
+            "a wrapped line overran the 200 px max_width: {line_widths:?}"
+        );
+    }
 
-        let queued = &compositor.state.queued_text[0];
-        assert_eq!(queued.max_width, Some(200.0));
+    #[cfg(feature = "text")]
+    #[test]
+    fn text_builder_without_max_width_stays_on_one_line() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+        compositor
+            .text("The quick brown fox jumps over the lazy dog, and over it again.")
+            .queue();
+
+        let mut renderer = crate::text::TextRenderer::new();
+        let buffer = crate::compositor::render::text_helpers::create_text_buffer(
+            &mut renderer,
+            &compositor.state.queued_text[0],
+        );
+        assert_eq!(buffer.layout_runs().count(), 1);
     }
 
     #[test]
