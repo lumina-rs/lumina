@@ -340,7 +340,7 @@ fn svg_image_view_resolves_and_renders_tinted() {
     );
 }
 
-/// Stale SVG cache entries beyond the byte budget are evicted LRU-first;
+/// Stale SVG cache entries are held to the byte budget, evicted LRU-first;
 /// entries used in the current pass survive even over budget.
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
@@ -360,7 +360,7 @@ fn svg_cache_evicts_stale_lru_within_budget() {
     let layout = ctx
         .texture_bind_group_layout()
         .expect("compositor initialized");
-    // Room for one 40x40 (6400B) but not also a 32x32 (4096B).
+    // Room for a stale 40x40 (6400B) or 32x32 (4096B), not both.
     textures.set_svg_cache_budget(10_000);
 
     let load = |t: &mut TextureManager, px: u32| {
@@ -368,36 +368,87 @@ fn svg_cache_evicts_stale_lru_within_budget() {
             .expect("rasterize")
     };
 
-    // Pass 1: only the 32px entry exists — under budget, survives.
+    // Passes 1 and 2: the 32px entry goes stale, under budget.
     let small = load(&mut textures, 32);
+    textures.finish_image_resolve();
+    let medium = load(&mut textures, 40);
     textures.finish_image_resolve();
     assert!(textures.dimensions(small).is_some());
 
-    // Pass 2: a 40px entry pushes the total to 10496B — the stale 32px
-    // entry is evicted, the just-used 40px entry stays.
-    let large = load(&mut textures, 40);
+    // Pass 3: with the 40px entry stale too, stale bytes reach 10496B — the
+    // least recently used, the 32px entry, is evicted.
+    let large = load(&mut textures, 48);
     textures.finish_image_resolve();
     assert!(
         textures.dimensions(small).is_none(),
-        "stale over-budget entry must be evicted and its GPU texture freed"
+        "the least recently used stale entry must be evicted and its GPU texture freed"
     );
-    assert!(
-        textures.dimensions(large).is_some(),
-        "the current pass's entry must survive"
-    );
+    assert!(textures.dimensions(medium).is_some(), "stale within budget");
+    assert!(textures.dimensions(large).is_some(), "used this pass");
 
-    // Pass 3: both sizes requested in one pass. 10496B exceeds the budget,
-    // but both were used this pass — neither may be evicted.
+    // Pass 4: every size requested in one pass — none may be evicted.
     let resmall = load(&mut textures, 32);
-    let relarge = load(&mut textures, 40);
+    let remedium = load(&mut textures, 40);
+    let relarge = load(&mut textures, 48);
     textures.finish_image_resolve();
     assert_ne!(
         resmall, small,
         "an evicted size re-rasterizes to a fresh texture"
     );
-    assert_eq!(relarge, large, "the resident size is a cache hit");
-    assert!(textures.dimensions(resmall).is_some());
-    assert!(textures.dimensions(relarge).is_some());
+    assert_eq!(
+        (remedium, relarge),
+        (medium, large),
+        "resident sizes are cache hits"
+    );
+    for id in [resmall, remedium, relarge] {
+        assert!(textures.dimensions(id).is_some());
+    }
+}
+
+/// The budget counts only stale entries: a pass that uses more than the
+/// budget still leaves stale entries the whole of it.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+#[cfg(feature = "svg")]
+fn svg_cache_keeps_stale_entries_however_much_is_in_use() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+        <rect width='16' height='16' fill='#ffffff'/></svg>";
+    const HASH: u64 = 7;
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+    // Room for the stale 32x32 (4096B).
+    textures.set_svg_cache_budget(5_000);
+
+    let load = |t: &mut TextureManager, px: u32| {
+        t.load_svg_cached(ctx.device(), ctx.queue(), layout, SVG, HASH, px, px)
+            .expect("rasterize")
+    };
+
+    let small = load(&mut textures, 32);
+    textures.finish_image_resolve();
+    // 15,616B in use, three times the budget.
+    load(&mut textures, 40);
+    load(&mut textures, 48);
+    textures.finish_image_resolve();
+
+    assert!(
+        textures.dimensions(small).is_some(),
+        "a stale entry within the budget must survive a pass that uses more than it"
+    );
+    assert_eq!(
+        load(&mut textures, 32),
+        small,
+        "and come back as a cache hit"
+    );
 }
 
 /// The checked-in raster fixtures: one image encoded twice. Both decode to
@@ -731,7 +782,7 @@ fn raster_decode_stays_inline_without_a_waker() {
     );
 }
 
-/// Stale raster entries beyond the byte budget are evicted LRU-first;
+/// Stale raster entries are held to the byte budget, evicted LRU-first;
 /// entries used in the current pass survive even over budget.
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
@@ -747,7 +798,8 @@ fn raster_cache_evicts_stale_lru_within_budget() {
         .texture_bind_group_layout()
         .expect("compositor initialized");
     // Each 96×64 fixture costs 32,764 B with its seven mip levels: room for
-    // one, not two.
+    // one stale image, not two. A content hash is an image to the cache, so
+    // the PNG under a second hash is a third.
     textures.set_raster_cache_budget(40_000);
 
     let load = |t: &mut TextureManager, bytes: &[u8], hash: u64| {
@@ -763,33 +815,87 @@ fn raster_cache_evicts_stale_lru_within_budget() {
         .expect("decode")
     };
 
-    // Pass 1: only the PNG exists — under budget, survives.
+    // Passes 1 and 2: the PNG goes stale, under budget.
     let png = load(&mut textures, FIXTURE_PNG, 1);
+    textures.finish_image_resolve();
+    let webp = load(&mut textures, FIXTURE_WEBP, 2);
     textures.finish_image_resolve();
     assert!(textures.dimensions(png).is_some());
 
-    // Pass 2: the WebP pushes the total over budget — the stale PNG is
-    // evicted, the just-used WebP stays.
-    let webp = load(&mut textures, FIXTURE_WEBP, 2);
+    // Pass 3: with the WebP stale too, stale bytes pass the budget — the
+    // least recently used, the PNG, is evicted.
+    let third = load(&mut textures, FIXTURE_PNG, 3);
     textures.finish_image_resolve();
     assert!(
         textures.dimensions(png).is_none(),
-        "stale over-budget entry must be evicted and its GPU texture freed"
+        "the least recently used stale entry must be evicted and its GPU texture freed"
     );
-    assert!(
-        textures.dimensions(webp).is_some(),
-        "the current pass's entry must survive"
-    );
+    assert!(textures.dimensions(webp).is_some(), "stale within budget");
+    assert!(textures.dimensions(third).is_some(), "used this pass");
 
-    // Pass 3: both requested in one pass. Over budget, but both were used
-    // this pass — neither may be evicted.
+    // Pass 4: all three requested in one pass — none may be evicted.
     let repng = load(&mut textures, FIXTURE_PNG, 1);
     let rewebp = load(&mut textures, FIXTURE_WEBP, 2);
+    let rethird = load(&mut textures, FIXTURE_PNG, 3);
     textures.finish_image_resolve();
     assert_ne!(repng, png, "an evicted image re-decodes to a fresh texture");
-    assert_eq!(rewebp, webp, "the resident image is a cache hit");
-    assert!(textures.dimensions(repng).is_some());
-    assert!(textures.dimensions(rewebp).is_some());
+    assert_eq!(
+        (rewebp, rethird),
+        (webp, third),
+        "resident images are cache hits"
+    );
+    for id in [repng, rewebp, rethird] {
+        assert!(textures.dimensions(id).is_some());
+    }
+}
+
+/// The budget counts only stale entries: a pass that uses more than the
+/// budget still leaves stale entries the whole of it.
+#[test]
+#[ignore = "requires GPU backend - run with --ignored"]
+fn raster_cache_keeps_stale_entries_however_much_is_in_use() {
+    use lumina::TextureManager;
+
+    let config = HeadlessConfig::new(64, 64).software();
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let mut textures = TextureManager::new(ctx.device());
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("compositor initialized");
+    // Room for one stale 32,764 B fixture.
+    textures.set_raster_cache_budget(40_000);
+
+    let load = |t: &mut TextureManager, bytes: &[u8], hash: u64| {
+        t.load_raster_cached(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            bytes,
+            hash,
+            (96, 64),
+            lumina::ImageFit::Cover,
+        )
+        .expect("decode")
+    };
+
+    let png = load(&mut textures, FIXTURE_PNG, 1);
+    textures.finish_image_resolve();
+    // 65,528 B in use, past the budget.
+    load(&mut textures, FIXTURE_WEBP, 2);
+    load(&mut textures, FIXTURE_PNG, 3);
+    textures.finish_image_resolve();
+
+    assert!(
+        textures.dimensions(png).is_some(),
+        "a stale entry within the budget must survive a pass that uses more than it"
+    );
+    assert_eq!(
+        load(&mut textures, FIXTURE_PNG, 1),
+        png,
+        "and come back as a cache hit"
+    );
 }
 
 /// A view's raster source resolves after layout and renders its pixels.

@@ -34,6 +34,7 @@ pub mod api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_loop;
 pub mod backend;
+pub(crate) mod cache_budget;
 pub mod compositor;
 pub mod engine;
 pub(crate) mod hash;

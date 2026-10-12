@@ -634,8 +634,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** bytes against the case its doc names: a 96×96 icon is 36 KiB, so about 450
   stale icon sizes fit, while a resize drag's one texture per size over a large SVG is trimmed
 - **Past it:** after each resolve pass, entries not requested in it are evicted LRU-first until
-  resident bytes fit, and re-rasterize when asked for again; entries in use are never evicted
-- **Tested by:** `svg_cache_evicts_stale_lru_within_budget` (at a test budget)
+  their bytes fit, and re-rasterize when asked for again; entries in use are never evicted and
+  never count against it
+- **Tested by:** `svg_cache_evicts_stale_lru_within_budget`,
+  `svg_cache_keeps_stale_entries_however_much_is_in_use` (at test budgets)
 
 ### `RASTER_CACHE_DEFAULT_BUDGET`
 
@@ -646,9 +648,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** decoded raster images kept resident after they stop being drawn
 - **Derived from:** bytes for "a few no-longer-displayed photos": a 4:3 photo at the ladder's
   2048-px step is 16 MiB with its mips, so four stay
-- **Past it:** after each resolve pass, stale entries are evicted LRU-first until resident bytes
-  fit; a photo shown again re-decodes on a worker. Entries in use are never evicted
-- **Tested by:** `raster_cache_evicts_stale_lru_within_budget` (at a test budget)
+- **Past it:** after each resolve pass, stale entries are evicted LRU-first until their bytes fit;
+  a photo shown again re-decodes on a worker. Entries in use are never evicted and never count
+  against it
+- **Tested by:** `raster_cache_evicts_stale_lru_within_budget`,
+  `raster_cache_keeps_stale_entries_however_much_is_in_use` (at test budgets)
 
 ## Frame scene and cursor
 
@@ -839,7 +843,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/text/instance_cache.rs`
 
-- **Value:** `SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()`
+- **Value:** `(SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()) as u64`
 - **Unit:** bytes (CPU memory: glyph instances and their cache slots)
 - **Bounds:** text instance cache entries kept for runs the last frame did not draw; runs it drew
   are kept however many there are
@@ -861,7 +865,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/text/renderer.rs`
 
-- **Value:** `SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>())`
+- **Value:** `(SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>())) as u64`
 - **Unit:** bytes (CPU memory: each run's text, shaped and laid-out glyphs, and cache slot)
 - **Bounds:** shaped buffers kept for runs the last frame did not shape, measure or draw; runs it
   used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it

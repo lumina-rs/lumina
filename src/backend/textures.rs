@@ -59,6 +59,7 @@ use super::raster_decode::{
     RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, ladder_step, mip_policy,
 };
 use crate::api::{ImageFit, TextureId};
+use crate::cache_budget::{Stamped, evict_unused};
 
 mod foreign;
 mod frame_targets;
@@ -209,12 +210,9 @@ pub struct TextureManager {
     /// Rasterized SVGs keyed by (content hash, physical width, physical
     /// height). Bounded by [`svg_cache_budget`](Self::set_svg_cache_budget):
     /// entries not used in the current resolve pass are evicted LRU-first
-    /// once the resident bytes exceed the budget.
+    /// once their bytes exceed the budget.
     #[cfg(feature = "svg")]
     svg_cache: HashMap<(u64, u32, u32), ImageCacheEntry>,
-    /// RGBA bytes currently resident in `svg_cache`.
-    #[cfg(feature = "svg")]
-    svg_cache_bytes: u64,
     /// Eviction threshold for `svg_cache` in bytes. Only *stale* entries
     /// (not used in the current resolve pass) count against it — a live
     /// working set larger than the budget stays fully resident.
@@ -225,8 +223,6 @@ pub struct TextureManager {
     /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
     /// under the same stale-only LRU rule as `svg_cache`.
     raster_cache: HashMap<(u64, u32, Mipmaps), ImageCacheEntry>,
-    /// GPU bytes, mip chains included, currently resident in `raster_cache`.
-    raster_cache_bytes: u64,
     /// Eviction threshold for `raster_cache` in bytes.
     raster_cache_budget: u64,
     /// Intrinsic pixel dimensions per raster content hash, learned from the
@@ -266,6 +262,16 @@ struct ImageCacheEntry {
     bytes: u64,
     /// The resolve pass that last requested this entry.
     last_used: u64,
+}
+
+impl Stamped for ImageCacheEntry {
+    fn last_used(&self) -> u64 {
+        self.last_used
+    }
+
+    fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
 
 /// Default [`svg_cache`](TextureManager) eviction budget. Generous for icon
@@ -350,11 +356,8 @@ impl TextureManager {
             #[cfg(feature = "svg")]
             svg_cache: HashMap::new(),
             #[cfg(feature = "svg")]
-            svg_cache_bytes: 0,
-            #[cfg(feature = "svg")]
             svg_cache_budget: SVG_CACHE_DEFAULT_BUDGET,
             raster_cache: HashMap::new(),
-            raster_cache_bytes: 0,
             raster_cache_budget: RASTER_CACHE_DEFAULT_BUDGET,
             raster_intrinsics: HashMap::new(),
             raster_waker: None,
@@ -847,7 +850,6 @@ impl TextureManager {
                 last_used: self.image_pass,
             },
         );
-        self.svg_cache_bytes += bytes;
         Ok(id)
     }
 
@@ -1052,7 +1054,7 @@ impl TextureManager {
         mipmaps: Mipmaps,
         id: TextureId,
     ) {
-        let resident = self
+        let bytes = self
             .textures
             .get(&id.0)
             .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
@@ -1060,11 +1062,10 @@ impl TextureManager {
             (content_hash, step, mipmaps),
             ImageCacheEntry {
                 texture: id,
-                bytes: resident,
+                bytes,
                 last_used: self.image_pass,
             },
         );
-        self.raster_cache_bytes += resident;
     }
 
     /// Decodes an encoded raster image into a mipmapped texture sized to the
@@ -1139,33 +1140,30 @@ impl TextureManager {
     }
 
     /// Marks the end of an image resolve pass: evicts stale entries of both
-    /// image caches beyond their byte budgets, LRU-first, and advances the
-    /// recency clock.
+    /// image caches, LRU-first, until their bytes fit each cache's budget,
+    /// and advances the recency clock.
     ///
     /// `Renderer::resolve_images` / `HeadlessContext::resolve_images` call
     /// this once per pass. Entries requested during the pass that just
-    /// completed are never evicted, so a live working set larger than the
-    /// budget stays resident — the budget bounds only how much
-    /// no-longer-displayed data survives (sizes minted during a window resize
-    /// over a large SVG, photos scrolled out of an album).
+    /// completed are never evicted and never count against the budget, so a
+    /// live working set larger than the budget stays resident and still
+    /// leaves the whole budget to no-longer-displayed data (sizes minted
+    /// during a window resize over a large SVG, photos scrolled out of an
+    /// album).
     pub fn finish_image_resolve(&mut self) {
         #[cfg(feature = "svg")]
-        evict_stale_images(
-            &mut self.svg_cache,
-            &mut self.svg_cache_bytes,
-            self.svg_cache_budget,
-            self.image_pass,
-            &mut self.textures,
-            &mut self.bind_groups,
-        );
-        evict_stale_images(
+        for entry in evict_unused(&mut self.svg_cache, self.image_pass, self.svg_cache_budget) {
+            self.textures.remove(&entry.texture.0);
+            self.bind_groups.remove(&entry.texture.0);
+        }
+        for entry in evict_unused(
             &mut self.raster_cache,
-            &mut self.raster_cache_bytes,
-            self.raster_cache_budget,
             self.image_pass,
-            &mut self.textures,
-            &mut self.bind_groups,
-        );
+            self.raster_cache_budget,
+        ) {
+            self.textures.remove(&entry.texture.0);
+            self.bind_groups.remove(&entry.texture.0);
+        }
         // The memo deliberately outlives the textures it describes, so a
         // re-decode still knows its step. Left alone it would grow with every
         // image a long browse ever touched, so it is swept once it has drifted
@@ -1591,56 +1589,10 @@ impl TextureManager {
         }
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
-        forget_cached_image(&mut self.svg_cache, &mut self.svg_cache_bytes, id);
-        forget_cached_image(&mut self.raster_cache, &mut self.raster_cache_bytes, id);
+        self.svg_cache.retain(|_, entry| entry.texture != id);
+        self.raster_cache.retain(|_, entry| entry.texture != id);
         Ok(())
     }
-}
-
-/// Evicts entries of `cache` not used in the current `pass`, LRU-first,
-/// until its resident bytes fit `budget`, freeing their GPU textures.
-fn evict_stale_images<K: Copy + Eq + std::hash::Hash>(
-    cache: &mut HashMap<K, ImageCacheEntry>,
-    resident: &mut u64,
-    budget: u64,
-    pass: u64,
-    textures: &mut HashMap<u32, ManagedTexture>,
-    bind_groups: &mut HashMap<u32, wgpu::BindGroup>,
-) {
-    while *resident > budget {
-        let stale = cache
-            .iter()
-            .filter(|(_, entry)| entry.last_used < pass)
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| *key);
-        let Some(key) = stale else {
-            break;
-        };
-        if let Some(entry) = cache.remove(&key) {
-            *resident -= entry.bytes;
-            textures.remove(&entry.texture.0);
-            bind_groups.remove(&entry.texture.0);
-        }
-    }
-}
-
-/// Drops the cache entry for a texture removed by other means, keeping the
-/// resident byte count honest.
-fn forget_cached_image<K>(
-    cache: &mut HashMap<K, ImageCacheEntry>,
-    resident: &mut u64,
-    id: TextureId,
-) {
-    let mut freed = 0;
-    cache.retain(|_, entry| {
-        if entry.texture == id {
-            freed += entry.bytes;
-            false
-        } else {
-            true
-        }
-    });
-    *resident -= freed;
 }
 
 /// Information about a loaded texture.

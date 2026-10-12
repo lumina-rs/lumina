@@ -32,12 +32,14 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::backend::buffers::{StyledTextInstance, TextInstance};
-use crate::text::frame_cache::{FrameStamped, SCREEN_GLYPHS, evict_unused};
+use crate::cache_budget::{Stamped, evict_unused};
+use crate::text::SCREEN_GLYPHS;
 use crate::text::shelf_packer::AtlasRows;
 
 /// Bytes of instances kept for runs the last frame did not draw: a screen of
 /// glyphs at the larger instance size, the styled one.
-const UNUSED_INSTANCE_BUDGET: usize = SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>();
+const UNUSED_INSTANCE_BUDGET: u64 =
+    (SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()) as u64;
 
 /// Cached text instances — either plain or styled.
 #[derive(Debug, Clone)]
@@ -87,15 +89,15 @@ struct TextInstanceCacheEntry {
     last_access_frame: u64,
 }
 
-impl FrameStamped for TextInstanceCacheEntry {
+impl Stamped for TextInstanceCacheEntry {
     fn last_used(&self) -> u64 {
         self.last_access_frame
     }
 
     /// The instances and the entry's slot in the map; the rows are a few
     /// shelves' offsets, left out.
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<(u64, Self)>() + self.instances.bytes()
+    fn bytes(&self) -> u64 {
+        (std::mem::size_of::<(u64, Self)>() + self.instances.bytes()) as u64
     }
 }
 
@@ -120,14 +122,14 @@ pub struct TextInstanceCacheStats {
 /// Position is excluded from the hash and handled via delta adjustment.
 ///
 /// Runs a frame draws are kept however many there are; runs it did not draw
-/// are held to [`UNUSED_INSTANCE_BUDGET`] (see [`frame_cache`]).
+/// are held to [`UNUSED_INSTANCE_BUDGET`] (see [`cache_budget`]).
 ///
-/// [`frame_cache`]: crate::text::frame_cache
+/// [`cache_budget`]: crate::cache_budget
 #[derive(Debug)]
 pub(crate) struct TextInstanceCache {
     entries: HashMap<u64, TextInstanceCacheEntry>,
     /// Bytes kept for runs the last frame did not draw.
-    unused_budget: usize,
+    unused_budget: u64,
     current_frame: u64,
     frame_hits: u64,
     frame_misses: u64,
@@ -140,7 +142,7 @@ impl TextInstanceCache {
         Self::with_unused_budget(UNUSED_INSTANCE_BUDGET)
     }
 
-    fn with_unused_budget(unused_budget: usize) -> Self {
+    fn with_unused_budget(unused_budget: u64) -> Self {
         Self {
             entries: HashMap::new(),
             unused_budget,
@@ -638,8 +640,9 @@ mod tests {
     }
 
     /// The bytes of a cached run of one plain glyph.
-    fn one_glyph_run_bytes() -> usize {
-        std::mem::size_of::<(u64, TextInstanceCacheEntry)>() + std::mem::size_of::<TextInstance>()
+    fn one_glyph_run_bytes() -> u64 {
+        (std::mem::size_of::<(u64, TextInstanceCacheEntry)>() + std::mem::size_of::<TextInstance>())
+            as u64
     }
 
     fn insert_one_glyph_run(cache: &mut TextInstanceCache, hash: u64) {

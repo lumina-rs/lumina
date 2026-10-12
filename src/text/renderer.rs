@@ -11,12 +11,14 @@ use cosmic_text::{
     ShapeSpan, ShapeWord, Shaping, Style, SwashCache, Weight, Wrap,
 };
 
-use super::frame_cache::{FrameStamped, SCREEN_GLYPHS, evict_unused};
+use super::SCREEN_GLYPHS;
+use crate::cache_budget::{Stamped, evict_unused};
 
 /// Bytes of shaped buffers kept for runs the last frame did not use: a screen
 /// of glyphs, each shaped and laid out.
-const UNUSED_BUFFER_BUDGET: usize =
-    SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>());
+const UNUSED_BUFFER_BUDGET: u64 = (SCREEN_GLYPHS
+    * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>()))
+    as u64;
 
 /// The browser's UI language (`navigator.language`), if available.
 #[cfg(target_arch = "wasm32")]
@@ -247,13 +249,13 @@ struct BufferCacheEntry {
     bytes: usize,
 }
 
-impl FrameStamped for BufferCacheEntry {
+impl Stamped for BufferCacheEntry {
     fn last_used(&self) -> u64 {
         self.last_access_frame
     }
 
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<(BufferCacheKey, Self)>() + self.bytes
+    fn bytes(&self) -> u64 {
+        (std::mem::size_of::<(BufferCacheKey, Self)>() + self.bytes) as u64
     }
 }
 
@@ -341,7 +343,7 @@ pub struct BufferCacheStats {
     pub entries: usize,
     /// Bytes the cache holds: each run's text, its shaped and laid-out
     /// glyphs, and its slot in the cache.
-    pub bytes: usize,
+    pub bytes: u64,
     /// Buffers dropped because runs no frame used outgrew the budget for them
     /// ([`TextRenderer::set_unused_buffer_budget`]).
     pub evictions: u64,
@@ -541,7 +543,7 @@ pub struct TextRenderer {
     /// breaking per run per frame, never shaping.
     buffer_cache: HashMap<BufferCacheKey, BufferCacheEntry>,
     /// Bytes of shaped buffers kept for runs the last frame did not use.
-    unused_buffer_budget: usize,
+    unused_buffer_budget: u64,
     /// The frame runs are stamped with when used.
     current_frame: u64,
     /// Cache statistics.
@@ -927,7 +929,7 @@ impl TextRenderer {
             self.current_frame,
             self.unused_buffer_budget,
         );
-        self.cache_stats.evictions += evicted as u64;
+        self.cache_stats.evictions += evicted.len() as u64;
         self.current_frame += 1;
     }
 
@@ -937,7 +939,7 @@ impl TextRenderer {
     /// The default holds a screen of glyphs: 548 columns of 135 lines, a
     /// 3840 × 2160 display at scale 1 filled with 12 px text. Evicted runs
     /// are shaped again when next used.
-    pub fn set_unused_buffer_budget(&mut self, bytes: usize) {
+    pub fn set_unused_buffer_budget(&mut self, bytes: u64) {
         self.unused_buffer_budget = bytes;
     }
 
@@ -948,7 +950,7 @@ impl TextRenderer {
     pub fn buffer_cache_stats(&self) -> BufferCacheStats {
         BufferCacheStats {
             entries: self.buffer_cache.len(),
-            bytes: self.buffer_cache.values().map(FrameStamped::bytes).sum(),
+            bytes: self.buffer_cache.values().map(Stamped::bytes).sum(),
             ..self.cache_stats
         }
     }
@@ -3874,7 +3876,7 @@ mod tests {
         let stats = renderer.buffer_cache_stats();
         let slot = std::mem::size_of::<(BufferCacheKey, BufferCacheEntry)>();
         assert_eq!((stats.entries, stats.relayouts), (1, 1));
-        assert_eq!(stats.bytes, slot + buffer_bytes(&wrapped));
+        assert_eq!(stats.bytes, (slot + buffer_bytes(&wrapped)) as u64);
     }
 
     // =========================================================================
