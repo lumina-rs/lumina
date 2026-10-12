@@ -301,19 +301,17 @@ impl ContentLayerCache {
         self.entries.get_mut(key)
     }
 
-    /// Removes entries whose last render is more than `max_staleness`
-    /// *rebuilds* old (staleness is measured against the rebuild counter, not
-    /// frames — a static scene that never rebuilds never ages its entries).
-    /// Removing a scroll container from the tree requires a rebuild, so a
-    /// removed container's entry falls out once the counter has advanced past
-    /// the window. Returns the number of entries dropped — the caller must
-    /// clear any bind-group cache keyed on the dropped textures' view
-    /// addresses, which can otherwise alias a later allocation.
-    pub fn evict_stale(&mut self, current_rebuild: u64, max_staleness: u64) -> usize {
+    /// Drops the entries of containers a frame did not draw, freeing their
+    /// textures; `drawn` names every container the frame rendered or blitted.
+    ///
+    /// A container that leaves the tree, or that the frame culls, keeps no
+    /// texture, and renders afresh if it comes back. Returns the number of
+    /// entries dropped — the caller must clear any bind-group cache keyed on
+    /// the dropped textures' view addresses, which can otherwise alias a later
+    /// allocation.
+    pub fn retain_drawn(&mut self, drawn: &[String]) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|_, entry| {
-            current_rebuild.saturating_sub(entry.rendered_at_rebuild) <= max_staleness
-        });
+        self.entries.retain(|key, _| drawn.contains(key));
         before - self.entries.len()
     }
 
@@ -442,28 +440,22 @@ mod tests {
     }
 
     #[test]
-    fn cache_evict_stale() {
+    fn entries_of_containers_the_frame_did_not_draw_are_dropped() {
         let mut cache = ContentLayerCache::new();
+        for key in ["drawn", "gone"] {
+            cache
+                .get_or_create(key)
+                .mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
+        }
 
-        let e1 = cache.get_or_create("fresh");
-        e1.mark_rendered((0.0, 0.0), [0.0; 4], 10, true);
+        let drawn = ["drawn".to_string()];
+        assert_eq!(cache.retain_drawn(&drawn), 1);
+        assert!(cache.get("drawn").is_some());
+        assert!(cache.get("gone").is_none());
 
-        let e2 = cache.get_or_create("stale");
-        e2.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
-
-        assert_eq!(cache.len(), 2);
-
-        // Evict entries more than 5 rebuilds old
-        let dropped = cache.evict_stale(10, 5);
-
-        assert_eq!(dropped, 1, "one entry aged out");
-        assert_eq!(cache.len(), 1);
-        assert!(cache.get("fresh").is_some());
-        assert!(cache.get("stale").is_none());
-
-        // Nothing further to evict — callers use the count to decide whether
+        // Nothing further to drop — callers use the count to decide whether
         // address-keyed bind-group caches must be cleared.
-        assert_eq!(cache.evict_stale(10, 5), 0);
+        assert_eq!(cache.retain_drawn(&drawn), 0);
     }
 
     #[test]

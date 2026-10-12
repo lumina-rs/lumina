@@ -5772,13 +5772,12 @@ impl Compositor {
         // screen lets go of its texture without waiting for the budget to fill.
         self.layer_filter_cache.end_frame(self.frame_number, 4);
 
-        // Content layer cleanup: evict stale cache entries (their Arc<ViewTreeTarget>
-        // drops automatically, freeing GPU textures for removed scroll containers).
-        // Gated on cache contents, not this frame's scroll keys — removing the
-        // *last* cached container is exactly the frame with no scroll keys, and
-        // its full-window textures must still fall out of the window.
+        // A container the frame did not draw lets go of its texture (the
+        // entry's Arc<ViewTreeTarget>). Gated on cache contents, not on this
+        // frame's scroll keys: removing the *last* cached container is exactly
+        // the frame with no scroll keys.
         if !self.content_layer_cache.is_empty() {
-            let dropped = self.content_layer_cache.evict_stale(rebuild_counter, 60);
+            let dropped = self.content_layer_cache.retain_drawn(&scroll_keys);
             // The blit pipeline's bind-group cache is keyed on texture-view
             // addresses; a dropped entry's Arc frees its texture, and a later
             // allocation can land at the same address and be served a stale

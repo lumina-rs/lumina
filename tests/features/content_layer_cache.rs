@@ -201,12 +201,11 @@ fn surface_cleared_when_all_content_in_scroll_container() {
     );
 }
 
-/// Removing the last cached container must free its textures within the
-/// staleness window.
+/// Removing the last cached container frees its texture on the next frame,
+/// however rarely the app rebuilds.
 ///
-/// Eviction used to be gated on this frame's scroll keys — but the frame
-/// after the last container is removed has *no* scroll keys, so its
-/// full-window textures (~14 MB each at 1440p) stayed alive until a resize.
+/// That frame has *no* scroll keys, so eviction cannot be gated on them: a
+/// full-window texture is ~14 MB at 1440p.
 #[test]
 #[ignore = "requires GPU backend"]
 fn removing_last_cached_container_empties_cache() {
@@ -232,16 +231,14 @@ fn removing_last_cached_container_empties_cache() {
         "cache populated by the scroll container"
     );
 
-    // The container is removed (a rebuild): frames now carry no scroll
-    // containers at all. Once the rebuild counter moves past the staleness
-    // window, the entry — and its GPU texture — must be gone.
+    // The container is removed (one rebuild): the next frame carries no
+    // scroll containers, and the entry and its texture must be gone.
     harness
-        .render_clipped_groups_cached(&[], CLEAR, 62, &[], true)
+        .render_clipped_groups_cached(&[], CLEAR, 2, &[], true)
         .expect("Frame after removal failed");
     assert!(
         harness.compositor().content_layer_cache_is_empty(),
-        "removing the last cached container must evict its entry \
-         within the staleness window"
+        "removing the last cached container must evict its entry"
     );
 }
 
