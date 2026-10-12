@@ -7,7 +7,7 @@
 >
 > 1. **Ours:** the glyph atlas is `R8Unorm` (`src/text/atlas.rs:244`) and
 >    no prepare path inspects `SwashImage.content` — yet cosmic-text's
->    `SwashCache::get_image`, the call we already make, returns RGBA
+>    `SwashCache::get_image_uncached`, the call we make on an atlas miss, returns RGBA
 >    `Content::Color` images for CBDT/sbix bitmap strikes and COLRv0
 >    layered glyphs. We'd upload RGBA bytes as an alpha mask.
 > 2. **The stack's:** swash has no COLRv1 (paint graphs, gradients) — and

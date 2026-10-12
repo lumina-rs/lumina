@@ -22,7 +22,7 @@
 //! frame's commands are recorded. A glyph is refused only when the frame's own
 //! glyphs fill the largest atlas.
 
-use cosmic_text::CacheKey;
+use cosmic_text::{CacheKey, Placement};
 
 use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
 
@@ -68,6 +68,37 @@ impl GlyphLocation {
             (self.y + self.height) as f32,
         ]
     }
+}
+
+/// A glyph in the raster atlas: where its texels are, and where they sit from
+/// the glyph's pen position, so a glyph the atlas holds draws without being
+/// rasterized again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtlasGlyph {
+    /// Where the glyph's texels are.
+    pub location: GlyphLocation,
+    /// Physical pixels from the pen position right to the texels' left edge.
+    pub left: i32,
+    /// Physical pixels from the baseline up to the texels' top edge.
+    pub top: i32,
+}
+
+impl AtlasGlyph {
+    fn new(location: GlyphLocation, bearing: Bearing) -> Self {
+        Self {
+            location,
+            left: bearing.left,
+            top: bearing.top,
+        }
+    }
+}
+
+/// Where a glyph's texels sit from its pen position: what [`AtlasGlyph`] adds
+/// to a packed location.
+#[derive(Debug, Clone, Copy)]
+struct Bearing {
+    left: i32,
+    top: i32,
 }
 
 /// Statistics for a glyph atlas (raster or SDF).
@@ -232,7 +263,7 @@ pub struct GlyphAtlas {
     device: wgpu::Device,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
-    packer: ShelfPacker<CacheKey, ()>,
+    packer: ShelfPacker<CacheKey, Bearing>,
 }
 
 impl GlyphAtlas {
@@ -332,8 +363,10 @@ impl GlyphAtlas {
     }
 
     /// Looks up a cached glyph, keeping it resident for the current frame.
-    pub fn get(&mut self, key: &CacheKey) -> Option<GlyphLocation> {
-        self.packer.get(key).map(|(location, ())| location)
+    pub fn get(&mut self, key: &CacheKey) -> Option<AtlasGlyph> {
+        self.packer
+            .get(key)
+            .map(|(location, &bearing)| AtlasGlyph::new(location, bearing))
     }
 
     /// Keeps the glyphs on `rows` resident for the current frame: a run drawn
@@ -353,10 +386,10 @@ impl GlyphAtlas {
         self.packer.end_frame();
     }
 
-    /// Inserts a glyph into the atlas.
+    /// Inserts a glyph rasterized at `placement` into the atlas.
     ///
-    /// The glyph data should be grayscale (one byte per pixel). A glyph
-    /// already cached returns its location.
+    /// The glyph data should be grayscale (one byte per pixel), `placement`'s
+    /// width by its height. A glyph already cached returns where it is.
     ///
     /// When nothing fits, the atlas grows, and at its maximum evicts what the
     /// current frame does not use.
@@ -369,14 +402,20 @@ impl GlyphAtlas {
         &mut self,
         queue: &wgpu::Queue,
         key: CacheKey,
-        width: u32,
-        height: u32,
+        placement: Placement,
         data: &[u8],
-    ) -> Result<GlyphLocation, AtlasError> {
-        if let Some(location) = self.get(&key) {
-            return Ok(location);
+    ) -> Result<AtlasGlyph, AtlasError> {
+        if let Some(glyph) = self.get(&key) {
+            return Ok(glyph);
         }
-        let placed = self.packer.insert(key, width, height, ());
+        let Placement {
+            left,
+            top,
+            width,
+            height,
+        } = placement;
+        let bearing = Bearing { left, top };
+        let placed = self.packer.insert(key, width, height, bearing);
         if let Some(grown) = grow_texture(
             &self.device,
             queue,
@@ -425,7 +464,7 @@ impl GlyphAtlas {
                 },
             );
         }
-        Ok(location)
+        Ok(AtlasGlyph::new(location, bearing))
     }
 
     /// Returns the number of cached glyphs.

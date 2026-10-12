@@ -312,6 +312,22 @@ fn buffer_bytes(buffer: &Buffer) -> usize {
         .sum()
 }
 
+/// A rasterized glyph as the atlas stores it: one coverage byte per pixel.
+/// A colour glyph keeps its alpha, a subpixel mask the mean of its channels.
+fn coverage(image: cosmic_text::SwashImage) -> Vec<u8> {
+    match image.content {
+        cosmic_text::SwashContent::Mask => image.data,
+        cosmic_text::SwashContent::Color => {
+            image.data.chunks_exact(4).map(|rgba| rgba[3]).collect()
+        }
+        cosmic_text::SwashContent::SubpixelMask => image
+            .data
+            .chunks_exact(3)
+            .map(|rgb| ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2])) / 3) as u8)
+            .collect(),
+    }
+}
+
 /// Statistics for buffer cache performance monitoring.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BufferCacheStats {
@@ -485,7 +501,7 @@ use crate::backend::buffers::{StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
 use super::snap::snap_origin;
-use super::{GlyphAtlas, TextStyle, TextTransform};
+use super::{AtlasGlyph, GlyphAtlas, TextStyle, TextTransform};
 
 #[cfg(feature = "text-sdf")]
 use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
@@ -513,7 +529,11 @@ use crate::backend::buffers::SdfTextInstance;
 /// call; without it every run belongs to one frame and none is evicted.
 pub struct TextRenderer {
     font_system: FontSystem,
-    swash_cache: SwashCache,
+    /// Rasterizes a glyph the atlas does not hold. Only through
+    /// `get_image_uncached`: the atlas is where a glyph's pixels are kept, and
+    /// the cache this type is named for would keep every glyph at every size
+    /// for the renderer's life.
+    rasterizer: SwashCache,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
     /// Shaped text buffers, one per run, each re-laid-out in place when a
@@ -663,7 +683,7 @@ impl TextRenderer {
 
         Self {
             font_system,
-            swash_cache: SwashCache::new(),
+            rasterizer: SwashCache::new(),
             scale_factor: 1.0,
             buffer_cache: HashMap::new(),
             unused_buffer_budget: UNUSED_BUFFER_BUDGET,
@@ -1495,6 +1515,38 @@ impl TextRenderer {
         self.prepare_buffer_spaced(buffer, atlas, queue, position, color, 0.0)
     }
 
+    /// The glyph `key` in `atlas`, rasterized and inserted when the atlas does
+    /// not hold it.
+    ///
+    /// `None` for a glyph with no texels, such as a space, and for one the
+    /// atlas has no room for, which counts toward the skipped glyphs. A glyph
+    /// with no texels is rasterized again each time it is asked for: finding
+    /// it empty costs about what drawing a held glyph does.
+    fn atlas_glyph(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        key: cosmic_text::CacheKey,
+    ) -> Option<AtlasGlyph> {
+        if let Some(glyph) = atlas.get(&key) {
+            return Some(glyph);
+        }
+        let image = self
+            .rasterizer
+            .get_image_uncached(&mut self.font_system, key)?;
+        let placement = image.placement;
+        if placement.width == 0 || placement.height == 0 {
+            return None;
+        }
+        match atlas.insert(queue, key, placement, &coverage(image)) {
+            Ok(glyph) => Some(glyph),
+            Err(_) => {
+                self.skipped_glyphs += 1;
+                None
+            }
+        }
+    }
+
     /// Prepares text for rendering with letter spacing applied.
     ///
     /// Like [`prepare_buffer`](Self::prepare_buffer) but with an additional
@@ -1521,64 +1573,22 @@ impl TextRenderer {
                 let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
                 let cache_key = physical_glyph.cache_key;
 
-                // Rasterize and cache glyph if needed
-                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
-                    Some(img) => img,
-                    None => continue,
-                };
-
-                let placement = &image.placement;
-                let width = placement.width;
-                let height = placement.height;
-
-                // Skip empty glyphs (spaces, etc.)
-                if width == 0 || height == 0 {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
                     continue;
-                }
-
-                // Get or insert glyph into atlas
-                let uv = if let Some(location) = atlas.get(&cache_key) {
-                    location.uv()
-                } else {
-                    // Convert to grayscale if needed
-                    let data: Vec<u8> = match image.content {
-                        cosmic_text::SwashContent::Mask => image.data.clone(),
-                        cosmic_text::SwashContent::Color => {
-                            // Use alpha channel from RGBA
-                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
-                        }
-                        cosmic_text::SwashContent::SubpixelMask => {
-                            // Average RGB channels
-                            image
-                                .data
-                                .chunks(3)
-                                .map(|rgb| {
-                                    ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8
-                                })
-                                .collect()
-                        }
-                    };
-
-                    match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(location) => location.uv(),
-                        Err(_) => {
-                            self.skipped_glyphs += 1;
-                            continue;
-                        }
-                    }
                 };
+                let location = atlas_glyph.location;
 
-                let glyph_x = (physical_glyph.x + placement.left) as f32 * inv_scale;
-                let glyph_y = (physical_glyph.y - placement.top) as f32 * inv_scale;
+                let glyph_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale;
+                let glyph_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale;
 
                 // Glyph size also converted to logical for consistent scaling
-                let glyph_w = width as f32 * inv_scale;
-                let glyph_h = height as f32 * inv_scale;
+                let glyph_w = location.width as f32 * inv_scale;
+                let glyph_h = location.height as f32 * inv_scale;
 
                 instances.push(TextInstance::new(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
-                    uv,
+                    location.uv(),
                     color,
                 ));
                 glyph_index += 1;
@@ -1634,52 +1644,20 @@ impl TextRenderer {
                 let physical_glyph = place_on_grid(glyph, &run, origin, 0.0, scale);
                 let cache_key = physical_glyph.cache_key;
 
-                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
-                    Some(img) => img,
-                    None => continue,
-                };
-
-                let placement = &image.placement;
-                let width = placement.width;
-                let height = placement.height;
-
-                if width == 0 || height == 0 {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
                     continue;
-                }
-
-                let uv = if let Some(location) = atlas.get(&cache_key) {
-                    location.uv()
-                } else {
-                    let data: Vec<u8> = match image.content {
-                        cosmic_text::SwashContent::Mask => image.data.clone(),
-                        cosmic_text::SwashContent::Color => {
-                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
-                        }
-                        cosmic_text::SwashContent::SubpixelMask => image
-                            .data
-                            .chunks(3)
-                            .map(|rgb| ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8)
-                            .collect(),
-                    };
-
-                    match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(location) => location.uv(),
-                        Err(_) => {
-                            self.skipped_glyphs += 1;
-                            continue;
-                        }
-                    }
                 };
+                let uv = atlas_glyph.location.uv();
 
                 // Offsets from the snapped origin, so the scale (applied CPU-side
                 // to positions as well as sizes, which keeps kerning) grows the
                 // run from its origin rather than from the page corner.
-                let offset_x = (physical_glyph.x + placement.left) as f32 * inv_scale - origin[0];
-                let offset_y = (physical_glyph.y - placement.top) as f32 * inv_scale - origin[1];
+                let offset_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale - origin[0];
+                let offset_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale - origin[1];
                 let glyph_x = origin[0] + offset_x * scale_x;
                 let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = width as f32 * inv_scale * scale_x;
-                let glyph_h = height as f32 * inv_scale * scale_y;
+                let glyph_w = atlas_glyph.location.width as f32 * inv_scale * scale_x;
+                let glyph_h = atlas_glyph.location.height as f32 * inv_scale * scale_y;
 
                 // Calculate origin for skew/rotation (scale it too)
                 let origin = if transform.origin == (0.0, 0.0) {
@@ -1792,49 +1770,17 @@ impl TextRenderer {
                 let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
                 let cache_key = physical_glyph.cache_key;
 
-                let image = match self.swash_cache.get_image(&mut self.font_system, cache_key) {
-                    Some(img) => img,
-                    None => continue,
-                };
-
-                let placement = &image.placement;
-                let width = placement.width;
-                let height = placement.height;
-
-                if width == 0 || height == 0 {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
                     continue;
-                }
-
-                let uv = if let Some(location) = atlas.get(&cache_key) {
-                    location.uv()
-                } else {
-                    let data: Vec<u8> = match image.content {
-                        cosmic_text::SwashContent::Mask => image.data.clone(),
-                        cosmic_text::SwashContent::Color => {
-                            image.data.chunks(4).map(|rgba| rgba[3]).collect()
-                        }
-                        cosmic_text::SwashContent::SubpixelMask => image
-                            .data
-                            .chunks(3)
-                            .map(|rgb| ((rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) / 3) as u8)
-                            .collect(),
-                    };
-
-                    match atlas.insert(queue, cache_key, width, height, &data) {
-                        Ok(location) => location.uv(),
-                        Err(_) => {
-                            self.skipped_glyphs += 1;
-                            continue;
-                        }
-                    }
                 };
+                let uv = atlas_glyph.location.uv();
 
-                let offset_x = (physical_glyph.x + placement.left) as f32 * inv_scale - origin[0];
-                let offset_y = (physical_glyph.y - placement.top) as f32 * inv_scale - origin[1];
+                let offset_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale - origin[0];
+                let offset_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale - origin[1];
                 let glyph_x = origin[0] + offset_x * scale_x;
                 let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = width as f32 * inv_scale * scale_x;
-                let glyph_h = height as f32 * inv_scale * scale_y;
+                let glyph_w = atlas_glyph.location.width as f32 * inv_scale * scale_x;
+                let glyph_h = atlas_glyph.location.height as f32 * inv_scale * scale_y;
 
                 // Calculate padding needed for outline and shadow
                 // The quad needs to be expanded to have room for effects outside the glyph
@@ -2497,11 +2443,6 @@ impl TextRenderer {
     /// Returns a mutable reference to the font system.
     pub fn font_system_mut(&mut self) -> &mut FontSystem {
         &mut self.font_system
-    }
-
-    /// Returns a mutable reference to the swash cache.
-    pub fn swash_cache_mut(&mut self) -> &mut SwashCache {
-        &mut self.swash_cache
     }
 
     /// Returns a reference to the font system.
@@ -3410,13 +3351,6 @@ mod tests {
         // Should not panic - we can get mutable access
     }
 
-    #[test]
-    fn text_renderer_swash_cache_access() {
-        let mut renderer = TextRenderer::new();
-        let _swash_cache = renderer.swash_cache_mut();
-        // Should not panic - we can get mutable access
-    }
-
     // =========================================================================
     // TextTransform Tests
     // =========================================================================
@@ -3801,6 +3735,91 @@ mod tests {
 
         renderer.clear_buffer_cache();
         assert_eq!(renderer.buffer_cache_stats().entries, 0);
+    }
+
+    fn gpu() -> crate::backend::headless::HeadlessContext {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for glyph atlas tests")
+    }
+
+    #[test]
+    fn glyph_pixels_are_kept_only_in_the_atlas() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Pixels live in the atlas", 16.0, 20.0);
+        let position = [10.0, 10.0];
+        let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
+        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0);
+        let styled =
+            renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
+        assert!(!plain.is_empty() && !styled.is_empty());
+        assert_eq!(renderer.rasterizer.image_cache.len(), 0);
+        assert_eq!(renderer.rasterizer.outline_command_cache.len(), 0);
+    }
+
+    /// A glyph drawn from the atlas sits where its raster put it the first
+    /// time, on every path that rasterizes.
+    #[test]
+    fn a_glyph_the_atlas_holds_draws_where_its_raster_did() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Bearings: gjpqy ÅÉ", 16.0, 20.0);
+        let position = [10.25, 10.0];
+        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0);
+        let transform = TextTransform::italic(-0.3);
+        let prepare = |renderer: &mut TextRenderer, atlas: &mut GlyphAtlas| {
+            let plain = renderer.prepare_buffer(&buffer, atlas, ctx.queue(), position, [1.0; 4]);
+            let skewed = renderer.prepare_buffer_with_transform(
+                &buffer,
+                atlas,
+                ctx.queue(),
+                position,
+                [1.0; 4],
+                transform,
+            );
+            let styled =
+                renderer.prepare_buffer_styled(&buffer, atlas, ctx.queue(), position, style);
+            let mut bytes = bytemuck::cast_slice::<_, u8>(&plain).to_vec();
+            bytes.extend_from_slice(bytemuck::cast_slice(&skewed));
+            bytes.extend_from_slice(bytemuck::cast_slice(&styled));
+            bytes
+        };
+        let rasterized = prepare(&mut renderer, &mut atlas);
+        let glyphs = atlas.glyph_count();
+        let from_atlas = prepare(&mut renderer, &mut atlas);
+        assert_eq!(atlas.glyph_count(), glyphs);
+        assert!(rasterized == from_atlas, "a held glyph moved");
+
+        // Each plain glyph's corner is its pen position plus its own raster's
+        // placement, read from a rasterization the atlas never saw.
+        let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
+        let origin = snap_origin(position, 1.0).position;
+        let mut rasterizer = SwashCache::new();
+        let expected: Vec<[f32; 2]> = buffer
+            .layout_runs()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| place_on_grid(glyph, &run, origin, 0.0, 1.0))
+                    .collect::<Vec<_>>()
+            })
+            .filter_map(|physical| {
+                let image =
+                    rasterizer.get_image_uncached(&mut renderer.font_system, physical.cache_key)?;
+                let placement = image.placement;
+                (placement.width > 0 && placement.height > 0).then(|| {
+                    [
+                        (physical.x + placement.left) as f32,
+                        (physical.y - placement.top) as f32,
+                    ]
+                })
+            })
+            .collect();
+        let corners: Vec<[f32; 2]> = plain.iter().map(|glyph| glyph.position).collect();
+        assert_eq!(corners, expected);
     }
 
     #[test]
