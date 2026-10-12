@@ -156,8 +156,16 @@ impl AppState {
         let rect = element.get_bounding_client_rect();
 
         // Get viewport dimensions
-        let viewport_w = window.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0) as f32;
-        let viewport_h = window.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(600.0) as f32;
+        let viewport_w = window
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0) as f32;
+        let viewport_h = window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(600.0) as f32;
 
         let x = rect.x() as f32;
         let y = rect.y() as f32;
@@ -192,12 +200,14 @@ impl AppState {
 
     fn render_background(&mut self, w: f32, h: f32) {
         // Subtle gradient overlay at the top
-        self.app.draw_rect(0.0, 0.0, w, 150.0, 0.10, 0.10, 0.14, 0.3);
+        self.app
+            .draw_rect(0.0, 0.0, w, 150.0, 0.10, 0.10, 0.14, 0.3);
 
         // Sidebar background tint (only if sidebar is visible)
         let sidebar_width = get_sidebar_width();
         if sidebar_width > 0.0 {
-            self.app.draw_rect(0.0, 0.0, sidebar_width, h, 0.06, 0.06, 0.08, 0.5);
+            self.app
+                .draw_rect(0.0, 0.0, sidebar_width, h, 0.06, 0.06, 0.08, 0.5);
         }
     }
 
@@ -242,13 +252,31 @@ impl AppState {
         // Horizontal grid lines
         for i in 0..=4 {
             let line_y = y + (i as f32 / 4.0) * h;
-            self.app.draw_rect(x, line_y, w, 1.0, grid_color.0, grid_color.1, grid_color.2, grid_color.3);
+            self.app.draw_rect(
+                x,
+                line_y,
+                w,
+                1.0,
+                grid_color.0,
+                grid_color.1,
+                grid_color.2,
+                grid_color.3,
+            );
         }
 
         // Vertical grid lines
         for i in 0..=6 {
             let line_x = x + (i as f32 / 6.0) * w;
-            self.app.draw_rect(line_x, y, 1.0, h, grid_color.0, grid_color.1, grid_color.2, grid_color.3);
+            self.app.draw_rect(
+                line_x,
+                y,
+                1.0,
+                h,
+                grid_color.0,
+                grid_color.1,
+                grid_color.2,
+                grid_color.3,
+            );
         }
     }
 
@@ -316,7 +344,11 @@ impl AppState {
                 colors::ACCENT_GREEN.2,
                 1.0,
                 1.0, // small corner radius
-                0.0, 0.0, 0.0, 0.0, 0.0, // no border
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,   // no border
                 0.0,   // no shadow
                 angle, // rotation
                 0.0,   // no distortion
@@ -341,7 +373,11 @@ impl AppState {
                     colors::ACCENT_GREEN.2,
                     1.0,
                     dot_size / 2.0, // circle
-                    0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
                     0.0,
                     0.0,
                     0.0,
@@ -370,8 +406,14 @@ impl AppState {
             colors::ACCENT_GREEN.2,
             0.3 * pulse,
             ring_size / 2.0,
-            0.0, 0.0, 0.0, 0.0, 0.0,
-            10.0, 0.0, 0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            10.0,
+            0.0,
+            0.0,
         );
     }
 }
@@ -383,8 +425,16 @@ fn resize_canvas(canvas: &web_sys::HtmlCanvasElement) {
         None => return,
     };
 
-    let width = window.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0) as u32;
-    let height = window.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(600.0) as u32;
+    let width = window
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(800.0) as u32;
+    let height = window
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(600.0) as u32;
     let dpr = window.device_pixel_ratio();
 
     canvas.set_width((width as f64 * dpr) as u32);
@@ -416,7 +466,9 @@ pub async fn main() -> Result<(), JsValue> {
 
     // Initialize Lumina
     let app = LuminaApp::create("lumina-canvas").await?;
-    web_sys::console::log_1(&format!("Lumina initialized: {}x{} @ {:.1}x DPR", width, height, dpr).into());
+    web_sys::console::log_1(
+        &format!("Lumina initialized: {}x{} @ {:.1}x DPR", width, height, dpr).into(),
+    );
 
     // Create application state
     let state = Rc::new(RefCell::new(AppState::new(app)));
@@ -434,11 +486,7 @@ pub async fn main() -> Result<(), JsValue> {
         });
 
         // Store as window.luminaResize for the HTML resize handler
-        js_sys::Reflect::set(
-            &window,
-            &"luminaResize".into(),
-            resize_closure.as_ref(),
-        )?;
+        js_sys::Reflect::set(&window, &"luminaResize".into(), resize_closure.as_ref())?;
         resize_closure.forget();
     }
 

@@ -264,7 +264,10 @@ impl AppState {
     }
 
     fn find_line_end(&self, pos: usize) -> usize {
-        self.text[pos..].find('\n').map(|i| pos + i).unwrap_or(self.text.len())
+        self.text[pos..]
+            .find('\n')
+            .map(|i| pos + i)
+            .unwrap_or(self.text.len())
     }
 
     fn render(&mut self) {
@@ -295,13 +298,18 @@ impl AppState {
             colors::TEXT_AREA_BORDER.1,
             colors::TEXT_AREA_BORDER.2,
             colors::TEXT_AREA_BORDER.3,
-            0.0, 0.0, 0.0, // no shadow
+            0.0,
+            0.0,
+            0.0, // no shadow
         );
 
         // Render selection rectangles
         if let Some((start, end)) = self.editor.selection_range() {
             if let Some(buffer_id) = self.editor.text_buffer_id {
-                if let Some(rects) = self.app.text_selection_rects(buffer_id, start as u32, end as u32) {
+                if let Some(rects) =
+                    self.app
+                        .text_selection_rects(buffer_id, start as u32, end as u32)
+                {
                     for i in (0..rects.len()).step_by(4) {
                         let x = rects[i];
                         let y = rects[i + 1];
@@ -326,7 +334,10 @@ impl AppState {
         let cursor_visible = (self.editor.blink_time * 2.0) as i32 % 2 == 0;
         if cursor_visible {
             if let Some(buffer_id) = self.editor.text_buffer_id {
-                if let Some(pos) = self.app.text_cursor_position(buffer_id, self.editor.cursor as u32) {
+                if let Some(pos) = self
+                    .app
+                    .text_cursor_position(buffer_id, self.editor.cursor as u32)
+                {
                     let x = pos[0];
                     let y = pos[1];
                     let cursor_height = pos[2];
@@ -367,18 +378,21 @@ impl AppState {
 
     fn render_title(&mut self, w: f32) {
         // Title background gradient
-        self.app.draw_rect(0.0, 0.0, w, 100.0, 0.10, 0.10, 0.14, 0.8);
+        self.app
+            .draw_rect(0.0, 0.0, w, 100.0, 0.10, 0.10, 0.14, 0.8);
 
         // Title text (using styled rect as placeholder - actual text via HTML overlay)
     }
 
     fn render_status(&mut self, h: f32) {
         // Status bar background
-        self.app.draw_rect(0.0, h - 40.0, 800.0, 40.0, 0.08, 0.08, 0.10, 1.0);
+        self.app
+            .draw_rect(0.0, h - 40.0, 800.0, 40.0, 0.08, 0.08, 0.10, 1.0);
 
         // Cursor position indicator (decorative line)
         let progress = self.editor.cursor as f32 / self.text.len().max(1) as f32;
-        self.app.draw_rect(0.0, h - 2.0, 800.0 * progress, 2.0, 0.3, 0.5, 0.8, 0.6);
+        self.app
+            .draw_rect(0.0, h - 2.0, 800.0 * progress, 2.0, 0.3, 0.5, 0.8, 0.6);
     }
 }
 
@@ -389,8 +403,16 @@ fn resize_canvas(canvas: &web_sys::HtmlCanvasElement) {
         None => return,
     };
 
-    let width = window.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(800.0) as u32;
-    let height = window.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(600.0) as u32;
+    let width = window
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(800.0) as u32;
+    let height = window
+        .inner_height()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(600.0) as u32;
     let dpr = window.device_pixel_ratio();
 
     canvas.set_width((width as f64 * dpr) as u32);
@@ -420,7 +442,9 @@ pub async fn main() -> Result<(), JsValue> {
 
     // Initialize Lumina
     let app = LuminaApp::create("lumina-canvas").await?;
-    web_sys::console::log_1(&format!("Lumina initialized: {}x{} @ {:.1}x DPR", width, height, dpr).into());
+    web_sys::console::log_1(
+        &format!("Lumina initialized: {}x{} @ {:.1}x DPR", width, height, dpr).into(),
+    );
 
     // Create application state
     let state = Rc::new(RefCell::new(AppState::new(app)));
@@ -530,7 +554,10 @@ fn setup_event_handlers(
             let shift = event.shift_key();
 
             // Prevent default for arrow keys to avoid scrolling
-            if matches!(key.as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End") {
+            if matches!(
+                key.as_str(),
+                "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"
+            ) {
                 event.prevent_default();
             }
 
