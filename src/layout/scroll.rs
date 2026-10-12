@@ -19,6 +19,8 @@
 //! let (x, y) = (scroller.offset_x(), scroller.offset());
 //! ```
 
+use std::collections::VecDeque;
+
 use web_time::Instant;
 
 use crate::api::events::{ScrollEvent, ScrollPhase};
@@ -84,9 +86,6 @@ pub const VELOCITY_THRESHOLD: f32 = 0.5;
 /// Caps how fast momentum can go, even from fast flicks.
 /// iOS typically caps around 1000-1500 px/s for comfortable scrolling.
 pub const MAX_MOMENTUM_VELOCITY: f32 = 1200.0;
-
-/// Maximum samples to keep in the ring buffer.
-const MAX_SAMPLES: usize = 10;
 
 // =============================================================================
 // Clock
@@ -165,12 +164,9 @@ struct AxisState {
     raw_offset: f32,
     /// Current scroll velocity in pixels/second (estimated or momentum).
     velocity: f32,
-    /// Ring buffer of recent scroll samples for velocity estimation.
-    samples: [Option<ScrollSample>; MAX_SAMPLES],
-    /// Write index for ring buffer.
-    sample_index: usize,
-    /// Number of valid samples in buffer.
-    sample_count: usize,
+    /// Samples from the trailing [`VELOCITY_WINDOW`], oldest first. Kept by
+    /// age, not count, so the window is whole at any input rate.
+    samples: VecDeque<ScrollSample>,
     /// Time of last input (for grace period detection), in clock seconds.
     last_input_time: f64,
     /// Target offset for animated scroll-to (None = no animation in progress).
@@ -193,9 +189,7 @@ impl Default for AxisState {
             offset: 0.0,
             raw_offset: 0.0,
             velocity: 0.0,
-            samples: [None; MAX_SAMPLES],
-            sample_index: 0,
-            sample_count: 0,
+            samples: VecDeque::new(),
             last_input_time: 0.0,
             scroll_target: None,
             glow_start: 0.0,
@@ -381,13 +375,7 @@ impl AxisState {
             ScrollPhase::Started | ScrollPhase::Moved => {
                 // Active gesture — record samples for velocity estimation,
                 // but don't start momentum yet (finger is still on trackpad).
-                let sample = ScrollSample {
-                    timestamp_secs: now,
-                    delta,
-                };
-                self.samples[self.sample_index] = Some(sample);
-                self.sample_index = (self.sample_index + 1) % MAX_SAMPLES;
-                self.sample_count = (self.sample_count + 1).min(MAX_SAMPLES);
+                self.record_sample(now, delta);
                 // Keep velocity zeroed during active input — momentum hasn't started.
                 self.velocity = 0.0;
             }
@@ -414,13 +402,7 @@ impl AxisState {
                     // velocity so any in-progress momentum keeps blending.
                 } else {
                     // Mouse wheel: provide our own momentum.
-                    let sample = ScrollSample {
-                        timestamp_secs: now,
-                        delta,
-                    };
-                    self.samples[self.sample_index] = Some(sample);
-                    self.sample_index = (self.sample_index + 1) % MAX_SAMPLES;
-                    self.sample_count = (self.sample_count + 1).min(MAX_SAMPLES);
+                    self.record_sample(now, delta);
 
                     let estimated = self.estimate_velocity(now);
                     self.velocity = estimated.clamp(-MAX_MOMENTUM_VELOCITY, MAX_MOMENTUM_VELOCITY);
@@ -447,48 +429,52 @@ impl AxisState {
         self.offset = self.raw_offset;
     }
 
-    /// Estimates velocity from recent samples using linear regression over time.
-    fn estimate_velocity(&self, current_time: f64) -> f32 {
-        if self.sample_count < 2 {
+    /// Records a sample for the release velocity, dropping those that have
+    /// aged out of [`VELOCITY_WINDOW`].
+    fn record_sample(&mut self, now: f64, delta: f32) {
+        let cutoff = now - f64::from(VELOCITY_WINDOW);
+        while self
+            .samples
+            .front()
+            .is_some_and(|sample| sample.timestamp_secs < cutoff)
+        {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(ScrollSample {
+            timestamp_secs: now,
+            delta,
+        });
+    }
+
+    /// Velocity over the samples in the trailing [`VELOCITY_WINDOW`]: the
+    /// distance moved after the oldest of them, over the time since it. The
+    /// oldest sample's own delta is motion from before that span.
+    fn estimate_velocity(&self, now: f64) -> f32 {
+        let cutoff = now - f64::from(VELOCITY_WINDOW);
+        let mut in_window = self
+            .samples
+            .iter()
+            .filter(|sample| sample.timestamp_secs >= cutoff);
+        let Some(oldest) = in_window.next() else {
             return 0.0;
+        };
+
+        let mut distance = 0.0;
+        let mut newest = oldest.timestamp_secs;
+        for sample in in_window {
+            distance += sample.delta;
+            newest = sample.timestamp_secs;
         }
 
-        let cutoff = current_time - f64::from(VELOCITY_WINDOW);
-        let mut total_delta = 0.0;
-        let mut first_time = f64::MAX;
-        let mut last_time = f64::MIN;
-        let mut valid_count = 0;
-
-        // Collect samples within the velocity window
-        for i in 0..self.sample_count {
-            let idx = (self.sample_index + MAX_SAMPLES - 1 - i) % MAX_SAMPLES;
-            if let Some(sample) = self.samples[idx]
-                && sample.timestamp_secs >= cutoff
-            {
-                total_delta += sample.delta;
-                first_time = first_time.min(sample.timestamp_secs);
-                last_time = last_time.max(sample.timestamp_secs);
-                valid_count += 1;
-            }
-        }
-
-        if valid_count < 2 {
-            return 0.0;
-        }
-
-        let time_span = (last_time - first_time) as f32;
-        if time_span > 0.001 {
-            total_delta / time_span // pixels per second
-        } else {
-            0.0
-        }
+        let span = (newest - oldest.timestamp_secs) as f32;
+        // Under a millisecond, the quotient turns timing noise into huge
+        // speeds.
+        if span > 0.001 { distance / span } else { 0.0 }
     }
 
     /// Clears all samples (e.g., when programmatically setting offset).
     fn clear_samples(&mut self) {
-        self.samples = [None; MAX_SAMPLES];
-        self.sample_index = 0;
-        self.sample_count = 0;
+        self.samples.clear();
     }
 
     /// Physics tick for this axis.
@@ -1757,6 +1743,17 @@ mod tests {
         }
         scroll.apply_delta(0.0, true, ScrollPhase::Ended);
         scroll.velocity()
+    }
+
+    #[test]
+    fn release_velocity_is_the_gesture_speed_at_any_input_rate() {
+        for input_hz in [60.0, 120.0, 240.0, 1000.0] {
+            let released = release_velocity(0.0, input_hz, 600.0);
+            assert!(
+                (released - 600.0).abs() < 0.5,
+                "a 600 px/s gesture at {input_hz} Hz releases at {released} px/s"
+            );
+        }
     }
 
     #[test]

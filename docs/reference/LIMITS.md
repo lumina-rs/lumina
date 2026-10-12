@@ -1005,19 +1005,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   OS momentum (macOS) is not capped, nor is `set_velocity`/`set_velocity_x`.
 - **Tested by:** untested
 
-### `MAX_SAMPLES`
-
-`src/layout/scroll.rs`
-
-- **Value:** `10`
-- **Unit:** count (scroll-event samples)
-- **Bounds:** samples a scroll axis keeps for its release velocity over the 100 ms `VELOCITY_WINDOW`
-- **Derived from:** none. "Maximum samples to keep in the ring buffer." gives no reason; ten samples
-  cover the 100 ms window only up to 90 Hz input (audit L21).
-- **Past it:** the oldest sample is overwritten. Above 90 Hz the window shrinks to nine intervals
-  (37.5 ms at 240 Hz) and the fling velocity gets noisier.
-- **Tested by:** untested
-
 ### `IME_SURROUNDING_RADIUS`
 
 `src/layout/view_tree_winit.rs`
