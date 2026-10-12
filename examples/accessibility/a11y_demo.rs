@@ -1,11 +1,9 @@
 //! Accessibility demo — screen readers see the full view tree.
 //!
-//! This example shows how Lumina's accessibility integration works with
-//! zero extra boilerplate. The key requirements are:
-//!
-//! 1. Create the window with `.with_visible(false)`
-//! 2. Use `Renderer::from_arc_window()` (it creates the adapter and shows the window)
-//! 3. Call `renderer.dispatch_event()` and `frame.animated_view_tree()` as usual
+//! Accessibility takes no setup of its own. `AppLoop` creates the window the
+//! way AccessKit needs it, hidden until the adapter is attached, and an app
+//! that hands every event to its tree (`dispatch_to_tree`) and draws it with
+//! `animated_view_tree` publishes that tree to the OS each frame.
 //!
 //! Screen readers (VoiceOver, NVDA, Orca) will see labeled buttons and text,
 //! including those of the overlay layer the Preferences button opens: a layer
@@ -19,21 +17,14 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
-
-use web_time::Instant;
 
 use lumina::api::Color;
-use lumina::backend::{RenderError, SurfaceFailure};
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::layout::{OverlayLayer, RenderTransform};
-use lumina::{
-    DecideInputs, FramePacer, Pace, Radius, Renderer, Role, Space, Style, TextTier, View, ViewTree,
-};
-use winit::application::ApplicationHandler;
+use lumina::{Radius, Role, Space, Style, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 /// Whether the preferences dialog is open. The buttons write it; the frame
 /// loop turns it into an overlay layer.
@@ -163,20 +154,29 @@ fn build_dialog(dialog: &DialogOpen) -> View {
         )
 }
 
-/// Opens or closes the preferences layer to match the flag the buttons write,
-/// returning whether it changed anything.
+/// Whether the preferences layer is open or opening.
+fn dialog_shown(tree: &ViewTree) -> bool {
+    tree.overlay("preferences")
+        .is_some_and(|layer| !layer.is_closing)
+}
+
+/// Opens or closes the preferences layer to match the flag the buttons write.
 ///
 /// A manually-managed layer: it is laid out at its own box and placed by its
 /// tree transform, which is where its published bounds come from too.
-fn sync_dialog(tree: &mut ViewTree, dialog: &DialogOpen, viewport: (f32, f32)) -> bool {
+fn sync_dialog(tree: &mut ViewTree, dialog: &DialogOpen, viewport: (f32, f32)) {
     const SIZE: (f32, f32) = (320.0, 180.0);
-    let live = tree
-        .overlay("preferences")
-        .is_some_and(|layer| !layer.is_closing);
-    match (dialog.get(), live) {
+    match (dialog.get(), dialog_shown(tree)) {
         (true, false) => {
-            let Ok(mut content) = ViewTree::new(build_dialog(dialog)) else {
-                return false;
+            let mut content = match ViewTree::new(build_dialog(dialog)) {
+                Ok(content) => content,
+                Err(e) => {
+                    // Withdrawn: a request left standing keeps `is_animating`
+                    // true, rendering every frame for a dialog that never opens.
+                    eprintln!("could not build the preferences dialog: {e}");
+                    dialog.set(false);
+                    return;
+                }
             };
             content.set_transform(RenderTransform::with_offset(
                 (viewport.0 - SIZE.0) / 2.0,
@@ -187,194 +187,83 @@ fn sync_dialog(tree: &mut ViewTree, dialog: &DialogOpen, viewport: (f32, f32)) -
                     .layout_size(SIZE.0, SIZE.1)
                     .as_modal(0.5),
             );
-            true
         }
         (false, true) => {
             tree.close_overlay("preferences");
-            true
         }
-        _ => false,
+        _ => {}
     }
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    view_tree: Option<ViewTree>,
-    /// Occlusion-aware pacer. This demo keeps its own `ApplicationHandler`
-    /// because AccessKit needs the window created invisible (see `resumed`),
-    /// which `AppLoop` cannot do — so it drives `FramePacer` directly to get
-    /// the same idle suppression and hidden-window gating.
-    pacer: Option<FramePacer>,
+struct A11yDemo {
+    tree: ViewTree,
     dialog: DialogOpen,
-    /// The visible-time stamp of the last frame, for the overlay spring's dt.
-    last_frame: f64,
-    /// Whether an overlay's entry or exit spring is still running, so the
-    /// pacer keeps frames coming until it settles.
+    /// Whether an overlay's entry or exit spring is still running.
     animating: bool,
 }
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            view_tree: None,
-            pacer: None,
-            dialog: Rc::new(Cell::new(false)),
-            last_frame: 0.0,
-            animating: false,
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        // Window MUST be invisible for AccessKit adapter creation
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    WindowAttributes::default()
-                        .with_title("Lumina A11y Demo")
-                        .with_inner_size(winit::dpi::LogicalSize::new(600, 400))
-                        .with_visible(false), // Required for accessibility
-                )
-                .unwrap(),
-        );
-        let size = window.inner_size();
-
-        // Renderer creates the AccessKit adapter and shows the window
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        let view_tree = ViewTree::new(build_ui(&self.dialog)).expect("Failed to create ViewTree");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.view_tree = Some(view_tree);
-        self.pacer = Some(FramePacer::new(Instant::now()));
-
-        println!("Lumina A11y Demo");
-        println!("Open Accessibility Inspector or a screen reader to see the view tree.");
-        println!("Press Tab to move focus, Space to press, Q/Escape to quit.");
-        println!("Preferences opens an overlay layer that traps focus.");
+impl App for A11yDemo {
+    /// A dialog the buttons asked for that the tree does not show yet is
+    /// owed a frame too: a screen reader's activation is performed inside a
+    /// frame, after that frame synced the dialog, and no input follows it.
+    fn is_animating(&self) -> bool {
+        self.animating || self.dialog.get() != dialog_shown(&self.tree)
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let now = Instant::now();
-        let (Some(renderer), Some(tree), Some(pacer)) =
-            (&mut self.renderer, &mut self.view_tree, &mut self.pacer)
-        else {
-            return;
+    fn view_tree(&self) -> Option<&ViewTree> {
+        Some(&self.tree)
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && key.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = key.physical_key
+        {
+            cx.exit();
+        }
+        cx.renderer.dispatch_to_tree(&mut self.tree, event);
+    }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        // Buttons only write the flag; the layer opens here, after the pass
+        // that wrote it.
+        sync_dialog(&mut self.tree, &self.dialog, (frame.width, frame.height));
+        // Entry and exit springs: a settled exit drops the layer here. The
+        // pacer sleeps between interactions, so the first frame after a pause
+        // reports the whole pause as dt; the cap keeps that frame from
+        // settling an entry spring in one step.
+        self.animating = self.tree.update_overlay_animations(frame.dt.min(0.1));
+
+        let clear = wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.08,
+            a: 1.0,
         };
-
-        // Feed the pacer first: it tracks occlusion, latches frames for
-        // resizes, and treats input as reveal evidence.
-        pacer.observe_window_event(&event, now);
-
-        match &event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = key.physical_key {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                renderer.resize(size.width, size.height);
-            }
-            _ => {}
-        }
-
-        // This forwards events to AccessKit and handles input
-        renderer.dispatch_event(tree, &event);
-
-        if matches!(event, WindowEvent::RedrawRequested) {
-            // Visible-time clock: frozen across any interval the window was
-            // hidden, so nothing lurches on reveal.
-            let time = pacer.time(now);
-            let dt = (time - self.last_frame).clamp(0.0, 0.1) as f32;
-            self.last_frame = time;
-            // Entry and exit springs: a settled exit drops the layer here.
-            self.animating = tree.update_overlay_animations(dt);
-
-            let acquire = renderer.frame(
-                wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                },
-                time,
-            );
-
-            // The acquire outcome is how the pacer infers a hidden window on
-            // platforms without an occlusion event (macOS reports a timeout).
-            pacer.observe_frame_result(&acquire, now);
-
-            match acquire {
-                Ok(frame) => {
-                    if let Err(e) = frame.animated_view_tree(tree).present() {
-                        // `animated_view_tree` pushes the a11y tree automatically.
-                        eprintln!("Render error: {e}");
-                    }
-                }
-                // Expected while hidden — the pacer already recorded it; a
-                // probe frame retries the acquire. Real failures still print.
-                Err(RenderError::SurfaceOccluded)
-                | Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout)) => {}
-                Err(e) => eprintln!("Frame error: {e}"),
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(window), Some(pacer), Some(renderer), Some(tree)) = (
-            &self.window,
-            &mut self.pacer,
-            &self.renderer,
-            &mut self.view_tree,
-        ) else {
-            return;
-        };
-
-        // Buttons only write the flag; the layer is opened here, after the
-        // pass that wrote it — whether that was an input event or a screen
-        // reader's activation, which is performed inside the frame itself.
-        let opened_or_closed = sync_dialog(tree, &self.dialog, renderer.size());
-
-        // Input-driven demo apart from the overlay springs: the pacer renders
-        // on latched input/resize/reveal, and while a layer animates, and
-        // otherwise sleeps.
-        let pace = pacer.decide(
-            Instant::now(),
-            DecideInputs {
-                animations_active: self.animating,
-                has_continuous: false,
-                external_deadline: None,
-            },
-        );
-        match pace {
-            _ if opened_or_closed => window.request_redraw(),
-            Pace::Render => window.request_redraw(),
-            Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+        frame
+            .renderer
+            .frame(clear, frame.time)?
+            .animated_view_tree(&mut self.tree)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    println!("Lumina A11y Demo");
+    println!("Open Accessibility Inspector or a screen reader to see the view tree.");
+    println!("Press Tab to move focus, Space to press, Q/Escape to quit.");
+    println!("Preferences opens an overlay layer that traps focus.");
+
+    let dialog: DialogOpen = Rc::new(Cell::new(false));
+    let tree = ViewTree::new(build_ui(&dialog)).expect("Failed to create ViewTree");
+    AppLoop::new("Lumina A11y Demo")
+        .size(600, 400)
+        .run(A11yDemo {
+            tree,
+            dialog,
+            animating: false,
+        })
+        .expect("event loop failed");
 }
