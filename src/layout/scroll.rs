@@ -97,25 +97,30 @@ const MAX_SAMPLES: usize = 10;
 /// Production uses the wall clock ([`Instant`]); the grace period and velocity
 /// window only need a consistent monotonic reading. Tests use a manual clock so
 /// an event stream can be replayed deterministically without `sleep`.
+///
+/// Readings are `f64` because they count from the scroller's creation, and a
+/// root viewport lives as long as the app: in `f32` they would coarsen to 4 ms
+/// steps after 9 hours and 62.5 ms after a week, wider than the input interval
+/// the velocity window measures.
 #[derive(Debug, Clone)]
 enum Clock {
     /// Wall-clock time, measured as elapsed seconds since `start`.
     System { start: Instant },
     /// Test clock advanced explicitly via [`Scroller::advance_time`].
-    Manual { now: f32 },
+    Manual { now: f64 },
 }
 
 impl Clock {
-    fn now(&self) -> f32 {
+    fn now(&self) -> f64 {
         match self {
-            Clock::System { start } => start.elapsed().as_secs_f32(),
+            Clock::System { start } => start.elapsed().as_secs_f64(),
             Clock::Manual { now } => *now,
         }
     }
 
     fn advance(&mut self, dt: f32) {
         if let Clock::Manual { now } = self {
-            *now += dt;
+            *now += f64::from(dt);
         }
     }
 }
@@ -136,7 +141,7 @@ impl Default for Clock {
 #[derive(Debug, Clone, Copy)]
 struct ScrollSample {
     /// When this sample was recorded (clock seconds).
-    timestamp_secs: f32,
+    timestamp_secs: f64,
     /// The delta value (in pixels).
     delta: f32,
 }
@@ -167,7 +172,7 @@ struct AxisState {
     /// Number of valid samples in buffer.
     sample_count: usize,
     /// Time of last input (for grace period detection), in clock seconds.
-    last_input_time: f32,
+    last_input_time: f64,
     /// Target offset for animated scroll-to (None = no animation in progress).
     scroll_target: Option<f32>,
     /// Glow intensity at the start edge (top/left), 0.0–1.0.
@@ -299,7 +304,7 @@ impl AxisState {
     #[allow(clippy::too_many_arguments)]
     fn apply_delta(
         &mut self,
-        now: f32,
+        now: f64,
         delta: f32,
         precise: bool,
         phase: ScrollPhase,
@@ -443,15 +448,15 @@ impl AxisState {
     }
 
     /// Estimates velocity from recent samples using linear regression over time.
-    fn estimate_velocity(&self, current_time: f32) -> f32 {
+    fn estimate_velocity(&self, current_time: f64) -> f32 {
         if self.sample_count < 2 {
             return 0.0;
         }
 
-        let cutoff = current_time - VELOCITY_WINDOW;
+        let cutoff = current_time - f64::from(VELOCITY_WINDOW);
         let mut total_delta = 0.0;
-        let mut first_time = f32::MAX;
-        let mut last_time = f32::MIN;
+        let mut first_time = f64::MAX;
+        let mut last_time = f64::MIN;
         let mut valid_count = 0;
 
         // Collect samples within the velocity window
@@ -471,7 +476,7 @@ impl AxisState {
             return 0.0;
         }
 
-        let time_span = last_time - first_time;
+        let time_span = (last_time - first_time) as f32;
         if time_span > 0.001 {
             total_delta / time_span // pixels per second
         } else {
@@ -499,7 +504,7 @@ impl AxisState {
 
     fn tick(
         &mut self,
-        now: f32,
+        now: f64,
         dt: f32,
         content_size: f32,
         viewport_size: f32,
@@ -507,7 +512,7 @@ impl AxisState {
         overscroll_mode: OverscrollMode,
     ) {
         let max_scroll = (content_size - viewport_size).max(0.0);
-        let time_since_input = now - self.last_input_time;
+        let time_since_input = (now - self.last_input_time) as f32;
 
         // Decay glow intensity (exponential: half-life ≈ 0.35s)
         if overscroll_mode == OverscrollMode::Glow {
@@ -1732,6 +1737,36 @@ mod tests {
             scroll.velocity().abs() > 0.0,
             "Ended phase should trigger momentum, velocity={}",
             scroll.velocity()
+        );
+    }
+
+    /// The velocity a trackpad gesture moving at `speed` px/s for 200 ms,
+    /// delivered at `input_hz`, releases on a scroller `uptime` seconds old.
+    fn release_velocity(uptime: f32, input_hz: f32, speed: f32) -> f32 {
+        let mut scroll = Scroller::new()
+            .with_overscroll(OverscrollMode::Clamp)
+            .with_manual_clock();
+        scroll.set_vertical_bounds(100_000.0, 300.0);
+        scroll.advance_time(uptime);
+
+        let interval = 1.0 / input_hz;
+        scroll.apply_delta(speed * interval, true, ScrollPhase::Started);
+        for _ in 0..(0.2 * input_hz) as usize {
+            scroll.advance_time(interval);
+            scroll.apply_delta(speed * interval, true, ScrollPhase::Moved);
+        }
+        scroll.apply_delta(0.0, true, ScrollPhase::Ended);
+        scroll.velocity()
+    }
+
+    #[test]
+    fn release_velocity_holds_after_a_week_of_uptime() {
+        let fresh = release_velocity(0.0, 120.0, 600.0);
+        let week_old = release_velocity(7.0 * 24.0 * 3600.0, 120.0, 600.0);
+        assert!(fresh > 0.0, "a fresh scroller releases at {fresh} px/s");
+        assert!(
+            (week_old - fresh).abs() < fresh * 1e-3,
+            "a week-old scroller releases at {week_old} px/s, a fresh one at {fresh}"
         );
     }
 
