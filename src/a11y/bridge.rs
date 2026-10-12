@@ -13,6 +13,7 @@
 //! every frame via [`animated_view_tree`](crate::backend::Frame::animated_view_tree).
 
 use accesskit::{ActionRequest, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::action::AccessibilityAction;
@@ -32,14 +33,30 @@ pub struct AccessibilityBridge {
     pending_actions: Arc<Mutex<Vec<ActionRequest>>>,
     /// Whether the trees have to be sent again.
     gate: ResendGate,
+    /// Raised when assistive technology starts listening.
+    activated: Arc<AtomicBool>,
 }
 
-/// Activation handler that returns `None` — the first real tree is sent
-/// via `update_if_active` on the next frame.
-struct LuminaActivationHandler;
+/// Activation handler.
+///
+/// AccessKit asks for the tree from inside an accessibility query, where the
+/// view tree is out of reach, so the handler answers `None` and asks for a
+/// frame whose [`update`](AccessibilityBridge::update) sends the whole tree.
+/// A reader can start listening while the app is idle, with no frame owed,
+/// and after the gate recorded trees sent while nobody listened: without the
+/// frame and the resend it would hear an empty window until the next input
+/// changed something.
+struct LuminaActivationHandler {
+    activated: Arc<AtomicBool>,
+    window: Weak<winit::window::Window>,
+}
 
 impl accesskit::ActivationHandler for LuminaActivationHandler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.activated.store(true, Ordering::Relaxed);
+        if let Some(window) = self.window.upgrade() {
+            window.request_redraw();
+        }
         None
     }
 }
@@ -66,7 +83,8 @@ impl accesskit::ActionHandler for LuminaActionHandler {
     }
 }
 
-/// Deactivation handler — no-op for now.
+/// Deactivation handler. Nothing to release: a reader that comes back asks
+/// for the tree afresh through the activation handler.
 struct LuminaDeactivationHandler;
 
 impl accesskit::DeactivationHandler for LuminaDeactivationHandler {
@@ -90,11 +108,15 @@ impl AccessibilityBridge {
         window_title: impl Into<String>,
     ) -> Self {
         let pending_actions = Arc::new(Mutex::new(Vec::new()));
+        let activated = Arc::new(AtomicBool::new(false));
 
         let adapter = accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
-            LuminaActivationHandler,
+            LuminaActivationHandler {
+                activated: Arc::clone(&activated),
+                window: Arc::downgrade(window),
+            },
             LuminaActionHandler {
                 queue: Arc::clone(&pending_actions),
                 window: Arc::downgrade(window),
@@ -110,6 +132,7 @@ impl AccessibilityBridge {
             tree_builder,
             pending_actions,
             gate: ResendGate::new(),
+            activated,
         }
     }
 
@@ -134,6 +157,9 @@ impl AccessibilityBridge {
     /// changed. `focused_view_id` is the view to report focused, as
     /// [`ViewTree::accessibility_focus`] finds it.
     pub fn update(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
+        if self.activated.swap(false, Ordering::Relaxed) {
+            self.gate.mark_dirty();
+        }
         if !self.gate.take(tree) {
             return;
         }
@@ -1046,5 +1072,16 @@ mod tests {
                 .labelled_by()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn activation_answers_none_and_asks_for_the_trees_again() {
+        let activated = Arc::new(AtomicBool::new(false));
+        let mut handler = LuminaActivationHandler {
+            activated: Arc::clone(&activated),
+            window: Weak::new(),
+        };
+        assert!(accesskit::ActivationHandler::request_initial_tree(&mut handler).is_none());
+        assert!(activated.load(Ordering::Relaxed));
     }
 }
