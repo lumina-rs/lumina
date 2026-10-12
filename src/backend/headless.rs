@@ -604,7 +604,7 @@ impl HeadlessContext {
         &mut self,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Result<(), HeadlessError> {
         use crate::Color;
 
@@ -776,7 +776,7 @@ impl HeadlessContext {
             let time = frame as f32 * dt;
             let instances = frame_fn(frame, time);
 
-            self.render_at_time(&instances, clear_color, time)?;
+            self.render_at_time(&instances, clear_color, f64::from(time))?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
             image::save_buffer(

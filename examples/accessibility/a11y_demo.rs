@@ -208,7 +208,7 @@ struct App {
     pacer: Option<FramePacer>,
     dialog: DialogOpen,
     /// The visible-time stamp of the last frame, for the overlay spring's dt.
-    last_frame: f32,
+    last_frame: f64,
     /// Whether an overlay's entry or exit spring is still running, so the
     /// pacer keeps frames coming until it settles.
     animating: bool,
@@ -301,7 +301,7 @@ impl ApplicationHandler for App {
             // Visible-time clock: frozen across any interval the window was
             // hidden, so nothing lurches on reveal.
             let time = pacer.time(now);
-            let dt = (time - self.last_frame).clamp(0.0, 0.1);
+            let dt = (time - self.last_frame).clamp(0.0, 0.1) as f32;
             self.last_frame = time;
             // Entry and exit springs: a settled exit drops the layer here.
             self.animating = tree.update_overlay_animations(dt);

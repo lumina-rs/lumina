@@ -621,7 +621,7 @@ impl CompositorTestHarness {
         &mut self,
         quads: &[crate::Quad],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
         use crate::compositor::AutoBackdropRequest;
 
@@ -660,7 +660,7 @@ impl CompositorTestHarness {
         name: &str,
         quads: &[crate::Quad],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Result<ComparisonResult, CompositorHarnessError> {
         let pixels = self.render_auto_backdrop(quads, clear_color, time)?;
         self.compare_golden(name, &pixels)

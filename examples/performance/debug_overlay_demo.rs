@@ -32,7 +32,7 @@ use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// Creates a scene with diverse shapes for diagnostic visualization.
-fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_scene(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // --- Background layer shapes (z = 0..20) ---
@@ -66,8 +66,8 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
         let z = 2.0 + i as f32 * 3.0; // z = 2, 5, 8, 11, 14, 17
 
         // Subtle animation per card
-        let phase = i as f32 * 0.5;
-        let bob = (time * 1.5 + phase).sin() * 4.0;
+        let phase = i as f64 * 0.5;
+        let bob = (time * 1.5 + phase).sin() as f32 * 4.0;
 
         quads.push(
             Quad::new()
@@ -118,7 +118,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // Toolbar buttons
     for i in 0..5 {
         let bx = width / 2.0 - 170.0 + i as f32 * 75.0;
-        let pulse = ((time * 2.0 + i as f32 * 0.3).sin() * 0.5 + 0.5) * 0.3;
+        let pulse = ((time * 2.0 + i as f64 * 0.3).sin() as f32 * 0.5 + 0.5) * 0.3;
         quads.push(
             Quad::new()
                 .at(bx, toolbar_y + 10.0)
@@ -135,7 +135,7 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Floating badge
     let badge_x = width - 120.0;
-    let badge_bob = (time * 3.0).sin() * 3.0;
+    let badge_bob = (time * 3.0).sin() as f32 * 3.0;
     quads.push(
         Quad::new()
             .at(badge_x, 90.0 + badge_bob)
@@ -152,9 +152,6 @@ fn create_scene(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
 #[derive(Default)]
 struct DebugOverlayApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
     current_mode: DebugOverlayMode,
     frame_capture_active: Arc<AtomicBool>,
 }
@@ -251,8 +248,7 @@ impl App for DebugOverlayApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let quads = create_scene(frame.width, frame.height, self.anim_time);
+        let quads = create_scene(frame.width, frame.height, frame.time);
 
         // Queue HUD text showing current mode
         #[cfg(feature = "text")]
@@ -298,7 +294,7 @@ impl App for DebugOverlayApp {
                     b: 0.08,
                     a: 1.0,
                 },
-                self.anim_time,
+                frame.time,
             )?
             .quads(&quads)
             .present()?;

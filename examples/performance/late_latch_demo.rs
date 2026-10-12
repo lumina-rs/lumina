@@ -29,10 +29,6 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 const TRAIL_LENGTH: usize = 20;
 
 struct LateLatchApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
-
     // Cursor trail history (for visualization)
     cursor_trail: VecDeque<(f32, f32)>,
     show_trail: bool,
@@ -44,7 +40,6 @@ struct LateLatchApp {
 impl LateLatchApp {
     fn new() -> Self {
         Self {
-            anim_time: 0.0,
             cursor_trail: VecDeque::with_capacity(TRAIL_LENGTH),
             show_trail: true,
             smoothed_cursor: (0.0, 0.0),
@@ -105,8 +100,7 @@ impl App for LateLatchApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
         let (width, height) = (frame.width, frame.height);
 
         // Get the latest cursor position - this is late-latched automatically!
@@ -142,7 +136,7 @@ impl App for LateLatchApp {
                 let trail_size = 30.0 * (1.0 - age * 0.8);
                 let alpha = 0.6 * (1.0 - age);
 
-                let hue = (time * 60.0 + i as f32 * 15.0) % 360.0;
+                let hue = ((time * 60.0 + i as f64 * 15.0) % 360.0) as f32;
                 let (r, g, b) = hsl_to_rgb(hue, 0.8, 0.5);
 
                 quads.push(
@@ -171,7 +165,7 @@ impl App for LateLatchApp {
 
         // Late-latched cursor (direct position - minimal latency)
         let cursor_size = 40.0;
-        let pulse = (time * 3.0).sin() * 0.1 + 0.9;
+        let pulse = (time * 3.0).sin() as f32 * 0.1 + 0.9;
         let actual_size = cursor_size * pulse;
 
         quads.push(

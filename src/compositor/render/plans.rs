@@ -163,7 +163,7 @@ impl Compositor {
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
         regions: &[BackdropRegion],
-        time: f32,
+        time: f64,
     ) -> RenderPlan {
         let scale = self.state.scale_factor;
         let (width, height) = self.state.physical_size;

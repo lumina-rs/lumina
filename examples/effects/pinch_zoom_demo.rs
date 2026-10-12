@@ -115,7 +115,7 @@ fn generate_quads(
     zoom: &ZoomState,
     viewport_w: f32,
     viewport_h: f32,
-    time: f32,
+    time: f64,
     fps: f32,
 ) -> Vec<Quad> {
     let mut quads = Vec::new();
@@ -176,8 +176,8 @@ fn generate_quads(
             let inner_sz = sz * 0.45;
             let inner_x = sx + (sz - inner_sz) / 2.0;
             let inner_y = sy + (sz - inner_sz) / 2.0;
-            let phase = time * 0.3 + (idx as f32) * 0.2;
-            let rotation = phase.sin() * 15.0;
+            let phase = time * 0.3 + idx as f64 * 0.2;
+            let rotation = phase.sin() as f32 * 15.0;
             let inner_corner = (2.0 * zoom.scale).min(inner_sz * 0.15);
 
             let inner_color = palette(color_idx + 5);

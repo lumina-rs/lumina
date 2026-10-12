@@ -29,7 +29,7 @@ use lumina::{
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // Dark background
@@ -146,7 +146,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     }
 
     // Rotating hexagon
-    let rotation_deg = time * 45.0;
+    let rotation_deg = (time * 45.0).rem_euclid(360.0) as f32;
     quads.push(
         Quad::new().at(420.0, row_2_y).size(80.0, 80.0).with_style(
             Style::new()
@@ -158,7 +158,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     );
 
     // Pulsing star
-    let scale = 1.0 + (time * 2.0).sin() * 0.15;
+    let scale = 1.0 + (time * 2.0).sin() as f32 * 0.15;
     quads.push(
         Quad::new()
             .at(530.0, row_2_y)
@@ -396,7 +396,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         use std::f32::consts::TAU;
 
         // Animated progress ring (fills over time)
-        let progress = (time * 0.3).fract();
+        let progress = (time * 0.3).fract() as f32;
         quads.push(
             Quad::new().at(30.0, row_6_y).size(100.0, 100.0).with_style(
                 Style::new()
@@ -407,7 +407,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         );
 
         // Animated spinner (rotating arc with gap)
-        let spin_start = time * 3.0;
+        let spin_start = (time * 3.0).rem_euclid(std::f64::consts::TAU) as f32;
         quads.push(
             Quad::new()
                 .at(160.0, row_6_y)
@@ -458,7 +458,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         }
 
         // Gauge/dial (270° arc)
-        let gauge_value = (time * 0.5).sin() * 0.5 + 0.5; // 0-1 oscillating
+        let gauge_value = (time * 0.5).sin() as f32 * 0.5 + 0.5; // 0-1 oscillating
         quads.push(
             Quad::new()
                 .at(550.0, row_6_y)
@@ -551,7 +551,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     );
 
     // Rotating 12-pointed star
-    let rotation_deg = time * 30.0;
+    let rotation_deg = (time * 30.0).rem_euclid(360.0) as f32;
     quads.push(
         Quad::new()
             .at(540.0, row_7_y)
@@ -583,14 +583,16 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // running around the outline; advancing its start angle spins it.
     // =========================================================================
 
-    let spin = time * 60.0;
+    // Degrees per second, each reduced to one turn on its own: halving an
+    // angle already reduced would jump half a turn at the wrap.
+    let spin = |degrees_per_second: f64| (time * degrees_per_second).rem_euclid(360.0) as f32;
 
     quads.push(
         Quad::new().at(50.0, row_8_y).size(120.0, 90.0).with_style(
             Style::new()
                 .corner_radius(Radius::Px(16.0))
                 .background(Color::srgba(0.08, 0.08, 0.12, 1.0))
-                .border_gradient(3.0, spectrum_conic(spin)),
+                .border_gradient(3.0, spectrum_conic(spin(60.0))),
         ),
     );
 
@@ -598,7 +600,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
         Quad::new().at(200.0, row_8_y).size(90.0, 90.0).with_style(
             Style::new()
                 .shape(Shape::hexagon())
-                .border_gradient(4.0, spectrum_conic(-spin)),
+                .border_gradient(4.0, spectrum_conic(-spin(60.0))),
         ),
     );
 
@@ -607,7 +609,7 @@ fn create_shapes(width: f32, height: f32, time: f32) -> Vec<Quad> {
             Style::new()
                 .shape(Shape::Ellipse)
                 .background(Color::srgba(0.08, 0.08, 0.12, 1.0))
-                .border_gradient(6.0, spectrum_conic(spin * 0.5)),
+                .border_gradient(6.0, spectrum_conic(spin(30.0))),
         ),
     );
 
@@ -657,12 +659,7 @@ fn spectrum_conic(start_degrees: f32) -> GradientDefinition {
         .build()
 }
 
-#[derive(Default)]
-struct ShapesApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
-}
+struct ShapesApp;
 
 impl App for ShapesApp {
     fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
@@ -695,8 +692,7 @@ impl App for ShapesApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let quads = create_shapes(frame.width, frame.height, self.anim_time);
+        let quads = create_shapes(frame.width, frame.height, frame.time);
         frame
             .renderer
             .frame(
@@ -706,7 +702,7 @@ impl App for ShapesApp {
                     b: 0.08,
                     a: 1.0,
                 },
-                self.anim_time,
+                frame.time,
             )?
             .quads(&quads)
             .present()?;
@@ -718,6 +714,6 @@ fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Shape Primitives")
         .size(800, 1060)
-        .run(ShapesApp::default())
+        .run(ShapesApp)
         .expect("event loop failed");
 }

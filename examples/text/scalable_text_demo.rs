@@ -81,7 +81,7 @@ fn build_ui(width: f32, height: f32, font_size: f32) -> View {
 struct ScalableTextApp {
     /// Pulse clock in visible seconds, advanced by the paced frame delta —
     /// frozen while the window is hidden and (separately) while paused.
-    anim_time: f32,
+    anim_time: f64,
     paused: bool,
 }
 
@@ -123,13 +123,13 @@ impl App for ScalableTextApp {
         // frame.dt is paced (already zero across any hidden interval), so
         // gating on `paused` freezes the pulse on both pause and occlusion.
         if !self.paused {
-            self.anim_time += frame.dt;
+            self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
 
         // Pulse between 14px and 58px. Raster text rasterizes a fresh bitmap
         // set at nearly every frame of this sweep; SDF text never does.
-        let font_size = 36.0 + 22.0 * (time * 1.2).sin();
+        let font_size = 36.0 + 22.0 * (time * 1.2).sin() as f32;
 
         let ui = build_ui(frame.width, frame.height, font_size);
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");

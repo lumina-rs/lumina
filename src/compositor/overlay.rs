@@ -119,7 +119,7 @@ impl OverlayCompositor {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         quads: &[QuadInstance],
-        time: f32,
+        time: f64,
     ) -> Result<&wgpu::TextureView, CompositorError> {
         self.inner.render_to_view(
             encoder,
@@ -143,7 +143,7 @@ impl OverlayCompositor {
     pub fn render_immediate(
         &mut self,
         quads: &[QuadInstance],
-        time: f32,
+        time: f64,
     ) -> Result<&wgpu::TextureView, CompositorError> {
         self.inner.render_to_view_immediate(
             &self.ui_view,

@@ -60,10 +60,10 @@ const CHART_POINTS: usize = 60;
 /// Application state
 struct AppState {
     app: LuminaApp,
-    time: f32,
+    time: f64,
     chart_data: Vec<f32>,
     frame_count: u32,
-    last_fps_update: f32,
+    last_fps_update: f64,
 }
 
 impl AppState {
@@ -86,12 +86,12 @@ impl AppState {
     }
 
     fn update(&mut self, dt: f32) {
-        self.time += dt;
+        self.time += f64::from(dt);
         self.frame_count += 1;
 
         // Update FPS display every 500ms
         if self.time - self.last_fps_update > 0.5 {
-            let fps = (self.frame_count as f32 / (self.time - self.last_fps_update)).round() as u32;
+            let fps = (self.frame_count as f64 / (self.time - self.last_fps_update)).round() as u32;
             self.last_fps_update = self.time;
             self.frame_count = 0;
 
@@ -116,8 +116,8 @@ impl AppState {
         }
 
         // Generate new data point with some randomness
-        let base = 0.5 + 0.2 * (self.time * 0.5).sin();
-        let noise = (self.time * 13.7).sin() * 0.1 + (self.time * 7.3).cos() * 0.05;
+        let base = 0.5 + 0.2 * (self.time * 0.5).sin() as f32;
+        let noise = ((self.time * 13.7).sin() * 0.1 + (self.time * 7.3).cos() * 0.05) as f32;
         self.chart_data[CHART_POINTS - 1] = (base + noise).clamp(0.1, 0.9);
     }
 
@@ -394,7 +394,7 @@ impl AppState {
         let py = y + h - current_value * h;
 
         // Outer glow ring (pulsing)
-        let pulse = (self.time * 3.0).sin() * 0.3 + 0.7;
+        let pulse = (self.time * 3.0).sin() as f32 * 0.3 + 0.7;
         let ring_size = 14.0 * pulse;
         self.app.draw_styled_rect(
             px - ring_size / 2.0,

@@ -53,7 +53,7 @@ impl Compositor {
     pub(crate) fn frame_uniforms(
         &mut self,
         viewport_size: [f32; 2],
-        time: f32,
+        time: f64,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> SdfFrameUniforms {
         let uniforms = match (self.state.cursor_smoothing.as_mut(), cursor) {
@@ -120,7 +120,7 @@ impl Compositor {
         output: &wgpu::TextureView,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
         damage: Option<&crate::engine::DamageRegion>,
         texture: Option<&wgpu::BindGroup>,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -190,7 +190,7 @@ impl Compositor {
         output: &wgpu::TextureView,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
         damage: Option<&crate::engine::DamageRegion>,
         texture: Option<&wgpu::BindGroup>,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -1897,7 +1897,7 @@ impl Compositor {
                             config.displacement_shape as f32,
                             config.displacement_strength,
                             config.displacement_ior,
-                            time,
+                            crate::backend::pipelines::shader_time(time),
                         ];
                         uniform.edge_band = [
                             config.displacement_edge_width * scale,

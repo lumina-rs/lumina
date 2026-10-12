@@ -1093,6 +1093,23 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `frames_up_to_the_cap_keep_all_their_time`,
   `jittered_60hz_frames_keep_all_their_time`, `a_frame_past_the_cap_keeps_only_the_cap`
 
+### `SHADER_TIME_PERIOD`
+
+`src/backend/pipelines/mod.rs`
+
+- **Value:** `4096.0`
+- **Unit:** seconds
+- **Bounds:** the frame time shaders read (`SdfFrameUniforms::time`, the material displacement's
+  time), which starts again at 0 every period; frame time itself is `f64` on the CPU
+- **Derived from:** `f32`'s step at `t` seconds is 2^(⌊log₂ t⌋ − 23); below 4096 s it is at most
+  2⁻¹² s (0.24 ms), a seventeenth of a 240 Hz frame, where one period longer (8192 s) doubles it.
+  The restart then comes about once an hour, as Godot's shader `TIME` does (3600 s).
+- **Past it:** the shader clock restarts at 0, so time-driven shader effects (animated lighting,
+  surface waves, displacement ripple, heat haze and swirl) jump once every 68 minutes. Continuous
+  animations and everything else on the CPU keep `f64` time and never jump.
+- **Tested by:** `shader_time_steps_by_the_frame_after_a_week`,
+  `shader_time_starts_again_each_period`
+
 ### `HIDDEN_PROBE_INTERVAL`
 
 `src/engine/pacer.rs`

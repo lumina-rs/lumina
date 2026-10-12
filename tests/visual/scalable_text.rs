@@ -647,7 +647,7 @@ fn golden_scalable_text_animated() {
                         b: 0.45,
                         a: 1.0,
                     },
-                    time,
+                    f64::from(time),
                 ),
             )
             .expect("render failed");

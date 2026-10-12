@@ -112,7 +112,7 @@ pub struct LuminaApp {
     compositor: Compositor,
     signals: HashMap<String, SignalHandle>,
     fps_counter: crate::web_interop::FpsCounter,
-    time: f32,
+    time: f64,
     /// Pending quads for batch rendering
     pending_quads: Vec<Quad>,
     /// Text buffers stored by ID for hit-testing and rendering
@@ -501,13 +501,13 @@ impl LuminaApp {
     ///
     /// * `delta_seconds` - Time since last frame in seconds
     #[wasm_bindgen]
-    pub fn advance_time(&mut self, delta_seconds: f32) {
+    pub fn advance_time(&mut self, delta_seconds: f64) {
         self.time += delta_seconds;
     }
 
     /// Get the current animation time in seconds.
     #[wasm_bindgen]
-    pub fn time(&self) -> f32 {
+    pub fn time(&self) -> f64 {
         self.time
     }
 

@@ -55,10 +55,16 @@ impl DemoMode {
 // Application
 // ============================================================================
 
+/// The phase, in radians within one turn, of something turning at `rate`
+/// radians per second `time` seconds in.
+fn phase(time: f64, rate: f64) -> f32 {
+    (time * rate).rem_euclid(std::f64::consts::TAU) as f32
+}
+
 struct TextureApp {
     /// Animation clock in visible seconds, advanced by the paced frame
     /// delta only while animation is enabled — frozen while paused or hidden.
-    anim_time: f32,
+    anim_time: f64,
     demo_mode: DemoMode,
     animated: bool,
     // Texture IDs
@@ -144,8 +150,12 @@ impl TextureApp {
             renderer.load_rgba_texture(256, 256, &gradient_pixels, Some("Non-Mipmapped Gradient"));
     }
 
-    fn update_noise(&self, renderer: &lumina::Renderer, time: f32) {
+    fn update_noise(&self, renderer: &lumina::Renderer, time: f64) {
         let Some(noise_id) = self.noise else { return };
+
+        // Each rate's phase is reduced in f64 once per frame: summed into f32
+        // per pixel, hours of seconds would move the plasma in coarse steps.
+        let (p1, p2, p3) = (phase(time, 2.0), phase(time, 1.4), phase(time, 1.0));
 
         // Animated plasma-like noise
         let _ = renderer
@@ -153,11 +163,10 @@ impl TextureApp {
             .update_procedural(renderer.queue(), noise_id, |x, y| {
                 let fx = x as f32 * 0.05;
                 let fy = y as f32 * 0.05;
-                let t = time * 2.0;
 
-                let v1 = ((fx + t).sin() * 0.5 + 0.5) * 255.0;
-                let v2 = ((fy + t * 0.7).cos() * 0.5 + 0.5) * 255.0;
-                let v3 = (((fx + fy) * 0.5 + t * 0.5).sin() * 0.5 + 0.5) * 255.0;
+                let v1 = ((fx + p1).sin() * 0.5 + 0.5) * 255.0;
+                let v2 = ((fy + p2).cos() * 0.5 + 0.5) * 255.0;
+                let v3 = (((fx + fy) * 0.5 + p3).sin() * 0.5 + 0.5) * 255.0;
 
                 let r = ((v1 + v2) / 2.0) as u8;
                 let g = ((v2 + v3) / 2.0) as u8;
@@ -167,24 +176,24 @@ impl TextureApp {
             });
     }
 
-    fn update_spectrogram(&mut self, renderer: &lumina::Renderer, time: f32) {
+    fn update_spectrogram(&mut self, renderer: &lumina::Renderer, time: f64) {
         let Some(spec_id) = self.spectrogram else {
             return;
         };
 
         // Update one column at a time (scrolling spectrogram)
         let column = self.spectrogram_column;
+        let t = time + column as f64 * 0.02;
+        let (p5, p2) = (phase(t, 5.0), phase(t, 2.0));
 
         // Generate frequency data for this column
         let column_data: Vec<u8> = (0..128)
             .flat_map(|y| {
                 let freq = y as f32 / 128.0;
-                let t = time + column as f32 * 0.02;
 
                 // Simulated frequency content
-                let amplitude = ((freq * 10.0 + t * 5.0).sin().abs()
-                    * (freq * 3.0 + t * 2.0).cos().abs()
-                    * 255.0) as u8;
+                let amplitude =
+                    ((freq * 10.0 + p5).sin().abs() * (freq * 3.0 + p2).cos().abs() * 255.0) as u8;
 
                 // Heat map coloring
                 let r = (amplitude as f32 * 1.2).min(255.0) as u8;
@@ -237,12 +246,12 @@ impl TextureApp {
             .collect()
     }
 
-    fn create_noise_quads(&self, time: f32) -> Vec<Quad> {
+    fn create_noise_quads(&self, time: f64) -> Vec<Quad> {
         let Some(tex_id) = self.noise else {
             return vec![];
         };
 
-        let pulse = (time * 2.0).sin() * 0.1 + 1.0;
+        let pulse = phase(time, 2.0).sin() * 0.1 + 1.0;
 
         vec![
             // Large animated noise display
@@ -403,7 +412,7 @@ impl App for TextureApp {
         // Advance the animation clock only while enabled, so pausing (and
         // window occlusion) truly freezes the streamed textures.
         if self.animated {
-            self.anim_time += frame.dt;
+            self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
 

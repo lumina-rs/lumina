@@ -103,7 +103,7 @@ pub(crate) struct SceneTarget<'a> {
     pub(crate) encoder: &'a mut wgpu::CommandEncoder,
     pub(crate) output: &'a wgpu::TextureView,
     pub(crate) clear_color: wgpu::Color,
-    pub(crate) time: f32,
+    pub(crate) time: f64,
     /// The texture bound for quads that sample one — a bind group, or failing
     /// that the id of a texture in `textures`.
     pub(crate) texture: Option<&'a wgpu::BindGroup>,

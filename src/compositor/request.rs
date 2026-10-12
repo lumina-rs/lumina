@@ -102,7 +102,7 @@ pub struct AutoBackdropRequest<'a> {
     pub clear_color: wgpu::Color,
 
     /// Animation time in seconds for animated effects.
-    pub time: f32,
+    pub time: f64,
 
     /// Optional texture bind group for textured quads (legacy single-texture path).
     pub texture: Option<&'a wgpu::BindGroup>,
@@ -183,7 +183,7 @@ pub struct RenderRequest<'a> {
     pub clear_color: wgpu::Color,
 
     /// Animation time in seconds for animated effects.
-    pub time: f32,
+    pub time: f64,
 
     /// Optional damage region for partial redraws (in logical pixels).
     ///
@@ -257,7 +257,7 @@ impl<'a> RenderRequest<'a> {
         output: &'a wgpu::TextureView,
         quads: &'a [Quad],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Self {
         Self {
             encoder,
@@ -339,7 +339,7 @@ pub struct InstanceRenderRequest<'a> {
     pub clear_color: wgpu::Color,
 
     /// Animation time in seconds for animated effects.
-    pub time: f32,
+    pub time: f64,
 
     /// Optional damage region for partial redraws.
     pub damage: Option<&'a DamageRegion>,

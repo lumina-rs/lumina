@@ -323,7 +323,7 @@ pub(crate) fn build_material_uniforms(
     region: &BackdropRegion,
     scale: f32,
     source_dims_physical: (u32, u32),
-    time: f32,
+    time: f64,
     rtt_transform: Option<&RttCoordinateTransform>,
     placement: SlotPlacement,
     blend_space: crate::backend::BlendSpace,
@@ -380,7 +380,7 @@ pub(crate) fn build_material_uniforms(
         config.displacement_shape as f32,
         config.displacement_strength,
         config.displacement_ior,
-        time,
+        crate::backend::pipelines::shader_time(time),
     ];
     uniform.edge_band = [
         config.displacement_edge_width * scale,
@@ -491,7 +491,6 @@ pub(crate) fn run_backdrop_sub_pass(
     source_view: &wgpu::TextureView,
     source_dims_physical: (u32, u32),
     target: BackdropCompositeTarget<'_>,
-    _time: f32,
     scale_factor: f32,
     fidelity: &mut FidelityReport,
 ) -> Result<(), CompositorError> {

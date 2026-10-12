@@ -167,7 +167,7 @@ impl MaterialUniforms {
         filter_space: crate::backend::BlendSpace,
         stable_noise: bool,
         blue_noise: bool,
-        time: f32,
+        time: f64,
     ) -> Self {
         // Flag bits, read by material.wgsl: 1 = filter in linear light,
         // 2 = stable noise, 4 = blue noise, 8 = samples arrive encoded
@@ -187,7 +187,10 @@ impl MaterialUniforms {
             effect: [effect_strength, 0.0, 0.0, 0.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [vibrancy, brightness, noise_intensity, flags],
-            screen_offset: [time.sin() * 0.5 + 0.5, time.cos() * 0.5 + 0.5],
+            screen_offset: [
+                (time.sin() * 0.5 + 0.5) as f32,
+                (time.cos() * 0.5 + 0.5) as f32,
+            ],
             shape_type: 0.0,
             polygon_id: 0.0,
             clip_rect: [0.0, 0.0, 0.0, 0.0],
@@ -341,7 +344,7 @@ pub struct MaterialCompositeParams<'a> {
     /// Blue noise has better perceptual quality for dithering.
     pub blue_noise: bool,
     /// Current time for animated noise.
-    pub time: f32,
+    pub time: f64,
     /// Optional scissor rect for per-element rendering (x, y, width, height in physical pixels).
     /// If None, renders to full target.
     pub scissor_rect: Option<[u32; 4]>,

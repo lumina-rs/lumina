@@ -100,6 +100,21 @@ pub use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
 #[cfg(feature = "text-sdf")]
 pub use sdf_text::{SdfTextPipeline, SdfTextUniforms};
 
+/// The period, in seconds, at which the time shaders read starts again at 0.
+///
+/// Frame time is `f64` seconds on the CPU, but uniforms carry `f32`, whose
+/// step at `t` seconds is 2^(⌊log₂ t⌋ − 23): 3.9 ms after 9 hours, 62.5 ms
+/// after a week. Below 4096 s the step is at most 2⁻¹² s (0.24 ms), a
+/// seventeenth of a 240 Hz frame, and the restart comes about once an hour,
+/// as Godot's shader `TIME` does by default (3600 s).
+pub(crate) const SHADER_TIME_PERIOD: f64 = 4096.0;
+
+/// Frame time as shaders read it: `f64` seconds modulo
+/// [`SHADER_TIME_PERIOD`], in `f32`.
+pub(crate) fn shader_time(seconds: f64) -> f32 {
+    seconds.rem_euclid(SHADER_TIME_PERIOD) as f32
+}
+
 /// A bind group over a uniform buffer of its own holding `bytes`, for a
 /// `layout` whose one binding is that buffer.
 pub(crate) fn uniform_bind_group(
@@ -122,4 +137,33 @@ pub(crate) fn uniform_bind_group(
             resource: buffer.as_entire_binding(),
         }],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_time_steps_by_the_frame_after_a_week() {
+        // A minute of 240 Hz frames a week in, 2688 s into a period: each step
+        // is the frame's 4.17 ms to within the f32 step below the period.
+        let week = 7.0 * 24.0 * 3600.0;
+        let frame = 1.0 / 240.0;
+        let mut previous = shader_time(week);
+        for k in 1..=240 * 60 {
+            let now = shader_time(week + f64::from(k) * frame);
+            let step = f64::from(now) - f64::from(previous);
+            assert!(
+                (step - frame).abs() <= 2f64.powi(-12),
+                "frame {k}: shader time stepped {step} s, not {frame} s"
+            );
+            previous = now;
+        }
+    }
+
+    #[test]
+    fn shader_time_starts_again_each_period() {
+        assert_eq!(shader_time(3.0 * SHADER_TIME_PERIOD + 1.5), 1.5);
+        assert_eq!(shader_time(0.0), 0.0);
+    }
 }

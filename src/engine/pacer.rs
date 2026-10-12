@@ -109,12 +109,12 @@ impl PacedClock {
         }
     }
 
-    fn seconds(&self, now: Instant) -> f32 {
+    fn seconds(&self, now: Instant) -> f64 {
         let running = self
             .running_since
             .map(|since| now.saturating_duration_since(since))
             .unwrap_or(Duration::ZERO);
-        (self.accumulated + running).as_secs_f32()
+        (self.accumulated + running).as_secs_f64()
     }
 }
 
@@ -204,7 +204,7 @@ impl FramePacer {
 
     /// Seconds of visible time — the value to pass as `time` to
     /// [`Renderer::frame`](crate::Renderer::frame). Frozen while hidden.
-    pub fn time(&self, now: Instant) -> f32 {
+    pub fn time(&self, now: Instant) -> f64 {
         self.clock.seconds(now)
     }
 

@@ -138,7 +138,7 @@ impl App {
         };
 
         let (w, h) = renderer.size();
-        let time = self.start_time.elapsed().as_secs_f32();
+        let time = self.start_time.elapsed().as_secs_f64();
 
         // The native grid recomputes the column count from the container
         // width at layout time; this hint just narrates it in the header,

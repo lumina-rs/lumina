@@ -128,7 +128,7 @@ pub struct InteractionContext {
 
     /// Current frame time in seconds, set before quad generation.
     /// Used by [`ContinuousAnimation`](crate::api::view::ContinuousAnimation) evaluation.
-    time: f32,
+    time: f64,
 
     /// True if any style-affecting state (hover, focus, pressed, selected,
     /// disabled, drag-over, animated values) actually changed since the last
@@ -408,13 +408,13 @@ impl InteractionContext {
     /// [`ContinuousAnimation`](crate::api::view::ContinuousAnimation)
     /// can evaluate time-dependent transforms.
     #[inline]
-    pub fn set_time(&mut self, time: f32) {
+    pub fn set_time(&mut self, time: f64) {
         self.time = time;
     }
 
     /// Returns the current frame time in seconds.
     #[inline]
-    pub fn time(&self) -> f32 {
+    pub fn time(&self) -> f64 {
         self.time
     }
 

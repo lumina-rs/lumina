@@ -295,7 +295,7 @@ impl Game {
 // Rendering
 // ---------------------------------------------------------------------------
 
-fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn build_quads(game: &Game, width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut q = Vec::with_capacity(4 + game.bricks.len() + 10);
 
     // Background
@@ -328,7 +328,7 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
     }
 
     // Paddle
-    let paddle_glow = (time * 3.0).sin() * 0.08 + 0.15;
+    let paddle_glow = (time * 3.0).sin() as f32 * 0.08 + 0.15;
     q.push(
         Quad::new()
             .at(game.paddle_x, PADDLE_Y)
@@ -361,18 +361,12 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f32) -> Vec<Quad> {
 // ---------------------------------------------------------------------------
 
 struct BreakoutApp {
-    /// Wall-clock-equivalent animation clock in visible seconds, advanced by
-    /// the paced frame delta — frozen while the window is hidden.
-    anim_time: f32,
     game: Game,
 }
 
 impl BreakoutApp {
     fn new() -> Self {
-        Self {
-            anim_time: 0.0,
-            game: Game::new(),
-        }
+        Self { game: Game::new() }
     }
 }
 
@@ -427,8 +421,7 @@ impl App for BreakoutApp {
         // Physics steps on the clamped delta (guards against a large catch-up
         // step tunneling the ball); the visual clock tracks the full paced dt.
         let dt = frame.dt.min(0.05);
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
 
         let (w, h) = (frame.width, frame.height);
         self.game.update(dt, w);
@@ -465,7 +458,12 @@ impl App for BreakoutApp {
                         .text("SPACE to launch")
                         .at(w / 2.0 - 90.0, h / 2.0 + 40.0)
                         .size(22.0)
-                        .color(Color::srgba(1.0, 1.0, 1.0, 0.6 + (time * 2.5).sin() * 0.4))
+                        .color(Color::srgba(
+                            1.0,
+                            1.0,
+                            1.0,
+                            0.6 + (time * 2.5).sin() as f32 * 0.4,
+                        ))
                         .queue();
                 }
                 Phase::Won => {

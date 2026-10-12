@@ -2449,7 +2449,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         quads: &[QuadInstance],
         clear_color: Option<Color>,
-        time: f32,
+        time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
@@ -2466,7 +2466,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         quads: &[QuadInstance],
         clear_color: Option<Color>,
-        time: f32,
+        time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let _span =
@@ -3831,7 +3831,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: Option<Color>,
-        time: f32,
+        time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
@@ -3861,7 +3861,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: Option<Color>,
-        time: f32,
+        time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
         rebuild_counter: u64,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
@@ -6494,7 +6494,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scale: f32,
-        time: f32,
+        time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
         needs_stencil: bool,
         filter: impl Fn(&ClippedGroupRange) -> bool,
@@ -7392,7 +7392,6 @@ impl Compositor {
                                     view: &rtt_view,
                                     transform: layer,
                                 },
-                                time,
                                 scale,
                                 &mut self.state.fidelity,
                             )?;
@@ -7971,7 +7970,6 @@ impl Compositor {
                                         stencil_reference: 1,
                                     }),
                                 },
-                                time,
                                 scale,
                                 &mut self.state.fidelity,
                             )?;
@@ -8300,7 +8298,6 @@ impl Compositor {
                                             view: &rtt_view,
                                             transform,
                                         },
-                                        time,
                                         scale,
                                         &mut self.state.fidelity,
                                     )?;
@@ -8616,7 +8613,6 @@ impl Compositor {
                                 clip_rect: clip_rect_phys,
                                 stencil_test: None,
                             },
-                            time,
                             scale,
                             &mut self.state.fidelity,
                         )?;
@@ -9059,7 +9055,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         quads: &[QuadInstance],
         clear_color: Option<Color>,
-        time: f32,
+        time: f64,
     ) -> Result<(), CompositorError> {
         // Clone Arcs to avoid borrow conflict
         let device = self
@@ -10616,7 +10612,7 @@ impl Compositor {
         origin: [f32; 2],
         needs_stencil: bool,
         textures: Option<&crate::backend::textures::TextureManager>,
-        time: f32,
+        time: f64,
         scale: f32,
     ) -> Result<(), CompositorError> {
         let device = self
@@ -10836,7 +10832,6 @@ impl Compositor {
                                     },
                                 ),
                             },
-                            time,
                             scale,
                             &mut self.state.fidelity,
                         )?;
@@ -11132,7 +11127,6 @@ impl Compositor {
                                 view: &rtt_view,
                                 transform: composite_transform,
                             },
-                            time,
                             scale,
                             &mut self.state.fidelity,
                         )?;
@@ -11313,7 +11307,6 @@ impl Compositor {
                                 physical_dims: (target.width, target.height),
                                 stencil_test: None,
                             },
-                            time,
                             scale,
                             &mut self.state.fidelity,
                         )?;

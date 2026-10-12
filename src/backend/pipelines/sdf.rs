@@ -33,7 +33,8 @@ use crate::backend::cursors::CursorPosition;
 pub struct SdfFrameUniforms {
     /// Viewport size in pixels [width, height]
     pub viewport_size: [f32; 2],
-    /// Time in seconds for animated effects
+    /// Frame time in seconds for animated effects, starting again at 0 every
+    /// 4096 s so `f32` keeps sub-millisecond steps.
     pub time: f32,
     /// Cursor X position in logical pixels
     pub cursor_x: f32,
@@ -79,14 +80,15 @@ impl SdfFrameUniforms {
     /// Size in bytes (48 bytes).
     pub const SIZE: u32 = 48;
 
-    /// Creates frame uniforms with the given parameters.
-    pub fn new(viewport_size: [f32; 2], time: f32, cursor: Option<&CursorPosition>) -> Self {
+    /// Creates frame uniforms with the given parameters. `time` is the
+    /// frame's time in seconds.
+    pub fn new(viewport_size: [f32; 2], time: f64, cursor: Option<&CursorPosition>) -> Self {
         let (cursor_x, cursor_y, cursor_pressure) = cursor
             .map(|c| c.read_with_pressure())
             .unwrap_or((0.0, 0.0, 1.0));
         Self {
             viewport_size,
-            time,
+            time: super::shader_time(time),
             cursor_x,
             cursor_y,
             cursor_pressure,
@@ -116,10 +118,10 @@ impl SdfFrameUniforms {
     }
 
     /// Creates frame uniforms without cursor (cursor at origin, pressure 1.0).
-    pub fn without_cursor(viewport_size: [f32; 2], time: f32) -> Self {
+    pub fn without_cursor(viewport_size: [f32; 2], time: f64) -> Self {
         Self {
             viewport_size,
-            time,
+            time: super::shader_time(time),
             cursor_x: 0.0,
             cursor_y: 0.0,
             cursor_pressure: 1.0,

@@ -349,7 +349,7 @@ impl App {
             return;
         };
 
-        let time = self.start_time.elapsed().as_secs_f32();
+        let time = self.start_time.elapsed().as_secs_f64();
         let clear = wgpu::Color {
             r: BG.r as f64,
             g: BG.g as f64,

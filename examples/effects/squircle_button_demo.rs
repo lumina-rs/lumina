@@ -375,7 +375,7 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
 }
 
 /// Build animated background quads
-fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
+fn build_background_quads(w: f32, h: f32, time: f64) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // Dark gradient base
@@ -389,11 +389,13 @@ fn build_background_quads(w: f32, h: f32, time: f32) -> Vec<Quad> {
 
     // Floating colorful shapes to show backdrop blur effect
     for i in 0..30 {
-        let phase = i as f32 * 0.3 + time * 0.5;
-        let x = (phase.sin() * 0.35 + 0.5) * w;
-        let y = ((phase * 0.7).cos() * 0.35 + 0.5) * h;
+        // Phases in f64: an f32 phase grown from hours of uptime moves in
+        // visible steps.
+        let phase = f64::from(i) * 0.3 + time * 0.5;
+        let x = (phase.sin() * 0.35 + 0.5) as f32 * w;
+        let y = ((phase * 0.7).cos() * 0.35 + 0.5) as f32 * h;
 
-        let hue = ((i as f32 / 30.0) + time * 0.05) % 1.0;
+        let hue = ((f64::from(i) / 30.0 + time * 0.05) % 1.0) as f32;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.7, 0.5);
 
         quads.push(
@@ -446,7 +448,7 @@ struct SquircleApp {
     /// Animation clock in visible seconds — advanced by the paced frame
     /// delta, so it freezes automatically while the window is hidden and
     /// (separately) while the user pauses.
-    anim_time: f32,
+    anim_time: f64,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
@@ -802,7 +804,7 @@ impl App for SquircleApp {
         // already zero across any hidden interval — so this freezes on both
         // pause and occlusion without special-casing either.
         if !self.paused {
-            self.anim_time += frame.dt;
+            self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
         let (w, h) = (frame.width, frame.height);

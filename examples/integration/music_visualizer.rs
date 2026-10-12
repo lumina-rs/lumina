@@ -70,9 +70,15 @@ const COMPLEXITY_LEVELS: [(usize, usize, usize, usize); 5] = [
 // Audio Simulation
 // ============================================================================
 
+/// The ripple's wave phase `time` seconds in, advancing a radian a second,
+/// reduced to one turn in f64 before it narrows to the config's f32.
+fn ripple_phase(time: f64) -> f32 {
+    time.rem_euclid(std::f64::consts::TAU) as f32
+}
+
 #[derive(Debug, Clone)]
 struct AudioSimulator {
-    time: f32,
+    time: f64,
     pattern: AudioPattern,
     bass: f32,
     mids: f32,
@@ -122,13 +128,13 @@ impl FeedbackMode {
         }
     }
 
-    fn to_config(self, time: f32) -> Option<FeedbackConfig> {
+    fn to_config(self, time: f64) -> Option<FeedbackConfig> {
         match self {
             Self::Off => None,
             Self::Tunnel => Some(FeedbackConfig::tunnel()),
             Self::Trails => Some(FeedbackConfig::trails()),
             Self::Psychedelic => Some(FeedbackConfig::psychedelic()),
-            Self::Ripple => Some(FeedbackConfig::ripple(time)),
+            Self::Ripple => Some(FeedbackConfig::ripple(ripple_phase(time))),
         }
     }
 }
@@ -150,21 +156,26 @@ impl AudioSimulator {
     }
 
     fn update(&mut self, dt: f32) {
-        self.time += dt;
+        self.time += f64::from(dt);
 
+        // Waves are taken in f64 and narrowed after: an f32 phase grown from
+        // hours of uptime moves in visible steps.
+        let time = self.time;
+        let wave = |rate: f64, offset: f64| (time * rate + offset).sin() as f32;
         let (tb, tm, th) = match self.pattern {
             AudioPattern::Ambient => {
-                let wave1 = (self.time * 0.3).sin() * 0.5 + 0.5;
-                let wave2 = (self.time * 0.5 + 1.0).sin() * 0.5 + 0.5;
-                let wave3 = (self.time * 0.7 + 2.0).sin() * 0.5 + 0.5;
+                let wave1 = wave(0.3, 0.0) * 0.5 + 0.5;
+                let wave2 = wave(0.5, 1.0) * 0.5 + 0.5;
+                let wave3 = wave(0.7, 2.0) * 0.5 + 0.5;
                 (wave1 * 0.6 + 0.2, wave2 * 0.5 + 0.3, wave3 * 0.4 + 0.2)
             }
             AudioPattern::Pulse => {
-                let beat = (self.time * 2.0 * std::f32::consts::PI).sin();
+                let beat = wave(std::f64::consts::TAU, 0.0);
                 let beat_env = (beat * 0.5 + 0.5).powf(3.0);
-                let offbeat = ((self.time + 0.25) * 4.0 * std::f32::consts::PI).sin();
+                // A quarter beat late at twice the rate: (t + 0.25)·4π.
+                let offbeat = wave(2.0 * std::f64::consts::TAU, std::f64::consts::PI);
                 let offbeat_env = (offbeat * 0.5 + 0.5).powf(6.0);
-                let melody = (self.time * 1.2).sin() * 0.5 + 0.5;
+                let melody = wave(1.2, 0.0) * 0.5 + 0.5;
                 (
                     beat_env * 0.8 + 0.15,
                     melody * 0.6 + 0.2,
@@ -172,10 +183,10 @@ impl AudioSimulator {
                 )
             }
             AudioPattern::Chaos => {
-                let f1 = (self.time * 2.3).sin();
-                let f2 = (self.time * 3.7).sin();
-                let f3 = (self.time * 5.1).sin();
-                let f4 = (self.time * 7.3).sin();
+                let f1 = wave(2.3, 0.0);
+                let f2 = wave(3.7, 0.0);
+                let f3 = wave(5.1, 0.0);
+                let f4 = wave(7.3, 0.0);
                 let bass = ((f1 + f2 * 0.5) * 0.33 + 0.5).powf(2.0);
                 let mids = ((f2 + f3 * 0.6) * 0.33 + 0.5).clamp(0.0, 1.0);
                 let highs = ((f3 + f4 * 0.7) * 0.33 + 0.5).clamp(0.0, 1.0);
@@ -502,7 +513,7 @@ impl WanderingParticle {
     fn update(
         &mut self,
         dt: f32,
-        time: f32,
+        time: f64,
         width: f32,
         height: f32,
         audio: &AudioSimulator,
@@ -522,9 +533,9 @@ impl WanderingParticle {
         };
 
         // Flowing noise-based direction changes
-        let noise_time = time * 0.3 + self.noise_offset;
+        let noise_time = time * 0.3 + f64::from(self.noise_offset);
         let noise_angle =
-            (noise_time.sin() + (noise_time * 1.7).cos() * 0.5) * std::f32::consts::PI;
+            (noise_time.sin() + (noise_time * 1.7).cos() * 0.5) as f32 * std::f32::consts::PI;
         let speed = 40.0 + audio_level * 80.0;
 
         self.target_vx = noise_angle.cos() * speed;
@@ -618,30 +629,31 @@ impl ColorTheme {
 
     fn particle_color(
         self,
-        time: f32,
+        time: f64,
         energy: f32,
         hue_offset: f32,
         band: u8,
         layer: ParticleLayer,
     ) -> Color {
-        let t = time * 0.1 + hue_offset;
+        let t = time * 0.1 + f64::from(hue_offset);
+        let swing = |rate: f64| (t * rate).sin() as f32;
         let band_shift = band as f32 * 0.15;
 
         let (h, s, l) = match self {
             Self::Nebula => {
-                let h = 270.0 + (t * 30.0).sin() * 40.0 + band_shift * 60.0;
+                let h = 270.0 + swing(30.0) * 40.0 + band_shift * 60.0;
                 (h, 0.8, 0.5 + energy * 0.2)
             }
             Self::Aurora => {
-                let h = 150.0 + (t * 25.0).sin() * 50.0 + band_shift * 40.0;
+                let h = 150.0 + swing(25.0) * 50.0 + band_shift * 40.0;
                 (h, 0.7, 0.45 + energy * 0.25)
             }
             Self::Sunset => {
-                let h = 20.0 + (t * 20.0).sin() * 30.0 + band_shift * 50.0;
+                let h = 20.0 + swing(20.0) * 30.0 + band_shift * 50.0;
                 (h, 0.85, 0.5 + energy * 0.2)
             }
             Self::Ocean => {
-                let h = 200.0 + (t * 15.0).sin() * 30.0 + band_shift * 30.0;
+                let h = 200.0 + swing(15.0) * 30.0 + band_shift * 30.0;
                 (h, 0.6, 0.4 + energy * 0.3)
             }
             Self::Monochrome => (220.0, 0.05, 0.6 + energy * 0.3),
@@ -788,12 +800,12 @@ struct VisualizerApp {
     enable_blur: bool,
     feedback_mode: FeedbackMode,
     paused: bool,
-    pause_time: f32,
+    pause_time: f64,
     /// Accumulated seconds the user has spent paused, subtracted from the
     /// pacer's visible clock to yield the playing timeline. The pacer
     /// freezes while the window is hidden; this offset freezes while the
     /// user has hit Space.
-    time_offset: f32,
+    time_offset: f64,
 
     // FPS tracking
     frame_count: u64,
@@ -871,7 +883,7 @@ impl VisualizerApp {
             + self.wanderers.len()
     }
 
-    fn run_physics_tick(&mut self, dt: f32, time: f32, width: f32, height: f32) {
+    fn run_physics_tick(&mut self, dt: f32, time: f64, width: f32, height: f32) {
         self.audio.update(dt);
 
         for p in &mut self.far_particles {
@@ -914,7 +926,7 @@ impl VisualizerApp {
         &self,
         width: f32,
         height: f32,
-        time: f32,
+        time: f64,
     ) -> (Vec<Quad>, Vec<BackdropRegion>, Vec<Quad>) {
         let cx = width / 2.0;
         let cy = height / 2.0;
@@ -1001,20 +1013,20 @@ impl VisualizerApp {
             // Three floating blur panels that drift across the screen
             let panel_positions = [
                 (
-                    100.0 + (time * 0.15).sin() * 80.0,
-                    100.0 + (time * 0.2).cos() * 60.0,
+                    100.0 + (time * 0.15).sin() as f32 * 80.0,
+                    100.0 + (time * 0.2).cos() as f32 * 60.0,
                     200.0 + energy * 40.0,
                     150.0 + energy * 30.0,
                 ),
                 (
-                    width - 350.0 + (time * 0.12).cos() * 70.0,
-                    height - 300.0 + (time * 0.18).sin() * 50.0,
+                    width - 350.0 + (time * 0.12).cos() as f32 * 70.0,
+                    height - 300.0 + (time * 0.18).sin() as f32 * 50.0,
                     220.0 + energy * 50.0,
                     180.0 + energy * 35.0,
                 ),
                 (
-                    cx - 120.0 + (time * 0.1).sin() * 100.0,
-                    cy + 80.0 + (time * 0.14).cos() * 80.0,
+                    cx - 120.0 + (time * 0.1).sin() as f32 * 100.0,
+                    cy + 80.0 + (time * 0.14).cos() as f32 * 80.0,
                     240.0 + energy * 60.0,
                     120.0 + energy * 25.0,
                 ),
@@ -1068,8 +1080,10 @@ impl VisualizerApp {
             for i in 0..hex_count {
                 let hex_radius = 80.0 + i as f32 * 60.0 + self.audio.mids() * 30.0;
                 let hex_size = 25.0 + i as f32 * 10.0;
-                let hex_rotation =
-                    time * (20.0 - i as f32 * 5.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                // Degrees, reduced to one turn in f64.
+                let hex_rotation = (time * f64::from(20.0 - i as f32 * 5.0)).rem_euclid(360.0)
+                    as f32
+                    * if i % 2 == 0 { 1.0 } else { -1.0 };
                 let hex_color = self.color_theme.ring_color(energy, i);
 
                 foreground_quads.push(
@@ -1115,8 +1129,9 @@ impl VisualizerApp {
             let tri_count = 8;
             let tri_radius = 140.0 + self.audio.bass() * 40.0;
             let tri_size = 12.0 + self.audio.mids() * 8.0;
+            let tri_rotation = (time * 0.2).rem_euclid(std::f64::consts::TAU) as f32;
             for i in 0..tri_count {
-                let angle = (i as f32 / tri_count as f32) * std::f32::consts::TAU + time * 0.2;
+                let angle = (i as f32 / tri_count as f32) * std::f32::consts::TAU + tri_rotation;
                 let tri_x = cx + angle.cos() * tri_radius;
                 let tri_y = cy + angle.sin() * tri_radius;
                 let tri_color = self.color_theme.particle_color(
@@ -1151,7 +1166,7 @@ impl VisualizerApp {
                 );
             }
 
-            let line_rotation = time * 0.1;
+            let line_rotation = (time * 0.1).rem_euclid(std::f64::consts::TAU) as f32;
             for i in 0..RADIAL_LINE_COUNT {
                 let angle =
                     (i as f32 / RADIAL_LINE_COUNT as f32) * std::f32::consts::TAU + line_rotation;
@@ -1189,7 +1204,7 @@ impl VisualizerApp {
 
         // === Central animated star (pulses with bass) ===
         let star_size = 40.0 + self.audio.bass() * 60.0;
-        let star_rotation = time * 30.0; // Slow rotation
+        let star_rotation = (time * 30.0).rem_euclid(360.0) as f32; // Slow rotation, degrees
         let star_color = self
             .color_theme
             .particle_color(time, energy, 0.0, 0, ParticleLayer::Near);
@@ -1363,13 +1378,13 @@ impl VisualizerApp {
 
     /// The pacer's raw visible-seconds clock, frozen while the window is
     /// hidden. Zero until the pacer exists.
-    fn pacer_seconds(&self, now: Instant) -> f32 {
+    fn pacer_seconds(&self, now: Instant) -> f64 {
         self.pacer.as_ref().map_or(0.0, |p| p.time(now))
     }
 
     /// The playing timeline: pacer visible-time minus the paused offset,
     /// or the frozen snapshot while the user has paused.
-    fn visible_time(&self, now: Instant) -> f32 {
+    fn visible_time(&self, now: Instant) -> f64 {
         if self.paused {
             self.pause_time
         } else {
@@ -1425,7 +1440,7 @@ impl VisualizerApp {
 
         // Update feedback config for animated modes (Ripple has time-varying phase)
         if self.feedback_mode == FeedbackMode::Ripple {
-            compositor.update_feedback(FeedbackConfig::ripple(time));
+            compositor.update_feedback(FeedbackConfig::ripple(ripple_phase(time)));
         }
 
         let output = match gpu.surface.get_current_texture() {

@@ -45,18 +45,23 @@ pub(super) fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32)
 pub(super) fn apply_continuous_animation(
     style: &mut Style,
     animation: &ContinuousAnimation,
-    time: f32,
+    time: f64,
 ) {
+    use std::f32::consts::TAU;
+    // How far into its cycle an animation at `hz` is, in turns. Taken in f64
+    // and only the fraction kept: an f32 angle or phase grown from hours of
+    // uptime only lands on whole-degree steps.
+    let turns = |hz: f32| (f64::from(hz) * time).fract() as f32;
     match *animation {
         ContinuousAnimation::Rotate(rps) => {
-            style.rotation += rps * std::f32::consts::TAU * time;
+            style.rotation += TAU * turns(rps);
         }
         ContinuousAnimation::Pulse {
             frequency,
             min,
             max,
         } => {
-            let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
+            let t = (TAU * turns(frequency)).sin() * 0.5 + 0.5;
             let opacity = min + (max - min) * t;
             style.opacity *= opacity;
         }
@@ -65,7 +70,7 @@ pub(super) fn apply_continuous_animation(
             min,
             max,
         } => {
-            let t = (std::f32::consts::TAU * frequency * time).sin() * 0.5 + 0.5;
+            let t = (TAU * turns(frequency)).sin() * 0.5 + 0.5;
             let scale = min + (max - min) * t;
             style.scale_3d[0] *= scale;
             style.scale_3d[1] *= scale;
@@ -79,7 +84,7 @@ pub(super) fn apply_continuous_animation(
             // Translation and rotation run a quarter-cycle apart (sin vs cos)
             // so a combined shake wobbles instead of sliding in one axis.
             // `phase` (in turns) lets sibling elements desync.
-            let w = std::f32::consts::TAU * (frequency * time + phase);
+            let w = TAU * (turns(frequency) + phase);
             style.translation[0] += amplitude * w.sin();
             style.rotation += angle.to_radians() * w.cos();
         }
@@ -87,8 +92,32 @@ pub(super) fn apply_continuous_animation(
 }
 
 #[cfg(test)]
-mod shake_tests {
+mod continuous_animation_tests {
     use super::*;
+
+    #[test]
+    fn rotation_steps_evenly_after_a_week() {
+        // A turn a second at 240 Hz, a week of uptime in: every frame turns
+        // the element by the same 1.5°.
+        let anim = ContinuousAnimation::Rotate(1.0);
+        let angle_at = |time: f64| {
+            let mut style = Style::default();
+            apply_continuous_animation(&mut style, &anim, time);
+            style.rotation
+        };
+        let week = 7.0 * 24.0 * 3600.0;
+        let step = std::f32::consts::TAU / 240.0;
+        let mut previous = angle_at(week);
+        for k in 1..=240 {
+            let angle = angle_at(week + f64::from(k) / 240.0);
+            let turned = (angle - previous).rem_euclid(std::f32::consts::TAU);
+            assert!(
+                (turned - step).abs() < 1e-4,
+                "frame {k} turned {turned} rad, not {step}"
+            );
+            previous = angle;
+        }
+    }
 
     #[test]
     fn shake_translates_within_amplitude_and_rotates_within_angle() {
@@ -101,7 +130,7 @@ mod shake_tests {
         let max_rot = 4.0_f32.to_radians();
         // Sweep a full second; offsets must stay inside their peaks.
         for i in 0..=240 {
-            let t = i as f32 / 240.0;
+            let t = f64::from(i) / 240.0;
             let mut style = Style::default();
             apply_continuous_animation(&mut style, &anim, t);
             assert!(style.translation[0].abs() <= 6.0 + 1e-4);

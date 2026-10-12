@@ -275,7 +275,7 @@ struct SurfaceEffectApp {
     /// Animation clock in visible seconds — advanced by the paced frame
     /// delta, so it freezes automatically while the window is hidden and
     /// (separately) while the user pauses.
-    anim_time: f32,
+    anim_time: f64,
     paused: bool,
 }
 
@@ -343,7 +343,7 @@ impl App for SurfaceEffectApp {
         // already zero across any hidden interval — so this freezes on both
         // pause and occlusion without special-casing either.
         if !self.paused {
-            self.anim_time += frame.dt;
+            self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
         let paused = self.paused;

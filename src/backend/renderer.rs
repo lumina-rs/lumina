@@ -423,7 +423,7 @@ pub struct Renderer<'window> {
     design_tokens: crate::DesignTokens,
     // The `time` of the last `frame()`, from which the next frame's `dt` is
     // taken for the verbs that lay a tree out themselves.
-    last_frame_time: Option<f32>,
+    last_frame_time: Option<f64>,
 
     // Text measurer for ViewTree layout in builds without the `text` feature,
     // installed via `set_text_measurer`. Text builds measure with the
@@ -2432,7 +2432,9 @@ impl<'window> Renderer<'window> {
     ///
     /// # Arguments
     /// * `clear_color` - Background color to clear with
-    /// * `time` - Current time in seconds for animated effects
+    /// * `time` - Current time in seconds for animated effects, such as
+    ///   [`FramePacer::time`](crate::FramePacer::time). `f64`, so continuous
+    ///   animations keep sub-millisecond steps however long the app runs.
     ///
     /// # Errors
     /// Returns an error if the surface texture cannot be acquired.
@@ -2450,7 +2452,7 @@ impl<'window> Renderer<'window> {
     pub fn frame(
         &mut self,
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Result<Frame<'_, 'window>, RenderError> {
         // Acquire surface texture upfront
         let output = match self.surface.get_current_texture() {
@@ -2482,7 +2484,7 @@ impl<'window> Renderer<'window> {
         let dt = self
             .last_frame_time
             .replace(time)
-            .map_or(0.0, |previous| (time - previous).max(0.0));
+            .map_or(0.0, |previous| (time - previous).max(0.0) as f32);
 
         Ok(Frame {
             renderer: self,
@@ -2859,7 +2861,7 @@ pub struct Frame<'r, 'window> {
     output: wgpu::SurfaceTexture,
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
-    time: f32,
+    time: f64,
     /// Seconds since the previous frame; the size springs of a tree this
     /// frame lays out advance by it.
     dt: f32,

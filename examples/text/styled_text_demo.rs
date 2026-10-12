@@ -25,13 +25,7 @@ use lumina::{Color, Quad};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-/// Application state.
-#[derive(Default)]
-struct StyledTextApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
-}
+struct StyledTextApp;
 
 impl App for StyledTextApp {
     fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
@@ -62,11 +56,9 @@ impl App for StyledTextApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-
         let width = frame.width;
         let height = frame.height;
-        let time = self.anim_time;
+        let time = frame.time;
         let renderer = &mut *frame.renderer;
 
         // Create background panels with gradients
@@ -107,7 +99,7 @@ impl App for StyledTextApp {
                     Color::srgba(0.2, 0.8, 0.4, 0.8),
                     Color::srgba(0.8, 0.4, 0.2, 0.8),
                 )
-                .gradient_angle_degrees(time * 0.5)
+                .gradient_angle_degrees((time * 0.5).rem_euclid(360.0) as f32)
                 .corner_radius(8.0)
                 .skew(-0.15),
         ];
@@ -220,7 +212,7 @@ impl App for StyledTextApp {
             .queue();
 
         // Animated text with cycling hue
-        let hue = (time * 0.3).sin() * 0.5 + 0.5;
+        let hue = (time * 0.3).sin() as f32 * 0.5 + 0.5;
         let (r, g, b) = hsv_to_rgb(hue, 0.8, 1.0);
 
         renderer
@@ -230,7 +222,7 @@ impl App for StyledTextApp {
             .color(Color::srgba(r, g, b, 1.0))
             .outline([0.0, 0.0, 0.0, 0.9], 1.5)
             .shadow([0.0, 0.0, 0.0, 0.5], [2.0, 2.0])
-            .italic((time * 2.0).sin() * 0.1)
+            .italic((time * 2.0).sin() as f32 * 0.1)
             .queue();
 
         // Non-uniform scale: glyphs are transformed geometrically, so no
@@ -259,7 +251,7 @@ impl App for StyledTextApp {
         }
 
         // Animated transforms: skew, scale, and rotation all compose.
-        let pulse = 1.0 + (time * 3.0).sin() * 0.2;
+        let pulse = 1.0 + (time * 3.0).sin() as f32 * 0.2;
         renderer
             .text("Pulsing")
             .at(80.0, 700.0)
@@ -273,18 +265,18 @@ impl App for StyledTextApp {
             .at(210.0, 700.0)
             .size(22.0)
             .color(Color::srgba(1.0, 0.5, 0.8, 1.0))
-            .rotation((time * 1.5).sin() * 0.15)
+            .rotation((time * 1.5).sin() as f32 * 0.15)
             .queue();
 
-        let combo = 1.0 + (time * 2.0).cos() * 0.15;
+        let combo = 1.0 + (time * 2.0).cos() as f32 * 0.15;
         renderer
             .text("Combined!")
             .at(350.0, 700.0)
             .size(22.0)
             .color(Color::srgba(0.6, 1.0, 0.6, 1.0))
-            .italic((time * 1.5).sin() * 0.2)
+            .italic((time * 1.5).sin() as f32 * 0.2)
             .scale(combo, combo)
-            .rotation((time * 0.3).sin() * 0.1)
+            .rotation((time * 0.3).sin() as f32 * 0.1)
             .queue();
 
         // Stats line
@@ -318,7 +310,7 @@ impl App for StyledTextApp {
 }
 
 #[cfg(feature = "text-sdf")]
-fn queue_sdf_text(renderer: &mut lumina::Renderer, time: f32, width: f32) {
+fn queue_sdf_text(renderer: &mut lumina::Renderer, time: f64, width: f32) {
     let x_offset = width / 2.0 + 40.0;
 
     // SDF section title
@@ -342,7 +334,7 @@ fn queue_sdf_text(renderer: &mut lumina::Renderer, time: f32, width: f32) {
         .queue();
 
     // Animated scaling text - demonstrates resolution independence
-    let scale = 1.0 + (time * 1.5).sin() * 0.3; // 0.7 to 1.3
+    let scale = 1.0 + (time * 1.5).sin() as f32 * 0.3; // 0.7 to 1.3
 
     renderer
         .text("Smooth Scaling")
@@ -411,6 +403,6 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
 fn main() {
     AppLoop::new("Lumina Styled Text Demo")
         .size(1000, 860)
-        .run(StyledTextApp::default())
+        .run(StyledTextApp)
         .expect("event loop failed");
 }

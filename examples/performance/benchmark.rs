@@ -522,7 +522,7 @@ impl BenchmarkApp {
                 .render(
                     &gpu.device,
                     &gpu.queue,
-                    RenderRequest::new(&mut encoder, &view, &quads, clear_color, time),
+                    RenderRequest::new(&mut encoder, &view, &quads, clear_color, f64::from(time)),
                 )
                 .expect("render failed"),
             Path::Instances => compositor
@@ -534,7 +534,7 @@ impl BenchmarkApp {
                         output: &view,
                         instances: &instances,
                         clear_color,
-                        time,
+                        time: f64::from(time),
                         damage: None,
                         texture: None,
                         textures: None,

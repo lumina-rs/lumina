@@ -17,7 +17,7 @@ use lumina::backend::RenderError;
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_quads(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // Background card with shadow and subtle border
@@ -32,7 +32,7 @@ fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     );
 
     // Animated floating card (position animated)
-    let bob = (time * 2.0).sin() * 10.0;
+    let bob = (time * 2.0).sin() as f32 * 10.0;
     quads.push(
         Quad::new()
             .at(100.0, 120.0 + bob)
@@ -55,7 +55,7 @@ fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     );
 
     // Rotating card
-    let rotation_deg = time * 0.5 * 180.0 / std::f32::consts::PI;
+    let rotation_deg = (time * 0.5).to_degrees().rem_euclid(360.0) as f32;
     quads.push(
         Quad::new()
             .at(580.0, 140.0)
@@ -112,12 +112,7 @@ fn create_quads(width: f32, height: f32, time: f32) -> Vec<Quad> {
     quads
 }
 
-#[derive(Default)]
-struct HelloApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
-}
+struct HelloApp;
 
 impl App for HelloApp {
     fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
@@ -141,8 +136,7 @@ impl App for HelloApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let quads = create_quads(frame.width, frame.height, self.anim_time);
+        let quads = create_quads(frame.width, frame.height, frame.time);
 
         // That's it! One call to render everything.
         frame
@@ -154,7 +148,7 @@ impl App for HelloApp {
                     b: 0.08,
                     a: 1.0,
                 },
-                self.anim_time,
+                frame.time,
             )?
             .quads(&quads)
             .present()?;
@@ -166,6 +160,6 @@ fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Hello")
         .size(800, 600)
-        .run(HelloApp::default())
+        .run(HelloApp)
         .expect("event loop failed");
 }

@@ -415,7 +415,7 @@ fn golden_continuous_rotate() {
     let mut ctx = InteractionContext::new();
 
     for frame in 0..FRAME_COUNT {
-        let time = (frame + 1) as f32 * dt;
+        let time = f64::from((frame + 1) as f32 * dt);
         ctx.set_time(time);
 
         let view = View::new()
@@ -480,7 +480,7 @@ fn golden_continuous_pulse() {
     let mut ctx = InteractionContext::new();
 
     for frame in 0..FRAME_COUNT {
-        let time = (frame + 1) as f32 * dt;
+        let time = f64::from((frame + 1) as f32 * dt);
         ctx.set_time(time);
 
         let view = View::new()

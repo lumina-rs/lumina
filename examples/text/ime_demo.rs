@@ -139,7 +139,7 @@ impl App {
         };
 
         let (width, height) = renderer.size();
-        let time = self.start_time.elapsed().as_secs_f32();
+        let time = self.start_time.elapsed().as_secs_f64();
         let text_area_width = width - PADDING * 2.0 - 40.0;
         let text_origin = [PADDING + 20.0, PADDING + 70.0];
 

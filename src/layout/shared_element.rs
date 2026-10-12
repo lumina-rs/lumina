@@ -1160,7 +1160,7 @@ fn walk_screen_morph_endpoints(
     forced: bool,
 ) {
     let mut neutral = super::InteractionContext::new();
-    neutral.set_time(transition.flight_time);
+    neutral.set_time(f64::from(transition.flight_time));
     for morph in &mut transition.morphs {
         // A relaid endpoint owns its fragment through the per-frame reflow at
         // the layout tail (screen trees have a text measurer there); its

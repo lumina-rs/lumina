@@ -126,9 +126,9 @@ struct GameHudApp {
     pacer: Option<FramePacer>,
     /// Background-scene clock in visible seconds. Advanced by the paced
     /// frame delta and held still while `paused`.
-    scene_time: f32,
+    scene_time: f64,
     /// Paced time of the previous rendered frame, for deriving the delta.
-    last_paced: f32,
+    last_paced: f64,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
@@ -222,11 +222,14 @@ impl GameHudApp {
 }
 
 /// Creates an animated game scene background.
-fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_game_background(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(150);
 
+    // The time-driven terms are taken in f64 and narrowed after: an f32 sum
+    // of hours of seconds moves in visible steps.
+
     // Moving gradient background (camera pan simulation)
-    let pan_offset = (time * 0.3).sin() * 100.0;
+    let pan_offset = ((time * 0.3).sin() * 100.0) as f32;
     let strip_count = 16;
     let strip_height = height / strip_count as f32 + 10.0;
     for i in 0..strip_count {
@@ -234,8 +237,8 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
         let y = base_y.rem_euclid(height + strip_height) - strip_height;
 
         // Color cycling (lighting changes)
-        let hue = (i as f32 / strip_count as f32 + time * 0.08) % 1.0;
-        let intensity = 0.3 + (time * 0.5 + i as f32 * 0.2).sin().abs() * 0.2;
+        let hue = ((f64::from(i) / f64::from(strip_count) + time * 0.08) % 1.0) as f32;
+        let intensity = 0.3 + ((time * 0.5 + f64::from(i) * 0.2).sin().abs() * 0.2) as f32;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.6, intensity);
 
         instances.push(
@@ -248,7 +251,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Explosion flashes (random bright spots)
     for i in 0..5 {
-        let flash_phase = (time * 3.0 + i as f32 * 1.7).sin();
+        let flash_phase = (time * 3.0 + f64::from(i) * 1.7).sin() as f32;
         if flash_phase > 0.7 {
             let flash_intensity = (flash_phase - 0.7) / 0.3;
             let x = (i as f32 * 0.19 + 0.1).fract() * width;
@@ -267,11 +270,11 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
 
     // Floating game elements (enemies, items, etc.)
     for i in 0..30 {
-        let phase = i as f32 * 0.33 + time * 0.6;
-        let x = (phase.sin() * 0.45 + 0.5) * width;
-        let y = ((phase * 0.7).cos() * 0.4 + 0.5) * height;
+        let phase = f64::from(i) * 0.33 + time * 0.6;
+        let x = (phase.sin() * 0.45 + 0.5) as f32 * width;
+        let y = ((phase * 0.7).cos() * 0.4 + 0.5) as f32 * height;
 
-        let hue = (i as f32 / 30.0 + time * 0.1) % 1.0;
+        let hue = ((f64::from(i) / 30.0 + time * 0.1) % 1.0) as f32;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
 
         instances.push(
@@ -286,7 +289,7 @@ fn create_game_background(width: f32, height: f32, time: f32) -> Vec<Quad> {
     // High contrast elements (tests linear color space)
     for i in 0..4 {
         let x = 200.0 + i as f32 * 350.0;
-        let y = height - 100.0 + (time * 2.5 + i as f32).sin() * 20.0;
+        let y = height - 100.0 + ((time * 2.5 + f64::from(i)).sin() * 20.0) as f32;
         let brightness = if i % 2 == 0 { 1.0 } else { 0.02 };
 
         instances.push(

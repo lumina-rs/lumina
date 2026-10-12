@@ -81,7 +81,7 @@ struct VibrancyApp {
     /// Animation clock in visible seconds — advanced by the paced frame
     /// delta, so it freezes automatically while the window is hidden and
     /// (separately) while the user pauses.
-    anim_time: f32,
+    anim_time: f64,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
@@ -311,7 +311,7 @@ fn create_panel_view_tree(
 }
 
 /// Creates animated background quads for vibrancy showcase.
-fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_background_instances(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(80);
 
     // Gradient background (muted blue-gray to warm gray)
@@ -325,12 +325,12 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
 
     // Floating rectangles with varying saturation (shows vibrancy selective boost)
     for i in 0..40 {
-        let phase = i as f32 * 0.25 + time * 0.8;
-        let x = (phase.sin() * 0.45 + 0.5) * width - 40.0;
-        let y = ((phase * 0.6).cos() * 0.45 + 0.5) * height - 30.0;
+        let phase = f64::from(i) * 0.25 + time * 0.8;
+        let x = (phase.sin() * 0.45 + 0.5) as f32 * width - 40.0;
+        let y = ((phase * 0.6).cos() * 0.45 + 0.5) as f32 * height - 30.0;
 
         let saturation = 0.2 + (i as f32 / 40.0) * 0.5;
-        let hue = ((i as f32 / 40.0) * 2.0 + time * 0.15) % 1.0;
+        let hue = ((f64::from(i) / 40.0 * 2.0 + time * 0.15) % 1.0) as f32;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, saturation, 0.42);
 
         instances.push(
@@ -345,7 +345,7 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
     // High-contrast elements to test linear color space (prevents dark halos)
     for i in 0..6 {
         let x = 100.0 + i as f32 * 300.0;
-        let y = height - 150.0 + (time * 2.0 + i as f32).sin() * 30.0;
+        let y = height - 150.0 + (time * 2.0 + f64::from(i)).sin() as f32 * 30.0;
         let brightness = if i % 2 == 0 { 1.0 } else { 0.05 };
 
         instances.push(
@@ -557,7 +557,7 @@ impl App for VibrancyApp {
         // already zero across any hidden interval — so this freezes on both
         // pause and occlusion without special-casing either.
         if !self.paused {
-            self.anim_time += frame.dt;
+            self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
         let (width, height) = (frame.width, frame.height);

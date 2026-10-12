@@ -180,7 +180,7 @@ pub struct SmoothedCursor {
     /// Timestamp of the last spring step, in seconds. `None` until the first
     /// sample, which snaps to the raw position instead of swooping in from
     /// the spring's default origin.
-    last_time: Option<f32>,
+    last_time: Option<f64>,
 }
 
 impl SmoothedCursor {
@@ -206,7 +206,7 @@ impl SmoothedCursor {
     /// `time` is the frame timestamp in seconds. Repeated calls with the same
     /// timestamp (several passes in one frame) re-target the spring but do not
     /// re-step it, so all passes see one consistent position per frame.
-    pub fn sample(&mut self, raw_x: f32, raw_y: f32, time: f32) -> (f32, f32) {
+    pub fn sample(&mut self, raw_x: f32, raw_y: f32, time: f64) -> (f32, f32) {
         let target = Vec2::new(raw_x, raw_y);
         self.spring.set_target(target);
         match self.last_time {
@@ -216,7 +216,7 @@ impl SmoothedCursor {
                 self.last_time = Some(time);
             }
             Some(last) => {
-                let dt = time - last;
+                let dt = (time - last) as f32;
                 if dt > 0.0 {
                     self.spring.update(dt.min(Self::MAX_STEP));
                     self.last_time = Some(time);
@@ -418,7 +418,7 @@ mod tests {
         smoother.sample(0.0, 0.0, 0.0);
         let mut pos = (0.0, 0.0);
         for frame in 1..=120 {
-            pos = smoother.sample(100.0, 50.0, frame as f32 / 60.0);
+            pos = smoother.sample(100.0, 50.0, f64::from(frame) / 60.0);
         }
         assert!(
             (pos.0 - 100.0).abs() < 0.5 && (pos.1 - 50.0).abs() < 0.5,
@@ -446,7 +446,7 @@ mod tests {
 
         let mut reference = SmoothedCursor::new(630.0, 1.0);
         reference.sample(0.0, 0.0, 0.0);
-        let (rx, _) = reference.sample(100.0, 0.0, SmoothedCursor::MAX_STEP);
+        let (rx, _) = reference.sample(100.0, 0.0, f64::from(SmoothedCursor::MAX_STEP));
 
         assert!(
             (x - rx).abs() < 1e-4,

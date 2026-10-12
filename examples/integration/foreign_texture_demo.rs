@@ -47,7 +47,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 struct ForeignRenderer {
     texture: wgpu::Texture,
     view: Arc<wgpu::TextureView>,
-    time: f32,
+    time: f64,
 }
 
 impl ForeignRenderer {
@@ -99,12 +99,7 @@ impl ForeignRenderer {
                 view: &self.view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: r as f64,
-                        g: g as f64,
-                        b: b as f64,
-                        a: 1.0,
-                    }),
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
@@ -147,7 +142,7 @@ fn viewport_physical_size(renderer: &lumina::Renderer) -> (u32, u32) {
     (((w * scale) as u32).max(1), ((h * scale) as u32).max(1))
 }
 
-fn create_shell_quads(width: f32, height: f32, time: f32, viewport: ForeignTextureId) -> Vec<Quad> {
+fn create_shell_quads(width: f32, height: f32, time: f64, viewport: ForeignTextureId) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // The foreign content, rounded like any quad.
@@ -217,7 +212,7 @@ fn create_shell_quads(width: f32, height: f32, time: f32, viewport: ForeignTextu
     );
 
     // Pulsing activity indicator in status bar
-    let pulse = (time * 3.0).sin() * 0.3 + 0.7;
+    let pulse = (time * 3.0).sin() as f32 * 0.3 + 0.7;
     quads.push(
         Quad::new()
             .at(8.0, height - STATUS_HEIGHT + 8.0)
@@ -234,9 +229,6 @@ fn create_shell_quads(width: f32, height: f32, time: f32, viewport: ForeignTextu
 struct ForeignTextureApp {
     foreign_renderer: Option<ForeignRenderer>,
     foreign_id: Option<ForeignTextureId>,
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
 }
 
 impl App for ForeignTextureApp {
@@ -293,8 +285,7 @@ impl App for ForeignTextureApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
 
         // Foreign renderer produces its content into the shared texture.
         if let Some(foreign) = &mut self.foreign_renderer {

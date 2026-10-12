@@ -176,10 +176,10 @@ struct App {
     paused: bool,
     /// Visible-seconds value at the instant animation was paused. Held as
     /// the frozen clock while `paused`.
-    pause_started_at: f32,
+    pause_started_at: f64,
     /// Total visible seconds spent paused, subtracted from live time so the
     /// animation resumes exactly where it stopped.
-    pause_offset: f32,
+    pause_offset: f64,
     scale_factor: f32,
 }
 
@@ -202,7 +202,7 @@ impl App {
     /// intervals, frozen at the pause instant while paused. Sourcing from
     /// the pacer (rather than a raw `Instant`) freezes the animation while
     /// the window is hidden.
-    fn animation_time(&self, visible_seconds: f32) -> f32 {
+    fn animation_time(&self, visible_seconds: f64) -> f64 {
         if self.paused {
             self.pause_started_at - self.pause_offset
         } else {
@@ -210,7 +210,7 @@ impl App {
         }
     }
 
-    fn toggle_pause(&mut self, visible_seconds: f32) {
+    fn toggle_pause(&mut self, visible_seconds: f64) {
         if self.paused {
             self.pause_offset += visible_seconds - self.pause_started_at;
             self.paused = false;

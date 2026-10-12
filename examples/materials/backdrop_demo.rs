@@ -40,9 +40,6 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 const FPS_SAMPLE_COUNT: usize = 120;
 
 struct BackdropApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — freezes automatically while the window is hidden.
-    anim_time: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     blur_radius: f32,
@@ -57,7 +54,6 @@ struct BackdropApp {
 impl BackdropApp {
     fn new() -> Self {
         Self {
-            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             blur_radius: 16.0,
@@ -93,16 +89,18 @@ impl BackdropApp {
 }
 
 /// Creates animated background quads.
-fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> {
+fn create_background_instances(width: f32, height: f32, time: f64) -> Vec<Quad> {
     let mut instances = Vec::with_capacity(100);
 
     // Animated colorful rectangles as background content
     for i in 0..50 {
-        let phase = i as f32 * 0.3 + time;
-        let x = (phase.sin() * 0.4 + 0.5) * width - 60.0;
-        let y = ((phase * 0.7).cos() * 0.4 + 0.5) * height - 40.0;
+        // Phases in f64: an f32 phase grown from hours of uptime moves in
+        // visible steps.
+        let phase = f64::from(i) * 0.3 + time;
+        let x = (phase.sin() * 0.4 + 0.5) as f32 * width - 60.0;
+        let y = ((phase * 0.7).cos() * 0.4 + 0.5) as f32 * height - 40.0;
 
-        let hue = ((i as f32 / 50.0) + time * 0.1) % 1.0;
+        let hue = ((f64::from(i) / 50.0 + time * 0.1) % 1.0) as f32;
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.9, 0.6);
 
         instances.push(
@@ -117,10 +115,10 @@ fn create_background_instances(width: f32, height: f32, time: f32) -> Vec<Quad> 
 
     // Add some larger shapes orbiting the center
     for i in 0..10 {
-        let angle = i as f32 * std::f32::consts::TAU / 10.0 + time * 0.3;
+        let angle = f64::from(i) * std::f64::consts::TAU / 10.0 + time * 0.3;
         let radius = 200.0;
-        let x = width / 2.0 + angle.cos() * radius - 75.0;
-        let y = height / 2.0 + angle.sin() * radius - 50.0;
+        let x = width / 2.0 + angle.cos() as f32 * radius - 75.0;
+        let y = height / 2.0 + angle.sin() as f32 * radius - 50.0;
 
         instances.push(
             Quad::new()
@@ -332,10 +330,9 @@ impl App for BackdropApp {
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         let frame_start = Instant::now();
 
-        // frame.dt is paced (zero across any hidden interval), so the
-        // animation freezes on occlusion without special-casing it.
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        // Paced time: frozen while the window is hidden, so the background
+        // resumes in place on reveal.
+        let time = frame.time;
         let (width, height) = (frame.width, frame.height);
 
         // Background: procedural animated content.

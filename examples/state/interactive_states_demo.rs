@@ -182,9 +182,6 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
 #[derive(Default)]
 struct InteractiveStatesApp {
     view_tree: Option<ViewTree>,
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen while the window is hidden.
-    anim_time: f32,
     mouse_pos: (f32, f32),
 }
 
@@ -258,9 +255,6 @@ impl App for InteractiveStatesApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // Advance animations with the paced frame delta so transitions
-        // freeze while the window is hidden.
-        self.anim_time += frame.dt;
         frame
             .renderer
             .interaction_state_mut()
@@ -279,7 +273,7 @@ impl App for InteractiveStatesApp {
                     b: 0.12,
                     a: 1.0,
                 },
-                self.anim_time,
+                frame.time,
             )?
             .animated_view_tree(tree)
             .present()?;

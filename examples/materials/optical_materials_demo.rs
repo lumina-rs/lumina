@@ -91,9 +91,6 @@ fn create_presets() -> Vec<PresetInfo> {
 // ============================================================================
 
 struct OpticalMaterialsApp {
-    /// Animation clock in visible seconds, advanced by the paced frame
-    /// delta — frozen automatically while the window is hidden.
-    anim_time: f32,
     frame_times: VecDeque<f64>,
     frame_count: u64,
     cursor_pos: (f32, f32),
@@ -107,7 +104,6 @@ struct OpticalMaterialsApp {
 impl OpticalMaterialsApp {
     fn new() -> Self {
         Self {
-            anim_time: 0.0,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             cursor_pos: (0.0, 0.0),
@@ -127,20 +123,20 @@ impl OpticalMaterialsApp {
         1.0 / avg_frame_time
     }
 
-    fn create_background_quads(&self, width: f32, height: f32, time: f32) -> Vec<Quad> {
+    fn create_background_quads(&self, width: f32, height: f32, time: f64) -> Vec<Quad> {
         let mut quads = Vec::new();
 
         // Animated background with colorful shapes
         let base_hue = if self.animating { time * 0.1 } else { 0.0 };
 
         for i in 0..12 {
-            let angle = (i as f32 / 12.0) * std::f32::consts::TAU + base_hue;
-            let radius = 200.0 + (time * 0.5 + i as f32).sin() * 50.0;
+            let angle = f64::from(i) / 12.0 * std::f64::consts::TAU + base_hue;
+            let radius = 200.0 + (time * 0.5 + f64::from(i)).sin() as f32 * 50.0;
 
-            let cx = width / 2.0 + angle.cos() * radius;
-            let cy = height / 2.0 + angle.sin() * radius;
+            let cx = width / 2.0 + angle.cos() as f32 * radius;
+            let cy = height / 2.0 + angle.sin() as f32 * radius;
 
-            let hue = (i as f32 / 12.0 + base_hue * 0.1) % 1.0;
+            let hue = ((f64::from(i) / 12.0 + base_hue * 0.1) % 1.0) as f32;
             let color = hsv_to_rgb(hue, 0.7, 0.9);
 
             quads.push(
@@ -154,11 +150,11 @@ impl OpticalMaterialsApp {
 
         // Additional floating shapes
         for i in 0..8 {
-            let t = time * 0.3 + i as f32 * 0.8;
-            let x = (t.sin() * 0.4 + 0.5) * width;
-            let y = (t.cos() * 0.3 + 0.5) * height;
+            let t = time * 0.3 + f64::from(i) * 0.8;
+            let x = (t.sin() * 0.4 + 0.5) as f32 * width;
+            let y = (t.cos() * 0.3 + 0.5) as f32 * height;
 
-            let hue = (i as f32 / 8.0 + base_hue * 0.15) % 1.0;
+            let hue = ((f64::from(i) / 8.0 + base_hue * 0.15) % 1.0) as f32;
             let color = hsv_to_rgb(hue, 0.6, 0.8);
 
             quads.push(
@@ -308,8 +304,7 @@ impl App for OpticalMaterialsApp {
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         let frame_start = Instant::now();
 
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
         let (width, height) = (frame.width, frame.height);
 
         // Build all quads first (immutable borrows of self)

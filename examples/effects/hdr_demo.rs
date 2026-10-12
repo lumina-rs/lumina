@@ -194,8 +194,8 @@ fn build_gradient_bar(theme: &Theme, width: f32) -> View {
         .child(row)
 }
 
-fn build_animated_ring(theme: &Theme, time: f32) -> View {
-    let pulse = (time * 1.5).sin() * 0.5 + 0.5;
+fn build_animated_ring(theme: &Theme, time: f64) -> View {
+    let pulse = (time * 1.5).sin() as f32 * 0.5 + 0.5;
     let brightness = 2.0 + pulse * 6.0;
 
     let glow_color = Color::srgba(0.3 * brightness, 0.6 * brightness, 1.0 * brightness, 1.0);
@@ -261,7 +261,7 @@ fn build_ui(
     supports_hdr: bool,
     surface_format: &str,
     (width, height): (f32, f32),
-    time: f32,
+    time: f64,
 ) -> View {
     let swatches = swatches();
 
@@ -408,9 +408,6 @@ fn build_ui(
 // ============================================================================
 
 struct HdrApp {
-    /// Animation clock in visible seconds — advanced by the paced frame
-    /// delta, so it freezes automatically while the window is hidden.
-    anim_time: f32,
     hdr_config: HdrConfig,
     /// `None` while bloom is toggled off; the last tuning survives the toggle.
     bloom: Option<BloomConfig>,
@@ -422,7 +419,6 @@ struct HdrApp {
 impl HdrApp {
     fn new() -> Self {
         Self {
-            anim_time: 0.0,
             hdr_config: HdrConfig::default(),
             bloom: Some(BloomConfig::default()),
             bloom_tuning: BloomConfig::default(),
@@ -546,8 +542,7 @@ impl App for HdrApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
         let (w, h) = (frame.width, frame.height);
         let theme = Theme::dark();
 

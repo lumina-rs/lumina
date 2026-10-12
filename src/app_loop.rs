@@ -195,7 +195,7 @@ pub struct FrameCx<'a, 'window> {
     /// Seconds of *visible* time (see [`FramePacer::time`]) — pass this as
     /// the `time` argument to [`Renderer::frame`]. Frozen across any
     /// interval the window was hidden, so animations resume in place.
-    pub time: f32,
+    pub time: f64,
     /// Visible seconds elapsed since the previous rendered frame. Zero on
     /// the first frame and on the frame immediately after a reveal.
     pub dt: f32,
@@ -399,7 +399,7 @@ struct Runner<A: App> {
     pacer: Option<FramePacer>,
     app: A,
     /// Visible time of the previous rendered frame, for `FrameCx::dt`.
-    last_time: f32,
+    last_time: f64,
     /// A `LUMINA_CAPTURE_PNG` run in progress; `None` once written or
     /// when no capture was asked for.
     capture: Option<CaptureState>,
@@ -600,7 +600,7 @@ impl<A: App> Runner<A> {
         let dt = if pacer.take_resume_pending() {
             0.0
         } else {
-            (time - self.last_time).max(0.0)
+            (time - self.last_time).max(0.0) as f32
         };
         self.last_time = time;
 

@@ -182,7 +182,7 @@ impl GradientTestHarness {
         name: &str,
         instances: &[QuadInstance],
         clear_color: wgpu::Color,
-        time: f32,
+        time: f64,
     ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
         self.context
             .render_at_time(instances, clear_color, time)

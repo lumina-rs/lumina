@@ -108,10 +108,6 @@ impl Preset {
 }
 
 struct LiquidGlassApp {
-    /// Animation clock in visible seconds, advanced by the paced frame delta
-    /// so the glass's time-driven shading freezes while the window is hidden.
-    anim_time: f32,
-
     // Glass shape state
     glass_shape: GlassShape,
     glass_variant: Preset,
@@ -144,8 +140,6 @@ struct LiquidGlassApp {
 impl LiquidGlassApp {
     fn new() -> Self {
         Self {
-            anim_time: 0.0,
-
             glass_shape: GlassShape::Squircle,
             glass_variant: Preset::Regular,
             glass_tinted: false,
@@ -450,8 +444,7 @@ impl App for LiquidGlassApp {
             self.fps_timer = Instant::now();
         }
 
-        self.anim_time += frame.dt;
-        let time = self.anim_time;
+        let time = frame.time;
         let (w, h) = (frame.width, frame.height);
 
         // === Glass shape quad with material ===

@@ -116,7 +116,6 @@ struct AppState {
     app: LuminaApp,
     editor: EditorState,
     text: String,
-    time: f32,
     mouse_x: f32,
     mouse_y: f32,
 }
@@ -127,14 +126,12 @@ impl AppState {
             app,
             editor: EditorState::new(),
             text: SAMPLE_TEXT.to_string(),
-            time: 0.0,
             mouse_x: 0.0,
             mouse_y: 0.0,
         }
     }
 
     fn update(&mut self, dt: f32) {
-        self.time += dt;
         self.editor.blink_time += dt;
     }
 

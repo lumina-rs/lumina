@@ -354,7 +354,7 @@ impl App {
             .queue();
 
         // Animated text
-        let animated_hue = (time * 0.5).sin() * 0.5 + 0.5;
+        let animated_hue = (time * 0.5).sin() as f32 * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);
 
         compositor
