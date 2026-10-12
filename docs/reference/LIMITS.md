@@ -256,20 +256,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `state_set_max_backdrop_regions_clamps_to_supported_range`,
   `runtime_setter_clamps_instead_of_panicking`
 
-### `DEFAULT_MAX_BUCKETS`
-
-`src/compositor/region_blur_pool.rs`
-
-- **Value:** `4`
-- **Unit:** count (size, format, capacity and mip keys remembered)
-- **Bounds:** keys a `RegionBlurPool`'s `TextureArrayPool` keeps; idle scene-sized array pairs under
-  them stay allocated
-- **Derived from:** none. "Default number of size buckets to keep in the pool." gives no reason;
-  copied with `BUCKET_SIZE` from the render-target pool (audit L26)
-- **Past it:** a fifth key drops the least recently used key's idle pairs. Within it, up to three
-  idle pairs outlive their size: never aged, and `RegionBlurPool::clear_pool` has no caller
-- **Tested by:** `texture_array_pool_lru_eviction`
-
 ### `BUCKET_SIZE`
 
 `src/compositor/region_blur_pool.rs`
@@ -279,9 +265,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** granularity of blur texture-array sides, so nearby sizes share one allocation
 - **Derived from:** any value draws the same frame: placement reads the bucketed slot size
   (`RegionBlurPool::size` into `SlotPlacement`) (audit: harmless)
-- **Past it:** not a cap: a side one past a multiple of 64 rounds up to the next (65 to 128), and a
-  resize within one bucket keeps the arrays
-- **Tested by:** `round_to_bucket_basic`
+- **Past it:** not a cap: a side one past a multiple of 64 rounds up to the next (65 to 128); a
+  resize within one bucket keeps the arrays, and one across a bucket replaces them and frees the old
+- **Tested by:** `round_to_bucket_basic`, `a_resize_within_a_bucket_keeps_the_arrays`,
+  `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
 
 ## Text atlases
 
@@ -586,26 +573,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** physical px (rounding step of a target's side)
-- **Bounds:** the step `TexturePool` rounds scene and normal target sides up to
+- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to
 - **Derived from:** any value works: it trades up to 63 unused px per axis of each target against
   how often a window drag allocates a new one
-- **Past it:** a resize within one 64-px step keeps the scene texture; crossing a step takes the
-  next bucket's texture, pooled or new
-- **Tested by:** `round_to_bucket_rounds_up`
-
-### `DEFAULT_MAX_BUCKETS`
-
-`src/backend/render_targets.rs`
-
-- **Value:** `4`
-- **Unit:** count (texture size buckets)
-- **Bounds:** sizes of scene and normal targets the render-target pool keeps across resizes, the
-  live one included
-- **Derived from:** none. "Default number of size buckets to keep in the pool" (audit L27): a count
-  standing in for bytes
-- **Past it:** touching a fifth bucket frees the least recently used one's idle textures, and a
-  resize back to it allocates again; until then up to three stale screen-sized textures stay held
-- **Tested by:** `texture_pool_lru_eviction_order` (at a limit of 2)
+- **Past it:** a resize within one 64-px step keeps the scene and normal targets; crossing a step
+  allocates them at the next bucket and frees the old
+- **Tested by:** `round_to_bucket_rounds_up`, `a_resize_within_a_bucket_keeps_every_target`,
+  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`
 
 ## Images
 

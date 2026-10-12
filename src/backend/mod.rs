@@ -127,7 +127,6 @@ pub use raster_decode::image_dimensions;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
     DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
-    TexturePool,
 };
 pub use renderer::{
     Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,

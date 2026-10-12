@@ -14,14 +14,11 @@
 //!
 //! Each layer in the array corresponds to one region's blur workspace.
 //!
-//! # Texture Array Pooling
+//! # Sizes
 //!
-//! The [`TextureArrayPool`] enables efficient texture array reuse across window
-//! resizes. Dimensions are bucketed to 64-pixel boundaries, and capacity is
-//! bucketed to common sizes (4, 8, 16). This prevents allocation stutter during
-//! window dragging while bounding memory usage with LRU eviction.
-
-use std::collections::VecDeque;
+//! Array sides round up to 64-pixel buckets and the layer count to 4, 8 or 16,
+//! so a resize within a bucket keeps the arrays. One that crosses a bucket
+//! allocates new arrays and frees the old: only the live arrays are held.
 
 // ============================================================================
 // Constants
@@ -46,109 +43,6 @@ pub fn clamp_max_regions(max_regions: usize) -> usize {
 /// Bucket size for texture dimension rounding (64 pixels).
 pub const BUCKET_SIZE: u32 = 64;
 
-// ============================================================================
-// Pooled Dimension Info
-// ============================================================================
-
-/// Information about pooled texture dimensions after bucketing.
-///
-/// When textures are acquired from the pool, dimensions may be rounded up
-/// to bucket boundaries (64 pixels) for reuse efficiency. This struct
-/// exposes both the requested and actual dimensions so callers can
-/// adjust UV coordinates if needed.
-///
-/// # Example
-///
-/// ```ignore
-/// let pool = RegionBlurPool::new(device, 8, 100, 75, format);
-/// let dims = pool.dimensions();
-///
-/// // Requested: 100x75, Actual: 128x128 (rounded to 64-pixel boundaries)
-/// assert_eq!(dims.requested_width, 100);
-/// assert_eq!(dims.actual_width, 128);
-///
-/// // Use UV scale to map from requested to actual dimensions
-/// let (scale_x, scale_y) = dims.uv_scale();
-/// // scale_x = 100/128 = 0.78125, scale_y = 75/128 = 0.5859375
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PooledDimensions {
-    /// Requested width (what the caller asked for).
-    pub requested_width: u32,
-    /// Actual width after bucketing (what was allocated).
-    pub actual_width: u32,
-    /// Requested height (what the caller asked for).
-    pub requested_height: u32,
-    /// Actual height after bucketing (what was allocated).
-    pub actual_height: u32,
-    /// Requested layer capacity (what the caller asked for).
-    pub requested_capacity: usize,
-    /// Actual layer capacity after bucketing (what was allocated).
-    pub actual_capacity: usize,
-}
-
-impl PooledDimensions {
-    /// Returns UV scale factors for coordinate adjustment.
-    ///
-    /// When sampling textures, multiply UV coordinates by these factors
-    /// to map from requested dimensions to actual texture dimensions.
-    ///
-    /// # Returns
-    ///
-    /// A tuple `(scale_x, scale_y)` where:
-    /// - `scale_x = requested_width / actual_width`
-    /// - `scale_y = requested_height / actual_height`
-    ///
-    /// If you have UVs in the range [0, 1] that expect the requested dimensions,
-    /// multiply them by these scale factors to get correct sampling.
-    #[inline]
-    pub fn uv_scale(&self) -> (f32, f32) {
-        (
-            self.requested_width as f32 / self.actual_width.max(1) as f32,
-            self.requested_height as f32 / self.actual_height.max(1) as f32,
-        )
-    }
-
-    /// Returns true if dimensions were rounded up from the request.
-    ///
-    /// Use this to check if UV coordinate adjustment is needed.
-    #[inline]
-    pub fn was_bucketed(&self) -> bool {
-        self.requested_width != self.actual_width
-            || self.requested_height != self.actual_height
-            || self.requested_capacity != self.actual_capacity
-    }
-
-    /// Returns true if only the dimensions (not capacity) were bucketed.
-    #[inline]
-    pub fn dimensions_bucketed(&self) -> bool {
-        self.requested_width != self.actual_width || self.requested_height != self.actual_height
-    }
-
-    /// Returns the wasted pixels due to bucketing.
-    ///
-    /// This is useful for monitoring memory efficiency.
-    #[inline]
-    pub fn wasted_pixels(&self) -> u64 {
-        let actual_total = self.actual_width as u64 * self.actual_height as u64;
-        let requested_total = self.requested_width as u64 * self.requested_height as u64;
-        actual_total.saturating_sub(requested_total)
-    }
-
-    /// Returns the bucket size used for dimension rounding.
-    #[inline]
-    pub const fn bucket_size() -> u32 {
-        BUCKET_SIZE
-    }
-}
-
-/// Default number of size buckets to keep in the pool.
-const DEFAULT_MAX_BUCKETS: usize = 4;
-
-// ============================================================================
-// Texture Array Pooling
-// ============================================================================
-
 /// Rounds a dimension up to the nearest 64-pixel bucket boundary.
 #[inline]
 fn round_to_bucket(size: u32) -> u32 {
@@ -164,189 +58,6 @@ fn round_capacity_to_bucket(capacity: usize) -> usize {
         8
     } else {
         16
-    }
-}
-
-/// A pooled texture array pair: the blur A and B arrays with their views.
-///
-/// Array A carries `mip_levels` levels so a ramped region can build its
-/// pyramid in place; B is always single-level — the resolve writes its base.
-pub struct PooledTextureArrayPair {
-    blur_a: ArrayTextures,
-    blur_b: ArrayTextures,
-    width: u32,
-    height: u32,
-    capacity: usize,
-    format: wgpu::TextureFormat,
-    mip_levels: u32,
-}
-
-impl PooledTextureArrayPair {
-    fn key(&self) -> ArrayPoolKey {
-        ArrayPoolKey {
-            width: self.width,
-            height: self.height,
-            format: self.format,
-            capacity: self.capacity,
-            mip_levels: self.mip_levels,
-        }
-    }
-}
-
-/// Key for the texture array pool: bucketed size, format, bucketed capacity,
-/// and A's mip count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct ArrayPoolKey {
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-    capacity: usize,
-    mip_levels: u32,
-}
-
-/// A pool of texture array pairs for reuse across window resizes.
-///
-/// Uses 64-pixel dimension bucketing and capacity bucketing (4/8/16) to increase
-/// cache hits. Implements LRU eviction to bound memory usage.
-pub struct TextureArrayPool {
-    /// Available texture array pairs organized by size/capacity bucket.
-    available: Vec<(ArrayPoolKey, Vec<PooledTextureArrayPair>)>,
-    /// LRU order of bucket keys (most recently used at front).
-    lru_order: VecDeque<ArrayPoolKey>,
-    /// Maximum number of different buckets to retain.
-    max_buckets: usize,
-}
-
-impl TextureArrayPool {
-    /// Creates a new texture array pool with the specified maximum bucket count.
-    pub fn new(max_buckets: usize) -> Self {
-        Self {
-            available: Vec::new(),
-            lru_order: VecDeque::new(),
-            max_buckets: max_buckets.max(1),
-        }
-    }
-
-    /// Creates a pool with the default bucket limit (4).
-    pub fn with_default_capacity() -> Self {
-        Self::new(DEFAULT_MAX_BUCKETS)
-    }
-
-    /// Acquires a texture array pair from the pool or creates a new one, at
-    /// bucket-rounded size and capacity, with `mip_levels` levels on array A.
-    pub fn acquire(
-        &mut self,
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-        capacity: usize,
-        format: wgpu::TextureFormat,
-        mip_levels: u32,
-    ) -> PooledTextureArrayPair {
-        let bucket_w = round_to_bucket(width);
-        let bucket_h = round_to_bucket(height);
-        let bucket_cap = round_capacity_to_bucket(capacity);
-        let mip_levels = mip_levels.clamp(
-            1,
-            crate::backend::textures::calculate_mip_levels(bucket_w, bucket_h),
-        );
-        let key = ArrayPoolKey {
-            width: bucket_w,
-            height: bucket_h,
-            format,
-            capacity: bucket_cap,
-            mip_levels,
-        };
-
-        // Update LRU order
-        self.touch_bucket(key);
-
-        // Try to get from pool
-        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key)
-            && let Some(pooled) = self.available[idx].1.pop()
-        {
-            // Remove bucket entry if now empty
-            if self.available[idx].1.is_empty() {
-                self.available.remove(idx);
-            }
-            return pooled;
-        }
-
-        PooledTextureArrayPair {
-            blur_a: create_texture_array(
-                device,
-                bucket_w,
-                bucket_h,
-                bucket_cap,
-                mip_levels,
-                format,
-                "Region Blur A",
-            ),
-            blur_b: create_texture_array(
-                device,
-                bucket_w,
-                bucket_h,
-                bucket_cap,
-                1,
-                format,
-                "Region Blur B",
-            ),
-            width: bucket_w,
-            height: bucket_h,
-            capacity: bucket_cap,
-            format,
-            mip_levels,
-        }
-    }
-
-    /// Returns a texture array pair to the pool for future reuse.
-    pub fn release(&mut self, pooled: PooledTextureArrayPair) {
-        let key = pooled.key();
-        if let Some(idx) = self.available.iter().position(|(k, _)| *k == key) {
-            self.available[idx].1.push(pooled);
-        } else {
-            self.available.push((key, vec![pooled]));
-        }
-    }
-
-    /// Marks a bucket as recently used and evicts old buckets if needed.
-    fn touch_bucket(&mut self, key: ArrayPoolKey) {
-        // Remove from current position if present
-        if let Some(pos) = self.lru_order.iter().position(|k| *k == key) {
-            self.lru_order.remove(pos);
-        }
-
-        // Add to front (most recent)
-        self.lru_order.push_front(key);
-
-        // Evict oldest buckets if over capacity
-        while self.lru_order.len() > self.max_buckets {
-            if let Some(old_key) = self.lru_order.pop_back() {
-                self.available.retain(|(k, _)| *k != old_key);
-            }
-        }
-    }
-
-    /// Returns the number of texture array pairs currently in the pool.
-    pub fn pair_count(&self) -> usize {
-        self.available.iter().map(|(_, v)| v.len()).sum()
-    }
-
-    /// Returns the number of size buckets currently in the pool.
-    pub fn bucket_count(&self) -> usize {
-        self.available.len()
-    }
-
-    /// Clears all pooled texture arrays, freeing GPU memory.
-    pub fn clear(&mut self) {
-        self.available.clear();
-        self.lru_order.clear();
-    }
-}
-
-impl Default for TextureArrayPool {
-    fn default() -> Self {
-        Self::with_default_capacity()
     }
 }
 
@@ -428,6 +139,31 @@ fn create_texture_array(
     }
 }
 
+/// Blur arrays A and B for `capacity` regions: A `mip_levels` deep so a
+/// ramped region can build its pyramid in place, B single-level, since the
+/// resolve writes only its base.
+fn create_blur_arrays(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    capacity: usize,
+    mip_levels: u32,
+    format: wgpu::TextureFormat,
+) -> (ArrayTextures, ArrayTextures) {
+    (
+        create_texture_array(
+            device,
+            width,
+            height,
+            capacity,
+            mip_levels,
+            format,
+            "Region Blur A",
+        ),
+        create_texture_array(device, width, height, capacity, 1, format, "Region Blur B"),
+    )
+}
+
 // ============================================================================
 // RegionBlurPool
 // ============================================================================
@@ -437,11 +173,10 @@ fn create_texture_array(
 /// Uses texture arrays for efficient memory management. Each region gets
 /// a dedicated layer in two ping-pong texture arrays (blur_a and blur_b).
 ///
-/// # Texture Array Pooling
+/// # Sizes
 ///
-/// Uses an internal [`TextureArrayPool`] to reuse texture arrays across window
-/// resizes. This eliminates allocation stutter during window dragging while
-/// bounding memory usage with LRU eviction.
+/// Sides and the layer count are bucketed (see the [module docs](self)); a
+/// change of bucket replaces the arrays, and the old ones are freed.
 ///
 /// # Temporal History
 ///
@@ -469,8 +204,6 @@ pub struct RegionBlurPool {
     format: wgpu::TextureFormat,
     /// Mip levels on array A: `1` until a ramped region asks for a pyramid.
     mip_levels: u32,
-    /// Texture array pool for reuse across resizes
-    pool: TextureArrayPool,
 
     // === Temporal History ===
     /// History textures for temporal blending (one per region, created on-demand).
@@ -500,22 +233,22 @@ impl RegionBlurPool {
         format: wgpu::TextureFormat,
     ) -> Self {
         let requested_capacity = clamp_max_regions(max_regions);
-        let mut pool = TextureArrayPool::with_default_capacity();
-        let pair = pool.acquire(device, width, height, requested_capacity, format, 1);
-        let capacity = pair.capacity;
+        let (bucket_width, bucket_height) = (round_to_bucket(width), round_to_bucket(height));
+        let capacity = round_capacity_to_bucket(requested_capacity);
+        let (blur_a, blur_b) =
+            create_blur_arrays(device, bucket_width, bucket_height, capacity, 1, format);
 
         Self {
-            width: pair.width,
-            height: pair.height,
+            width: bucket_width,
+            height: bucket_height,
             capacity,
-            mip_levels: pair.mip_levels,
-            blur_a: pair.blur_a,
-            blur_b: pair.blur_b,
+            mip_levels: 1,
+            blur_a,
+            blur_b,
             requested_capacity,
             requested_width: width,
             requested_height: height,
             format,
-            pool,
             // History textures are created on demand.
             history_textures: vec![None; capacity],
             history_views: vec![None; capacity],
@@ -526,8 +259,7 @@ impl RegionBlurPool {
     /// Resizes all blur targets and returns whether the arrays were swapped.
     ///
     /// Called when the window is resized and every frame the regions' largest
-    /// capture scale changes. Old texture arrays are returned to an internal
-    /// pool for potential reuse; a size in the current 64-pixel bucket is a
+    /// capture scale changes. A size in the current 64-pixel bucket is a
     /// no-op.
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
         if width == self.requested_width && height == self.requested_height {
@@ -549,37 +281,30 @@ impl RegionBlurPool {
         self.reacquire(device, mip_levels)
     }
 
-    /// Swaps in arrays for the requested size at `mip_levels`, returning the
-    /// old pair to the pool. A swap only happens when the bucket or the mip
-    /// count actually changes; history textures are dropped either way
-    /// because they were sized for the old arrays.
+    /// Replaces the arrays with ones for the requested size at `mip_levels`,
+    /// freeing the old. Only when the bucket or the mip count actually
+    /// changes; history textures are dropped with the arrays they were sized
+    /// for.
     fn reacquire(&mut self, device: &wgpu::Device, mip_levels: u32) -> bool {
-        let new_key = (
-            round_to_bucket(self.requested_width),
-            round_to_bucket(self.requested_height),
-            round_capacity_to_bucket(self.requested_capacity),
-            mip_levels,
+        let width = round_to_bucket(self.requested_width);
+        let height = round_to_bucket(self.requested_height);
+        let capacity = round_capacity_to_bucket(self.requested_capacity);
+        let mip_levels = mip_levels.clamp(
+            1,
+            crate::backend::textures::calculate_mip_levels(width, height),
         );
-        if new_key == (self.width, self.height, self.capacity, self.mip_levels) {
+        if (width, height, capacity, mip_levels)
+            == (self.width, self.height, self.capacity, self.mip_levels)
+        {
             return false;
         }
 
-        let mut pair = self.pool.acquire(
-            device,
-            self.requested_width,
-            self.requested_height,
-            self.requested_capacity,
-            self.format,
-            mip_levels,
-        );
-        std::mem::swap(&mut self.blur_a, &mut pair.blur_a);
-        std::mem::swap(&mut self.blur_b, &mut pair.blur_b);
-        std::mem::swap(&mut self.width, &mut pair.width);
-        std::mem::swap(&mut self.height, &mut pair.height);
-        std::mem::swap(&mut self.capacity, &mut pair.capacity);
-        std::mem::swap(&mut self.mip_levels, &mut pair.mip_levels);
-        // `pair` now holds the old arrays under their own key.
-        self.pool.release(pair);
+        (self.blur_a, self.blur_b) =
+            create_blur_arrays(device, width, height, capacity, mip_levels, self.format);
+        self.width = width;
+        self.height = height;
+        self.capacity = capacity;
+        self.mip_levels = mip_levels;
 
         self.history_textures = vec![None; self.capacity];
         self.history_views = vec![None; self.capacity];
@@ -645,75 +370,6 @@ impl RegionBlurPool {
     #[inline]
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
-    }
-
-    /// Returns the number of texture array pairs currently in the internal pool.
-    ///
-    /// This is useful for debugging and monitoring pool efficiency.
-    #[inline]
-    pub fn pooled_pair_count(&self) -> usize {
-        self.pool.pair_count()
-    }
-
-    /// Returns the number of size buckets currently in the internal pool.
-    #[inline]
-    pub fn pooled_bucket_count(&self) -> usize {
-        self.pool.bucket_count()
-    }
-
-    /// Clears the internal texture array pool, freeing GPU memory.
-    ///
-    /// Call this when memory pressure is high or the pool will remain
-    /// at a fixed size for a long time.
-    pub fn clear_pool(&mut self) {
-        self.pool.clear();
-    }
-
-    /// Returns the requested (pre-bucketing) dimensions.
-    #[inline]
-    pub fn requested_size(&self) -> (u32, u32) {
-        (self.requested_width, self.requested_height)
-    }
-
-    /// Returns complete dimension information including bucketing details.
-    ///
-    /// Use this to understand the relationship between requested and actual
-    /// dimensions, and to calculate UV scale factors if needed.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let dims = pool.dimensions();
-    /// if dims.was_bucketed() {
-    ///     let (scale_x, scale_y) = dims.uv_scale();
-    ///     // Adjust UV coordinates by scale factors
-    /// }
-    /// ```
-    #[inline]
-    pub fn dimensions(&self) -> PooledDimensions {
-        PooledDimensions {
-            requested_width: self.requested_width,
-            actual_width: self.width,
-            requested_height: self.requested_height,
-            actual_height: self.height,
-            requested_capacity: self.requested_capacity,
-            actual_capacity: self.capacity,
-        }
-    }
-
-    /// Returns UV scale factors for coordinate adjustment.
-    ///
-    /// Convenience method equivalent to `self.dimensions().uv_scale()`.
-    ///
-    /// # Returns
-    ///
-    /// A tuple `(scale_x, scale_y)` to multiply UV coordinates by.
-    #[inline]
-    pub fn uv_scale(&self) -> (f32, f32) {
-        (
-            self.requested_width as f32 / self.width.max(1) as f32,
-            self.requested_height as f32 / self.height.max(1) as f32,
-        )
     }
 
     // ========================================================================
@@ -1436,6 +1092,51 @@ mod tests {
     // Texture Array Pool Tests
     // ========================================================================
 
+    fn gpu() -> crate::backend::headless::HeadlessContext {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for region blur pool tests")
+    }
+
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    #[test]
+    fn a_resize_within_a_bucket_keeps_the_arrays() {
+        let ctx = gpu();
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let arrays = (pool.blur_a.texture.clone(), pool.blur_b.texture.clone());
+
+        assert!(!pool.resize(ctx.device(), 120, 90));
+        assert!((pool.blur_a.texture.clone(), pool.blur_b.texture.clone()) == arrays);
+        assert_eq!(pool.size(), (128, 128));
+    }
+
+    #[test]
+    fn a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket() {
+        let ctx = gpu();
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let old_a = pool.blur_a.texture.clone();
+
+        assert!(pool.resize(ctx.device(), 130, 75));
+        assert!(pool.blur_a.texture != old_a);
+        assert_eq!(pool.size(), (192, 128));
+        assert_eq!(pool.capacity(), 8);
+        assert_eq!(pool.blur_a.texture.size().depth_or_array_layers, 8);
+    }
+
+    /// A chain longer than the arrays allow is cut to what they allow, once:
+    /// asking again swaps nothing, so cached blur results stay valid.
+    #[test]
+    fn a_mip_chain_past_the_size_is_clamped_once() {
+        let ctx = gpu();
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let levels = crate::backend::textures::calculate_mip_levels(128, 128);
+
+        assert!(pool.ensure_mip_levels(ctx.device(), levels + 4));
+        assert_eq!(pool.mip_levels(), levels);
+        assert!(!pool.ensure_mip_levels(ctx.device(), levels + 4));
+    }
+
     #[test]
     fn round_to_bucket_basic() {
         assert_eq!(round_to_bucket(64), 64);
@@ -1470,172 +1171,5 @@ mod tests {
 
         // Beyond 16 still returns 16 (capped at MAX_REGIONS_LIMIT)
         assert_eq!(round_capacity_to_bucket(20), 16);
-    }
-
-    #[test]
-    fn texture_array_pool_empty_initially() {
-        let pool = TextureArrayPool::new(4);
-        assert_eq!(pool.pair_count(), 0);
-        assert_eq!(pool.bucket_count(), 0);
-    }
-
-    #[test]
-    fn texture_array_pool_default_capacity() {
-        let pool = TextureArrayPool::with_default_capacity();
-        assert_eq!(pool.max_buckets, DEFAULT_MAX_BUCKETS);
-    }
-
-    #[test]
-    fn texture_array_pool_lru_eviction() {
-        let mut pool = TextureArrayPool::new(2);
-
-        let key = |size: u32| ArrayPoolKey {
-            width: size,
-            height: size,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            capacity: 4,
-            mip_levels: 1,
-        };
-        let (key1, key2, key3) = (key(64), key(128), key(192));
-
-        pool.touch_bucket(key1);
-        pool.touch_bucket(key2);
-        assert_eq!(pool.lru_order.len(), 2);
-
-        // Adding third should evict oldest (key1)
-        pool.touch_bucket(key3);
-        assert_eq!(pool.lru_order.len(), 2);
-        assert!(!pool.lru_order.contains(&key1));
-        assert!(pool.lru_order.contains(&key2));
-        assert!(pool.lru_order.contains(&key3));
-    }
-
-    #[test]
-    fn texture_array_pool_clear() {
-        let mut pool = TextureArrayPool::new(4);
-
-        for (size, capacity) in [(64, 4), (128, 8)] {
-            pool.touch_bucket(ArrayPoolKey {
-                width: size,
-                height: size,
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                capacity,
-                mip_levels: 1,
-            });
-        }
-        assert_eq!(pool.lru_order.len(), 2);
-
-        pool.clear();
-        assert_eq!(pool.pair_count(), 0);
-        assert_eq!(pool.bucket_count(), 0);
-        assert_eq!(pool.lru_order.len(), 0);
-    }
-
-    // ========================================================================
-    // PooledDimensions Tests
-    // ========================================================================
-
-    #[test]
-    fn pooled_dimensions_uv_scale_no_bucketing() {
-        let dims = PooledDimensions {
-            requested_width: 64,
-            actual_width: 64,
-            requested_height: 128,
-            actual_height: 128,
-            requested_capacity: 4,
-            actual_capacity: 4,
-        };
-
-        let (scale_x, scale_y) = dims.uv_scale();
-        assert!((scale_x - 1.0).abs() < 0.001);
-        assert!((scale_y - 1.0).abs() < 0.001);
-        assert!(!dims.was_bucketed());
-        assert!(!dims.dimensions_bucketed());
-    }
-
-    #[test]
-    fn pooled_dimensions_uv_scale_with_bucketing() {
-        let dims = PooledDimensions {
-            requested_width: 100,
-            actual_width: 128,
-            requested_height: 75,
-            actual_height: 128,
-            requested_capacity: 6,
-            actual_capacity: 8,
-        };
-
-        let (scale_x, scale_y) = dims.uv_scale();
-        assert!((scale_x - (100.0 / 128.0)).abs() < 0.001);
-        assert!((scale_y - (75.0 / 128.0)).abs() < 0.001);
-        assert!(dims.was_bucketed());
-        assert!(dims.dimensions_bucketed());
-    }
-
-    #[test]
-    fn pooled_dimensions_capacity_only_bucketed() {
-        let dims = PooledDimensions {
-            requested_width: 128,
-            actual_width: 128,
-            requested_height: 256,
-            actual_height: 256,
-            requested_capacity: 5,
-            actual_capacity: 8,
-        };
-
-        assert!(dims.was_bucketed());
-        assert!(!dims.dimensions_bucketed());
-    }
-
-    #[test]
-    fn pooled_dimensions_wasted_pixels() {
-        let dims = PooledDimensions {
-            requested_width: 100,
-            actual_width: 128,
-            requested_height: 100,
-            actual_height: 128,
-            requested_capacity: 4,
-            actual_capacity: 4,
-        };
-
-        // Actual: 128*128 = 16384, Requested: 100*100 = 10000
-        // Wasted: 16384 - 10000 = 6384
-        assert_eq!(dims.wasted_pixels(), 6384);
-    }
-
-    #[test]
-    fn pooled_dimensions_wasted_pixels_no_waste() {
-        let dims = PooledDimensions {
-            requested_width: 128,
-            actual_width: 128,
-            requested_height: 128,
-            actual_height: 128,
-            requested_capacity: 4,
-            actual_capacity: 4,
-        };
-
-        assert_eq!(dims.wasted_pixels(), 0);
-    }
-
-    #[test]
-    fn pooled_dimensions_bucket_size() {
-        assert_eq!(PooledDimensions::bucket_size(), 64);
-    }
-
-    #[test]
-    fn pooled_dimensions_zero_actual_handled() {
-        // Edge case: zero actual dimensions should not panic
-        let dims = PooledDimensions {
-            requested_width: 100,
-            actual_width: 0,
-            requested_height: 100,
-            actual_height: 0,
-            requested_capacity: 4,
-            actual_capacity: 4,
-        };
-
-        // Should use max(1) to avoid division by zero
-        let (scale_x, scale_y) = dims.uv_scale();
-        assert_eq!(scale_x, 100.0);
-        assert_eq!(scale_y, 100.0);
     }
 }
