@@ -409,7 +409,6 @@ Advanced capabilities we're working on that others don't have:
 | Phase 9 | DRM/KMS (Embedded/Kiosk) | 🔶 Builds and tested; on-device verification pending |
 | Phase 10 | Desktop Integration | ✅ Complete |
 | Phase 11 | Developer Tooling | 🔄 In Progress |
-| Phase 12 | Game Engine Integration | Planned |
 | Phase 13 | Embedded Optimization | Planned |
 
 ### What's Complete
@@ -435,7 +434,6 @@ Advanced capabilities we're working on that others don't have:
 
 - **Inspector redesign** — tree navigation and a rich panel in lumina-ui (today's inspector is single-element)
 - **Hot reload beyond themes** — today only theme files reload live
-- **Game engine integration** — Bevy overlay, shared wgpu context
 
 ## How Lumina Fits In
 

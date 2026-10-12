@@ -438,7 +438,6 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 
 ### Planned
 - Phase 11: Developer Tooling (hot-reload, inspector)
-- Phase 12: Game Engine Integration (Bevy)
 - Phase 13: Embedded Optimization
 
 See `docs/implementation_plans/` for active plans; fully finished plans live in `docs/completed/`.

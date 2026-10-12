@@ -18,7 +18,7 @@
 //! # Example: External Platform Crate
 //!
 //! ```rust,ignore
-//! // In an external crate like `lumina-orbital`
+//! // In an external platform crate (this one targets Redox's Orbital)
 //! use lumina::backend::{PlatformBackend, PlatformError, PlatformEvent};
 //!
 //! pub struct OrbitalBackend {

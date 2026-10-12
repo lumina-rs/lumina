@@ -64,7 +64,7 @@ The foreign renderer and Lumina share the same `wgpu::Device`. The foreign rende
 
 Subsurfaces (Wayland `wl_subsurface`, macOS `CALayer`, Orbital surfaces) are a platform-specific optimization. Shared-device compositing is the **universal** approach — it works everywhere wgpu runs with zero platform integration.
 
-`lumina-orbital` can later promote a viewport to a native Orbital subsurface for multi-process isolation, but that's an enhancement layered over the same API. App code doesn't change:
+A backend can later promote a viewport to a native subsurface for multi-process isolation, but that's an enhancement layered over the same API. App code doesn't change:
 
 ```rust
 // Same API regardless of backend strategy
@@ -222,16 +222,6 @@ texture is resampled rather than copied 1:1.
 
 ---
 
-## Phase 3: Platform Enhancement (lumina-orbital)
-
-> Future work. Not required for the core feature.
-
-`lumina-orbital` can detect viewports and promote them to Orbital subsurfaces for multi-process isolation. The foreign renderer runs in a sandboxed process with its own GPU context. Orbital's compositor handles the layering.
-
-This is an optimization — the app developer's code is identical. The `viewport()` widget API doesn't change.
-
----
-
 ## Example: Browser on Lumina
 
 ```rust
@@ -284,7 +274,6 @@ fn main() {
 | 2.3 | `View::foreign_texture()` | lumina | Done |
 | 2.1 | `viewport()` widget | lumina-ui | Not started |
 | 2.2 | Input forwarding + `ViewportEvent` | lumina-ui | Not started |
-| 3 | Orbital subsurface promotion | lumina-orbital | Not started |
 
 ---
 
@@ -298,7 +287,7 @@ fn main() {
 | Frame sync | `on_pre_render` callback | Single `queue.submit()` guarantees ordering without fences |
 | Bind groups | Eager at registration, in the `TextureManager` | Same id space and layout as owned textures; no per-frame allocation |
 | Input model | Forward all events, let foreign renderer handle | Lumina can't interpret foreign content semantics |
-| Subsurface promotion | Deferred to lumina-orbital | Keep core portable; platform optimization is opt-in |
+| Subsurface promotion | Deferred | Keep core portable; platform optimization is opt-in |
 | Color space / format | sRGB 8-bit or `Rgba16Float`, validated at registration | The shader works in linear light, which only these formats give on sampling; independent of Lumina's render target |
 
 ## Resolved Questions
