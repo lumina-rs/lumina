@@ -978,7 +978,8 @@ fn apply_text(element: &Element, text: Option<&str>, has_children: bool) {
 ///
 /// A leaf's text is its value — a text field's text, a label's words — or
 /// failing that its label, so a browser reads it and a caption relation has
-/// words to point at. A password's text is withheld, as desktop withholds it.
+/// words to point at. A password's text is its bullets, as on desktop
+/// ([`AccessibilityAttrs::published_value`]).
 /// A number is `aria-valuenow`; a string value beside a number is its
 /// `aria-valuetext`.
 fn attributes_for(
@@ -1025,8 +1026,8 @@ fn attributes_for(
     if let Some(max) = attrs.value_max {
         push("aria-valuemax", Cow::Owned(max.to_string()));
     }
-    let value = attrs.value.as_deref().filter(|_| !attrs.password);
-    if let (Some(value), Some(_)) = (value, number) {
+    let value = attrs.published_value();
+    if let (Some(value), Some(_)) = (value.as_deref(), number) {
         push("aria-valuetext", owned(value));
     }
 
@@ -1088,7 +1089,7 @@ fn attributes_for(
     let text = if number.is_some() {
         None
     } else {
-        value.or(attrs.label.as_deref()).map(str::to_owned)
+        value.map(Cow::into_owned).or_else(|| attrs.label.clone())
     };
     (out, text)
 }
@@ -2287,7 +2288,7 @@ mod tests {
     }
 
     /// A text field's text is its content, where a browser reads a text
-    /// box's value from; a password's text is withheld.
+    /// box's value from; a password's content is its bullets.
     #[wasm_bindgen_test]
     fn a_text_fields_text_is_its_content() {
         let (bridge, field, _) = published(
@@ -2319,7 +2320,11 @@ mod tests {
                 .ime_content(ImeContentType::new(ImeContentKind::Password))
                 .on_ime(|_| EventResult::Consume),
         );
-        assert_eq!(password.text_content().as_deref(), Some("Password"));
+        assert_eq!(
+            password.text_content(),
+            Some("\u{2022}".repeat(7)),
+            "one bullet per character, never the text"
+        );
         finish(bridge);
     }
 
