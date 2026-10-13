@@ -245,6 +245,7 @@ mod tests {
                 isolated_layer: None,
                 screen_layer: None,
                 view_key: None,
+                edit_text_id: None,
                 edit_info: None,
             }
         }

@@ -130,7 +130,7 @@ impl<'r> FrameScene<'r> {
         quads: Vec<Quad>,
         text: Vec<PositionedText>,
     ) {
-        queue_text(compositor, text);
+        queue_text(compositor, text, None);
         self.extend(quads);
     }
 
@@ -175,7 +175,7 @@ impl<'r> FrameScene<'r> {
 
         let scene = tree.flat_scene(animated.then_some(interaction));
         note_scene_drops(compositor, scene.drops);
-        queue_text(compositor, scene.text);
+        queue_text(compositor, scene.text, None);
         self.extend(scene.quads);
 
         let viewport = compositor.logical_size();
@@ -189,12 +189,12 @@ impl<'r> FrameScene<'r> {
                 viewport,
                 animated,
             );
-            queue_text(compositor, text);
+            queue_text(compositor, text, None);
             self.extend(quads);
         }
         if let Some(shared) = tree.shared_transition() {
             let (quads, text) = crate::layout::collect_shared_element_render_data(shared);
-            queue_text(compositor, text);
+            queue_text(compositor, text, None);
             self.extend(quads);
         }
 
@@ -210,7 +210,11 @@ impl<'r> FrameScene<'r> {
                 pose.apply_quad(&mut quad);
                 quad
             }));
-            queue_text(compositor, posed_text(scene.text, &pose));
+            queue_text(
+                compositor,
+                posed_text(scene.text, &pose),
+                Some(&overlay.key),
+            );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
     }
@@ -298,7 +302,7 @@ impl<'r> FrameScene<'r> {
 
         self.note_platform_state(tree, interaction);
         note_scene_drops(compositor, scene.drops);
-        queue_text(compositor, scene.text);
+        queue_text(compositor, scene.text, None);
         let mut clipped = ClippedScene {
             groups: scene.quad_groups,
             scroll_containers: scene.scroll_containers,
@@ -329,7 +333,7 @@ impl<'r> FrameScene<'r> {
                     opacity: layer.transform.opacity,
                 });
                 clipped.groups.extend(layer.groups);
-                queue_text(compositor, layer.text);
+                queue_text(compositor, layer.text, None);
             }
         }
 
@@ -338,7 +342,7 @@ impl<'r> FrameScene<'r> {
         if let Some(shared) = tree.shared_transition() {
             let (groups, text) = crate::layout::collect_shared_element_clipped(shared);
             clipped.groups.extend(groups);
-            queue_text(compositor, text);
+            queue_text(compositor, text, None);
         }
 
         // Every overlay group carries its overlay's index, so the compositor
@@ -360,7 +364,11 @@ impl<'r> FrameScene<'r> {
                 group.overlay_index = Some(index);
                 clipped.groups.push(group);
             }
-            queue_text(compositor, posed_text(scene.text, &pose));
+            queue_text(
+                compositor,
+                posed_text(scene.text, &pose),
+                Some(&overlay.key),
+            );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
 
@@ -591,9 +599,12 @@ fn note_scene_drops(compositor: &mut Compositor, drops: SceneDrops) {
 /// Queues a scene's text for rasterization — or, without the `text` feature,
 /// skips it with a one-time debug line: scenes generate text regardless of
 /// features, only the glyph pipeline is missing.
-fn queue_text(compositor: &mut Compositor, text: Vec<PositionedText>) {
+/// Queues one tree's text; `layer` is the overlay layer the tree is (`None`
+/// for the main tree), which files an edited text for the accessibility tree.
+#[cfg_attr(not(feature = "text"), allow(unused_variables))]
+fn queue_text(compositor: &mut Compositor, text: Vec<PositionedText>, layer: Option<&str>) {
     #[cfg(feature = "text")]
-    compositor.queue_positioned_text(text);
+    compositor.queue_layer_text(text, layer);
     #[cfg(not(feature = "text"))]
     {
         crate::compositor::note_dropped_text(text.len());

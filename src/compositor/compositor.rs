@@ -1618,6 +1618,17 @@ impl Compositor {
         &self.state.text_hit_caches
     }
 
+    /// How each edited text was drawn this frame, by the view holding it.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn edit_text_layouts(
+        &self,
+    ) -> &std::collections::HashMap<
+        crate::a11y::PublishedNodeId,
+        crate::a11y::text_layout::EditTextLayout,
+    > {
+        &self.state.edit_text_layouts
+    }
+
     /// Returns the caret rectangle of the editable text rendered this frame,
     /// in logical window coordinates.
     ///
@@ -9186,6 +9197,19 @@ impl Compositor {
     /// ```
     #[cfg(feature = "text")]
     pub fn queue_positioned_text(&mut self, text_items: Vec<PositionedText>) {
+        self.queue_layer_text(text_items, None);
+    }
+
+    /// Queues the text of one laid-out tree, as
+    /// [`queue_positioned_text`](Self::queue_positioned_text) does, where
+    /// `layer` is the overlay layer that tree is (`None` for the main tree).
+    ///
+    /// The layer is how an edited text's layout is filed for the
+    /// accessibility tree, which scopes keys per tree as views do
+    /// ([`PublishedNodeId`](crate::a11y::PublishedNodeId)). Requires the `text`
+    /// feature.
+    #[cfg(feature = "text")]
+    pub fn queue_layer_text(&mut self, text_items: Vec<PositionedText>, layer: Option<&str>) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -9247,6 +9271,11 @@ impl Compositor {
                 filter_layer: item.filter_layer,
                 isolated_layer: item.isolated_layer,
                 screen_layer: item.screen_layer,
+                edit_text_id: item
+                    .edit_info
+                    .as_ref()
+                    .and(item.view_key.as_deref())
+                    .map(|key| crate::a11y::PublishedNodeId::for_key(layer, key)),
                 view_key: item.view_key,
                 edit_info: item.edit_info,
             });
@@ -9972,6 +10001,7 @@ impl Compositor {
                     isolated_layer: None,
                     screen_layer: None,
                     view_key: None,
+                    edit_text_id: None,
                     edit_info: None,
                 }
             })

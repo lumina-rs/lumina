@@ -601,6 +601,8 @@ pub(crate) fn generate_edit_decoration_quads(
 
     // Clear hit caches and the IME caret anchor from previous frame
     state.text_hit_caches.clear();
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    state.edit_text_layouts.clear();
     state.ime_caret_rect = None;
 
     let mut quads = Vec::new();
@@ -631,6 +633,28 @@ pub(crate) fn generate_edit_decoration_quads(
                 line_height: text.line_height,
             },
         );
+
+        // A key drawn twice in one tree (the outgoing and incoming screen
+        // of a transition) keeps the first, the tree's own walk.
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some(id) = text.edit_text_id
+            && !state.edit_text_layouts.contains_key(&id)
+        {
+            let selection = match (&edit_info.selection, &edit_info.caret) {
+                (Some(sel), _) => Some((sel.anchor, sel.active)),
+                (None, Some(caret)) => Some((caret.byte_offset, caret.byte_offset)),
+                (None, None) => None,
+            };
+            state.edit_text_layouts.insert(
+                id,
+                crate::a11y::text_layout::EditTextLayout::from_buffer(
+                    &buffer,
+                    text.position,
+                    1.0 / text_renderer.scale_factor(),
+                    selection,
+                ),
+            );
+        }
 
         // Selection quads (above text as semi-transparent overlay, below caret)
         if let Some(ref sel) = edit_info.selection {

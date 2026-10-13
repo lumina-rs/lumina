@@ -3119,7 +3119,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 bridge.mark_dirty();
             }
             let focused = tree.accessibility_focus(&self.renderer.interaction_state);
-            bridge.update(tree, focused);
+            bridge.stage(tree, focused);
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(bridge) = &mut self.renderer.web_a11y {
@@ -3406,6 +3406,15 @@ impl<'r, 'window> Frame<'r, 'window> {
             // An explicit cursor overrides the renderer's late-latched one.
             cursor: Some(self.cursor.unwrap_or(&self.renderer.cursor)),
         });
+        // The tree staged before the scene goes out now that the frame's text
+        // is shaped: its fields' runs and carets are what this frame drew.
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some(bridge) = &mut self.renderer.a11y_bridge {
+            match &drawn {
+                Ok(()) => bridge.publish(&self.renderer.compositor),
+                Err(_) => bridge.discard_staged(),
+            }
+        }
         if let Err(error) = drawn {
             release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
             return Err(error.into());

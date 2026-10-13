@@ -828,6 +828,16 @@ pub struct QueuedText {
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
     pub view_key: Option<String>,
+    /// For edited text a view tree laid out, the published identity of the
+    /// view holding it: its tree's layer and its key, which a rebuild and a
+    /// cached scene's replay both keep, where a `ViewId` is renumbered. The
+    /// text's layout is recorded under it, for the field holding the text to
+    /// publish; only the desktop AccessKit bridge reads it.
+    #[cfg_attr(
+        not(all(feature = "a11y", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub edit_text_id: Option<crate::a11y::PublishedNodeId>,
     /// Text editing decorations (caret, selection).
     /// Propagated from the view tree; the compositor uses this to emit
     /// caret and selection quads from the shaped text buffer.
@@ -1252,6 +1262,15 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
 
+    /// How each edited text was drawn this frame, by the view holding it:
+    /// the runs and caret its field publishes to assistive technology.
+    /// Populated and cleared with `text_hit_caches`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub edit_text_layouts: std::collections::HashMap<
+        crate::a11y::PublishedNodeId,
+        crate::a11y::text_layout::EditTextLayout,
+    >,
+
     /// Caret rectangle of the editable text rendered this frame, in logical
     /// window coordinates — the anchor platform IMEs place their candidate
     /// window at. Recorded during edit decoration quad generation (even on
@@ -1413,6 +1432,8 @@ impl CompositorState {
             queued_text: Vec::new(),
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            edit_text_layouts: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
             ime_caret_rect: None,
             #[cfg(feature = "text")]
@@ -2040,6 +2061,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2097,6 +2119,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2153,6 +2176,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2512,6 +2536,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         };
         let item = RenderItem::Text(text.clone());

@@ -939,11 +939,13 @@ impl TextField {
     // Accessibility
     // ========================================================================
 
-    /// Returns accessibility attributes for the current text field state.
+    /// Returns accessibility attributes for the current text field state, for
+    /// the field's view ([`View::accessibility`](crate::api::View::accessibility)).
     ///
-    /// Use this to generate accessibility information for screen readers.
-    /// The returned attributes can be passed to [`AccessibilityAttrs`] or
-    /// [`AccessibilityTreeBuilder::build_text_field_node`].
+    /// The caret and selection are not among them: a screen reader is given
+    /// them from the edit state of the view showing the text
+    /// ([`View::text_edit_info`](crate::api::View::text_edit_info)), as the
+    /// frame drew it.
     ///
     /// # Arguments
     ///
@@ -970,15 +972,12 @@ impl TextField {
     ) -> crate::a11y::AccessibilityAttrs {
         use crate::a11y::{AccessibilityAttrs, Role};
 
-        let selection = self.selection();
-
         AccessibilityAttrs::new()
             .role(Role::TextField)
             .label(label)
             .value(self.text().to_string())
             .editable(true)
             .multiline(multiline)
-            .text_selection(selection.anchor, selection.active)
     }
 
     /// Returns accessibility attributes with a placeholder.
@@ -1572,7 +1571,6 @@ mod tests {
         assert_eq!(attrs.value, Some("john_doe".to_string()));
         assert!(attrs.editable);
         assert!(!attrs.multiline);
-        assert_eq!(attrs.text_selection, Some((0, 0))); // Cursor at start
     }
 
     #[test]
@@ -1582,25 +1580,6 @@ mod tests {
 
         assert!(attrs.multiline);
         assert_eq!(attrs.value, Some("Line 1\nLine 2".to_string()));
-    }
-
-    #[test]
-    fn test_accessibility_attrs_with_selection() {
-        let mut field = TextField::new("Hello World");
-        field.set_selection(0, 5);
-        let attrs = field.accessibility_attrs("Text", false);
-
-        assert_eq!(attrs.text_selection, Some((0, 5)));
-    }
-
-    #[test]
-    fn test_accessibility_attrs_with_cursor() {
-        let mut field = TextField::new("Hello");
-        field.set_cursor(3);
-        let attrs = field.accessibility_attrs("Text", false);
-
-        // Cursor is represented as selection with same start/end
-        assert_eq!(attrs.text_selection, Some((3, 3)));
     }
 
     #[test]

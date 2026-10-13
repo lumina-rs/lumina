@@ -205,9 +205,10 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   so registering one makes the view editable (`View::on_ime`); an `ime_content` declaration makes it
   multiline or a password in the same way. A view that publishes itself uneditable refuses a new
   value even with a handler: what the tree publishes governs.
-- **A password publishes no value.** `ImeContentKind::Password` makes the node an
-  `AkRole::PasswordInput` and withholds its text, which the accessibility bus would otherwise carry
-  to any process that can read it.
+- **A password publishes bullets, never its text.** `ImeContentKind::Password` makes the node an
+  `AkRole::PasswordInput` whose value is one bullet per character (`published_value`), so a reader
+  can count the characters while the text, which the accessibility bus would carry to any process
+  that can read it, stays home.
 - **Stepping rides the arrow keys.** Increment and Decrement press the key the control already
   answers (`dispatch_key`, vertical arrow first: a spin button answers the horizontal ones with its
   caret). A control operable from the keyboard therefore needs nothing more to be operable from a
@@ -240,6 +241,26 @@ A view's static text is published as the node's **value**, not only its label: A
 label node's platform name from the value (`label_comes_from_value`), so text carried only as a
 label reaches Orca as an empty string.
 
+**A text field publishes its text as the frame drew it.** The caret and selection are not
+attributes: they are the edit state (`TextEditInfo`) of the view holding the field's value
+(`edit_text_of`), and the frame's edit-decoration pass records that text's layout
+(`EditTextLayout`) from the shaped buffer the caret is drawn from. On desktop the field gets one
+AccessKit `TextRun` child per stretch of one direction of each drawn row: its characters (grapheme
+clusters, a line's hard break the last of them), their positions and advances, its word starts by
+the editor's word steps. Its selection is placed among them where the caret is drawn: after a space
+a wrap swallowed, at the next row's start; after a hyphen it wraps at, at the earlier row's end. A
+reader follows the caret from that, announcing moves and reading characters, words and lines as its
+user has set it to. A password's runs are bullets and read as one word. AccessKit holds character
+lengths and word starts in a `u8`, so an overlong cluster is published in pieces and a long row as
+several runs on its line (`MAX_CHAR_BYTES`, `MAX_RUN_CHARS`). A field whose text the frame did not
+draw publishes its value alone. The web bridge does not publish a caret yet.
+
+The text exists only once the frame has drawn, so the desktop bridge **stages** the tree in
+`Frame::sync_accessibility` and sends it from `Frame::present`, after the scene draws. Built before,
+a field's runs would pair this frame's caret with last frame's lines, and since the loop sleeps
+after the last keystroke, those lines would stay published. A frame that fails to draw drops what
+it staged, and the next frame builds it afresh. Nothing is staged while no reader listens.
+
 **The web publishes the same walk.** `a11y::publish` walks the reachable trees once — node ids,
 bounds, live scroll positions, advertised actions, and the caption rule (a published caption
 replaces the control's own label; a missing one leaves it) — and each platform is a sink:
@@ -255,7 +276,8 @@ an element is default-prevented and re-dispatched to the canvas as a clone winit
 original (`web::pointer`, `web::ime::redispatch_to_canvas`). A tap therefore clicks its view
 through winit and the tree, and the click the browser synthesizes from the tap is ignored. The
 container refuses browser touch gestures (`touch-action: none`) so a drag is the app's. Both
-bridges drain and publish from `Frame::sync_accessibility`, and both resend through the same gate
+bridges drain actions in `Frame::sync_accessibility`; the web bridge publishes there, the desktop
+bridge stages there and sends from `Frame::present`. Both resend through the same gate
 (`ResendGate`).
 
 ## The cursor

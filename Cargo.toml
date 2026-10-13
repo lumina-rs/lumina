@@ -183,6 +183,9 @@ wasm-bindgen-test = "0.3.56"
 # without extra configuration.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = "1.11"
+# Reads published text the way every platform adapter does, so a test sees
+# a caret AccessKit would drop. Already built as the adapters' dependency.
+accesskit_consumer = "0.38"
 
 # Linux platform dependencies (DRM/KMS, evdev input)
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1010,6 +1010,35 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   children differ from true group opacity by that 0.001. Below it, it takes a layer.
 - **Tested by:** untested
 
+## Accessibility
+
+### `MAX_CHAR_BYTES`
+
+`src/a11y/text_runs.rs`
+
+- **Value:** `u8::MAX as usize`
+- **Unit:** bytes (UTF-8, of one published character)
+- **Bounds:** how long one character of a text field's published text run is
+- **Derived from:** AccessKit's format: `Node::character_lengths` holds each character's length in a
+  `u8`
+- **Past it:** a grapheme cluster longer than 255 bytes (a base under many combining marks) is
+  published as several characters of at most 255 bytes, cut between chars, its advance shared by
+  bytes; a reader steps through it in more stops than the editor's caret takes. Nothing is dropped.
+- **Tested by:** `an_overlong_cluster_is_published_in_pieces`, `a_piece_never_splits_a_char`
+
+### `MAX_RUN_CHARS`
+
+`src/a11y/text_runs.rs`
+
+- **Value:** `u8::MAX as usize + 1`
+- **Unit:** count (characters in one published text run)
+- **Bounds:** characters one AccessKit `TextRun` node holds
+- **Derived from:** AccessKit's format: `Node::word_starts` holds character indices in a `u8`, so a
+  run's indices reach 255
+- **Past it:** a longer stretch of a row is published as several runs on the same line, linked by
+  `next_on_line`; its text, caret and word starts read the same.
+- **Tested by:** `a_long_row_is_published_as_runs_on_one_line`
+
 ## Shared elements and transitions
 
 ### `SCREEN_TRANSITION_LAYER_SPAN`
