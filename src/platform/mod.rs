@@ -199,6 +199,65 @@ pub fn set_mac_keyboard_conventions(forced: Option<bool>) {
     MAC_CONVENTIONS_OVERRIDE.with(|cell| cell.set(forced));
 }
 
+/// How long a password field shows the character just typed before masking
+/// it, or `None` where the platform masks at once.
+///
+/// Phones show it, so a mistyped character on a soft keyboard can be caught:
+/// Android for 1.5 s while its "Show passwords" setting is on (the default;
+/// the delay is the one `PasswordTransformationMethod` hard-codes, and Qt and
+/// Flutter use the same), iOS likewise. Desktops never do. Web builds decide
+/// at runtime by whether typing happens on a soft keyboard, as the web input
+/// method does.
+///
+/// Android's setting is not read: a user who turned it off still gets the
+/// echo. [`set_password_echo`] lets an embedder that reads it say so.
+pub fn password_echo() -> Option<std::time::Duration> {
+    if let Some(forced) = PASSWORD_ECHO_OVERRIDE.with(|cell| cell.get()) {
+        return forced;
+    }
+    let soft_keyboard = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            thread_local! {
+                static DETECTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+            }
+            DETECTED.with(|cache| {
+                if let Some(known) = cache.get() {
+                    return known;
+                }
+                let soft = web_sys::window()
+                    .is_some_and(|window| crate::web::ime::types_on_soft_keyboard(&window));
+                cache.set(Some(soft));
+                soft
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            cfg!(any(target_os = "android", target_os = "ios"))
+        }
+    };
+    soft_keyboard.then_some(PHONE_PASSWORD_ECHO)
+}
+
+/// Android's `PasswordTransformationMethod` delay, which Qt's Android
+/// platform integration and Flutter's three 500 ms cursor ticks match.
+const PHONE_PASSWORD_ECHO: std::time::Duration = std::time::Duration::from_millis(1500);
+
+thread_local! {
+    static PASSWORD_ECHO_OVERRIDE: std::cell::Cell<Option<Option<std::time::Duration>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Overrides [`password_echo`] for the current thread.
+///
+/// `Some(echo)` forces the answer (`Some(None)` turns the echo off);
+/// `None` restores platform detection. For tests, and for embedders that
+/// read a platform setting lumina does not, such as Android's "Show
+/// passwords".
+pub fn set_password_echo(forced: Option<Option<std::time::Duration>>) {
+    PASSWORD_ECHO_OVERRIDE.with(|cell| cell.set(forced));
+}
+
 // ColorScheme — always available on all platforms.
 // On desktop with the `desktop` feature, re-exports from desktop::preferences.
 // On WASM or without the `desktop` feature, provides a standalone definition.
@@ -276,3 +335,30 @@ mod color_scheme_fallback {
 
 #[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
 pub use color_scheme_fallback::ColorScheme;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod password_echo_tests {
+    use super::{password_echo, set_password_echo};
+    use std::time::Duration;
+
+    #[test]
+    fn phones_echo_and_desktops_do_not() {
+        set_password_echo(None);
+        let expected = cfg!(any(target_os = "android", target_os = "ios"))
+            .then_some(Duration::from_millis(1500));
+        assert_eq!(password_echo(), expected);
+    }
+
+    #[test]
+    fn an_override_wins_until_it_is_cleared() {
+        set_password_echo(Some(Some(Duration::from_millis(200))));
+        assert_eq!(password_echo(), Some(Duration::from_millis(200)));
+        set_password_echo(Some(None));
+        assert_eq!(password_echo(), None);
+        set_password_echo(None);
+        assert_eq!(
+            password_echo().is_some(),
+            cfg!(any(target_os = "android", target_os = "ios"))
+        );
+    }
+}

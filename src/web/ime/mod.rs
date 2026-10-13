@@ -470,23 +470,25 @@ impl Drop for WebIme {
 }
 
 /// Decides the text-delivery mode from the environment.
-///
-/// Mobile means "typing happens on a soft keyboard": a coarse primary pointer
-/// *and* touch support. A touchscreen laptop keeps its fine primary pointer
-/// and stays in desktop mode.
 fn detect_mode(window: &web_sys::Window) -> WebInputMode {
+    if types_on_soft_keyboard(window) {
+        WebInputMode::Mobile
+    } else {
+        WebInputMode::Desktop
+    }
+}
+
+/// Whether typing happens on a soft keyboard: a coarse primary pointer *and*
+/// touch support. A touchscreen laptop keeps its fine primary pointer and
+/// counts as a hardware keyboard.
+pub(crate) fn types_on_soft_keyboard(window: &web_sys::Window) -> bool {
     let coarse = window
         .match_media("(pointer: coarse)")
         .ok()
         .flatten()
         .map(|m| m.matches())
         .unwrap_or(false);
-    let touch = window.navigator().max_touch_points() > 0;
-    if coarse && touch {
-        WebInputMode::Mobile
-    } else {
-        WebInputMode::Desktop
-    }
+    coarse && window.navigator().max_touch_points() > 0
 }
 
 /// Styles the input to be invisible but focusable, with a real layout box.
