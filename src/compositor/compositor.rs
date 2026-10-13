@@ -5265,15 +5265,58 @@ impl Compositor {
 
             let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(std::sync::Arc::clone(target));
-            // Record the offset this content was actually positioned with and
-            // the coverage margins rendered around it — validity later
-            // compares them against the offset a frame wants to show.
-            let (rendered_offset, coverage) = scroll_containers
+            // Record the offset this content was actually positioned with,
+            // where the container sat, and the coverage margins rendered
+            // around it — validity later compares them against the offset a
+            // frame wants to show, and a served frame moves the texture's
+            // edited text by them.
+            let (rendered_offset, bounds_origin, coverage) = scroll_containers
                 .iter()
                 .find(|sc| sc.key == *key)
-                .map(|sc| (sc.offset, sc.overscan))
-                .unwrap_or(((0.0, 0.0), [0.0; 4]));
-            entry.mark_rendered(rendered_offset, coverage, rebuild_counter, quiescent);
+                .map(|sc| (sc.offset, (sc.bounds[0], sc.bounds[1]), sc.overscan))
+                .unwrap_or(((0.0, 0.0), (0.0, 0.0), [0.0; 4]));
+            entry.mark_rendered(
+                rendered_offset,
+                bounds_origin,
+                coverage,
+                rebuild_counter,
+                quiescent,
+            );
+            #[cfg(feature = "text")]
+            {
+                entry.edit_text = self
+                    .state
+                    .edit_text_in_containers
+                    .remove(key.as_str())
+                    .unwrap_or_default();
+            }
+        }
+
+        // A container served from its cached texture walked none of its text
+        // this frame, so the edited text its render drew is filed again where
+        // the blit puts it: click-to-position, the IME anchor and assistive
+        // technology then see the text the frame shows.
+        #[cfg(feature = "text")]
+        for key in &scroll_keys {
+            if scroll_rtt_targets
+                .iter()
+                .any(|(rendered, _, _)| rendered == key)
+            {
+                continue;
+            }
+            let (Some(entry), Some(info)) = (
+                self.content_layer_cache.get(key),
+                scroll_containers.iter().find(|sc| sc.key == *key),
+            ) else {
+                continue;
+            };
+            if entry.target.is_none() {
+                continue;
+            }
+            let (dx, dy) = entry.served_shift(info.offset, (info.bounds[0], info.bounds[1]), scale);
+            for record in &entry.edit_text {
+                record.moved(dx, dy).file(&mut self.state);
+            }
         }
 
         // Clear blit pipeline bind group cache after replacing RTT targets.

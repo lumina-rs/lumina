@@ -252,8 +252,12 @@ a wrap swallowed, at the next row's start; after a hyphen it wraps at, at the ea
 reader follows the caret from that, announcing moves and reading characters, words and lines as its
 user has set it to. A password's runs are bullets and read as one word. AccessKit holds character
 lengths and word starts in a `u8`, so an overlong cluster is published in pieces and a long row as
-several runs on its line (`MAX_CHAR_BYTES`, `MAX_RUN_CHARS`). A field whose text the frame did not
-draw publishes its value alone. The web bridge does not publish a caret yet.
+several runs on its line (`MAX_CHAR_BYTES`, `MAX_RUN_CHARS`). A frame that serves a scroll
+container from its cached texture walks none of the text inside it, so the container's cache entry
+keeps the records its render made (`EditTextRecord`: these runs, click-to-position's rows, the IME
+anchor) and the frame files them again where the blit puts the texture (`served_shift`). A field
+whose text the frame does not show at all publishes its value alone. The web bridge does not
+publish a caret yet.
 
 The text exists only once the frame has drawn, so the desktop bridge **stages** the tree in
 `Frame::sync_accessibility` and sends it from `Frame::present`, after the scene draws. Built before,

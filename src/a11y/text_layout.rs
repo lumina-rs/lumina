@@ -116,6 +116,16 @@ impl EditTextLayout {
             .collect()
     }
 
+    /// Moves the layout by `(dx, dy)` logical pixels: where a cached texture's
+    /// blit puts the text it drew.
+    #[cfg(feature = "text")]
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        for run in &mut self.runs {
+            run.bounds.x += dx;
+            run.bounds.y += dy;
+        }
+    }
+
     /// Whether run `run` is the logically last of its row.
     fn ends_row(&self, run: usize) -> bool {
         match (self.runs.get(run), self.runs.get(run + 1)) {

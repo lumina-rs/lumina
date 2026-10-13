@@ -16,9 +16,9 @@ use crate::backend::buffers::QuadInstance;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::TextBatchRange;
 use crate::compositor::resources::CompositorResources;
-#[cfg(feature = "text")]
-use crate::compositor::state::TextHitCache;
 use crate::compositor::state::{CompositorState, QueuedText};
+#[cfg(feature = "text")]
+use crate::compositor::state::{EditTextRecord, TextHitCache};
 #[cfg(feature = "text")]
 use crate::text::instance_cache::{CachedInstances, ContentHashParams, compute_content_hash};
 use crate::text::snap::snap_origin;
@@ -599,8 +599,9 @@ pub(crate) fn generate_edit_decoration_quads(
         None => return Vec::new(),
     };
 
-    // Clear hit caches and the IME caret anchor from previous frame
+    // The records of the edited text a frame shows start empty each frame.
     state.text_hit_caches.clear();
+    state.edit_text_in_containers.clear();
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     state.edit_text_layouts.clear();
     state.ime_caret_rect = None;
@@ -614,47 +615,60 @@ pub(crate) fn generate_edit_decoration_quads(
         };
 
         let buffer = create_text_buffer(text_renderer, text);
-
-        let rows = hit_rows(&buffer, 1.0 / text_renderer.scale_factor());
+        let cursor = edit_info.caret.as_ref().and_then(|caret| {
+            text_renderer
+                .get_cursor_pos(&buffer, caret.byte_offset)
+                .map(|position| (caret, position))
+        });
 
         // Use the view's own key if set (widgets assign a stable key for hit-test
         // lookups), otherwise fall back to scroll container key or position-based.
-        let cache_key = text
+        let hit_key = text
             .view_key
             .clone()
             .or_else(|| text.scroll_container_key.clone())
             .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
-
-        state.text_hit_caches.insert(
-            cache_key,
-            TextHitCache {
+        let record = EditTextRecord {
+            hit_key,
+            hit: TextHitCache {
                 text_origin: text.position,
-                rows,
+                rows: hit_rows(&buffer, 1.0 / text_renderer.scale_factor()),
                 line_height: text.line_height,
             },
-        );
-
-        // A key drawn twice in one tree (the outgoing and incoming screen
-        // of a transition) keeps the first, the tree's own walk.
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(id) = text.edit_text_id
-            && !state.edit_text_layouts.contains_key(&id)
-        {
-            let selection = match (&edit_info.selection, &edit_info.caret) {
-                (Some(sel), _) => Some((sel.anchor, sel.active)),
-                (None, Some(caret)) => Some((caret.byte_offset, caret.byte_offset)),
-                (None, None) => None,
-            };
-            state.edit_text_layouts.insert(
-                id,
-                crate::a11y::text_layout::EditTextLayout::from_buffer(
+            // The IME anchor is recorded even when the blink animation has
+            // the caret at alpha 0: it must not vanish on blink-off frames.
+            caret: cursor.map(|(caret, (cx, cy, ch))| {
+                crate::layout::Rect::new(
+                    text.position[0] + cx,
+                    text.position[1] + cy,
+                    caret.width,
+                    ch,
+                )
+            }),
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            layout: text.edit_text_id.map(|id| {
+                let selection = match (&edit_info.selection, &edit_info.caret) {
+                    (Some(sel), _) => Some((sel.anchor, sel.active)),
+                    (None, Some(caret)) => Some((caret.byte_offset, caret.byte_offset)),
+                    (None, None) => None,
+                };
+                let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
                     &buffer,
                     text.position,
                     1.0 / text_renderer.scale_factor(),
                     selection,
-                ),
-            );
+                );
+                (id, layout)
+            }),
+        };
+        if let Some(container) = &text.scroll_container_key {
+            state
+                .edit_text_in_containers
+                .entry(container.clone())
+                .or_default()
+                .push(record.clone());
         }
+        record.file(state);
 
         // Selection quads (above text as semi-transparent overlay, below caret)
         if let Some(ref sel) = edit_info.selection {
@@ -673,33 +687,20 @@ pub(crate) fn generate_edit_decoration_quads(
         }
 
         // Caret quad (in front of text)
-        if let Some(ref caret) = edit_info.caret
-            && let Some((cx, cy, ch)) = text_renderer.get_cursor_pos(&buffer, caret.byte_offset)
+        if let Some((caret, (cx, cy, ch))) = cursor
+            && caret.color.a > 0.0
         {
-            // Record the caret rect for IME candidate-window placement even
-            // when the blink animation has the caret at alpha 0 — the IME
-            // anchor must not vanish on blink-off frames. Last caret wins;
-            // widgets only attach a caret to the focused field.
-            state.ime_caret_rect = Some(crate::layout::Rect::new(
-                text.position[0] + cx,
-                text.position[1] + cy,
-                caret.width,
-                ch,
-            ));
-
-            if caret.color.a > 0.0 {
-                quads.push(
-                    QuadInstance::at_size(
-                        text.position[0] + cx - caret.width / 2.0,
-                        text.position[1] + cy - caret.height_padding,
-                        caret.width,
-                        ch + 2.0 * caret.height_padding,
-                    )
-                    .z(text.z_index + 0.001)
-                    .color(caret.color)
-                    .corner_radius(caret.corner_radius),
-                );
-            }
+            quads.push(
+                QuadInstance::at_size(
+                    text.position[0] + cx - caret.width / 2.0,
+                    text.position[1] + cy - caret.height_padding,
+                    caret.width,
+                    ch + 2.0 * caret.height_padding,
+                )
+                .z(text.z_index + 0.001)
+                .color(caret.color)
+                .corner_radius(caret.corner_radius),
+            );
         }
     }
 
