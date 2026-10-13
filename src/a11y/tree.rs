@@ -187,12 +187,9 @@ pub fn build_node(
 
     node.set_live(convert_live(attrs.live));
 
-    // Set value properties. A password's text is withheld: the accessibility
-    // bus is readable by any process that can reach it, and the same text is
-    // already kept from platform text services.
-    if attrs.password {
-    } else if let Some(value) = &attrs.value {
-        node.set_value(value.clone());
+    // A password's value is its bullets (`published_value`), never its text.
+    if let Some(value) = attrs.published_value() {
+        node.set_value(value.into_owned());
     } else if matches!(attrs.role, Role::Label | Role::StaticText) {
         // A label's own text is its *value* to AccessKit, whose `label` means
         // "what this node labels". Platforms read a label node's name from
@@ -457,7 +454,10 @@ impl AccessibilityTreeBuilder {
         let mut node = build_node(attrs, children, bounds, scale_factor);
 
         if attrs.value.is_none() && !text.is_empty() {
-            node.set_value(text.to_string());
+            let field = attrs.clone().value(text);
+            if let Some(value) = field.published_value() {
+                node.set_value(value.into_owned());
+            }
         }
 
         // Set text selection with proper node reference
@@ -544,11 +544,11 @@ mod tests {
         );
     }
 
-    /// A password field is published as one — AT-SPI's `PasswordText` — and
-    /// its text is withheld: the accessibility bus is readable by any process
-    /// that can reach it.
+    /// A password field is published as one — AT-SPI's `PasswordText` — with
+    /// one bullet per character as its value: a reader can count them, and
+    /// the text never reaches the bus.
     #[test]
-    fn a_password_field_publishes_no_text() {
+    fn a_password_field_publishes_one_bullet_per_character() {
         let attrs = AccessibilityAttrs::new()
             .role(Role::TextField)
             .label("Password")
@@ -559,7 +559,7 @@ mod tests {
         let node = build_node(&attrs, vec![], None, 1.0);
 
         assert_eq!(node.role(), AkRole::PasswordInput);
-        assert_eq!(node.value(), None, "a password never reaches the bus");
+        assert_eq!(node.value(), Some("\u{2022}".repeat(7).as_str()));
         assert_eq!(node.label(), Some("Password"));
         assert!(
             node.supports_action(accesskit::Action::SetValue),
@@ -1007,6 +1007,22 @@ mod tests {
 
         // Value should be set from text parameter
         assert_eq!(node.value(), Some("Hello World"));
+    }
+
+    /// The text a field builder falls back on is a password's too, so it is
+    /// published as bullets like any password value.
+    #[test]
+    fn text_field_builder_masks_a_passwords_text() {
+        let mut builder = AccessibilityTreeBuilder::new();
+        let view = View::new().key("field");
+        let attrs = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .editable(true)
+            .password(true);
+
+        let node = builder.build_text_field_node(&view, &attrs, "hunter2", vec![], None, 1.0);
+
+        assert_eq!(node.value(), Some("\u{2022}".repeat(7).as_str()));
     }
 
     #[test]

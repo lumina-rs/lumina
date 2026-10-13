@@ -260,7 +260,7 @@ impl ViewTree {
             (
                 role,
                 a.label.clone(),
-                a.value.clone(),
+                a.published_value().map(std::borrow::Cow::into_owned),
                 if a.disabled { Some(true) } else { None },
                 a.expanded,
                 a.selected,
@@ -330,6 +330,25 @@ mod tests {
     }
 
     // === WidgetSnapshot tests ===
+
+    /// Tooling sees what assistive technology sees: a password's value is
+    /// its bullets, never its text.
+    #[test]
+    fn a_password_fields_snapshot_shows_its_bullets() {
+        let field = View::new()
+            .key("pw")
+            .role(crate::a11y::Role::TextField)
+            .a11y_value("hunter2")
+            .ime_content(crate::api::ImeContentType::new(
+                crate::api::ImeContentKind::Password,
+            ));
+        let mut tree = ViewTree::new(View::new().child(field)).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let snapshot = tree.snapshot();
+
+        let field = snapshot.children.first().expect("the field");
+        assert_eq!(field.value, Some("\u{2022}".repeat(7)));
+    }
 
     #[test]
     fn snapshot_captures_root() {

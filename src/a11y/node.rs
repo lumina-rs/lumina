@@ -3,6 +3,13 @@
 //! This module defines the semantic attributes that can be attached to views
 //! for screen reader and assistive technology support.
 
+use std::borrow::Cow;
+
+use unicode_segmentation::UnicodeSegmentation;
+
+/// What a password's value is published as, once per character.
+const PUBLISHED_PASSWORD_BULLET: &str = "\u{2022}";
+
 /// Semantic role for accessibility.
 ///
 /// Maps to AccessKit roles for OS accessibility integration.
@@ -351,10 +358,9 @@ pub struct AccessibilityAttrs {
     /// Whether the field's text is obscured — a password.
     ///
     /// Set from an [`ImeContentKind::Password`](crate::api::ImeContentKind)
-    /// content type. The field is published as a password input and its
-    /// [`value`](Self::value) is withheld: the accessibility bus is readable
-    /// by any process that can reach it, and a password field's text is kept
-    /// from platform text services for the same reason.
+    /// content type. The field is published as a password input, and its
+    /// [`value`](Self::value) as one bullet per character — see
+    /// [`published_value`](Self::published_value).
     pub password: bool,
 }
 
@@ -362,6 +368,21 @@ impl AccessibilityAttrs {
     /// Creates new accessibility attributes with defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The value assistive technology and tooling are given.
+    ///
+    /// A password's is one bullet (U+2022) per character, as Chromium,
+    /// Safari and Flutter publish one: a reader can say how many characters
+    /// there are without saying what they are, and the text never reaches the
+    /// accessibility bus, which any process that can reach it may read.
+    pub fn published_value(&self) -> Option<Cow<'_, str>> {
+        let value = self.value.as_deref()?;
+        Some(if self.password {
+            Cow::Owned(PUBLISHED_PASSWORD_BULLET.repeat(value.graphemes(true).count()))
+        } else {
+            Cow::Borrowed(value)
+        })
     }
 
     /// Sets the accessible label (name).
@@ -569,6 +590,37 @@ mod tests {
             attrs.description,
             Some("Submit the contact form".to_string())
         );
+    }
+
+    #[test]
+    fn a_passwords_published_value_is_one_bullet_per_character() {
+        let bullets = |n: usize| "\u{2022}".repeat(n);
+        let password = |text: &str| AccessibilityAttrs::new().value(text).password(true);
+        assert_eq!(
+            password("hunter2").published_value().as_deref(),
+            Some(bullets(7).as_str())
+        );
+        // A composed é and a family emoji are one character each.
+        assert_eq!(
+            password("e\u{301}👨\u{200D}👩")
+                .published_value()
+                .as_deref(),
+            Some(bullets(2).as_str())
+        );
+        assert_eq!(password("").published_value().as_deref(), Some(""));
+        assert_eq!(
+            AccessibilityAttrs::new().password(true).published_value(),
+            None
+        );
+    }
+
+    #[test]
+    fn any_other_value_is_published_as_it_is() {
+        let attrs = AccessibilityAttrs::new().value("hunter2");
+        assert!(matches!(
+            attrs.published_value(),
+            Some(Cow::Borrowed("hunter2"))
+        ));
     }
 
     #[test]
