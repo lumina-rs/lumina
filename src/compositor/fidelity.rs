@@ -125,8 +125,9 @@ pub enum Degraded {
     /// A backdrop blur whose σ is past the deepest DualFilter chain, drawn at
     /// that chain's σ.
     BlurReach,
-    /// A transformed tree past the frame's image budget, drawn primitive by
-    /// primitive rather than as one image: its opacity applies to each
+    /// A transformed tree past the frame's image budget, or with a side past
+    /// the device's longest texture, drawn primitive by primitive rather than
+    /// as one image: its opacity applies to each
     /// primitive, so translucent content shows through itself, and its text
     /// rasterizes at the scaled size.
     TransformedTree,
@@ -146,7 +147,7 @@ impl Degraded {
             Self::TransformedTree => (
                 "transformed tree",
                 "transformed trees",
-                "drawn primitive by primitive, past the frame's image budget",
+                "drawn primitive by primitive, past the frame's image budget or the device's texture side",
             ),
         }
     }
@@ -343,8 +344,8 @@ mod tests {
             report.to_string(),
             "1 text instance (text buffer full); 3 glyphs (glyph atlas full); \
              2 backdrop blurs approximated (clamped to the blur chain's reach); \
-             1 transformed tree approximated \
-             (drawn primitive by primitive, past the frame's image budget)"
+             1 transformed tree approximated (drawn primitive by primitive, \
+             past the frame's image budget or the device's texture side)"
         );
     }
 

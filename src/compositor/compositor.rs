@@ -1463,6 +1463,17 @@ impl Compositor {
         self.state.fidelity.note_degraded(kind, count);
     }
 
+    /// The longest side a 2D texture can have on the compositor's device, in
+    /// texels; unbounded before a device is attached, when nothing renders.
+    pub(crate) fn max_texture_side(&self) -> u32 {
+        self.state
+            .stored_device
+            .as_ref()
+            .map_or(u32::MAX, |device| {
+                crate::backend::allocate::max_texture_side(device)
+            })
+    }
+
     /// Finalizes the active frame capture tracker.
     ///
     /// Takes the tracker, attaches GPU timing, produces a [`FrameCapture`],
@@ -4893,13 +4904,30 @@ impl Compositor {
                             let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
                                 (Some(filter), _, None) => Some(filter.target),
                                 (Some(_), _, Some(_)) => None,
-                                (None, Some(mask), None) => Some(
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale),
-                                ),
-                                (None, Some(mask), Some((layer_origin, _))) => Some(
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale)
-                                        .in_layer_space(layer_origin),
-                                ),
+                                (None, Some(mask), None) => {
+                                    let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                                        mask.bounds,
+                                        scale,
+                                        [0.0, 0.0, source_w as f32, source_h as f32],
+                                    );
+                                    Some(crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(&window, max_texture_dim))
+                                }
+                                (None, Some(mask), Some((layer_origin, (layer_w, layer_h)))) => {
+                                    let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                                        mask.bounds,
+                                        scale,
+                                        [
+                                            layer_origin[0],
+                                            layer_origin[1],
+                                            layer_origin[0] + layer_w as f32,
+                                            layer_origin[1] + layer_h as f32,
+                                        ],
+                                    );
+                                    Some(
+                                        crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(&window, max_texture_dim)
+                                            .in_layer_space(layer_origin),
+                                    )
+                                }
                                 (None, None, _) => None,
                             };
                             gr.strata.iter()
@@ -5914,6 +5942,7 @@ impl Compositor {
         // two whole screens in a band between the main content and the
         // overlays, each screen in its own phase so the on-top screen
         // occludes the beneath screen's text.
+        let max_side = self.max_texture_side();
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
@@ -6333,7 +6362,15 @@ impl Compositor {
                 let Some(layer) = group_ranges[gi].isolated_layer.as_ref() else {
                     continue;
                 };
-                let (origin_x, origin_y) = (layer.bounds[0], layer.bounds[1]);
+                // The layer's origin as its target renders it: the same
+                // extent the isolation arm computes, in logical pixels.
+                let [ex, ey, ..] = crate::compositor::render::backdrop_subpass::isolation_extent(
+                    layer.bounds,
+                    scale,
+                    max_side,
+                    self.state.physical_size,
+                );
+                let (origin_x, origin_y) = (ex / scale, ey / scale);
                 let shifted: Vec<_> = items
                     .into_iter()
                     .map(|mut t| {
@@ -6609,10 +6646,8 @@ impl Compositor {
         struct CoalescedMask {
             /// Indices into `group_ranges` for all groups in this set.
             group_indices: Vec<usize>,
-            mask_x: u32,
-            mask_y: u32,
-            mask_w: u32,
-            mask_h: u32,
+            /// The part of the set's mask box the target shows.
+            window: crate::compositor::render::backdrop_subpass::MaskWindow,
             target_idx: usize,
             mask_instance_start: u32,
             mask_instance_count: u32,
@@ -6719,10 +6754,11 @@ impl Compositor {
 
                 // All groups in the set share the same mask bounds
                 let mask_region = first_mask;
-                let mask_x = (mask_region.bounds[0] * scale) as u32;
-                let mask_y = (mask_region.bounds[1] * scale) as u32;
-                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
-                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+                let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                    mask_region.bounds,
+                    scale,
+                    [0.0, 0.0, width as f32, height as f32],
+                );
 
                 let target_idx = {
                     let resources = self
@@ -6732,15 +6768,17 @@ impl Compositor {
                     let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
                         CompositorError::RenderFailed("alpha mask pool not initialized".into())
                     })?;
-                    pool.acquire(&device, mask_w, mask_h).ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask target pool exhausted".into())
-                    })?
+                    pool.acquire(&device, window.size.0, window.size.1)
+                        .map_err(|e| {
+                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                        })?
                 };
 
-                // One mask quad per coalesced set (not per group)
+                // One mask quad per coalesced set (not per group), the mask
+                // box's whole shape, placed where the box starts in the window.
                 let mask_quad = crate::api::Quad {
-                    position: [0.0, 0.0, 0.5],
-                    size: [mask_w as f32, mask_h as f32],
+                    position: [window.box_offset.0, window.box_offset.1, 0.5],
+                    size: [window.box_size.0, window.box_size.1],
                     style: crate::api::Style::new()
                         .background(crate::api::Color::linear(
                             1.0,
@@ -6771,16 +6809,13 @@ impl Compositor {
                 tracing::debug!(
                     group_count = group_indices.len(),
                     groups = ?group_indices,
-                    mask_bounds = ?[mask_x, mask_y, mask_w, mask_h],
+                    mask_window = ?window,
                     "Coalesced alpha-mask groups"
                 );
 
                 coalesced_masks.push(CoalescedMask {
                     group_indices,
-                    mask_x,
-                    mask_y,
-                    mask_w,
-                    mask_h,
+                    window,
                     target_idx,
                     mask_instance_start,
                     mask_instance_count,
@@ -6918,15 +6953,21 @@ impl Compositor {
                     .clone()
                     .ok_or(CompositorError::NotInitialized)?;
 
-                // Layer extent in physical px. The origin keeps its fractional
-                // part: the quad pass shifts by it through `viewport_offset`
-                // and the text was pre-shifted by the logical original, so
-                // rounding here would slide the glyphs off the quads.
+                // Layer extent in physical px, fitted to the device. The origin
+                // keeps its fractional part: the quad pass shifts by it
+                // through `viewport_offset` and the text was pre-shifted by
+                // the same extent, so rounding here would slide the glyphs off
+                // the quads.
                 let [bx, by, bw, bh] = layer.bounds;
-                let origin_x = bx * scale;
-                let origin_y = by * scale;
-                let layer_w = ((bw * scale).ceil() as u32).max(1);
-                let layer_h = ((bh * scale).ceil() as u32).max(1);
+                let [origin_x, origin_y, extent_w, extent_h] =
+                    crate::compositor::render::backdrop_subpass::isolation_extent(
+                        layer.bounds,
+                        scale,
+                        crate::backend::allocate::max_texture_side(&device),
+                        (width, height),
+                    );
+                let layer_w = extent_w as u32;
+                let layer_h = extent_h as u32;
 
                 let format = {
                     let resources = self
@@ -8215,7 +8256,7 @@ impl Compositor {
                             .with_debug_mode(self.state.debug_mode)
                             .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset =
-                        [coalesced.mask_x as f32, coalesced.mask_y as f32];
+                        [coalesced.window.origin.0, coalesced.window.origin.1];
                     let rtt_frame_bind_group = {
                         let resources = self
                             .resources
@@ -8287,16 +8328,9 @@ impl Compositor {
 
                                     // Apply clip_rect as scissor within the RTT, in its
                                     // mask-local pixels.
-                                    if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                        let sx =
-                                            ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
-                                        let sy =
-                                            ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
-                                        let sw = (w * scale).ceil() as u32;
-                                        let sh = (h * scale).ceil() as u32;
-
+                                    if let Some(clip) = content_gr.clip_rect {
                                         if let Some((cx, cy, cw, ch)) =
-                                            super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                                            coalesced.window.scissor(clip, scale, (tex_w, tex_h))
                                         {
                                             rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                         } else {
@@ -8365,9 +8399,9 @@ impl Compositor {
                                         .clone();
                                     let (source_w, source_h) = self.state.physical_size;
 
-                                    let transform = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
-                                        (coalesced.mask_x, coalesced.mask_y),
-                                        (coalesced.mask_w, coalesced.mask_h),
+                                    let transform = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(
+                                        &coalesced.window,
+                                        crate::backend::allocate::max_texture_side(&device),
                                     );
                                     debug_assert_eq!(
                                         transform.target_dims,
@@ -8450,14 +8484,9 @@ impl Compositor {
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
-                            if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                let sx = ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
-                                let sy = ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
-                                let sw = (w * scale).ceil() as u32;
-                                let sh = (h * scale).ceil() as u32;
-
+                            if let Some(clip) = content_gr.clip_rect {
                                 if let Some((cx, cy, cw, ch)) =
-                                    super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                                    coalesced.window.scissor(clip, scale, (tex_w, tex_h))
                                 {
                                     rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                 } else {
@@ -8569,14 +8598,14 @@ impl Compositor {
                                 source_rect: [
                                     0.0,
                                     0.0,
-                                    coalesced.mask_w as f32 / tex_w as f32,
-                                    coalesced.mask_h as f32 / tex_h as f32,
+                                    coalesced.window.size.0 as f32 / tex_w as f32,
+                                    coalesced.window.size.1 as f32 / tex_h as f32,
                                 ],
                                 dest_rect: [
-                                    coalesced.mask_x as f32,
-                                    coalesced.mask_y as f32,
-                                    coalesced.mask_w as f32,
-                                    coalesced.mask_h as f32,
+                                    coalesced.window.origin.0,
+                                    coalesced.window.origin.1,
+                                    coalesced.window.size.0 as f32,
+                                    coalesced.window.size.1 as f32,
                                 ],
                                 viewport_size: [width as f32, height as f32],
                                 opacity: 1.0,
@@ -10981,10 +11010,18 @@ impl Compositor {
                 let Some(mask_region) = gr.alpha_mask.clone() else {
                     continue;
                 };
-                let mask_x = (mask_region.bounds[0] * scale) as u32;
-                let mask_y = (mask_region.bounds[1] * scale) as u32;
-                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
-                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+                // The mask's bounds are in window space, where this target
+                // spans `origin` to `origin + its size`.
+                let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                    mask_region.bounds,
+                    scale,
+                    [
+                        origin[0],
+                        origin[1],
+                        origin[0] + target.width as f32,
+                        origin[1] + target.height as f32,
+                    ],
+                );
 
                 // Lazily initialize the mask pipelines and pool (the main
                 // pass only initializes them when *it* sees a mask group).
@@ -11020,9 +11057,10 @@ impl Compositor {
                     let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
                         CompositorError::RenderFailed("alpha mask pool not initialized".into())
                     })?;
-                    pool.acquire(&device, mask_w, mask_h).ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask target pool exhausted".into())
-                    })?
+                    pool.acquire(&device, window.size.0, window.size.1)
+                        .map_err(|e| {
+                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                        })?
                 };
 
                 // The mask shape instance, pre-scaled to physical pixels and
@@ -11033,8 +11071,8 @@ impl Compositor {
                 // mask color's alpha channel — same contract as the main
                 // pass's mask quads.
                 let mask_quad = crate::api::Quad {
-                    position: [0.0, 0.0, 0.5],
-                    size: [mask_w as f32, mask_h as f32],
+                    position: [window.box_offset.0, window.box_offset.1, 0.5],
+                    size: [window.box_size.0, window.box_size.1],
                     style: crate::api::Style::new()
                         .background(crate::api::Color::linear(
                             1.0,
@@ -11121,7 +11159,7 @@ impl Compositor {
                         .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
-                mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
+                mask_local_uniforms.viewport_offset = [window.origin.0, window.origin.1];
                 let mask_local_offset = {
                     let resources = self
                         .resources
@@ -11138,13 +11176,7 @@ impl Compositor {
                 // texture: nothing to draw, exactly as the main target's mask
                 // arm skips it.
                 let content_scissor = match gr.clip_rect {
-                    Some([x, y, w, h]) => {
-                        let sx = ((x * scale) - mask_x as f32).max(0.0) as u32;
-                        let sy = ((y * scale) - mask_y as f32).max(0.0) as u32;
-                        let sw = (w * scale).ceil() as u32;
-                        let sh = (h * scale).ceil() as u32;
-                        super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
-                    }
+                    Some(clip) => window.scissor(clip, scale, (tex_w, tex_h)),
                     None => Some((0, 0, tex_w, tex_h)),
                 };
                 // The composite runs in the pool's pixels; this group's
@@ -11152,9 +11184,9 @@ impl Compositor {
                 // front, so the mask origin is re-based the same way — the
                 // uniform prep built the identical transform.
                 let composite_transform =
-                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
-                        (mask_x, mask_y),
-                        (mask_w, mask_h),
+                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(
+                        &window,
+                        crate::backend::allocate::max_texture_side(&device),
                     )
                     .in_layer_space(origin);
                 debug_assert_eq!(
@@ -11341,14 +11373,14 @@ impl Compositor {
                             source_rect: [
                                 0.0,
                                 0.0,
-                                mask_w as f32 / tex_w as f32,
-                                mask_h as f32 / tex_h as f32,
+                                window.size.0 as f32 / tex_w as f32,
+                                window.size.1 as f32 / tex_h as f32,
                             ],
                             dest_rect: [
-                                mask_x as f32 - origin[0],
-                                mask_y as f32 - origin[1],
-                                mask_w as f32,
-                                mask_h as f32,
+                                window.origin.0 - origin[0],
+                                window.origin.1 - origin[1],
+                                window.size.0 as f32,
+                                window.size.1 as f32,
                             ],
                             viewport_size: [target.width as f32, target.height as f32],
                             opacity: 1.0,

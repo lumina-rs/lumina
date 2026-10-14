@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use crate::CursorPosition;
 use crate::api::{CursorStyle, Quad, Style, TextureId};
 use crate::backend::textures::TextureManager;
-use crate::compositor::transformed_tree::{TransformedTree, image_texels};
+use crate::compositor::transformed_tree::{TransformedTree, physical_extent};
 use crate::compositor::{
     AutoBackdropRequest, Compositor, CompositorError, Degraded, Dropped, OpaqueRegion,
     ScreenComposite,
@@ -164,8 +164,13 @@ impl<'r> FrameScene<'r> {
         self.note_platform_state(tree, interaction);
 
         if tree.needs_rtt() {
-            let texels = image_texels(tree, compositor.scale_factor());
-            if self.image_texels + texels > compositor.transformed_tree_budget() {
+            let (width, height) = physical_extent(
+                tree.cached_bounds().unwrap_or_default(),
+                compositor.scale_factor(),
+            );
+            let texels = u64::from(width) * u64::from(height);
+            let fits_device = width.max(height) <= compositor.max_texture_side();
+            if !fits_device || self.image_texels + texels > compositor.transformed_tree_budget() {
                 compositor.note_degraded(Degraded::TransformedTree, 1);
             } else {
                 self.add_tree_image(compositor, interaction, tree, animated, texels);

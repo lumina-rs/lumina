@@ -163,9 +163,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   each, at the layer cache's budget (audit: reasoned)
 - **Past it:** the tree draws primitive by primitive (`Degraded::TransformedTree`): its opacity
   applies to each primitive, so translucent content shows through itself, and its text rasterizes
-  at the scaled size. Its transition, morphs and overlays draw, which an image leaves out
+  at the scaled size. Its transition, morphs and overlays draw, which an image leaves out. A tree
+  with a side past the device's longest texture draws the same way, whatever the budget
 - **Tested by:** `a_transformed_tree_past_the_image_budget_draws_primitive_by_primitive`,
-  `twelve_small_transformed_trees_all_draw_as_images`
+  `twelve_small_transformed_trees_all_draw_as_images`,
+  `a_transformed_tree_wider_than_the_device_draws_primitive_by_primitive`
 
 ### `MAX_IDLE_FRAMES`
 
@@ -190,8 +192,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the smallest side `AlphaMaskTargetPool` allocates
 - **Derived from:** any value draws the same frame: the pool rounds sides up to a power of two and
   samples only the content's corner (`texture_dims_for`) (audit: harmless)
-- **Past it:** below it, a side is raised to 64 before power-of-two rounding
-- **Tested by:** `pooled_target_size_has_a_minimum`
+- **Past it:** below it, a side is raised to 64 before power-of-two rounding, which stops at the
+  device's longest texture side
+- **Tested by:** `pooled_target_size_has_a_minimum`, `alpha_mask_pool_rounding_stays_within_the_device`
 
 ### `DEFAULT_MAX_ALPHA_MASK_TARGETS`
 

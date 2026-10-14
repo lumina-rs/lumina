@@ -80,6 +80,11 @@ impl OverDeviceLimit {
     }
 }
 
+/// The longest side a 2D texture can have on `device`, in texels.
+pub(crate) fn max_texture_side(device: &wgpu::Device) -> u32 {
+    device.limits().max_texture_dimension_2d
+}
+
 /// Creates a texture, or refuses one `device` cannot hold.
 pub(crate) fn texture(
     device: &wgpu::Device,

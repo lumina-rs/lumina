@@ -8,10 +8,11 @@
 
 use lumina::api::{Color, Overflow, View};
 use lumina::layout::{
-    InteractionContext, NavDirection, ScreenTransition, ScreenTransitionStyle, ViewTree,
+    InteractionContext, NavDirection, RenderTransform, ScreenTransition, ScreenTransitionStyle,
+    ViewTree,
 };
 use lumina::testing::CompositorTestHarness;
-use lumina::{HeadlessConfig, HeadlessContext, Transition};
+use lumina::{Degraded, HeadlessConfig, HeadlessContext, Radius, Transition};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -218,4 +219,139 @@ fn a_transition_screen_past_the_device_side_draws_what_shows() {
             "progress {progress}"
         );
     }
+}
+
+fn context(side: Option<u32>) -> HeadlessContext {
+    pollster::block_on(HeadlessContext::new(config(side))).expect("context")
+}
+
+/// A rounded, clipping card `height` tall: red, with white bands every 100 px
+/// so a misplaced texel shows.
+fn rounded_card(height: f32) -> View {
+    let bands = (0..(height / 100.0) as usize).map(|i| {
+        View::new().with_style(move |s| {
+            s.absolute()
+                .left(0.0)
+                .top(i as f32 * 100.0)
+                .width_percent(100.0)
+                .height(10.0)
+                .background(Color::WHITE)
+        })
+    });
+    View::new()
+        .with_style(move |s| {
+            s.width(360.0)
+                .height(height)
+                .flex_shrink(0.0)
+                .corner_radius(Radius::Px(24.0))
+                .overflow(Overflow::Hidden)
+                .background(Color::RED)
+        })
+        .children(bands.collect::<Vec<_>>())
+}
+
+/// A 2000 px rounded card in a scroller scrolled to its middle: its mask box
+/// is four times the device's side. It renders what shows, on the main
+/// target and inside a cached scroller's texture alike.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_rounded_clip_longer_than_the_device_side_draws_what_shows() {
+    for cached in [false, true] {
+        let mut tree = laid_out(
+            View::new()
+                .key("list")
+                .with_style(move |s| {
+                    s.width(W as f32)
+                        .height(H as f32)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(cached)
+                })
+                .child(rounded_card(2000.0)),
+        );
+        tree.set_scroll_offset_by_key("list", 0.0, -850.0);
+        let draw = |side| {
+            context(side)
+                .render_clipped_view_tree(&tree, CLEAR)
+                .expect("the frame draws")
+        };
+        assert_eq!(
+            differing(&draw(Some(SIDE)), &draw(None)),
+            0,
+            "cached scroller: {cached}"
+        );
+    }
+}
+
+/// A transformed tree wider than the device's side cannot be one image, so
+/// it draws primitive by primitive, as a tree past the frame's image budget
+/// does.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_transformed_tree_wider_than_the_device_draws_primitive_by_primitive() {
+    let tree = || {
+        let mut tree = laid_out(
+            View::new().with_style(|s| s.width(600.0).height(100.0).background(Color::RED)),
+        );
+        tree.set_transform(RenderTransform {
+            force_rtt: true,
+            ..RenderTransform::with_offset(10.0, 20.0)
+        });
+        tree
+    };
+    for (side, degraded) in [(Some(SIDE), 1), (None, 0)] {
+        let mut ctx = context(side);
+        let pixels = ctx
+            .frame(CLEAR)
+            .view_tree(&tree())
+            .render()
+            .expect("the frame draws");
+        assert_eq!(
+            ctx.last_fidelity_report()
+                .degraded(Degraded::TransformedTree),
+            degraded,
+            "device side {side:?}"
+        );
+        let at = ((70 * W + 200) * 4) as usize;
+        assert!(pixels[at] > 240 && pixels[at + 1] < 16, "the tree draws");
+    }
+}
+
+/// A hero morphing from 600 to 800 px tall, its corner fixed at the window's:
+/// its isolation layer is past the device's side mid-flight, renders what
+/// shows, and composites through its whole rounded rect.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_morph_taller_than_the_device_draws_what_shows() {
+    let route = |height: f32| {
+        View::new()
+            .with_style(|s| s.width(W as f32).height(H as f32))
+            .child(rounded_card(height).transition_id("hero"))
+    };
+    let mut tree = laid_out(route(600.0));
+    let _ = tree.generate_clipped_scene_with_cache(
+        &InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    tree.begin_shared_transition(Transition::SNAPPY);
+    tree.set_root(route(800.0)).expect("rebuild");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let _ = tree.generate_clipped_scene_with_cache(
+        &InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    for _ in 0..240 {
+        if tree.shared_transition().expect("morphing").progress >= 0.5 {
+            break;
+        }
+        tree.update_shared_transition(1.0 / 120.0);
+    }
+    let draw = |side| {
+        context(side)
+            .render_clipped_view_tree(&tree, CLEAR)
+            .expect("the frame draws")
+    };
+    assert_eq!(differing(&draw(Some(SIDE)), &draw(None)), 0);
 }

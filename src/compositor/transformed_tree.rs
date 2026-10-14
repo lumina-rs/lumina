@@ -54,12 +54,6 @@ impl TransformedTree {
     }
 }
 
-/// The texels `tree`'s image takes at `scale`.
-pub(crate) fn image_texels(tree: &ViewTree, scale: f32) -> u64 {
-    let (width, height) = physical_extent(tree.cached_bounds().unwrap_or_default(), scale);
-    u64::from(width) * u64::from(height)
-}
-
 /// The physical pixels a tree of logical `bounds` renders into at `scale`.
 pub(crate) fn physical_extent(bounds: Rect, scale: f32) -> (u32, u32) {
     let pixels = |logical: f32| (logical * scale).ceil().max(1.0) as u32;

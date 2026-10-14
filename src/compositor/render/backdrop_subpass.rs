@@ -69,34 +69,102 @@ pub(crate) struct RttCoordinateTransform {
     pub target_dims: (u32, u32),
 }
 
-impl RttCoordinateTransform {
-    /// The alpha-mask pool texture for a mask box, in the pool's own
-    /// rounding: content renders at the screen's resolution into the
-    /// power-of-two texture's top-left corner, its origin truncated to a whole
-    /// pixel exactly as the alpha-mask arm's `viewport_offset` is.
-    ///
-    /// `mask_bounds` is the mask's `[x, y, w, h]` in logical pixels. The
-    /// upfront uniform prep builds its transform here and the alpha-mask arm
-    /// builds the same one from its pixel geometry
-    /// ([`alpha_mask_pool_px`](Self::alpha_mask_pool_px)), so the uniforms
-    /// and the composite geometry cannot disagree about where the texture's
-    /// pixels sit.
-    pub fn alpha_mask_pool(mask_bounds: [f32; 4], scale: f32) -> Self {
+/// Where an alpha-masked group renders: the part of its mask box its target
+/// shows, in the target's physical pixels.
+///
+/// The box snaps outward to whole pixels. Content renders 1:1 into the pool
+/// texture's top-left corner with the window's origin as its
+/// `viewport_offset`, the mask shape draws there at the box's full size, offset
+/// by where the box starts, and the masked blit copies the window back. A box
+/// inside its target is the window, so the shape draws at the texture's
+/// origin; one hanging past the target's edge keeps its own corners, and a
+/// box longer than the target never needs a texture past it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MaskWindow {
+    /// The target pixel of the pool texture's `(0, 0)`, whole pixels. In a
+    /// layer target's window-space coordinates it can be negative.
+    pub origin: (f32, f32),
+    /// The window's size in pixels, at least one.
+    pub size: (u32, u32),
+    /// Where the mask box starts relative to `origin`: zero, or negative where
+    /// the target cuts it.
+    pub box_offset: (f32, f32),
+    /// The mask box's whole-pixel size, which the mask shape takes.
+    pub box_size: (f32, f32),
+}
+
+impl MaskWindow {
+    /// The window of `mask_bounds` (`[x, y, w, h]`, logical pixels) at
+    /// `scale` within `target` (`[x0, y0, x1, y1]`, physical pixels in the
+    /// same space).
+    pub fn new(mask_bounds: [f32; 4], scale: f32, target: [f32; 4]) -> Self {
         let [x, y, w, h] = mask_bounds;
-        Self::alpha_mask_pool_px(
-            ((x * scale) as u32, (y * scale) as u32),
-            ((w * scale).ceil() as u32, (h * scale).ceil() as u32),
-        )
+        let axis = |start: f32, len: f32, lo: f32, hi: f32| {
+            let box_start = (start * scale).floor();
+            let box_len = (len * scale).ceil();
+            let shown_start = box_start.max(lo);
+            let shown_end = (box_start + box_len).min(hi).max(shown_start);
+            (
+                shown_start,
+                ((shown_end - shown_start) as u32).max(1),
+                box_start - shown_start,
+                box_len,
+            )
+        };
+        let (ox, width, bx, bw) = axis(x, w, target[0], target[2]);
+        let (oy, height, by, bh) = axis(y, h, target[1], target[3]);
+        Self {
+            origin: (ox, oy),
+            size: (width, height),
+            box_offset: (bx, by),
+            box_size: (bw, bh),
+        }
     }
 
-    /// [`alpha_mask_pool`](Self::alpha_mask_pool) from the mask's whole-pixel
-    /// origin and size — the values the alpha-mask arm already holds.
-    pub fn alpha_mask_pool_px(mask_origin: (u32, u32), mask_dims: (u32, u32)) -> Self {
+    /// The scissor that holds content to `clip` (`[x, y, w, h]`, logical
+    /// pixels) in the pool texture of `texture` size; `None` when nothing of
+    /// the clip is in it.
+    pub fn scissor(
+        &self,
+        clip: [f32; 4],
+        scale: f32,
+        texture: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let [x, y, w, h] = clip;
+        // A clip starting inside the window keeps its start and its ceiled
+        // length; one starting before it loses what the window does not hold.
+        let axis = |start: f32, len: f32, origin: f32| {
+            let into = start * scale - origin;
+            let len = (len * scale).ceil();
+            if into >= 0.0 {
+                (into as u32, len as u32)
+            } else {
+                (0, (len + into).max(0.0).ceil() as u32)
+            }
+        };
+        let (sx, sw) = axis(x, w, self.origin.0);
+        let (sy, sh) = axis(y, h, self.origin.1);
+        crate::compositor::clamp_scissor_rect(sx, sy, sw, sh, texture.0, texture.1)
+    }
+}
+
+impl RttCoordinateTransform {
+    /// The alpha-mask pool texture for a mask `window`, in the pool's own
+    /// rounding on a device whose textures stop at `max_side`: content
+    /// renders at the screen's resolution into the texture's top-left corner,
+    /// at the window's origin.
+    ///
+    /// The upfront uniform prep and the alpha-mask arm both build their
+    /// transform here from the same [`MaskWindow`], so the uniforms and the
+    /// composite geometry cannot disagree about where the texture's pixels
+    /// sit.
+    pub fn alpha_mask_pool(window: &MaskWindow, max_side: u32) -> Self {
         Self {
-            origin: (mask_origin.0 as f32, mask_origin.1 as f32),
+            origin: window.origin,
             target_dims: AlphaMaskTargetPool::texture_dims_for(
-                mask_dims.0.max(1),
-                mask_dims.1.max(1),
+                window.size.0,
+                window.size.1,
+                max_side,
             ),
         }
     }
@@ -229,6 +297,42 @@ impl RttCoordinateTransform {
             ..geometry
         }
     }
+}
+
+/// An isolated layer's extent `[x, y, w, h]` in physical pixels at `scale`:
+/// its origin and whole-pixel size, fitted to a device whose textures stop at
+/// `max_side` within a target of `target` pixels.
+///
+/// A layer that fits keeps its fractional origin, which its quads take as
+/// their `viewport_offset` and its text as its shift. One past the side
+/// renders only what of it the target shows, from a whole-pixel origin; its
+/// composite still clips to its whole rounded rect, so nothing that shows
+/// changes.
+pub(crate) fn isolation_extent(
+    bounds: [f32; 4],
+    scale: f32,
+    max_side: u32,
+    target: (u32, u32),
+) -> [f32; 4] {
+    let max = max_side as f32;
+    let axis = |start: f32, len: f32, shows: u32| {
+        let origin = start * scale;
+        let size = (len * scale).ceil().max(1.0);
+        if size <= max {
+            return (origin, size);
+        }
+        let (lo, hi) = fit_span(
+            (origin.floor(), origin.floor() + size),
+            (0.0, shows as f32),
+            (0.0, 0.0),
+            max,
+            true,
+        );
+        (lo, (hi - lo).max(1.0))
+    };
+    let (x, w) = axis(bounds[0], bounds[2], target.0);
+    let (y, h) = axis(bounds[1], bounds[3], target.1);
+    [x, y, w, h]
 }
 
 /// A layer's whole-pixel span `lo..hi` on one axis, fitted to `max` pixels.
@@ -1161,24 +1265,75 @@ mod tests {
         );
     }
 
+    const SCREEN: [f32; 4] = [0.0, 0.0, 800.0, 600.0];
+
     /// A mask box sits 1:1 in the corner of its power-of-two pool texture,
     /// with the pool's 64 px floor and a whole-pixel origin.
     #[test]
     fn alpha_mask_pool_transform_matches_the_pool_rounding() {
-        let xform = RttCoordinateTransform::alpha_mask_pool([10.5, 20.0, 40.0, 30.0], 1.0);
+        let window = MaskWindow::new([10.5, 20.0, 40.0, 30.0], 1.0, SCREEN);
+        let xform = RttCoordinateTransform::alpha_mask_pool(&window, 4096);
         assert_eq!(xform.origin, (10.0, 20.0));
         assert_eq!(xform.target_dims, (64, 64));
 
         let [x, y, w, h] = xform.rect_to_target([10.0, 20.0, 40.0, 30.0]);
         assert!(close(x, 0.0) && close(y, 0.0) && close(w, 40.0) && close(h, 30.0));
 
-        let hidpi = RttCoordinateTransform::alpha_mask_pool([10.0, 20.0, 40.0, 30.0], 2.0);
-        assert_eq!(hidpi.origin, (20.0, 40.0));
-        assert_eq!(hidpi.target_dims, (128, 64));
+        let hidpi = MaskWindow::new([10.0, 20.0, 40.0, 30.0], 2.0, SCREEN);
+        let xform = RttCoordinateTransform::alpha_mask_pool(&hidpi, 4096);
+        assert_eq!(xform.origin, (20.0, 40.0));
+        assert_eq!(xform.target_dims, (128, 64));
+    }
+
+    #[test]
+    fn a_mask_box_inside_its_target_is_its_window() {
+        let window = MaskWindow::new([10.5, 20.0, 40.0, 30.0], 1.0, SCREEN);
+        assert_eq!(window.origin, (10.0, 20.0));
+        assert_eq!(window.size, (40, 30));
+        assert_eq!(window.box_offset, (0.0, 0.0));
+        assert_eq!(window.box_size, (40.0, 30.0));
+    }
+
+    /// A box hanging off the target's top-left keeps its own corners: the
+    /// shape draws where the box starts, before the window does.
+    #[test]
+    fn a_mask_box_past_its_targets_edge_is_cut_to_what_shows() {
+        let window = MaskWindow::new([-30.0, -40.0, 120.0, 120.0], 1.0, SCREEN);
+        assert_eq!(window.origin, (0.0, 0.0));
+        assert_eq!(window.size, (90, 80));
+        assert_eq!(window.box_offset, (-30.0, -40.0));
+        assert_eq!(window.box_size, (120.0, 120.0));
+
+        let tall = MaskWindow::new([10.0, 0.0, 100.0, 9000.0], 2.0, SCREEN);
+        assert_eq!(tall.size, (200, 600), "never a texture past the target");
+    }
+
+    /// In a layer target's window-space coordinates the window can start
+    /// above the window.
+    #[test]
+    fn a_mask_window_in_a_layer_target_keeps_a_negative_origin() {
+        let layer = [0.0, -300.0, 400.0, 600.0];
+        let window = MaskWindow::new([10.0, -250.0, 100.0, 80.0], 1.0, layer);
+        assert_eq!(window.origin, (10.0, -250.0));
+        assert_eq!(window.box_offset, (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_scissor_holds_content_to_its_clip_within_the_window() {
+        let inside = MaskWindow::new([10.0, 20.0, 100.0, 100.0], 1.0, SCREEN);
         assert_eq!(
-            hidpi,
-            RttCoordinateTransform::alpha_mask_pool_px((20, 40), (80, 60)),
-            "the arm's pixel-geometry constructor must agree with the prep's"
+            inside.scissor([30.5, 40.0, 20.2, 10.0], 1.0, (128, 128)),
+            Some((20, 20, 21, 10))
+        );
+        let cut = MaskWindow::new([-30.0, -40.0, 120.0, 120.0], 1.0, SCREEN);
+        assert_eq!(
+            cut.scissor([-30.0, -40.0, 120.0, 120.0], 1.0, (128, 128)),
+            Some((0, 0, 90, 80)),
+            "a clip starting before the window loses only what it does not hold"
+        );
+        assert_eq!(
+            cut.scissor([-30.0, -40.0, 20.0, 20.0], 1.0, (128, 128)),
+            None
         );
     }
 

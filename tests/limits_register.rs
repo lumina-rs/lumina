@@ -147,7 +147,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
         "src/compositor/region_blur_pool.rs",
         "RegionBlurPool::ensure_history_texture",
     ),
-    ("src/compositor/resources.rs", "AlphaMaskTarget::new"),
     ("src/compositor/resources.rs", "InstanceBuffer::grow_buffer"),
     ("src/compositor/resources.rs", "InstanceBuffer::new"),
     ("src/text/atlas.rs", "GlyphAtlas::create_texture"),
