@@ -91,6 +91,115 @@ pub struct ContentLayerEntry {
 /// side (1.0 = up to one full viewport before and after the visible window).
 pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
 
+/// A cached container's render this frame, fitted to the device by
+/// [`fit_to_device`].
+#[derive(Debug, Clone)]
+pub(crate) struct FittedContainer {
+    /// The container as it renders: bounds, visible window and overscan
+    /// within the device's longest texture side.
+    pub info: crate::layout::ScrollContainerInfo,
+    /// Whether the texture may serve later frames. A container cut to what
+    /// shows holds nothing a scroll could reveal.
+    pub reusable: bool,
+}
+
+/// Fits a cached container's texture to the device's longest texture side,
+/// `max_side` physical pixels.
+///
+/// The texture covers the container's bounds grown by its overscan. Past the
+/// side, the overscan shrinks first, the room left shared between its two
+/// ends: that costs only the scrolling the texture would have served without
+/// re-rendering. A container whose bounds alone are longer renders only what
+/// shows of it, its visible window within the `window` (logical pixels), and
+/// its texture serves no later frame.
+pub(crate) fn fit_to_device(
+    info: &crate::layout::ScrollContainerInfo,
+    scale: f32,
+    max_side: u32,
+    window: [f32; 2],
+) -> FittedContainer {
+    // The floored origin and ceiled far edge reach up to two texels past the
+    // span itself; keeping it two short holds the texture within the side.
+    let room = (max_side.saturating_sub(2) as f32 / scale).max(0.0);
+    let [bx, by, bw, bh] = info.bounds;
+    let [cx, cy, cw, ch] = info.clip;
+    let [ml, mt, mr, mb] = info.overscan;
+    let x = fit_axis(Axis::new(bx, bw, ml, mr, cx, cw), room, window[0]);
+    let y = fit_axis(Axis::new(by, bh, mt, mb, cy, ch), room, window[1]);
+    let mut fitted = info.clone();
+    fitted.bounds = [x.start, y.start, x.len, y.len];
+    fitted.clip = [x.clip_start, y.clip_start, x.clip_len, y.clip_len];
+    fitted.overscan = [x.before, y.before, x.after, y.after];
+    FittedContainer {
+        info: fitted,
+        reusable: !(x.cut || y.cut),
+    }
+}
+
+/// One axis of a cached container, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Axis {
+    start: f32,
+    len: f32,
+    before: f32,
+    after: f32,
+    clip_start: f32,
+    clip_len: f32,
+    cut: bool,
+}
+
+impl Axis {
+    fn new(start: f32, len: f32, before: f32, after: f32, clip_start: f32, clip_len: f32) -> Self {
+        Self {
+            start,
+            len,
+            before,
+            after,
+            clip_start,
+            clip_len,
+            cut: false,
+        }
+    }
+}
+
+/// `axis` within `room` logical pixels, cut to `0..window` if its bounds
+/// alone do not fit.
+fn fit_axis(axis: Axis, room: f32, window: f32) -> Axis {
+    if axis.len + axis.before + axis.after <= room {
+        return axis;
+    }
+    if axis.len <= room {
+        let spare = room - axis.len;
+        let half = spare / 2.0;
+        let (before, after) = if axis.before < half {
+            (axis.before, spare - axis.before)
+        } else if axis.after < half {
+            (spare - axis.after, axis.after)
+        } else {
+            (half, half)
+        };
+        return Axis {
+            before,
+            after,
+            ..axis
+        };
+    }
+    let start = axis.start.max(axis.clip_start).max(0.0);
+    let end = (axis.start + axis.len)
+        .min(axis.clip_start + axis.clip_len)
+        .min(window);
+    let len = (end - start).clamp(0.0, room);
+    Axis {
+        start,
+        len,
+        before: 0.0,
+        after: 0.0,
+        clip_start: start,
+        clip_len: len,
+        cut: true,
+    }
+}
+
 impl Default for ContentLayerEntry {
     fn default() -> Self {
         Self::new()
@@ -397,12 +506,10 @@ mod tests {
         let config = HeadlessConfig::new(64, 64).software();
         let ctx = pollster::block_on(HeadlessContext::new(config))
             .expect("dummy GPU for content_layer tests");
-        Arc::new(ViewTreeTarget::new(
-            ctx.device(),
-            wgpu::TextureFormat::Bgra8Unorm,
-            64,
-            64,
-        ))
+        Arc::new(
+            ViewTreeTarget::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm, 64, 64)
+                .expect("a 64-texel target"),
+        )
     }
 
     /// Sets a dummy target on the entry so `target.is_some()` checks pass.
@@ -1012,5 +1119,111 @@ mod tests {
                 "steady state serves cache"
             );
         }
+    }
+
+    fn container(
+        bounds: [f32; 4],
+        clip: [f32; 4],
+        overscan: [f32; 4],
+    ) -> crate::layout::ScrollContainerInfo {
+        crate::layout::ScrollContainerInfo {
+            key: "list".to_owned(),
+            bounds,
+            clip,
+            offset: (0.0, 0.0),
+            overscan,
+            z: 0.0,
+        }
+    }
+
+    /// The texture side `fit_to_device`'s caller allocates, as
+    /// `scroll_rtt_geometry` computes it.
+    fn texture_side(start: f32, len: f32, before: f32, after: f32, scale: f32) -> u32 {
+        let origin = ((start - before) * scale).floor();
+        (((start + len + after) * scale).ceil() - origin) as u32
+    }
+
+    #[test]
+    fn a_container_that_fits_the_device_is_left_as_it_is() {
+        let list = container(
+            [0.0, 0.0, 400.0, 300.0],
+            [0.0, 0.0, 400.0, 300.0],
+            [0.0, 300.0, 0.0, 300.0],
+        );
+        let fitted = fit_to_device(&list, 1.0, 4096, [400.0, 300.0]);
+        assert!(fitted.reusable);
+        assert_eq!(
+            (fitted.info.bounds, fitted.info.overscan),
+            (list.bounds, list.overscan)
+        );
+    }
+
+    /// A full-height list at 1440p: three screens of texture past a Pi's
+    /// 4096 texels. The overscan shrinks, shared between the two ends.
+    #[test]
+    fn overscan_shrinks_to_fit_shared_between_its_ends() {
+        let list = container(
+            [0.0, 0.0, 2560.0, 1440.0],
+            [0.0, 0.0, 2560.0, 1440.0],
+            [0.0, 1440.0, 0.0, 1440.0],
+        );
+        let fitted = fit_to_device(&list, 1.0, 4096, [2560.0, 1440.0]);
+        let [_, top, _, bottom] = fitted.info.overscan;
+        assert!(fitted.reusable, "the bounds still render whole");
+        assert!(
+            (top - bottom).abs() < 1e-3,
+            "shared evenly: {top} / {bottom}"
+        );
+        assert!(texture_side(0.0, 1440.0, top, bottom, 1.0) <= 4096);
+        assert!(
+            top + bottom > 2640.0,
+            "and no more than needed: {}",
+            top + bottom
+        );
+    }
+
+    #[test]
+    fn a_short_end_keeps_its_overscan_and_the_other_takes_the_rest() {
+        let list = container(
+            [0.0, 0.0, 100.0, 1000.0],
+            [0.0, 0.0, 100.0, 1000.0],
+            [0.0, 100.0, 0.0, 3000.0],
+        );
+        let fitted = fit_to_device(&list, 2.0, 4096, [100.0, 1000.0]);
+        let [_, top, _, bottom] = fitted.info.overscan;
+        assert_eq!(top, 100.0);
+        assert!(texture_side(0.0, 1000.0, top, bottom, 2.0) <= 4096);
+        assert!(bottom > 900.0, "the rest of the side: {bottom}");
+    }
+
+    /// A container taller than the device allows, scrolled partly past the
+    /// window's top: only what shows renders, and the texture serves only
+    /// this frame.
+    #[test]
+    fn bounds_longer_than_the_device_allows_are_cut_to_what_shows() {
+        let list = container(
+            [10.0, -200.0, 300.0, 5000.0],
+            [10.0, -200.0, 300.0, 5000.0],
+            [0.0, 500.0, 0.0, 500.0],
+        );
+        let fitted = fit_to_device(&list, 1.0, 4096, [800.0, 600.0]);
+        assert!(!fitted.reusable);
+        assert_eq!(fitted.info.bounds, [10.0, 0.0, 300.0, 600.0]);
+        assert_eq!(fitted.info.clip, [10.0, 0.0, 300.0, 600.0]);
+        assert_eq!(fitted.info.overscan, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_cut_container_is_held_to_its_ancestors_visible_window() {
+        let list = container(
+            [0.0, 0.0, 300.0, 5000.0],
+            [0.0, 100.0, 300.0, 200.0],
+            [0.0, 0.0, 0.0, 0.0],
+        );
+        let fitted = fit_to_device(&list, 1.0, 4096, [800.0, 600.0]);
+        assert_eq!(
+            (fitted.info.bounds[1], fitted.info.bounds[3]),
+            (100.0, 200.0)
+        );
     }
 }

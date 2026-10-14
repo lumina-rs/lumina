@@ -136,7 +136,9 @@ impl LayerFilterCache {
                     let stale = self.least_recently_used(frame, |_| true)?;
                     self.evict(stale);
                 }
-                Arc::new(ViewTreeTarget::new(device, format, width, height))
+                // The plan fitted the layer to the device; a refusal falls back
+                // to uncached scratch like an over-budget layer.
+                Arc::new(ViewTreeTarget::new(device, format, width, height).ok()?)
             }
         };
         self.texels += target.texels();

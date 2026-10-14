@@ -5,6 +5,7 @@
 //! clean borrowing patterns in the unified render API.
 
 use crate::backend::SyncResult;
+use crate::backend::allocate::{self, OverDeviceLimit};
 use crate::backend::buffers::CompactInstance;
 
 // ============================================================================
@@ -49,43 +50,55 @@ impl std::fmt::Debug for ViewTreeTarget {
 
 impl ViewTreeTarget {
     /// Creates a new single-level render target with the given dimensions.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] when a side is longer than `device` allows.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         Self::with_mip_levels(device, format, width, height, 1)
     }
 
     /// Creates a render target whose texture carries `mip_levels` levels, each
     /// attachable through its own entry in [`level_views`](Self::level_views).
     /// `mip_levels` is clamped to what the dimensions can hold.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] when a side is longer than `device` allows.
     pub fn with_mip_levels(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         mip_levels: u32,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         let mip_levels = mip_levels.clamp(
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ViewTree RTT Target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("ViewTree RTT Target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let level_views = (0..mip_levels)
@@ -99,14 +112,14 @@ impl ViewTreeTarget {
             })
             .collect();
 
-        Self {
+        Ok(Self {
             texture,
             view,
             width,
             height,
             mip_levels,
             level_views,
-        }
+        })
     }
 
     /// Texels the target holds, every mip level counted: its memory, in
@@ -163,6 +176,17 @@ impl IdleLimit {
             Self::Texels(limit) => texels > limit,
         }
     }
+}
+
+/// Why a pool handed out no target.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AcquireError {
+    /// Every target the pool may lend at once is out.
+    #[error("all {0} of the pool's targets are in use")]
+    Exhausted(usize),
+    /// The size asked for is longer than the device allows.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] OverDeviceLimit),
 }
 
 /// A released target and the frame it was released in.
@@ -222,44 +246,47 @@ impl ViewTreeTargetPool {
     }
 
     /// Acquires a render target of exactly `width` × `height` with
-    /// `mip_levels` levels, and returns its index among the active targets;
-    /// `None` when the pool's cap is reached.
+    /// `mip_levels` levels, and returns its index among the active targets.
     ///
     /// The size is exact so a pass's viewport uniform agrees with its target:
     /// a tree's image, a filter layer's subtree and ping-pongs, a morph sum.
     /// A layer whose chain holds a progressive blur asks for a mip chain;
     /// everything else passes `1`.
+    ///
+    /// # Errors
+    ///
+    /// [`AcquireError::Exhausted`] when the pool's cap is reached, and
+    /// [`AcquireError::OverDeviceLimit`] when a side is longer than `device`
+    /// allows; a caller fits its size to the device first.
     pub fn acquire(
         &mut self,
         device: &wgpu::Device,
         width: u32,
         height: u32,
         mip_levels: u32,
-    ) -> Option<usize> {
+    ) -> Result<usize, AcquireError> {
         if let Some(max_active) = self.max_active
             && self.active.len() >= max_active
         {
-            tracing::warn!(
-                max_active,
-                active = self.active.len(),
-                "ViewTreeTargetPool: max active targets reached, skipping RTT"
-            );
-            return None;
+            return Err(AcquireError::Exhausted(max_active));
         }
 
         let mip_levels = mip_levels.clamp(
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        let target = self
+        let target = match self
             .take_idle(|t| t.width == width && t.height == height && t.mip_levels == mip_levels)
-            .unwrap_or_else(|| {
-                ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)
-            });
+        {
+            Some(target) => target,
+            None => {
+                ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)?
+            }
+        };
 
         let index = self.active.len();
         self.active.push(target);
-        Some(index)
+        Ok(index)
     }
 
     /// The most recently released idle target that `suits`, taken out of
@@ -1685,7 +1712,10 @@ mod tests {
         for _ in 0..3 {
             pool.acquire(device, 100, 50, 1).expect("a target");
         }
-        assert!(pool.acquire(device, 100, 50, 1).is_none());
+        assert_eq!(
+            pool.acquire(device, 100, 50, 1),
+            Err(AcquireError::Exhausted(3))
+        );
         pool.release_active();
         assert_eq!(pool.idle_count(), 3);
 

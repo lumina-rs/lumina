@@ -7,6 +7,12 @@
 //! no handler (a host's device may carry its own), so a size the device cannot
 //! hold must never reach wgpu, and every texture and buffer is created here.
 //!
+//! A size that comes from the window, the content or a growth rule goes
+//! through [`texture`], which refuses it with [`OverDeviceLimit`] before wgpu
+//! sees it. The caller decides beforehand what draws past the limit (a size
+//! that fits, another way to draw, a degraded frame it reports), so a refusal
+//! means that decision missed a case.
+//!
 //! A size fixed when the crate compiles goes through [`fixed_texture`],
 //! [`buffer_for`] or [`buffer_from`], which hold it against the smallest
 //! device wgpu runs on when the crate builds, so they cannot fail. The check
@@ -15,6 +21,73 @@
 //!
 //! `tests/limits_register.rs` lists the creation calls still made anywhere
 //! else, and fails on a new one.
+
+use std::fmt;
+
+/// The limit a refused texture would pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceLimit {
+    /// `max_texture_dimension_1d`, `_2d` or `_3d`: texels along one side.
+    TextureSide,
+    /// `max_texture_array_layers`: layers of a 2D array texture.
+    TextureLayers,
+}
+
+impl DeviceLimit {
+    /// The unit the limit counts in.
+    fn unit(self) -> &'static str {
+        match self {
+            Self::TextureSide => "texels along a side",
+            Self::TextureLayers => "array layers",
+        }
+    }
+}
+
+impl fmt::Display for DeviceLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TextureSide => "max_texture_dimension",
+            Self::TextureLayers => "max_texture_array_layers",
+        })
+    }
+}
+
+/// A texture larger than the device can create.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{label}` needs {requested} {}, past the device's {limit} of {allowed}",
+    limit.unit()
+)]
+pub struct OverDeviceLimit {
+    /// The resource's label, or `unlabelled`.
+    pub label: String,
+    /// The limit it would pass.
+    pub limit: DeviceLimit,
+    /// What it asked for, in the limit's unit.
+    pub requested: u64,
+    /// What the device allows.
+    pub allowed: u64,
+}
+
+impl OverDeviceLimit {
+    fn new(label: Option<&str>, limit: DeviceLimit, requested: u64, allowed: u64) -> Self {
+        Self {
+            label: label.unwrap_or("unlabelled").to_owned(),
+            limit,
+            requested,
+            allowed,
+        }
+    }
+}
+
+/// Creates a texture, or refuses one `device` cannot hold.
+pub(crate) fn texture(
+    device: &wgpu::Device,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> Result<wgpu::Texture, OverDeviceLimit> {
+    check_texture(&device.limits(), desc)?;
+    Ok(device.create_texture(desc))
+}
 
 /// The smallest device wgpu runs on: what a size fixed at compile time is
 /// held to.
@@ -87,4 +160,126 @@ pub(crate) fn buffer_from<T: bytemuck::Pod>(
         contents: bytemuck::bytes_of(contents),
         usage,
     })
+}
+
+/// Whether `limits` admit the texture `desc` describes.
+fn check_texture(
+    limits: &wgpu::Limits,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> Result<(), OverDeviceLimit> {
+    let size = desc.size;
+    let (side_limit, sides) = match desc.dimension {
+        wgpu::TextureDimension::D1 => (limits.max_texture_dimension_1d, [size.width, 1, 1]),
+        wgpu::TextureDimension::D2 => (
+            limits.max_texture_dimension_2d,
+            [size.width, size.height, 1],
+        ),
+        wgpu::TextureDimension::D3 => (
+            limits.max_texture_dimension_3d,
+            [size.width, size.height, size.depth_or_array_layers],
+        ),
+    };
+    if let Some(side) = sides.into_iter().find(|&side| side > side_limit) {
+        return Err(OverDeviceLimit::new(
+            desc.label,
+            DeviceLimit::TextureSide,
+            u64::from(side),
+            u64::from(side_limit),
+        ));
+    }
+    if desc.dimension == wgpu::TextureDimension::D2
+        && size.depth_or_array_layers > limits.max_texture_array_layers
+    {
+        return Err(OverDeviceLimit::new(
+            desc.label,
+            DeviceLimit::TextureLayers,
+            u64::from(size.depth_or_array_layers),
+            u64::from(limits.max_texture_array_layers),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture_desc(
+        dimension: wgpu::TextureDimension,
+        width: u32,
+        height: u32,
+        layers: u32,
+    ) -> wgpu::TextureDescriptor<'static> {
+        wgpu::TextureDescriptor {
+            label: Some("probe"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }
+    }
+
+    /// A Raspberry Pi's V3DV: 4096-texel sides, WebGPU's defaults elsewhere.
+    fn pi() -> wgpu::Limits {
+        wgpu::Limits {
+            max_texture_dimension_2d: 4096,
+            ..wgpu::Limits::defaults()
+        }
+    }
+
+    #[test]
+    fn a_texture_at_the_devices_side_is_admitted_and_one_past_it_refused() {
+        let d2 = wgpu::TextureDimension::D2;
+        assert_eq!(
+            check_texture(&pi(), &texture_desc(d2, 4096, 4096, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            check_texture(&pi(), &texture_desc(d2, 100, 4097, 1)),
+            Err(OverDeviceLimit {
+                label: "probe".to_owned(),
+                limit: DeviceLimit::TextureSide,
+                requested: 4097,
+                allowed: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn a_2d_array_is_held_to_the_layer_limit_and_a_3d_texture_to_its_own_side() {
+        let limits = wgpu::Limits::defaults();
+        let layers = limits.max_texture_array_layers;
+        let array = texture_desc(wgpu::TextureDimension::D2, 64, 64, layers + 1);
+        assert_eq!(
+            check_texture(&limits, &array).map_err(|e| e.limit),
+            Err(DeviceLimit::TextureLayers)
+        );
+
+        let side = limits.max_texture_dimension_3d;
+        let volume = texture_desc(wgpu::TextureDimension::D3, 4, 4, side + 1);
+        assert_eq!(
+            check_texture(&limits, &volume).map_err(|e| e.limit),
+            Err(DeviceLimit::TextureSide)
+        );
+        let deep = texture_desc(wgpu::TextureDimension::D3, 4, 4, side);
+        assert_eq!(check_texture(&limits, &deep), Ok(()));
+    }
+
+    #[test]
+    fn a_refusal_names_the_resource_its_limit_and_both_sizes() {
+        let error =
+            OverDeviceLimit::new(Some("Scroll Cache"), DeviceLimit::TextureSide, 4320, 4096);
+        assert_eq!(
+            error.to_string(),
+            "`Scroll Cache` needs 4320 texels along a side, past the device's \
+             max_texture_dimension of 4096"
+        );
+    }
 }

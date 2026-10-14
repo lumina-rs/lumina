@@ -109,6 +109,9 @@ pub struct HeadlessConfig {
     /// [`HeadlessError::ContentDropped`]. See
     /// [`report_dropped`](Self::report_dropped).
     pub report_dropped: bool,
+    /// The longest side of a 2D texture the device allows, when lower than
+    /// the adapter's. See [`max_texture_side`](Self::max_texture_side).
+    pub max_texture_side: Option<u32>,
 }
 
 impl Default for HeadlessConfig {
@@ -124,6 +127,7 @@ impl Default for HeadlessConfig {
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
+            max_texture_side: None,
         }
     }
 }
@@ -177,6 +181,15 @@ impl HeadlessConfig {
     /// Sets the texture format.
     pub fn format(mut self, format: wgpu::TextureFormat) -> Self {
         self.format = format;
+        self
+    }
+
+    /// Renders on a device whose 2D textures are at most `side` texels a
+    /// side, as a Raspberry Pi (4096) or a browser (8192) allows, so a test
+    /// sees what such a device draws. wgpu enforces the limit, so a texture
+    /// the frame sizes past it fails the test.
+    pub fn max_texture_side(mut self, side: u32) -> Self {
+        self.max_texture_side = Some(side);
         self
     }
 
@@ -411,12 +424,16 @@ impl HeadlessContext {
             "Headless adapter"
         );
 
-        // Request device
+        let mut required_limits = super::device_limits(&adapter);
+        if let Some(side) = config.max_texture_side {
+            required_limits.max_texture_dimension_2d =
+                required_limits.max_texture_dimension_2d.min(side);
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Headless Device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: super::device_limits(&adapter),
+                required_limits,
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,

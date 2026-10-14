@@ -105,3 +105,6 @@ mod text_caches;
 
 #[path = "features/polygon_table.rs"]
 mod polygon_table;
+
+#[path = "features/device_ceilings.rs"]
+mod device_ceilings;

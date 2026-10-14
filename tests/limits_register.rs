@@ -150,10 +150,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
     ("src/compositor/resources.rs", "AlphaMaskTarget::new"),
     ("src/compositor/resources.rs", "InstanceBuffer::grow_buffer"),
     ("src/compositor/resources.rs", "InstanceBuffer::new"),
-    (
-        "src/compositor/resources.rs",
-        "ViewTreeTarget::with_mip_levels",
-    ),
     ("src/text/atlas.rs", "GlyphAtlas::create_texture"),
     ("src/text/sdf_atlas.rs", "SdfAtlas::create_texture"),
 ];

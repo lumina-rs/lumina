@@ -447,6 +447,52 @@ fn a_filter_in_a_transition_screen_is_reported_dropped() {
         .expect("an allowed drop returns the frame");
 }
 
+/// A screen 2000 px tall shrunk to a tenth by its transition: all 200 px of
+/// it show, 2000 px of screen, past a device whose textures stop at 512.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_screen_showing_more_than_the_device_holds_is_reported_dropped() {
+    let mut ctx = context(HeadlessConfig::new(W, H).with_text().max_texture_side(512));
+    let tall = || {
+        View::new().style(
+            Style::new()
+                .width(W as f32)
+                .height(2000.0)
+                .background(Color::RED),
+        )
+    };
+    let mut main = laid_out(&mut ctx, window(Vec::new()));
+    let outgoing = laid_out(&mut ctx, tall());
+    let incoming = laid_out(&mut ctx, tall());
+    // Anchored at the top edge, so the shrunk screen lands in the window.
+    let shrunk = lumina::ViewTransition {
+        scale_anchor: [0.5, 0.0],
+        ..lumina::ViewTransition::scale(0.1)
+    };
+    let mut transition = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::Custom {
+            incoming: shrunk.clone(),
+            outgoing: shrunk,
+        },
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    transition.progress = 0.0;
+    main.begin_screen_transition(transition);
+
+    let report = refused(ctx.render_clipped_view_tree(&main, CLEAR));
+    assert!(report.dropped(Dropped::OverDeviceLimit) > 0, "{report}");
+
+    ctx.allow_dropped(
+        Dropped::OverDeviceLimit,
+        "a screen shrunk to a tenth shows ten times what fits a texture",
+    );
+    ctx.render_clipped_view_tree(&main, CLEAR)
+        .expect("an allowed drop returns the frame");
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn vibrant_text_in_a_filter_is_reported_dropped() {

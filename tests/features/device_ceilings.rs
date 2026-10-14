@@ -1,0 +1,221 @@
+//! Content sized by the scene draws on a device whose textures are smaller
+//! than the scene asks for: a Raspberry Pi's 4096 texels, a browser's 8192.
+//!
+//! Each scene renders on a device capped at [`SIDE`] texels a side and on the
+//! adapter's own limits, and the two frames must match pixel for pixel: what
+//! a fit leaves out of a texture is what no frame shows. wgpu enforces the cap,
+//! so a texture sized past it fails the test before any pixel is compared.
+
+use lumina::api::{Color, Overflow, View};
+use lumina::layout::{
+    InteractionContext, NavDirection, ScreenTransition, ScreenTransitionStyle, ViewTree,
+};
+use lumina::testing::CompositorTestHarness;
+use lumina::{HeadlessConfig, HeadlessContext, Transition};
+
+const W: u32 = 400;
+const H: u32 = 300;
+/// The capped device's texture side: past the window, short of three screens
+/// of a full-height scroll cache.
+const SIDE: u32 = 512;
+const CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.1,
+    g: 0.1,
+    b: 0.1,
+    a: 1.0,
+};
+
+fn config(side: Option<u32>) -> HeadlessConfig {
+    let config = HeadlessConfig::new(W, H).with_text();
+    match side {
+        Some(side) => config.max_texture_side(side),
+        None => config,
+    }
+}
+
+fn harness(side: Option<u32>) -> CompositorTestHarness {
+    pollster::block_on(CompositorTestHarness::with_config_and_text(
+        config(side),
+        "tests/golden",
+    ))
+    .expect("harness")
+}
+
+/// Rows of labelled stripes, 25 px each, in a cached scroller `height` tall.
+fn list(rows: usize, height: f32) -> View {
+    let palette = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.2, 0.8, 0.3),
+        Color::srgb(0.2, 0.4, 0.9),
+        Color::srgb(0.9, 0.8, 0.1),
+    ];
+    let rows = (0..rows).map(|i| {
+        View::new()
+            .text(format!("Row {i}"))
+            .font_size(14.0)
+            .with_style(|s| {
+                s.width_percent(100.0)
+                    .height(25.0)
+                    .background(palette[i % palette.len()])
+                    .text_color(Color::WHITE)
+            })
+    });
+    View::new()
+        .key("list")
+        .with_style(|s| {
+            s.width(W as f32)
+                .height(height)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .children(rows.collect::<Vec<_>>())
+}
+
+fn laid_out(root: View) -> ViewTree {
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    tree
+}
+
+/// Draws `tree` on the clipped path, serving cached containers from their
+/// textures where the cache allows; returns the pixels and the containers
+/// served.
+fn draw(
+    harness: &mut CompositorTestHarness,
+    tree: &mut ViewTree,
+) -> (Vec<u8>, std::collections::HashSet<String>) {
+    let served = harness
+        .compositor()
+        .valid_content_layer_keys_for_frame(tree, 1.0, 1);
+    let scene = tree.generate_clipped_scene_with_cache(&InteractionContext::new(), 1.0, &served);
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene.text.to_vec());
+    let pixels = harness
+        .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
+        .expect("the frame draws");
+    (pixels, served)
+}
+
+/// Pixels whose channels differ between two frames.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    a.iter().zip(b).filter(|(a, b)| a != b).count()
+}
+
+/// A window-high list scrolled to its middle wants a screen of cache above
+/// and below: 900 texels, past the device's 512. The overscan shrinks to fit,
+/// the frame matches, and a scroll within what the texture still covers is
+/// served from it.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_scroll_cache_past_the_device_side_draws_and_serves_scrolling() {
+    let (mut capped, mut full) = (harness(Some(SIDE)), harness(None));
+    let mut on_capped = laid_out(list(120, H as f32));
+    let mut on_full = laid_out(list(120, H as f32));
+    for tree in [&mut on_capped, &mut on_full] {
+        tree.set_scroll_offset_by_key("list", 0.0, -1000.0);
+    }
+    let (capped_frame, _) = draw(&mut capped, &mut on_capped);
+    let (full_frame, _) = draw(&mut full, &mut on_full);
+    assert!(!full_frame.is_empty());
+    assert_eq!(differing(&capped_frame, &full_frame), 0, "the first frame");
+
+    for tree in [&mut on_capped, &mut on_full] {
+        tree.set_scroll_offset_by_key("list", 0.0, -1080.0);
+    }
+    let (capped_frame, served) = draw(&mut capped, &mut on_capped);
+    assert!(
+        served.contains("list"),
+        "80 px of scroll is within the fitted cache's reach"
+    );
+    let (full_frame, _) = draw(&mut full, &mut on_full);
+    assert_eq!(
+        differing(&capped_frame, &full_frame),
+        0,
+        "the scrolled frame"
+    );
+}
+
+/// A cached list 700 px tall, inside a window-high scroller of its own: its
+/// viewport alone is past the device's side. It renders what shows, the part
+/// the outer scroller lets through, and renders it afresh each frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_scroller_longer_than_the_device_side_draws_what_shows() {
+    let tree = || {
+        laid_out(
+            View::new()
+                .key("outer")
+                .with_style(|s| {
+                    s.width(W as f32)
+                        .height(H as f32)
+                        .overflow(Overflow::Scroll)
+                })
+                .child(list(120, 700.0)),
+        )
+    };
+    let (mut capped, mut full) = (harness(Some(SIDE)), harness(None));
+    let (mut on_capped, mut on_full) = (tree(), tree());
+    for frame in 1..=2 {
+        let (capped_frame, served) = draw(&mut capped, &mut on_capped);
+        let (full_frame, _) = draw(&mut full, &mut on_full);
+        assert_eq!(differing(&capped_frame, &full_frame), 0, "frame {frame}");
+        assert!(
+            !served.contains("list"),
+            "frame {frame}: a texture cut to what shows serves no later frame"
+        );
+    }
+}
+
+/// A screen 700 px tall sliding out: what shows of it renders, and lands on
+/// the window pixels the whole screen's texture would.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_transition_screen_past_the_device_side_draws_what_shows() {
+    let screen = |color: Color| {
+        laid_out(
+            View::new()
+                .with_style(|s| s.width(W as f32).height(700.0).column())
+                .children(
+                    (0..28)
+                        .map(|i| {
+                            View::new()
+                                .text(format!("Line {i}"))
+                                .font_size(14.0)
+                                .with_style(|s| {
+                                    s.width_percent(100.0)
+                                        .height(25.0)
+                                        .background(if i % 2 == 0 { color } else { Color::WHITE })
+                                        .text_color(Color::BLACK)
+                                })
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        )
+    };
+    let frame = |side: Option<u32>, progress: f32| -> Vec<u8> {
+        let mut ctx = pollster::block_on(HeadlessContext::new(config(side))).expect("context");
+        let mut main = laid_out(View::new().with_style(|s| s.width(W as f32).height(H as f32)));
+        let mut transition = ScreenTransition::new(
+            screen(Color::srgb(0.9, 0.3, 0.2)),
+            screen(Color::srgb(0.2, 0.5, 0.9)),
+            ScreenTransitionStyle::slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        transition.progress = progress;
+        main.begin_screen_transition(transition);
+        ctx.render_clipped_view_tree(&main, CLEAR)
+            .expect("the frame draws")
+    };
+    for progress in [0.0, 0.37, 0.5] {
+        assert_eq!(
+            differing(&frame(Some(SIDE), progress), &frame(None, progress)),
+            0,
+            "progress {progress}"
+        );
+    }
+}

@@ -219,9 +219,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   to the content that exists
 - **Derived from:** none. "1.0 = up to one full viewport before and after the visible window"
   states the size, not a reason (audit L16)
-- **Past it:** scrolling past the coverage re-renders the container; the texture, up to three times
-  the container per scrolled axis, is never held against `max_texture_dimension_2d`
-- **Tested by:** `overscan_clamps_to_content_edges`, `invalid_when_scroll_past_overscan`
+- **Past it:** scrolling past the coverage re-renders the container. The texture, up to three times
+  the container per scrolled axis, is fitted to the device's `max_texture_dimension_2d`
+  (`content_layer::fit_to_device`): the overscan shrinks first, and a container longer than the
+  device allows renders only what shows of it, re-rendered every frame
+- **Tested by:** `overscan_clamps_to_content_edges`, `invalid_when_scroll_past_overscan`,
+  `a_scroll_cache_past_the_device_side_draws_and_serves_scrolling`,
+  `a_scroller_longer_than_the_device_side_draws_what_shows`
 
 ## Backdrop blur
 

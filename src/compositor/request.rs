@@ -57,6 +57,79 @@ pub struct ScreenComposite {
     pub opacity: f32,
 }
 
+impl ScreenComposite {
+    /// This screen fitted to the device's longest texture side, `max_side`
+    /// physical pixels, and whether part of what shows of it was left out;
+    /// `None` when it does not fit and nothing of it shows.
+    ///
+    /// A screen that fits is unchanged. One that does not renders only what
+    /// shows of it this frame: its destination within the `window` (logical
+    /// pixels), mapped back through its transform to the screen's own
+    /// coordinates. Nothing else of it is on screen, so nothing is lost, but
+    /// what shows moves with the transition, so the image serves only this
+    /// frame. A screen its transition shrinks can show more of itself than
+    /// the device holds; then the middle of what shows is drawn, as long as
+    /// the device allows, and the rest is left out.
+    pub(crate) fn fitted_to_device(
+        self,
+        scale: f32,
+        max_side: u32,
+        window: [f32; 2],
+    ) -> Option<(Self, bool)> {
+        // As `fit_to_device` for scroll containers: the floored origin and
+        // ceiled far edge reach up to two texels past the span.
+        let room = (max_side.saturating_sub(2) as f32 / scale).max(0.0);
+        let [_, _, bw, bh] = self.bounds;
+        if bw <= room && bh <= room {
+            return Some((self, false));
+        }
+        let [dx, dy, dw, dh] = self.dest_rect;
+        // One axis: the screen's span `b..b + bl` lands on `d..d + dl`.
+        // Returns the span that shows, where it lands, and whether it was
+        // cut short to fit.
+        let axis = |b: f32, bl: f32, d: f32, dl: f32, window: f32| -> ([f32; 4], bool) {
+            if dl <= 0.0 {
+                return ([b, 0.0, d, 0.0], false);
+            }
+            let per_dest = bl / dl;
+            let shown_start = d.max(0.0);
+            let shown_end = (d + dl).min(window).max(shown_start);
+            // Whole physical pixels from the screen's own origin, rounded
+            // outward: the target's texels then sit where the whole screen's
+            // would, and the composite's rounded destination places them on
+            // the same window pixels.
+            let mut start_px = ((shown_start - d) * per_dest * scale).floor();
+            let end_px = ((shown_end - d) * per_dest * scale).ceil();
+            let room_px = (room * scale).floor();
+            let cut = end_px - start_px > room_px;
+            let len_px = if cut {
+                start_px += ((end_px - start_px - room_px) / 2.0).floor();
+                room_px
+            } else {
+                end_px - start_px
+            };
+            let start = b + start_px / scale;
+            let len = len_px / scale;
+            (
+                [start, len, d + (start - b) / per_dest, len / per_dest],
+                cut,
+            )
+        };
+        let ([x, w, dest_x, dest_w], cut_x) = axis(self.bounds[0], bw, dx, dw, window[0]);
+        let ([y, h, dest_y, dest_h], cut_y) = axis(self.bounds[1], bh, dy, dh, window[1]);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let fitted = Self {
+            bounds: [x, y, w, h],
+            dest_rect: [dest_x, dest_y, dest_w, dest_h],
+            cacheable: false,
+            ..self
+        };
+        Some((fitted, cut_x || cut_y))
+    }
+}
+
 /// Request for automatic backdrop extraction from materials.
 ///
 /// This is a simplified render request that lets the compositor automatically
@@ -644,5 +717,84 @@ mod tests {
             foreground,
         };
         assert!(simulated_instance_needs_backdrop(Some(&backdrop)));
+    }
+
+    fn screen(bounds: [f32; 4], dest_rect: [f32; 4]) -> ScreenComposite {
+        ScreenComposite {
+            layer: 0,
+            content_key: (1, 1),
+            cacheable: true,
+            bounds,
+            dest_rect,
+            opacity: 1.0,
+        }
+    }
+
+    const WINDOW: [f32; 2] = [400.0, 300.0];
+
+    #[test]
+    fn a_screen_within_the_device_is_left_as_it_is() {
+        let fits = screen([0.0, 0.0, 400.0, 300.0], [120.5, 0.0, 400.0, 300.0]);
+        let (fitted, cut_short) = fits.fitted_to_device(1.0, 512, WINDOW).expect("it shows");
+        assert!(fitted.cacheable && !cut_short);
+        assert_eq!(
+            (fitted.bounds, fitted.dest_rect),
+            (fits.bounds, fits.dest_rect)
+        );
+    }
+
+    #[test]
+    fn a_screen_past_the_device_renders_what_shows_and_is_not_kept() {
+        let tall = screen([0.0, 0.0, 400.0, 700.0], [0.0, 0.0, 400.0, 700.0]);
+        let (fitted, cut_short) = tall.fitted_to_device(1.0, 512, WINDOW).expect("it shows");
+        assert!(!cut_short && !fitted.cacheable);
+        assert_eq!(fitted.bounds, [0.0, 0.0, 400.0, 300.0]);
+        assert_eq!(fitted.dest_rect, [0.0, 0.0, 400.0, 300.0]);
+    }
+
+    /// A slide at a fractional offset: the part that shows starts a whole
+    /// number of physical pixels into the screen, so its texels land where
+    /// the whole screen's would once the composite rounds its destination.
+    #[test]
+    fn a_sliding_screen_is_cut_on_whole_pixels_of_its_own() {
+        let tall = screen([0.0, 0.0, 400.0, 700.0], [-123.6, 0.0, 400.0, 700.0]);
+        let scale = 2.0;
+        let (fitted, _) = tall
+            .fitted_to_device(scale, 1024, WINDOW)
+            .expect("it shows");
+        let into_screen = (fitted.bounds[0] - tall.bounds[0]) * scale;
+        assert_eq!(into_screen, into_screen.round(), "{fitted:?}");
+        assert!(
+            fitted.bounds[0] * scale <= 123.6 * scale,
+            "covers the window's left edge"
+        );
+        let shift =
+            |c: &ScreenComposite| (c.dest_rect[0] * scale).round() - (c.bounds[0] * scale).floor();
+        assert_eq!(
+            shift(&fitted),
+            shift(&tall),
+            "texels land on the same window pixels"
+        );
+    }
+
+    #[test]
+    fn a_screen_past_the_device_that_shows_nothing_is_not_drawn() {
+        let off = screen([0.0, 0.0, 400.0, 700.0], [400.0, 0.0, 400.0, 700.0]);
+        assert!(off.fitted_to_device(1.0, 512, WINDOW).is_none());
+    }
+
+    /// Shrunk to a tenth, all 70 px of a 700 px screen show: 700 px of
+    /// screen, past a 256-texel device. The middle of what shows is drawn.
+    #[test]
+    fn a_shrunk_screen_showing_more_than_the_device_holds_is_cut_short() {
+        let shrunk = screen([0.0, 0.0, 400.0, 700.0], [180.0, 0.0, 40.0, 70.0]);
+        let (fitted, cut_short) = shrunk.fitted_to_device(1.0, 256, WINDOW).expect("it shows");
+        assert!(cut_short);
+        let [_, y, _, h] = fitted.bounds;
+        assert!(
+            h <= 254.0 && (y + h / 2.0 - 350.0).abs() <= 1.0,
+            "{:?}",
+            fitted.bounds
+        );
     }
 }

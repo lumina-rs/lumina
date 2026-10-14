@@ -48,11 +48,15 @@ pub enum Dropped {
     Image,
     /// Text that reached rendering in a build without the `text` feature.
     TextFeature,
+    /// Content that shows but is longer than the largest texture the device
+    /// holds: a transition screen shrunk so far that what shows of it is past
+    /// the device's texture side. The middle of what shows is drawn.
+    OverDeviceLimit,
 }
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
@@ -64,6 +68,7 @@ impl Dropped {
         Self::OverlayText,
         Self::Image,
         Self::TextFeature,
+        Self::OverDeviceLimit,
     ];
 
     /// What one is, what several are, and why it was dropped.
@@ -104,6 +109,11 @@ impl Dropped {
             ),
             Self::Image => ("image", "images", "decode failed"),
             Self::TextFeature => ("text run", "text runs", "built without the `text` feature"),
+            Self::OverDeviceLimit => (
+                "region past the device's texture side",
+                "regions past the device's texture side",
+                "what shows is longer than the largest texture the device holds",
+            ),
         }
     }
 }

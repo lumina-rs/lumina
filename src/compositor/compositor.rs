@@ -4204,6 +4204,24 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
+        // Each transition screen fitted to the device: one longer than the
+        // largest texture renders only what shows of it this frame.
+        let mut screens_cut_short = 0;
+        let fitted_screens: Vec<ScreenComposite> = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (fitted, cut_short) = composite.fitted_to_device(
+                    scale,
+                    max_texture_dim,
+                    [width as f32 / scale, height as f32 / scale],
+                )?;
+                screens_cut_short += usize::from(cut_short);
+                Some(fitted)
+            })
+            .collect();
+        self.note_dropped(super::Dropped::OverDeviceLimit, screens_cut_short);
+        let screen_composites = fitted_screens.as_slice();
+
         // Render the entire clipped path into a primary scene render target
         // instead of the caller's `target` parameter, then blit scene → target
         // as the final step (see the end of this function).
@@ -4644,6 +4662,34 @@ impl Compositor {
         // then resamples exactly as the old full-window texture did, keeping
         // fractional-DPI clip rects pixel-identical.
         //
+        // Each texture is first fitted to the device (`fit_to_device`). The
+        // geometry here, the coverage each render records and the blit all
+        // read the fitted containers, so they agree on what a texture holds.
+        // A container cut to what shows is recorded as not reusable.
+        let unfitted_scroll_containers = scroll_containers;
+        let fitted_scroll: Vec<crate::compositor::content_layer::FittedContainer> =
+            scroll_containers
+                .iter()
+                .map(|sc| {
+                    crate::compositor::content_layer::fit_to_device(
+                        sc,
+                        scale,
+                        max_texture_dim,
+                        [width as f32 / scale, height as f32 / scale],
+                    )
+                })
+                .collect();
+        let single_use_scroll: std::collections::HashSet<String> = fitted_scroll
+            .iter()
+            .filter(|fitted| !fitted.reusable)
+            .map(|fitted| fitted.info.key.clone())
+            .collect();
+        let fitted_scroll_infos: Vec<crate::layout::ScrollContainerInfo> = fitted_scroll
+            .into_iter()
+            .map(|fitted| fitted.info)
+            .collect();
+        let scroll_containers = fitted_scroll_infos.as_slice();
+
         // key → (texture origin in physical px, texture size in px).
         let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
             let mut geometry = std::collections::HashMap::new();
@@ -4993,8 +5039,10 @@ impl Compositor {
             keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
             let mut sorted: Vec<String> = keys.into_iter().collect();
             sorted.sort_by(|a, b| {
+                // The bounds as laid out: fitting can cut an outer container
+                // below an inner one.
                 let area = |key: &str| -> f32 {
-                    scroll_containers
+                    unfitted_scroll_containers
                         .iter()
                         .find(|sc| sc.key == key)
                         .map(|sc| sc.bounds[2] * sc.bounds[3])
@@ -5048,15 +5096,19 @@ impl Compositor {
                     .content_layer_cache
                     .get(key)
                     .and_then(|entry| entry.target.clone())
-                    .filter(|t| t.width == tex_w && t.height == tex_h)
-                    .unwrap_or_else(|| {
-                        std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
+                    .filter(|t| t.width == tex_w && t.height == tex_h);
+                let target = match target {
+                    Some(target) => target,
+                    None => std::sync::Arc::new(
+                        crate::compositor::resources::ViewTreeTarget::new(
                             &device,
                             surface_format,
                             tex_w,
                             tex_h,
-                        ))
-                    });
+                        )
+                        .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                    ),
+                };
                 scroll_rtt_targets.push((key.clone(), target, origin));
             }
             // No fresh content: subtree was skipped, cached RTT is still valid
@@ -5268,7 +5320,7 @@ impl Compositor {
                 bounds_origin,
                 coverage,
                 rebuild_counter,
-                quiescent,
+                quiescent && !single_use_scroll.contains(key.as_str()),
             );
             #[cfg(feature = "text")]
             {
@@ -5481,35 +5533,34 @@ impl Compositor {
         }
 
         let mut allocated_any = false;
-        let screen_targets: Vec<_> = screen_composites
-            .iter()
-            .filter_map(|composite| {
-                let (origin, (tex_w, tex_h)) =
-                    screen_rtt_geometry.get(&composite.layer).copied()?;
-                let key = crate::compositor::screen_snapshot::SnapshotKey {
-                    content: composite.content_key,
-                    physical_size: (tex_w, tex_h),
-                };
-                // The same decision the region budget was computed against —
-                // looked up, not re-derived, so the two cannot disagree.
-                let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
-                    Some(target) => (std::sync::Arc::clone(target), true),
-                    None => {
-                        allocated_any = true;
-                        (
-                            std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
-                                &device,
-                                surface_format,
-                                tex_w,
-                                tex_h,
-                            )),
-                            false,
-                        )
-                    }
-                };
-                Some((composite, origin, (tex_w, tex_h), target, rendered, key))
-            })
-            .collect();
+        let mut screen_targets = Vec::with_capacity(screen_composites.len());
+        for composite in screen_composites {
+            let Some((origin, (tex_w, tex_h))) = screen_rtt_geometry.get(&composite.layer).copied()
+            else {
+                continue;
+            };
+            let key = crate::compositor::screen_snapshot::SnapshotKey {
+                content: composite.content_key,
+                physical_size: (tex_w, tex_h),
+            };
+            // The same decision the region budget was computed against —
+            // looked up, not re-derived, so the two cannot disagree.
+            let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
+                Some(target) => (std::sync::Arc::clone(target), true),
+                None => {
+                    allocated_any = true;
+                    let target = crate::compositor::resources::ViewTreeTarget::new(
+                        &device,
+                        surface_format,
+                        tex_w,
+                        tex_h,
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                    (std::sync::Arc::new(target), false)
+                }
+            };
+            screen_targets.push((composite, origin, (tex_w, tex_h), target, rendered, key));
+        }
         // Only when a target was actually allocated: a freed texture's address
         // can be reused, so anything cached against it would describe the wrong
         // texture. Clearing on every frame instead would throw away the cache
@@ -6935,10 +6986,8 @@ impl Compositor {
                         })?;
                         pool.release_active();
                         let mut acquire = || {
-                            pool.acquire(&device, layer_w, layer_h, 1).ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "isolation pool holds fewer targets than one sum".into(),
-                                )
+                            pool.acquire(&device, layer_w, layer_h, 1).map_err(|e| {
+                                CompositorError::RenderFailed(format!("a morph sum's target: {e}"))
                             })
                         };
                         let scratch = acquire()?;
@@ -7297,11 +7346,11 @@ impl Compositor {
                         pool.release_active();
                         (0..target_count)
                             .map(|_| pool.acquire(&device, rtt_w, rtt_h, mip_levels))
-                            .collect::<Option<_>>()
-                            .ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "layer filter pool holds fewer targets than one layer".into(),
-                                )
+                            .collect::<Result<_, _>>()
+                            .map_err(|e| {
+                                CompositorError::RenderFailed(format!(
+                                    "a filter layer's target: {e}"
+                                ))
                             })?
                     };
 
@@ -9960,8 +10009,8 @@ impl Compositor {
         let target_index = resources
             .view_tree_targets
             .acquire(device, width, height, 1)
-            .ok_or_else(|| {
-                CompositorError::RenderFailed("the transformed-tree pool refused a target".into())
+            .map_err(|e| {
+                CompositorError::RenderFailed(format!("a transformed tree's image: {e}"))
             })?;
 
         // Convert Quad -> QuadInstance, translating to RTT texture coordinates.
