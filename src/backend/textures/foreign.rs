@@ -211,15 +211,17 @@ mod tests {
     fn foreign_and_owned_textures_share_one_id_space() {
         let ctx = gpu();
         let mut textures = TextureManager::new(ctx.device());
-        let owned = textures.load_rgba(
-            ctx.device(),
-            ctx.queue(),
-            layout(&ctx),
-            1,
-            1,
-            &[255; 4],
-            None,
-        );
+        let owned = textures
+            .load_rgba(
+                ctx.device(),
+                ctx.queue(),
+                layout(&ctx),
+                1,
+                1,
+                &[255; 4],
+                None,
+            )
+            .expect("a 1 px texture");
         let foreign = textures
             .register_foreign(ctx.device(), layout(&ctx), sampled(ctx.device(), (2, 2)))
             .expect("registers");

@@ -117,19 +117,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
     ("src/backend/render_targets.rs", "RenderTarget::new"),
     ("src/backend/style_buffer.rs", "StyleBuffer::grow_buffer"),
     ("src/backend/style_buffer.rs", "StyleBuffer::new"),
-    ("src/backend/textures.rs", "StreamingTexture::new"),
-    ("src/backend/textures.rs", "TextureArray::new"),
-    ("src/backend/textures.rs", "TextureManager::load_compressed"),
-    (
-        "src/backend/textures.rs",
-        "TextureManager::load_float_image",
-    ),
-    (
-        "src/backend/textures.rs",
-        "TextureManager::load_rgba_with_options",
-    ),
-    ("src/backend/textures.rs", "TextureManager::resize"),
-    ("src/backend/textures.rs", "TextureStagingBuffer::new"),
     (
         "src/compositor/compositor.rs",
         "Compositor::new_with_options",

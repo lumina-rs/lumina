@@ -591,19 +591,22 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ## Images
 
-### `RASTER_DECODE_LADDER`
+### `RASTER_DECODE_FLOOR`
 
 `src/backend/raster_decode.rs`
 
-- **Value:** `&[256, 512, 1024, 2048]`
+- **Value:** `256`
 - **Unit:** physical px (longest edge of a decode)
-- **Bounds:** the sizes a raster image decodes to; a draw takes the first step at or above what
-  its box needs
+- **Bounds:** the smallest size a raster image decodes to; the sizes above it double up to the
+  device's `max_texture_dimension_2d`, and a draw takes the first at or above what its box needs
 - **Derived from:** none. "the ladder buys both, at the cost of at most one step of oversampling"
-  (audit L17): doubling keeps a decode within 2× of its draw; 256 and 2048 are not derived
-- **Past it:** a box needing more than 2048 px decodes at the image's native size, which reaches
-  texture creation unchecked against the device's `max_texture_dimension_2d`
-- **Tested by:** `ladder_step_climbs_with_the_box`
+  (audit L17): doubling keeps a decode within 2× of its draw, and the device's side tops the
+  ladder; the floor of 256 is not derived
+- **Past it:** below the floor, a decode is 256 px whatever its box, and its mip chain keeps it from
+  aliasing. A box needing more than the device's side decodes at that side, and the frame reports
+  `Degraded::Image`
+- **Tested by:** `ladder_step_climbs_with_the_box`, `the_ladder_tops_out_at_the_devices_side`,
+  `an_image_view_past_the_device_side_draws_at_the_devices_side`
 
 ### `BOX_AVERAGE_RATIO`
 

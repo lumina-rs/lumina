@@ -33,7 +33,9 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
-use crate::compositor::{Compositor, CompositorBuilder, DropPolicy, Dropped, FidelityReport};
+use crate::compositor::{
+    Compositor, CompositorBuilder, Degraded, DropPolicy, Dropped, FidelityReport,
+};
 use crate::layout::{InteractionContext, PositionedText, ViewTree};
 
 /// Which GPU a [`HeadlessContext`] renders on.
@@ -547,6 +549,8 @@ impl HeadlessContext {
     fn settle_fidelity(&mut self) -> Result<(), HeadlessError> {
         let images = self.textures.take_failed_images();
         self.compositor.note_dropped(Dropped::Image, images);
+        let shrunk = self.textures.take_shrunk_images();
+        self.compositor.note_degraded(Degraded::Image, shrunk);
         let report = self.compositor.take_fidelity_report();
         let checked = self.drop_policy.check(&report);
         if checked.is_ok() {

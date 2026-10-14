@@ -94,34 +94,40 @@ impl TextureApp {
 
     fn create_textures(&mut self, renderer: &mut lumina::Renderer) {
         // Checkerboard pattern (64x64)
-        self.checkerboard = renderer.create_procedural_texture(
-            64,
-            64,
-            |x, y| {
-                if (x / 8 + y / 8) % 2 == 0 {
-                    [255, 255, 255, 255]
-                } else {
-                    [40, 40, 50, 255]
-                }
-            },
-            Some("Checkerboard"),
-        );
+        self.checkerboard = renderer
+            .create_procedural_texture(
+                64,
+                64,
+                |x, y| {
+                    if (x / 8 + y / 8) % 2 == 0 {
+                        [255, 255, 255, 255]
+                    } else {
+                        [40, 40, 50, 255]
+                    }
+                },
+                Some("Checkerboard"),
+            )
+            .map(|texture| texture.expect("a 64 px texture fits every device"));
 
         // Animated noise texture (128x128)
-        self.noise = renderer.create_procedural_texture(
-            128,
-            128,
-            |x, y| {
-                // Initial random-looking pattern
-                let v = ((x.wrapping_mul(7).wrapping_add(y.wrapping_mul(13))) % 256) as u8;
-                [v, v, v, 255]
-            },
-            Some("Noise"),
-        );
+        self.noise = renderer
+            .create_procedural_texture(
+                128,
+                128,
+                |x, y| {
+                    // Initial random-looking pattern
+                    let v = ((x.wrapping_mul(7).wrapping_add(y.wrapping_mul(13))) % 256) as u8;
+                    [v, v, v, 255]
+                },
+                Some("Noise"),
+            )
+            .map(|texture| texture.expect("a 128 px texture fits every device"));
 
         // Spectrogram texture (256 wide, 128 tall)
         let spec_pixels = [20u8, 20, 30, 255].repeat(256 * 128);
-        self.spectrogram = renderer.load_rgba_texture(256, 128, &spec_pixels, Some("Spectrogram"));
+        self.spectrogram = renderer
+            .load_rgba_texture(256, 128, &spec_pixels, Some("Spectrogram"))
+            .map(|texture| texture.expect("256 x 128 RGBA pixels"));
 
         // Mipmapped texture (256x256)
         let gradient_pixels: Vec<u8> = (0..256)
@@ -135,19 +141,22 @@ impl TextureApp {
             })
             .collect();
 
-        self.mipmap_tex = renderer.load_rgba_texture_with_options(
-            256,
-            256,
-            &gradient_pixels,
-            Some("Mipmapped Gradient"),
-            TextureOptions {
-                mipmaps: lumina::Mipmaps::Trilinear,
-            },
-        );
+        self.mipmap_tex = renderer
+            .load_rgba_texture_with_options(
+                256,
+                256,
+                &gradient_pixels,
+                Some("Mipmapped Gradient"),
+                TextureOptions {
+                    mipmaps: lumina::Mipmaps::Trilinear,
+                },
+            )
+            .map(|texture| texture.expect("256 x 256 RGBA pixels"));
 
         // Non-mipmapped version for comparison
-        self.no_mipmap_tex =
-            renderer.load_rgba_texture(256, 256, &gradient_pixels, Some("Non-Mipmapped Gradient"));
+        self.no_mipmap_tex = renderer
+            .load_rgba_texture(256, 256, &gradient_pixels, Some("Non-Mipmapped Gradient"))
+            .map(|texture| texture.expect("256 x 256 RGBA pixels"));
     }
 
     fn update_noise(&self, renderer: &lumina::Renderer, time: f64) {

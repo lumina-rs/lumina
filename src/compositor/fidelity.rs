@@ -131,11 +131,14 @@ pub enum Degraded {
     /// primitive, so translucent content shows through itself, and its text
     /// rasterizes at the scaled size.
     TransformedTree,
+    /// An image held at fewer pixels than its source or its box asks for,
+    /// because the device's largest texture is shorter: drawn softer.
+    Image,
 }
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 2] = [Self::BlurReach, Self::TransformedTree];
+    pub const ALL: [Self; 3] = [Self::BlurReach, Self::TransformedTree, Self::Image];
 
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -148,6 +151,11 @@ impl Degraded {
                 "transformed tree",
                 "transformed trees",
                 "drawn primitive by primitive, past the frame's image budget or the device's texture side",
+            ),
+            Self::Image => (
+                "image",
+                "images",
+                "held at the device's largest texture, short of its source or box",
             ),
         }
     }

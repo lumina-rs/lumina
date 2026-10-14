@@ -141,7 +141,9 @@ mod tests {
 
         let frame = textures.bind_frame_target(ctx.device(), layout, &target(ctx.device()));
         textures.release_frame_targets();
-        let image = textures.load_rgba(ctx.device(), ctx.queue(), layout, 1, 1, &[255; 4], None);
+        let image = textures
+            .load_rgba(ctx.device(), ctx.queue(), layout, 1, 1, &[255; 4], None)
+            .expect("a 1 px texture");
 
         assert_ne!(image, frame);
         assert!(textures.bind_group(image).is_some());

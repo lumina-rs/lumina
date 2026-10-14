@@ -465,6 +465,7 @@ impl<'r> FrameScene<'r> {
         let prepare_start = web_time::Instant::now();
 
         compositor.note_dropped(Dropped::Image, textures.take_failed_images());
+        compositor.note_degraded(Degraded::Image, textures.take_shrunk_images());
 
         for (inserted, (quads_before, tree)) in std::mem::take(&mut self.transformed_trees)
             .into_iter()

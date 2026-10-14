@@ -8,8 +8,8 @@
 //! hold must never reach wgpu, and every texture and buffer is created here.
 //!
 //! A size that comes from the window, the content or a growth rule goes
-//! through [`texture`], which refuses it with [`OverDeviceLimit`] before wgpu
-//! sees it. The caller decides beforehand what draws past the limit (a size
+//! through [`texture`] or [`buffer`], which refuse it with [`OverDeviceLimit`]
+//! before wgpu sees it. The caller decides beforehand what draws past the limit (a size
 //! that fits, another way to draw, a degraded frame it reports), so a refusal
 //! means that decision missed a case.
 //!
@@ -24,13 +24,21 @@
 
 use std::fmt;
 
-/// The limit a refused texture would pass.
+/// The limit a refused texture or buffer would pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceLimit {
     /// `max_texture_dimension_1d`, `_2d` or `_3d`: texels along one side.
     TextureSide,
     /// `max_texture_array_layers`: layers of a 2D array texture.
     TextureLayers,
+    /// `max_buffer_size`: bytes of any buffer.
+    BufferSize,
+    /// `max_storage_buffer_binding_size`: bytes of a storage buffer, which
+    /// lumina always binds whole.
+    StorageBinding,
+    /// `max_uniform_buffer_binding_size`: bytes of a uniform buffer bound
+    /// whole.
+    UniformBinding,
 }
 
 impl DeviceLimit {
@@ -39,6 +47,7 @@ impl DeviceLimit {
         match self {
             Self::TextureSide => "texels along a side",
             Self::TextureLayers => "array layers",
+            Self::BufferSize | Self::StorageBinding | Self::UniformBinding => "bytes",
         }
     }
 }
@@ -48,11 +57,14 @@ impl fmt::Display for DeviceLimit {
         f.write_str(match self {
             Self::TextureSide => "max_texture_dimension",
             Self::TextureLayers => "max_texture_array_layers",
+            Self::BufferSize => "max_buffer_size",
+            Self::StorageBinding => "max_storage_buffer_binding_size",
+            Self::UniformBinding => "max_uniform_buffer_binding_size",
         })
     }
 }
 
-/// A texture larger than the device can create.
+/// A texture or buffer larger than the device can create.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "`{label}` needs {requested} {}, past the device's {limit} of {allowed}",
@@ -83,6 +95,36 @@ impl OverDeviceLimit {
 /// The longest side a 2D texture can have on `device`, in texels.
 pub(crate) fn max_texture_side(device: &wgpu::Device) -> u32 {
     device.limits().max_texture_dimension_2d
+}
+
+/// Whether `device` holds a 2D texture of `width` × `height`: a check for a
+/// caller that must refuse before it builds the pixels.
+pub(crate) fn check_texture_side(
+    device: &wgpu::Device,
+    label: Option<&str>,
+    width: u32,
+    height: u32,
+) -> Result<(), OverDeviceLimit> {
+    let allowed = max_texture_side(device);
+    let side = width.max(height);
+    if side > allowed {
+        return Err(OverDeviceLimit::new(
+            label,
+            DeviceLimit::TextureSide,
+            u64::from(side),
+            u64::from(allowed),
+        ));
+    }
+    Ok(())
+}
+
+/// Creates a buffer, or refuses one `device` cannot hold.
+pub(crate) fn buffer(
+    device: &wgpu::Device,
+    desc: &wgpu::BufferDescriptor<'_>,
+) -> Result<wgpu::Buffer, OverDeviceLimit> {
+    check_buffer(&device.limits(), desc.label, desc.size, desc.usage)?;
+    Ok(device.create_buffer(desc))
 }
 
 /// Creates a texture, or refuses one `device` cannot hold.
@@ -205,6 +247,37 @@ fn check_texture(
     Ok(())
 }
 
+/// Whether `limits` admit a buffer of `size` bytes used as `usage`.
+///
+/// A storage or uniform buffer is held to its binding limit as well: every
+/// binding lumina makes of one covers the whole buffer.
+fn check_buffer(
+    limits: &wgpu::Limits,
+    label: Option<&str>,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> Result<(), OverDeviceLimit> {
+    let limits = [
+        (true, DeviceLimit::BufferSize, limits.max_buffer_size),
+        (
+            usage.contains(wgpu::BufferUsages::STORAGE),
+            DeviceLimit::StorageBinding,
+            limits.max_storage_buffer_binding_size,
+        ),
+        (
+            usage.contains(wgpu::BufferUsages::UNIFORM),
+            DeviceLimit::UniformBinding,
+            limits.max_uniform_buffer_binding_size,
+        ),
+    ];
+    for (applies, limit, allowed) in limits {
+        if applies && size > allowed {
+            return Err(OverDeviceLimit::new(label, limit, size, allowed));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +348,46 @@ mod tests {
         );
         let deep = texture_desc(wgpu::TextureDimension::D3, 4, 4, side);
         assert_eq!(check_texture(&limits, &deep), Ok(()));
+    }
+
+    #[test]
+    fn a_buffer_is_held_to_the_size_limit_and_to_each_binding_its_usage_names() {
+        let limits = wgpu::Limits::defaults();
+        let copy = wgpu::BufferUsages::COPY_DST;
+        let storage = wgpu::BufferUsages::STORAGE | copy;
+        let uniform = wgpu::BufferUsages::UNIFORM | copy;
+        let refused = |size, usage| {
+            check_buffer(&limits, None, size, usage)
+                .err()
+                .map(|e| e.limit)
+        };
+
+        assert_eq!(refused(limits.max_buffer_size, copy), None);
+        assert_eq!(
+            refused(limits.max_buffer_size + 1, copy),
+            Some(DeviceLimit::BufferSize)
+        );
+        assert_eq!(
+            refused(limits.max_storage_buffer_binding_size, storage),
+            None
+        );
+        assert_eq!(
+            refused(limits.max_storage_buffer_binding_size + 1, storage),
+            Some(DeviceLimit::StorageBinding)
+        );
+        assert_eq!(
+            refused(limits.max_uniform_buffer_binding_size, uniform),
+            None
+        );
+        assert_eq!(
+            refused(limits.max_uniform_buffer_binding_size + 1, uniform),
+            Some(DeviceLimit::UniformBinding)
+        );
+        assert_eq!(
+            refused(limits.max_uniform_buffer_binding_size + 1, storage),
+            None,
+            "a storage buffer is not held to the uniform binding"
+        );
     }
 
     #[test]

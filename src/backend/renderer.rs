@@ -2205,14 +2205,16 @@ impl<'window> Renderer<'window> {
     /// textures. Equivalent to calling `textures_mut().create_procedural()`
     /// with the device, queue, and layout.
     ///
-    /// Returns `None` if the compositor hasn't been initialized.
+    /// Returns `None` if the compositor hasn't been initialized, and
+    /// [`TextureError::TooLarge`](crate::backend::textures::TextureError::TooLarge)
+    /// for a size the device cannot hold.
     pub fn create_procedural_texture<F>(
         &mut self,
         width: u32,
         height: u32,
         generator: F,
         label: Option<&str>,
-    ) -> Option<crate::api::TextureId>
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>>
     where
         F: Fn(u32, u32) -> [u8; 4],
     {
@@ -2234,14 +2236,17 @@ impl<'window> Renderer<'window> {
     /// textures. Equivalent to calling `textures_mut().load_rgba()` with the
     /// device, queue, and layout.
     ///
-    /// Returns `None` if the compositor hasn't been initialized.
+    /// Returns `None` if the compositor hasn't been initialized, and
+    /// [`TextureError::TooLarge`](crate::backend::textures::TextureError::TooLarge)
+    /// or [`TextureError::SizeMismatch`](crate::backend::textures::TextureError::SizeMismatch)
+    /// for pixels the device cannot hold or that are not `width` × `height`.
     pub fn load_rgba_texture(
         &mut self,
         width: u32,
         height: u32,
         pixels: &[u8],
         label: Option<&str>,
-    ) -> Option<crate::api::TextureId> {
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
         let layout = self.compositor.texture_bind_group_layout()?;
         Some(self.textures.load_rgba(
             &self.device,
@@ -2259,7 +2264,8 @@ impl<'window> Renderer<'window> {
     /// This is a convenience method that avoids borrow conflicts when loading
     /// textures. Use this for mipmapped textures.
     ///
-    /// Returns `None` if the compositor hasn't been initialized.
+    /// Returns `None` if the compositor hasn't been initialized; errors as
+    /// [`load_rgba_texture`](Self::load_rgba_texture).
     pub fn load_rgba_texture_with_options(
         &mut self,
         width: u32,
@@ -2267,7 +2273,7 @@ impl<'window> Renderer<'window> {
         pixels: &[u8],
         label: Option<&str>,
         options: crate::backend::textures::TextureOptions,
-    ) -> Option<crate::api::TextureId> {
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
         let layout = self.compositor.texture_bind_group_layout()?;
         Some(self.textures.load_rgba_with_options(
             &self.device,

@@ -268,7 +268,7 @@ pub use backend::{
     MaterialError, QuadMaterial, Shadow, ShadowMode, SurfaceEffect,
 };
 // Backend re-exports - polygon buffer
-pub use backend::{PolygonBuffer, PolygonData, PolygonError};
+pub use backend::{DeviceLimit, OverDeviceLimit, PolygonBuffer, PolygonData, PolygonError};
 // Backend re-exports - gradient system
 pub use backend::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientStop,

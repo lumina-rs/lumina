@@ -355,3 +355,113 @@ fn a_morph_taller_than_the_device_draws_what_shows() {
     };
     assert_eq!(differing(&draw(Some(SIDE)), &draw(None)), 0);
 }
+
+/// `width` × `height` of opaque blue, encoded as a PNG.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([40, 90, 220, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encodes");
+    bytes.into_inner()
+}
+
+/// An image view 1000 px wide filled from a 2000 px source: its box needs
+/// more than the device's 512, so the decode stops at 512, the view draws,
+/// and the frame reports the image as approximated.
+#[test]
+#[ignore = "requires GPU backend"]
+fn an_image_view_past_the_device_side_draws_at_the_devices_side() {
+    let mut ctx = context(Some(SIDE));
+    let mut tree = laid_out(
+        View::new()
+            .with_style(|s| s.width(W as f32).height(H as f32))
+            .child(
+                View::new()
+                    .raster_image(png(2000, 100))
+                    .image_fit(lumina::api::ImageFit::Fill)
+                    .with_style(|s| s.width(1000.0).height(100.0).flex_shrink(0.0)),
+            ),
+    );
+    ctx.resolve_images(&mut tree, 1.0);
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("the frame draws");
+    assert!(
+        ctx.last_fidelity_report().degraded(Degraded::Image) > 0,
+        "{}",
+        ctx.last_fidelity_report()
+    );
+    let at = ((50 * W + 200) * 4) as usize;
+    assert!(pixels[at + 2] > 200 && pixels[at] < 80, "the image draws");
+}
+
+/// The limit a refused texture would pass.
+fn refused<T>(result: Result<T, lumina::TextureError>) -> lumina::DeviceLimit {
+    match result {
+        Err(lumina::TextureError::TooLarge(over)) => over.limit,
+        Err(other) => panic!("refused for the wrong reason: {other}"),
+        Ok(_) => panic!("a size past the device was accepted"),
+    }
+}
+
+/// What a caller loads from an encoded image fits the device, shrunk to its
+/// side with its shape kept; what a caller sizes itself is refused past it,
+/// before any pixel is built.
+#[test]
+#[ignore = "requires GPU backend"]
+fn textures_past_the_device_side_shrink_or_are_refused() {
+    use lumina::{
+        DeviceLimit, StreamingTexture, TextureArray, TextureError, TextureManager,
+        TextureStagingBuffer,
+    };
+    let ctx = context(Some(SIDE));
+    let (device, queue) = (ctx.device(), ctx.queue());
+    let layout = ctx.texture_bind_group_layout().expect("layout");
+    let mut textures = TextureManager::new(device);
+
+    let decoded = textures
+        .load_png(device, queue, layout, &png(600, 300), None)
+        .expect("a decoded image shrinks to fit");
+    assert_eq!(textures.dimensions(decoded), Some((512, 256)));
+
+    let pixels = vec![0u8; 600 * 10 * 4];
+    assert_eq!(
+        refused(textures.load_rgba(device, queue, layout, 600, 10, &pixels, None)),
+        DeviceLimit::TextureSide
+    );
+    let generated = std::cell::Cell::new(0u32);
+    let procedural = textures.create_procedural(
+        device,
+        queue,
+        layout,
+        600,
+        10,
+        |_, _| {
+            generated.set(generated.get() + 1);
+            [0; 4]
+        },
+        None,
+    );
+    assert_eq!(refused(procedural), DeviceLimit::TextureSide);
+    assert_eq!(generated.get(), 0, "refused before a pixel was built");
+    assert_eq!(
+        refused(StreamingTexture::new(device, layout, 600, 10, None)),
+        DeviceLimit::TextureSide
+    );
+    let layers = device.limits().max_texture_array_layers + 1;
+    assert_eq!(
+        refused(TextureArray::new(device, layout, 16, 16, layers, None)),
+        DeviceLimit::TextureLayers
+    );
+    assert_eq!(
+        refused(TextureStagingBuffer::new(device, 16384, 16384, None)),
+        DeviceLimit::BufferSize
+    );
+
+    assert!(matches!(
+        textures.load_rgba(device, queue, layout, 4, 4, &[0; 12], None),
+        Err(TextureError::SizeMismatch {
+            expected: 64,
+            actual: 12
+        })
+    ));
+}

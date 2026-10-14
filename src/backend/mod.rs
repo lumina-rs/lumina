@@ -108,6 +108,7 @@ pub mod platform_trait;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use allocate::{DeviceLimit, OverDeviceLimit};
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
 pub use gradients::{
