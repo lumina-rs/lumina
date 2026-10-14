@@ -101,6 +101,12 @@ impl StyleBuffer {
         }
     }
 
+    /// The polygon IDs the table's appearances read: the polygon rows the
+    /// frame draws.
+    pub(crate) fn polygon_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.styles.iter().map(|style| style.polygon_id)
+    }
+
     /// Adds a style or returns the existing ID if an identical style exists.
     ///
     /// Uses byte-level hashing for exact deduplication. Two styles with

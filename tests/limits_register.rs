@@ -71,7 +71,7 @@ const UNDERIVED_CEILING: usize = 17;
 
 /// Entries no test drives past their limit. Lowered as tests are written;
 /// never raised.
-const UNTESTED_CEILING: usize = 21;
+const UNTESTED_CEILING: usize = 20;
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
 #[derive(Debug)]

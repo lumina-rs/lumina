@@ -477,9 +477,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the table that polygon, line and arc shapes index into
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and `sync_tables` rebuilds both bind groups that read it
-- **Past it:** a 65th row reallocates once. Rows are neither deduplicated nor cleared
-  (`clear_polygons` has no caller), so each polygon, line or arc quad adds one every frame
-- **Tested by:** untested
+- **Past it:** a 65th row reallocates once and every polygon draws. Identical rows share one, and a
+  row lives while render calls register or draw it, or while pinned through `PolygonBuffer::add`, so
+  the table holds one render call's rows plus the pinned ones
+- **Tested by:** `a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one`
 
 ## Blur, bloom and dither
 
@@ -871,7 +872,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it
 - **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 73,980 glyphs, each
   shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 13.0 MiB
-- **Past it:** at the end of each render call (`Compositor::end_text_frame`), runs the frame did not
+- **Past it:** at the end of each render call (`Compositor::end_render_call`), runs the frame did not
   use are evicted, least recently used first, until their bytes fit; an evicted run is shaped
   again when next measured or drawn. Nothing drawn changes
 - **Tested by:** `a_frame_keeps_every_run_it_shapes_however_many`,

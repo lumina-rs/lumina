@@ -743,7 +743,7 @@ impl Quad {
                 // needs_polygon_buffer_agrees_with_from_shape). Were that to
                 // drift, a polygon shape would silently mask to slot 0.
                 PolygonData::from_shape_with_stroke(&self.style.shape, &self.style.stroke_pattern)
-                    .map(|data| polygons.add(data))
+                    .map(|data| polygons.intern(data))
                     .unwrap_or(0)
             } else {
                 0

@@ -2371,8 +2371,10 @@ impl Compositor {
 
     /// Returns a mutable reference to the polygon buffer.
     ///
-    /// Use this to register polygon shapes (triangles, stars, callouts, etc.)
-    /// for GPU rendering. Polygons are referenced by ID from [`QuadInstance::polygon_id`].
+    /// [`Quad::to_instance`](crate::Quad::to_instance) registers a quad's
+    /// polygon itself, for as long as render calls draw it. Add one here to
+    /// pin it: its ID stays valid in a hand-built [`QuadInstance::polygon_id`]
+    /// until [`PolygonBuffer::unpin_all`](crate::PolygonBuffer::unpin_all).
     ///
     /// # Example
     ///
@@ -2392,20 +2394,6 @@ impl Compositor {
     /// ```
     pub fn polygons_mut(&mut self) -> Option<&mut crate::backend::polygon_buffer::PolygonBuffer> {
         self.resources.as_mut().map(|r| &mut r.polygons)
-    }
-
-    /// Clears all registered polygons, resetting the polygon buffer.
-    ///
-    /// Use this at the start of a frame if you have many dynamically-generated
-    /// shapes. Most applications don't need this - use `Quad::to_instance()`
-    /// which handles polygon registration automatically.
-    ///
-    /// **Note:** This invalidates all previously returned polygon IDs. Call this
-    /// at the start of a frame, before creating new shapes.
-    pub fn clear_polygons(&mut self) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.polygons.clear();
-        }
     }
 
     // =========================================================================
@@ -2464,11 +2452,11 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_to_view`](Self::render_to_view), short of ending the glyph atlases' frame.
+    /// [`render_to_view`](Self::render_to_view), short of ending the render call.
     // `textures` and `scale` feed the text passes, gated inside.
     #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn record_to_view(
@@ -3861,11 +3849,11 @@ impl Compositor {
             screen_composites,
             quiescent,
         );
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the glyph atlases' frame.
+    /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the render call.
     fn record_clipped_quads(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -9698,19 +9686,28 @@ impl Compositor {
         Ok(())
     }
 
-    /// Ends the text caches' frame once a render call has recorded its
-    /// draws: the glyphs it drew and the runs it shaped may be evicted from
-    /// the next frame on.
+    /// Ends a render call once it has recorded its draws: the glyphs it drew,
+    /// the runs it shaped and the polygon rows it drew stay, and what it did
+    /// not use may be evicted from the next call on.
     ///
     /// Every caller submits a render call's encoder before the next compositor
-    /// entry prepares text — the contract the frame's style epoch already
-    /// rests on ([`prepare_frame_styles`](Self::prepare_frame_styles)) — so no
-    /// later insert can overwrite texels ahead of the draws that sample them.
-    /// Text prepared or measured before the render call (a transformed tree's
-    /// prep pass, a caller's own instances, layout) belongs to the same frame.
-    pub(crate) fn end_text_frame(&mut self) {
+    /// entry prepares text or polygons — the contract the frame's style epoch
+    /// already rests on ([`prepare_frame_styles`](Self::prepare_frame_styles))
+    /// — so no later insert can overwrite texels or rows ahead of the draws
+    /// that read them. Work done before the render call (a transformed tree's
+    /// prep pass, a caller's own instances, layout) belongs to the same call.
+    /// The style table still holds the call's appearances here (the next
+    /// epoch clears it), so its polygon IDs are the rows the call drew,
+    /// instances a caller converted in an earlier frame included.
+    pub(crate) fn end_render_call(&mut self) {
+        let Some(resources) = self.resources.as_mut() else {
+            return;
+        };
+        resources
+            .polygons
+            .end_render_call(resources.styles.polygon_ids());
         #[cfg(feature = "text")]
-        if let Some(resources) = self.resources.as_mut() {
+        {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
             }
