@@ -254,10 +254,11 @@ pub enum HasPopup {
 ///     .label("Username")
 ///     .role(Role::TextField)
 ///     .editable(true)
-///     .placeholder("Enter your username")
-///     .text_cursor(5)
-///     .text_selection(0, 5);
+///     .placeholder("Enter your username");
 /// ```
+///
+/// A field's caret and selection are not attributes: they are published from
+/// the edit state on the view holding its text, as the frame drew it.
 #[derive(Debug, Clone, Default)]
 pub struct AccessibilityAttrs {
     /// Human-readable name/label (required for most interactive elements)
@@ -329,12 +330,6 @@ pub struct AccessibilityAttrs {
     // =========================================================================
     // Text Field Attributes
     // =========================================================================
-    /// Text selection range (start, end byte offsets).
-    ///
-    /// When start == end, this represents a cursor position (caret).
-    /// When start != end, this represents a selected text range.
-    pub text_selection: Option<(usize, usize)>,
-
     /// Whether the text content is editable.
     ///
     /// When true, screen readers will announce the field as editable
@@ -515,26 +510,6 @@ impl AccessibilityAttrs {
     // Text Field Builders
     // =========================================================================
 
-    /// Sets the text selection range.
-    ///
-    /// # Arguments
-    /// * `start` - Start byte offset of selection
-    /// * `end` - End byte offset of selection
-    ///
-    /// When start == end, this represents a cursor position (caret).
-    pub fn text_selection(mut self, start: usize, end: usize) -> Self {
-        self.text_selection = Some((start, end));
-        self
-    }
-
-    /// Sets the cursor position (caret with no selection).
-    ///
-    /// This is a convenience method equivalent to `text_selection(pos, pos)`.
-    pub fn text_cursor(mut self, position: usize) -> Self {
-        self.text_selection = Some((position, position));
-        self
-    }
-
     /// Marks the element as editable.
     ///
     /// Screen readers will announce the field as editable and enable
@@ -654,8 +629,7 @@ mod tests {
             .editable(true)
             .multiline(false)
             .placeholder("Enter username")
-            .value("john_doe")
-            .text_selection(0, 4);
+            .value("john_doe");
 
         assert_eq!(attrs.label, Some("Username".to_string()));
         assert_eq!(attrs.role, Role::TextField);
@@ -663,16 +637,5 @@ mod tests {
         assert!(!attrs.multiline);
         assert_eq!(attrs.placeholder, Some("Enter username".to_string()));
         assert_eq!(attrs.value, Some("john_doe".to_string()));
-        assert_eq!(attrs.text_selection, Some((0, 4)));
-    }
-
-    #[test]
-    fn text_cursor_attrs() {
-        let attrs = AccessibilityAttrs::new()
-            .role(Role::TextField)
-            .text_cursor(5);
-
-        // Cursor is represented as selection with same start/end
-        assert_eq!(attrs.text_selection, Some((5, 5)));
     }
 }

@@ -828,6 +828,16 @@ pub struct QueuedText {
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
     pub view_key: Option<String>,
+    /// For edited text a view tree laid out, the published identity of the
+    /// view holding it: its tree's layer and its key, which a rebuild and a
+    /// cached scene's replay both keep, where a `ViewId` is renumbered. The
+    /// text's layout is recorded under it, for the field holding the text to
+    /// publish; only the desktop AccessKit bridge reads it.
+    #[cfg_attr(
+        not(all(feature = "a11y", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub edit_text_id: Option<crate::a11y::PublishedNodeId>,
     /// Text editing decorations (caret, selection).
     /// Propagated from the view tree; the compositor uses this to emit
     /// caret and selection quads from the shaped text buffer.
@@ -837,8 +847,10 @@ pub struct QueuedText {
 /// The laid-out grapheme boundaries of an edited text, for hit testing and
 /// caret placement.
 ///
-/// Populated during edit decoration quad generation for text items
-/// with [`TextEditInfo`]. Boundaries are stored per visual row — a line that
+/// Recorded for the edited text ([`TextEditInfo`]) a frame shows: by the
+/// edit-decoration pass for text it draws, and from a served content layer's
+/// records for text the layer's texture shows. Boundaries are stored per
+/// visual row — a line that
 /// wraps contributes one row per wrap — so the y coordinate selects the row
 /// before x is searched within it.
 #[cfg(feature = "text")]
@@ -910,6 +922,67 @@ impl TextHitCache {
             }
         }
         before.map(|(row, x, _)| (row, x))
+    }
+}
+
+/// What a frame keeps of one edited text it shows, beyond its pixels: the
+/// rows click-to-position searches, the caret the IME anchors to, and the
+/// layout assistive technology reads.
+///
+/// A frame that serves a scroll container from its cached texture never walks
+/// the text inside it, so the container's cache entry keeps the records its
+/// render made, and the frame files them again where the blit puts the
+/// texture.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone)]
+pub(crate) struct EditTextRecord {
+    /// The key click-to-position finds the text by.
+    pub hit_key: String,
+    /// The text's grapheme boundaries, for click-to-position.
+    pub hit: TextHitCache,
+    /// The caret's rect, when the text shows one.
+    pub caret: Option<crate::layout::Rect>,
+    /// The text's layout, filed under the published identity of the view
+    /// holding it.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub layout: Option<(
+        crate::a11y::PublishedNodeId,
+        crate::a11y::text_layout::EditTextLayout,
+    )>,
+}
+
+#[cfg(feature = "text")]
+impl EditTextRecord {
+    /// The record moved by `(dx, dy)` logical pixels.
+    pub fn moved(&self, dx: f32, dy: f32) -> Self {
+        let mut moved = self.clone();
+        moved.hit.text_origin[0] += dx;
+        moved.hit.text_origin[1] += dy;
+        if let Some(caret) = &mut moved.caret {
+            caret.x += dx;
+            caret.y += dy;
+        }
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some((_, layout)) = &mut moved.layout {
+            layout.translate(dx, dy);
+        }
+        moved
+    }
+
+    /// Files the record among the frame's records of the text it shows. A
+    /// caret replaces any filed before it; a layout whose identity is already
+    /// filed keeps the first (the outgoing and incoming screens of a
+    /// transition can draw one key twice, and the tree's own walk comes
+    /// first).
+    pub fn file(self, state: &mut CompositorState) {
+        state.text_hit_caches.insert(self.hit_key, self.hit);
+        if let Some(caret) = self.caret {
+            state.ime_caret_rect = Some(caret);
+        }
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some((id, layout)) = self.layout {
+            state.edit_text_layouts.entry(id).or_insert(layout);
+        }
     }
 }
 
@@ -1246,17 +1319,33 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
 
-    /// Hit-test caches for text items with edit decorations.
-    /// Keyed by the text content's view key. Populated during edit decoration
-    /// quad generation, cleared at the start of each frame.
+    /// Hit-test caches for the edited text the frame shows, keyed by the text
+    /// content's view key: filed by the edit-decoration pass and by served
+    /// content layers (`EditTextRecord`), cleared at the start of each frame.
     #[cfg(feature = "text")]
     pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
 
+    /// The records this frame's edited texts made, by the scroll container
+    /// whose content layer each was drawn into, for the container's cache
+    /// entry to keep when it renders. Populated and cleared with
+    /// `text_hit_caches`.
+    #[cfg(feature = "text")]
+    pub(crate) edit_text_in_containers: std::collections::HashMap<String, Vec<EditTextRecord>>,
+
+    /// How each edited text the frame shows was drawn, by the view holding
+    /// it: the runs and caret its field publishes to assistive technology.
+    /// Populated and cleared with `text_hit_caches`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub edit_text_layouts: std::collections::HashMap<
+        crate::a11y::PublishedNodeId,
+        crate::a11y::text_layout::EditTextLayout,
+    >,
+
     /// Caret rectangle of the editable text rendered this frame, in logical
     /// window coordinates — the anchor platform IMEs place their candidate
-    /// window at. Recorded during edit decoration quad generation (even on
-    /// blink-off frames), cleared with the hit caches. At most one editable
-    /// shows a caret at a time; if several do, the last rendered wins.
+    /// window at. Filed with the hit caches (even on blink-off frames) and
+    /// cleared with them. At most one editable shows a caret at a time; if
+    /// several do, the last filed wins.
     #[cfg(feature = "text")]
     pub ime_caret_rect: Option<crate::layout::Rect>,
 
@@ -1413,6 +1502,10 @@ impl CompositorState {
             queued_text: Vec::new(),
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
+            #[cfg(feature = "text")]
+            edit_text_in_containers: std::collections::HashMap::new(),
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            edit_text_layouts: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
             ime_caret_rect: None,
             #[cfg(feature = "text")]
@@ -2040,6 +2133,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2097,6 +2191,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2153,6 +2248,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text);
@@ -2512,6 +2608,7 @@ mod tests {
             isolated_layer: None,
             screen_layer: None,
             view_key: None,
+            edit_text_id: None,
             edit_info: None,
         };
         let item = RenderItem::Text(text.clone());

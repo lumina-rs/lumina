@@ -63,6 +63,8 @@ mod render;
 mod request;
 mod resources;
 pub(crate) mod screen_snapshot;
+#[cfg(all(test, feature = "text", feature = "a11y", not(target_arch = "wasm32")))]
+mod served_text_tests;
 mod state;
 #[cfg(feature = "text")]
 mod text_builder;

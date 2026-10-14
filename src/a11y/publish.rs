@@ -66,6 +66,21 @@ impl PublishedNodeId {
             None => Self(view.id().0 & !KEYED_NODE_BIT),
         }
     }
+
+    /// The id of the `index`th text run, in reading order, of the field
+    /// published as `field`. A run is no view, so it has no key; derived from
+    /// the field's id and its place, it keeps its id while the text under it
+    /// changes, and AccessKit updates the run rather than replacing it. The id
+    /// is hashed into the keyed family's space, with that family's odds of
+    /// colliding.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn for_text_run(field: Self, index: usize) -> Self {
+        let mut hasher = crate::hash::FastHasher::default();
+        "text run".hash(&mut hasher);
+        field.0.hash(&mut hasher);
+        index.hash(&mut hasher);
+        Self(hasher.finish() | KEYED_NODE_BIT)
+    }
 }
 
 /// The actions a view answers, which its attributes alone do not show.

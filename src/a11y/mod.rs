@@ -36,27 +36,23 @@
 //!
 //! # Text Accessibility
 //!
-//! Use [`TextAnnouncer`] to generate screen reader announcements for
-//! cursor movement and selection changes:
-//!
-//! ```rust
-//! use lumina::a11y::TextAnnouncer;
-//!
-//! let mut announcer = TextAnnouncer::new();
-//! let text = "Hello World";
-//!
-//! // User presses Right arrow
-//! if let Some(msg) = announcer.on_cursor_move(0, 1, text) {
-//!     // Feed msg to screen reader via live region
-//! }
-//! ```
+//! A text field's caret and selection reach a screen reader from the edit
+//! state of the view holding its text
+//! ([`View::text_edit_info`](crate::api::View::text_edit_info)), never from an
+//! attribute. On desktop the frame that draws the text publishes it as
+//! AccessKit text runs: its lines, characters and caret as drawn. The reader
+//! then announces caret moves itself, as the user's own settings ask. The ARIA
+//! bridge publishes a field's value but not yet its caret.
 
 mod action;
-mod announcer;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod bridge;
 mod node;
 pub(crate) mod publish;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+pub(crate) mod text_layout;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+mod text_runs;
 #[cfg(feature = "a11y")]
 mod tree;
 
@@ -64,7 +60,6 @@ mod tree;
 mod web;
 
 pub use action::AccessibilityAction;
-pub use announcer::TextAnnouncer;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use bridge::AccessibilityBridge;
 pub use node::{

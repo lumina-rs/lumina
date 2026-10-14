@@ -1618,6 +1618,17 @@ impl Compositor {
         &self.state.text_hit_caches
     }
 
+    /// How each edited text was drawn this frame, by the view holding it.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn edit_text_layouts(
+        &self,
+    ) -> &std::collections::HashMap<
+        crate::a11y::PublishedNodeId,
+        crate::a11y::text_layout::EditTextLayout,
+    > {
+        &self.state.edit_text_layouts
+    }
+
     /// Returns the caret rectangle of the editable text rendered this frame,
     /// in logical window coordinates.
     ///
@@ -5254,15 +5265,58 @@ impl Compositor {
 
             let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(std::sync::Arc::clone(target));
-            // Record the offset this content was actually positioned with and
-            // the coverage margins rendered around it — validity later
-            // compares them against the offset a frame wants to show.
-            let (rendered_offset, coverage) = scroll_containers
+            // Record the offset this content was actually positioned with,
+            // where the container sat, and the coverage margins rendered
+            // around it — validity later compares them against the offset a
+            // frame wants to show, and a served frame moves the texture's
+            // edited text by them.
+            let (rendered_offset, bounds_origin, coverage) = scroll_containers
                 .iter()
                 .find(|sc| sc.key == *key)
-                .map(|sc| (sc.offset, sc.overscan))
-                .unwrap_or(((0.0, 0.0), [0.0; 4]));
-            entry.mark_rendered(rendered_offset, coverage, rebuild_counter, quiescent);
+                .map(|sc| (sc.offset, (sc.bounds[0], sc.bounds[1]), sc.overscan))
+                .unwrap_or(((0.0, 0.0), (0.0, 0.0), [0.0; 4]));
+            entry.mark_rendered(
+                rendered_offset,
+                bounds_origin,
+                coverage,
+                rebuild_counter,
+                quiescent,
+            );
+            #[cfg(feature = "text")]
+            {
+                entry.edit_text = self
+                    .state
+                    .edit_text_in_containers
+                    .remove(key.as_str())
+                    .unwrap_or_default();
+            }
+        }
+
+        // A container served from its cached texture walked none of its text
+        // this frame, so the edited text its render drew is filed again where
+        // the blit puts it: click-to-position, the IME anchor and assistive
+        // technology then see the text the frame shows.
+        #[cfg(feature = "text")]
+        for key in &scroll_keys {
+            if scroll_rtt_targets
+                .iter()
+                .any(|(rendered, _, _)| rendered == key)
+            {
+                continue;
+            }
+            let (Some(entry), Some(info)) = (
+                self.content_layer_cache.get(key),
+                scroll_containers.iter().find(|sc| sc.key == *key),
+            ) else {
+                continue;
+            };
+            if entry.target.is_none() {
+                continue;
+            }
+            let (dx, dy) = entry.served_shift(info.offset, (info.bounds[0], info.bounds[1]), scale);
+            for record in &entry.edit_text {
+                record.moved(dx, dy).file(&mut self.state);
+            }
         }
 
         // Clear blit pipeline bind group cache after replacing RTT targets.
@@ -9186,6 +9240,19 @@ impl Compositor {
     /// ```
     #[cfg(feature = "text")]
     pub fn queue_positioned_text(&mut self, text_items: Vec<PositionedText>) {
+        self.queue_layer_text(text_items, None);
+    }
+
+    /// Queues the text of one laid-out tree, as
+    /// [`queue_positioned_text`](Self::queue_positioned_text) does, where
+    /// `layer` is the overlay layer that tree is (`None` for the main tree).
+    ///
+    /// The layer is how an edited text's layout is filed for the
+    /// accessibility tree, which scopes keys per tree as views do
+    /// ([`PublishedNodeId`](crate::a11y::PublishedNodeId)). Requires the `text`
+    /// feature.
+    #[cfg(feature = "text")]
+    pub fn queue_layer_text(&mut self, text_items: Vec<PositionedText>, layer: Option<&str>) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -9247,6 +9314,11 @@ impl Compositor {
                 filter_layer: item.filter_layer,
                 isolated_layer: item.isolated_layer,
                 screen_layer: item.screen_layer,
+                edit_text_id: item
+                    .edit_info
+                    .as_ref()
+                    .and(item.view_key.as_deref())
+                    .map(|key| crate::a11y::PublishedNodeId::for_key(layer, key)),
                 view_key: item.view_key,
                 edit_info: item.edit_info,
             });
@@ -9972,6 +10044,7 @@ impl Compositor {
                     isolated_layer: None,
                     screen_layer: None,
                     view_key: None,
+                    edit_text_id: None,
                     edit_info: None,
                 }
             })

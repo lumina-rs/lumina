@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::action::AccessibilityAction;
 use crate::a11y::publish::{PublishedTrees, ResendGate};
+use crate::a11y::text_runs::{StagedTextField, complete_text_fields, edit_text_of};
 use crate::a11y::tree::{AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node};
 use crate::api::ViewId;
 use crate::layout::ViewTree;
@@ -35,6 +36,24 @@ pub struct AccessibilityBridge {
     gate: ResendGate,
     /// Raised when assistive technology starts listening.
     activated: Arc<AtomicBool>,
+    /// Whether assistive technology is listening, so that a frame nobody
+    /// hears builds no tree.
+    listening: Arc<AtomicBool>,
+    /// The tree built this frame, sent once the frame has drawn its text
+    /// ([`publish`](Self::publish)).
+    staged: Option<StagedUpdate>,
+}
+
+/// A tree built before the frame drew, waiting for what its text fields drew.
+///
+/// A field's runs and caret come from its text as this frame shaped it, which
+/// exists only once the frame has drawn: built earlier they would pair this
+/// frame's caret with last frame's lines, and the loop sleeps after the last
+/// keystroke, so last frame's lines would stay published.
+struct StagedUpdate {
+    update: TreeUpdate,
+    fields: Vec<StagedTextField>,
+    scale_factor: f64,
 }
 
 /// Activation handler.
@@ -48,11 +67,13 @@ pub struct AccessibilityBridge {
 /// changed something.
 struct LuminaActivationHandler {
     activated: Arc<AtomicBool>,
+    listening: Arc<AtomicBool>,
     window: Weak<winit::window::Window>,
 }
 
 impl accesskit::ActivationHandler for LuminaActivationHandler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.listening.store(true, Ordering::Relaxed);
         self.activated.store(true, Ordering::Relaxed);
         if let Some(window) = self.window.upgrade() {
             window.request_redraw();
@@ -83,12 +104,16 @@ impl accesskit::ActionHandler for LuminaActionHandler {
     }
 }
 
-/// Deactivation handler. Nothing to release: a reader that comes back asks
-/// for the tree afresh through the activation handler.
-struct LuminaDeactivationHandler;
+/// Deactivation handler. Frames stop building trees; a reader that comes
+/// back asks for the tree afresh through the activation handler.
+struct LuminaDeactivationHandler {
+    listening: Arc<AtomicBool>,
+}
 
 impl accesskit::DeactivationHandler for LuminaDeactivationHandler {
-    fn deactivate_accessibility(&mut self) {}
+    fn deactivate_accessibility(&mut self) {
+        self.listening.store(false, Ordering::Relaxed);
+    }
 }
 
 impl AccessibilityBridge {
@@ -109,19 +134,23 @@ impl AccessibilityBridge {
     ) -> Self {
         let pending_actions = Arc::new(Mutex::new(Vec::new()));
         let activated = Arc::new(AtomicBool::new(false));
+        let listening = Arc::new(AtomicBool::new(false));
 
         let adapter = accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
             LuminaActivationHandler {
                 activated: Arc::clone(&activated),
+                listening: Arc::clone(&listening),
                 window: Arc::downgrade(window),
             },
             LuminaActionHandler {
                 queue: Arc::clone(&pending_actions),
                 window: Arc::downgrade(window),
             },
-            LuminaDeactivationHandler,
+            LuminaDeactivationHandler {
+                listening: Arc::clone(&listening),
+            },
         );
 
         let mut tree_builder = AccessibilityTreeBuilder::new();
@@ -133,6 +162,8 @@ impl AccessibilityBridge {
             pending_actions,
             gate: ResendGate::new(),
             activated,
+            listening,
+            staged: None,
         }
     }
 
@@ -152,24 +183,53 @@ impl AccessibilityBridge {
         self.gate.mark_dirty();
     }
 
-    /// Pushes the accessibility tree of `tree` and its reachable overlay
-    /// layers to the OS, if a screen reader is listening and it can have
-    /// changed. `focused_view_id` is the view to report focused, as
-    /// [`ViewTree::accessibility_focus`] finds it.
-    pub fn update(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
+    /// Builds the accessibility tree of `tree` and its reachable overlay
+    /// layers, if a screen reader is listening and it can have changed, for
+    /// [`publish`](Self::publish) to send once the frame has drawn.
+    /// `focused_view_id` is the view to report focused, as
+    /// [`ViewTree::accessibility_focus`] finds it. Called again in the same
+    /// frame, the later tree replaces the earlier. A
+    /// [`Frame`](crate::backend::Frame) stages and publishes by itself.
+    pub fn stage(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
         if self.activated.swap(false, Ordering::Relaxed) {
             self.gate.mark_dirty();
         }
-        if !self.gate.take(tree) {
+        if !self.gate.take(tree) || !self.listening.load(Ordering::Relaxed) {
             return;
         }
+        self.tree_builder.clear();
+        self.staged = Some(build_tree_update(
+            &mut self.tree_builder,
+            tree,
+            focused_view_id,
+        ));
+    }
 
-        let builder = &mut self.tree_builder;
-
+    /// Sends the staged tree to the OS, each text field given the runs and
+    /// caret `compositor` drew its text with. Call it once the compositor has
+    /// rendered the frame the tree was staged for.
+    pub fn publish(&mut self, compositor: &crate::compositor::Compositor) {
+        let Some(staged) = self.staged.take() else {
+            return;
+        };
+        let layouts = compositor.edit_text_layouts();
         self.adapter.update_if_active(|| {
-            builder.clear();
-            build_tree_update(builder, tree, focused_view_id)
+            let StagedUpdate {
+                mut update,
+                fields,
+                scale_factor,
+            } = staged;
+            complete_text_fields(&mut update.nodes, &fields, layouts, scale_factor);
+            update
         });
+    }
+
+    /// Drops the staged tree of a frame that failed to draw, so the next
+    /// frame builds and sends it afresh.
+    pub fn discard_staged(&mut self) {
+        if self.staged.take().is_some() {
+            self.gate.mark_dirty();
+        }
     }
 
     /// Drains pending action requests from assistive technology, resolved
@@ -199,12 +259,22 @@ fn build_tree_update(
     builder: &mut AccessibilityTreeBuilder,
     tree: &ViewTree,
     focused_view_id: Option<ViewId>,
-) -> TreeUpdate {
+) -> StagedUpdate {
     let published = PublishedTrees::of(tree);
     let scale_factor = tree.scale_factor() as f64;
     let mut nodes = Vec::with_capacity(published.nodes.len() + 1);
+    let mut fields = Vec::new();
     for node in &published.nodes {
         let node_id = builder.get_or_create_node_id(node.layer, node.view);
+        if node.attrs.role == crate::a11y::node::Role::TextField
+            && let Some(edit_text) = edit_text_of(node.layer, node.view)
+        {
+            fields.push(StagedTextField {
+                node: nodes.len(),
+                edit_text,
+                password: node.attrs.password,
+            });
+        }
         let children = node.children.iter().map(|child| NodeId(child.0)).collect();
         let mut ak_node = build_node(&node.attrs, children, node.bounds.as_ref(), scale_factor);
         if let Some(position) = node.scroll_position {
@@ -229,11 +299,15 @@ fn build_tree_update(
         .and_then(|id| builder.node_id(id))
         .unwrap_or(WINDOW_NODE_ID);
 
-    TreeUpdate {
-        nodes,
-        tree: Some(Tree::new(WINDOW_NODE_ID)),
-        tree_id: TreeId::ROOT,
-        focus,
+    StagedUpdate {
+        update: TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(WINDOW_NODE_ID)),
+            tree_id: TreeId::ROOT,
+            focus,
+        },
+        fields,
+        scale_factor,
     }
 }
 
@@ -348,7 +422,7 @@ mod tests {
     fn layers_are_published_beside_the_main_tree_at_their_window_position() {
         let tree = tree_with_layer(layer("dialog"));
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_well_formed(&update);
 
         let main_root = builder.node_id(tree.root().id()).expect("main root");
@@ -375,7 +449,7 @@ mod tests {
     fn a_key_a_layer_repeats_gets_its_own_node() {
         let tree = tree_with_layer(layer("dialog"));
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let main_save = builder.node_id(tree.find_view_by_key("save").expect("save"));
         let layer_save = builder.node_id(layer_view(&tree, "dialog", "save"));
@@ -393,7 +467,7 @@ mod tests {
         tree.set_overlay(layer("tooltip"));
         tree.compute_layout(400.0, 300.0).expect("layout");
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_well_formed(&update);
 
         let root_of = |layer: &str| builder.node_id(layer_view(&tree, layer, "sheet"));
@@ -419,7 +493,7 @@ mod tests {
         let focused = tree.accessibility_focus(&state);
 
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, focused);
+        let update = build_tree_update(&mut builder, &tree, focused).update;
 
         assert_eq!(
             Some(update.focus),
@@ -458,7 +532,7 @@ mod tests {
     fn tree_update_node_count() {
         let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         // Window + root + 2 children = 4 nodes
         assert_eq!(update.nodes.len(), 4);
         assert_well_formed(&update);
@@ -472,7 +546,7 @@ mod tests {
         let root_id_before = root.id();
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         let ak_tree = update.tree.as_ref().expect("full update");
         assert_eq!(ak_tree.root, WINDOW_NODE_ID);
         let root_id = builder.node_id(root_id_before).expect("root node");
@@ -493,7 +567,7 @@ mod tests {
 
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         // Window + root + 1 visible child (hidden child excluded)
         assert_eq!(update.nodes.len(), 3);
     }
@@ -504,7 +578,7 @@ mod tests {
         let btn1_id = root.child_views()[0].id();
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, Some(btn1_id));
+        let update = build_tree_update(&mut builder, &tree, Some(btn1_id)).update;
         let expected_focus = builder.node_id(btn1_id).expect("button node");
         assert_eq!(update.focus, expected_focus);
     }
@@ -513,7 +587,7 @@ mod tests {
     fn focus_defaults_to_the_window() {
         let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_eq!(update.focus, WINDOW_NODE_ID);
     }
 
@@ -521,7 +595,7 @@ mod tests {
     fn parent_child_relationships() {
         let tree = make_view_tree(make_view(), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let root = builder.node_id(tree.root().id()).expect("root node");
         assert_eq!(published(&update, root).children().len(), 2);
@@ -539,7 +613,7 @@ mod tests {
             .child(View::new().key("caption").label("Caption"));
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         let node = |key: &str| {
             let view = tree.find_view_by_key(key).expect("view");
             let id = builder.node_id(view).expect("node id");
@@ -589,7 +663,7 @@ mod tests {
             );
         let tree = make_view_tree(root, 400.0, 300.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         let node = |key: &str| {
             let view = tree.find_view_by_key(key).expect("view");
             published(&update, builder.node_id(view).expect("node"))
@@ -614,7 +688,7 @@ mod tests {
     fn empty_tree_produces_valid_update() {
         let tree = make_view_tree(View::new().label("Empty"), 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_eq!(update.nodes.len(), 2, "window + empty root");
         assert_well_formed(&update);
     }
@@ -639,7 +713,7 @@ mod tests {
 
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         // Root node should have bounds covering the full area
         let (_, root_node) = &update.nodes[0];
@@ -691,7 +765,7 @@ mod tests {
 
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         // root, container, button, window
         assert_eq!(update.nodes.len(), 4);
@@ -734,7 +808,7 @@ mod tests {
 
         let tree = make_view_tree(root, 400.0, 300.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         // Window + root + visible child
         assert_eq!(update.nodes.len(), 3);
@@ -769,7 +843,7 @@ mod tests {
 
         // Get bounds from the a11y tree
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let (_, target_node) = &update.nodes[1];
         let ak_bounds = target_node.bounds().expect("target should have bounds");
@@ -802,7 +876,7 @@ mod tests {
         );
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_well_formed(&update);
 
         let node_for = |key: &str| published(&update, node_id_for_key(None, key));
@@ -828,7 +902,7 @@ mod tests {
         );
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_well_formed(&update);
 
         let node = published(&update, node_id_for_key(None, "temp"));
@@ -858,7 +932,7 @@ mod tests {
         tree.compute_layout(400.0, 300.0).expect("layout");
 
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_well_formed(&update);
 
         for layer in [None, Some("sheet")] {
@@ -875,13 +949,13 @@ mod tests {
         let tree = make_view_tree(View::new().key("app"), 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
         builder.set_window_label("Image Viewer");
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         assert_eq!(window(&update).label(), Some("Image Viewer"));
 
         // A rebuild resets node identity, not what the window is called.
         builder.clear();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
         assert_eq!(window(&update).label(), Some("Image Viewer"));
     }
 
@@ -891,7 +965,7 @@ mod tests {
         let tree = make_view_tree(View::new().key("app"), 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
         builder.set_window_label("");
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         assert_eq!(window(&update).label(), None);
     }
@@ -917,7 +991,7 @@ mod tests {
         tree.set_scroll_offset_current_by_key("content", 0.0, -320.0);
 
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let bar = published(&update, node_id_for_key(None, "bar"));
         assert_eq!(bar.numeric_value(), Some(320.0));
@@ -937,7 +1011,7 @@ mod tests {
         );
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         assert_eq!(
             published(&update, node_id_for_key(None, "bar")).numeric_value(),
@@ -966,7 +1040,7 @@ mod tests {
                 .child(choice.key("choice").a11y_value("Frosted"));
             let tree = make_view_tree(root, 400.0, 200.0);
             let mut builder = AccessibilityTreeBuilder::new();
-            let update = build_tree_update(&mut builder, &tree, None);
+            let update = build_tree_update(&mut builder, &tree, None).update;
 
             let choice = published(&update, node_id_for_key(None, "choice"));
             assert_eq!(choice.labelled_by(), [node_id_for_key(None, "caption")]);
@@ -989,7 +1063,7 @@ mod tests {
         );
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let choice = published(&update, node_id_for_key(None, "choice"));
         assert!(choice.labelled_by().is_empty());
@@ -1005,7 +1079,7 @@ mod tests {
             .child(View::new().key("caption").text("Temperature"));
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let caption = published(&update, node_id_for_key(None, "caption"));
         assert_eq!(caption.role(), accesskit::Role::Label);
@@ -1028,7 +1102,7 @@ mod tests {
             .child(input.a11y_labelled_by("caption"));
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         let caption_id = node_id_for_key(None, "caption");
         assert_eq!(
@@ -1061,7 +1135,7 @@ mod tests {
             .child(group.a11y_labelled_by("caption"));
         let tree = make_view_tree(root, 400.0, 200.0);
         let mut builder = AccessibilityTreeBuilder::new();
-        let update = build_tree_update(&mut builder, &tree, None);
+        let update = build_tree_update(&mut builder, &tree, None).update;
 
         assert_eq!(
             published(&update, node_id_for_key(None, "group")).labelled_by(),
@@ -1077,11 +1151,63 @@ mod tests {
     #[test]
     fn activation_answers_none_and_asks_for_the_trees_again() {
         let activated = Arc::new(AtomicBool::new(false));
+        let listening = Arc::new(AtomicBool::new(false));
         let mut handler = LuminaActivationHandler {
             activated: Arc::clone(&activated),
+            listening: Arc::clone(&listening),
             window: Weak::new(),
         };
         assert!(accesskit::ActivationHandler::request_initial_tree(&mut handler).is_none());
         assert!(activated.load(Ordering::Relaxed));
+        assert!(listening.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_text_field_is_staged_with_the_view_holding_its_text() {
+        let edit = crate::api::text_content::TextEditInfo {
+            caret: None,
+            selection: None,
+        };
+        let text = View::new()
+            .key("pw-text")
+            .text("hunter2")
+            .text_edit_info(Some(edit));
+        let root = View::new()
+            .role(Role::Main)
+            .child(View::new().key("label").label("Name").role(Role::Label))
+            .child(
+                View::new()
+                    .key("pw")
+                    .role(Role::TextField)
+                    .ime_content(crate::api::ImeContentType::new(
+                        crate::api::ImeContentKind::Password,
+                    ))
+                    .child(text),
+            );
+        let tree = make_view_tree(root, 400.0, 300.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let staged = build_tree_update(&mut builder, &tree, None);
+
+        assert_eq!(staged.fields.len(), 1, "only the text field");
+        let field = &staged.fields[0];
+        assert_eq!(
+            field.edit_text,
+            crate::a11y::PublishedNodeId::for_key(None, "pw-text")
+        );
+        assert!(field.password);
+        assert_eq!(
+            staged.update.nodes[field.node].0,
+            crate::a11y::tree::node_id_for_key(None, "pw")
+        );
+    }
+
+    #[test]
+    fn deactivation_stops_frames_building_trees() {
+        let listening = Arc::new(AtomicBool::new(true));
+        let mut handler = LuminaDeactivationHandler {
+            listening: Arc::clone(&listening),
+        };
+        accesskit::DeactivationHandler::deactivate_accessibility(&mut handler);
+        assert!(!listening.load(Ordering::Relaxed));
     }
 }

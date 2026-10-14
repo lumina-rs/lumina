@@ -33,7 +33,10 @@
 //!    would make an inner re-render impossible.
 //!
 //! When a container is served, scene generation skips its whole subtree and
-//! the compositor blits [`ContentLayerEntry::blit_source_window`]. When it
+//! the compositor blits [`ContentLayerEntry::blit_source_window`]; the edited
+//! text the render drew is filed again from the entry, moved as the blit moves
+//! it ([`ContentLayerEntry::served_shift`]), so click-to-position, the IME
+//! anchor and assistive technology see what the frame shows. When it
 //! isn't, the subtree regenerates and Phase 0b re-renders the texture in
 //! full fidelity — stencil clips, SDF alpha masks, backdrop blur, and plain,
 //! styled, and vibrant text all render inside the RTT
@@ -55,6 +58,10 @@ pub struct ContentLayerEntry {
     pub target: Option<Arc<ViewTreeTarget>>,
     /// Scroll offset (x, y) when the content layer was last rendered.
     pub rendered_offset: (f32, f32),
+    /// The container's bounds origin (x, y) in logical pixels when the
+    /// content layer was last rendered. An outer container's scroll moves it,
+    /// and the blit moves the texture with it.
+    pub rendered_bounds_origin: (f32, f32),
     /// ViewTree rebuild counter when the content layer was last rendered.
     /// If the current rebuild counter is higher, the cache is invalid.
     pub rendered_at_rebuild: u64,
@@ -72,6 +79,12 @@ pub struct ContentLayerEntry {
     /// the content can't scroll, and clamped at content edges — the top of a
     /// list has no upward coverage.
     pub coverage: [f32; 4],
+    /// The edited texts the last render drew into the texture, as that frame
+    /// recorded them. A frame that serves the texture walks none of its text,
+    /// and files these again where the blit puts them
+    /// ([`served_shift`](Self::served_shift)).
+    #[cfg(feature = "text")]
+    pub(crate) edit_text: Vec<crate::compositor::state::EditTextRecord>,
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
@@ -90,9 +103,12 @@ impl ContentLayerEntry {
         Self {
             target: None,
             rendered_offset: (0.0, 0.0),
+            rendered_bounds_origin: (0.0, 0.0),
             rendered_at_rebuild: 0,
             quiescent: false,
             coverage: [0.0; 4],
+            #[cfg(feature = "text")]
+            edit_text: Vec::new(),
         }
     }
 
@@ -164,8 +180,44 @@ impl ContentLayerEntry {
         ]
     }
 
+    /// How far content the last render drew has moved on screen when the
+    /// texture is blitted at `current_offset` with the container's bounds at
+    /// `bounds_origin`, in logical pixels. It is computed with the whole-pixel
+    /// snapping [`blit_source_window`](Self::blit_source_window) and the
+    /// render's floored texture origin apply, so a record lands on its pixels.
+    #[cfg(feature = "text")]
+    pub fn served_shift(
+        &self,
+        current_offset: (f32, f32),
+        bounds_origin: (f32, f32),
+        scale: f32,
+    ) -> (f32, f32) {
+        let axis = |rendered_bounds: f32, bounds: f32, margin: f32, rendered: f32, current: f32| {
+            let origin = |b: f32| ((b - margin) * scale).floor();
+            let delta = ((rendered - current) * scale).round();
+            (origin(bounds) - origin(rendered_bounds) - delta) / scale
+        };
+        (
+            axis(
+                self.rendered_bounds_origin.0,
+                bounds_origin.0,
+                self.coverage[0],
+                self.rendered_offset.0,
+                current_offset.0,
+            ),
+            axis(
+                self.rendered_bounds_origin.1,
+                bounds_origin.1,
+                self.coverage[1],
+                self.rendered_offset.1,
+                current_offset.1,
+            ),
+        )
+    }
+
     /// Records that the content layer was rendered at the given offset, with
-    /// the given coverage margins, at the given rebuild counter.
+    /// the container's bounds at `bounds_origin` and the given coverage
+    /// margins, at the given rebuild counter.
     ///
     /// `quiescent` states whether the frame had no bypass condition active
     /// (see [`quiescent`](Self::quiescent)). Only quiescent renders make the
@@ -174,11 +226,13 @@ impl ContentLayerEntry {
     pub fn mark_rendered(
         &mut self,
         scroll_offset: (f32, f32),
+        bounds_origin: (f32, f32),
         coverage: [f32; 4],
         rebuild_counter: u64,
         quiescent: bool,
     ) {
         self.rendered_offset = scroll_offset;
+        self.rendered_bounds_origin = bounds_origin;
         self.coverage = coverage;
         self.rendered_at_rebuild = rebuild_counter;
         self.quiescent = quiescent;
@@ -363,7 +417,7 @@ mod tests {
         with_target(entry);
 
         // In-motion render: serves this frame's blit, but is a snapshot.
-        entry.mark_rendered((0.0, -50.0), [0.0, 300.0, 0.0, 300.0], 3, false);
+        entry.mark_rendered((0.0, -50.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 3, false);
         assert!(
             !cache.valid_keys(3).contains("scroller"),
             "an in-motion snapshot must not be served on later frames"
@@ -373,7 +427,7 @@ mod tests {
         cache
             .get_mut("scroller")
             .expect("entry exists")
-            .mark_rendered((0.0, -100.0), [0.0, 300.0, 0.0, 300.0], 3, true);
+            .mark_rendered((0.0, -100.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 3, true);
         assert!(cache.valid_keys(3).contains("scroller"));
     }
 
@@ -388,7 +442,7 @@ mod tests {
     fn valid_after_render() {
         let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
+        entry.mark_rendered((0.0, 100.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
         // Same rebuild counter, same offset → valid
         assert!(entry.is_valid((0.0, 100.0), 5));
@@ -405,7 +459,7 @@ mod tests {
     fn invalid_after_rebuild() {
         let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 100.0), [0.0, 300.0, 0.0, 300.0], 5, true);
+        entry.mark_rendered((0.0, 100.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 5, true);
 
         // Rebuild counter advanced → invalid
         assert!(!entry.is_valid((0.0, 100.0), 6));
@@ -415,7 +469,7 @@ mod tests {
     fn invalid_when_scroll_past_overscan() {
         let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
-        entry.mark_rendered((0.0, 0.0), [0.0, 0.0, 0.0, 300.0], 5, true);
+        entry.mark_rendered((0.0, 0.0), (0.0, 0.0), [0.0, 0.0, 0.0, 300.0], 5, true);
 
         // Scroll down 400px (offset -400) — exceeds the 300px trailing margin
         assert!(!entry.is_valid((0.0, -400.0), 5));
@@ -432,7 +486,7 @@ mod tests {
 
         let entry = cache.get_or_create("scroller-1");
         with_target(entry);
-        entry.mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
+        entry.mark_rendered((0.0, 0.0), (0.0, 0.0), [0.0; 4], 1, true);
 
         assert_eq!(cache.len(), 1);
         assert!(cache.get("scroller-1").is_some());
@@ -445,7 +499,7 @@ mod tests {
         for key in ["drawn", "gone"] {
             cache
                 .get_or_create(key)
-                .mark_rendered((0.0, 0.0), [0.0; 4], 1, true);
+                .mark_rendered((0.0, 0.0), (0.0, 0.0), [0.0; 4], 1, true);
         }
 
         let drawn = ["drawn".to_string()];
@@ -465,7 +519,7 @@ mod tests {
         // Container at window (10, 20), rendered at offset -300 with 300px
         // coverage both ways: texture rows [0, 900) cover content rows
         // [0, 900) (position 300 − coverage 300 = 0).
-        entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
+        entry.mark_rendered((0.0, -300.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 1, true);
         let dest = [10.0, 20.0, 400.0, 300.0];
 
         // At the canonical offset the window sits after the leading margin.
@@ -481,11 +535,76 @@ mod tests {
         assert_eq!(src, [0.0, 0.0, 400.0, 300.0]);
     }
 
+    /// Where a served frame files a record is where the blit puts the texel
+    /// the render drew it on: scrolled within coverage, at fractional
+    /// offsets and scales, and with the container itself moved by an outer
+    /// scroll.
+    #[cfg(feature = "text")]
+    #[test]
+    fn served_shift_lands_a_record_on_its_pixels() {
+        let margins = [30.0, 300.0, 30.0, 300.0];
+        // (scale, bounds at render, bounds now, offset at render, offset now)
+        let cases = [
+            (
+                1.0,
+                (10.0, 20.0),
+                (10.0, 20.0),
+                (0.0, -100.0),
+                (0.0, -140.0),
+            ),
+            (
+                2.0,
+                (10.25, 20.5),
+                (10.25, 20.5),
+                (0.0, -100.0),
+                (0.0, -137.5),
+            ),
+            (
+                1.5,
+                (10.0, 20.0),
+                (10.0, -15.0),
+                (0.0, -100.0),
+                (0.0, -100.0),
+            ),
+            (
+                2.0,
+                (3.3, 7.7),
+                (3.3, -30.1),
+                (-5.0, -100.0),
+                (-25.25, -60.0),
+            ),
+        ];
+        for (scale, rendered_bounds, bounds, rendered_offset, offset) in cases {
+            let mut entry = ContentLayerEntry::new();
+            entry.mark_rendered(rendered_offset, rendered_bounds, margins, 1, true);
+            // A point drawn at `drawn` (window space) at render lands on this
+            // texel of the texture, whose origin the render floored.
+            let drawn = (40.0, 75.0);
+            let origin = |b: f32, m: f32| ((b - m) * scale).floor();
+            let texel = (
+                drawn.0 * scale - origin(rendered_bounds.0, margins[0]),
+                drawn.1 * scale - origin(rendered_bounds.1, margins[1]),
+            );
+            let dest = [12.0, 34.0, 100.0, 80.0];
+            let src = entry.blit_source_window(offset, dest, bounds, scale);
+            let shown = (
+                (dest[0] + texel.0 - src[0]) / scale,
+                (dest[1] + texel.1 - src[1]) / scale,
+            );
+            let (dx, dy) = entry.served_shift(offset, bounds, scale);
+            assert!(
+                (drawn.0 + dx - shown.0).abs() < 1e-3 && (drawn.1 + dy - shown.1).abs() < 1e-3,
+                "scale {scale}: filed at {:?}, shown at {shown:?}",
+                (drawn.0 + dx, drawn.1 + dy)
+            );
+        }
+    }
+
     #[test]
     fn blit_source_window_snaps_to_whole_physical_pixels() {
         let mut entry = ContentLayerEntry::new();
         with_target(&mut entry);
-        entry.mark_rendered((0.0, -300.0), [0.0, 300.0, 0.0, 300.0], 1, true);
+        entry.mark_rendered((0.0, -300.0), (0.0, 0.0), [0.0, 300.0, 0.0, 300.0], 1, true);
         let dest = [0.0, 0.0, 800.0, 600.0];
 
         // At scale 2, a fractional logical delta of 50.2px is 100.4 physical
@@ -550,7 +669,13 @@ mod tests {
                 if has_fresh_quads {
                     let entry = cache.get_or_create(&sc.key);
                     entry.target = Some(Arc::clone(target));
-                    entry.mark_rendered(sc.offset, sc.overscan, rebuild, quiescent);
+                    entry.mark_rendered(
+                        sc.offset,
+                        (sc.bounds[0], sc.bounds[1]),
+                        sc.overscan,
+                        rebuild,
+                        quiescent,
+                    );
                     fresh.push((sc.key.clone(), sc.offset));
                 }
             }
