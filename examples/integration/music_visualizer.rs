@@ -1693,7 +1693,9 @@ impl ApplicationHandler for VisualizerApp {
             WindowEvent::Resized(size) => {
                 if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
+                    compositor
+                        .resize(&gpu.device, size.width, size.height)
+                        .expect("the window fits the device's textures");
                     let (lw, lh) = compositor.logical_size();
                     self.init_particles(lw, lh);
                 }

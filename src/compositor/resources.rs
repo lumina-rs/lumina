@@ -1679,6 +1679,59 @@ impl CompositorResources {
             && self.feedback_texture_a.is_some()
             && self.feedback_texture_b.is_some()
     }
+
+    /// Replaces the feedback textures with a pair at `width` × `height`.
+    pub(crate) fn create_feedback_textures(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), OverDeviceLimit> {
+        let [(texture_a, view_a), (texture_b, view_b)] =
+            feedback_textures(device, width, height, format)?;
+        self.feedback_texture_a = Some(texture_a);
+        self.feedback_texture_b = Some(texture_b);
+        self.feedback_view_a = Some(view_a);
+        self.feedback_view_b = Some(view_b);
+        Ok(())
+    }
+}
+
+/// The feedback effect's ping-pong textures, A then B, each with its view, at
+/// the frame's `width` × `height`.
+pub(crate) fn feedback_textures(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> Result<[(wgpu::Texture, wgpu::TextureView); 2], OverDeviceLimit> {
+    let texture = |label| -> Result<_, OverDeviceLimit> {
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )?;
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Ok((texture, view))
+    };
+    Ok([
+        texture("Lumina Feedback Texture A")?,
+        texture("Lumina Feedback Texture B")?,
+    ])
 }
 
 #[cfg(test)]

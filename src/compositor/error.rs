@@ -20,6 +20,10 @@ pub enum CompositorError {
     #[error("Compositor has zero size - call initialize() or check window is not minimized")]
     ZeroSize,
 
+    /// A frame or target is larger than the device can hold.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] crate::backend::OverDeviceLimit),
+
     /// A required pipeline was not pre-warmed.
     ///
     /// Use [`Compositor::builder().prewarm()`] to include this pipeline,

@@ -341,7 +341,8 @@ impl DualFilterPipeline {
     /// Ensures a reusable mip pyramid exists at `region_slot` for the given base
     /// size and level count, rebuilding it only when the slot is new, the base
     /// size changed, or more levels are needed. Otherwise it is reused across
-    /// frames so steady-state blurring allocates no textures.
+    /// frames so steady-state blurring allocates no textures. A refusal
+    /// leaves the slot's pyramid as it was.
     fn ensure_pyramid(
         &self,
         device: &wgpu::Device,
@@ -349,7 +350,7 @@ impl DualFilterPipeline {
         width: u32,
         height: u32,
         levels: usize,
-    ) {
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
         let mut pyramids = self.pyramids.borrow_mut();
         if pyramids.len() <= region_slot {
             pyramids.resize_with(region_slot + 1, || MipPyramid {
@@ -359,10 +360,10 @@ impl DualFilterPipeline {
         }
         let pyramid = &mut pyramids[region_slot];
         if pyramid.base_size == (width, height) && pyramid.levels.len() >= levels {
-            return;
+            return Ok(());
         }
 
-        pyramid.levels.clear();
+        let mut built = Vec::with_capacity(levels);
         let mut w = width;
         let mut h = height;
         for i in 0..levels {
@@ -371,30 +372,35 @@ impl DualFilterPipeline {
                 w = (w / 2).max(1);
                 h = (h / 2).max(1);
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("DualFilter Region Mip"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
+            let texture = crate::backend::allocate::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("DualFilter Region Mip"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.target_format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.target_format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
+            )?;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            pyramid.levels.push(MipLevel {
+            built.push(MipLevel {
                 texture,
                 view,
                 width: w,
                 height: h,
             });
         }
+        pyramid.levels = built;
         pyramid.base_size = (width, height);
+        Ok(())
     }
 
     /// Encodes a complete DualFilter blur for one region into its own mip
@@ -408,6 +414,11 @@ impl DualFilterPipeline {
     ///
     /// Returns `false` if the pyramid is empty (zero levels), letting the caller
     /// fall back to another blur.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) when `width` × `height` is
+    /// past the device's largest texture.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_blur_isolated(
         &self,
@@ -420,14 +431,14 @@ impl DualFilterPipeline {
         height: u32,
         plan: super::DualFilterPlan,
         filter_space: crate::backend::BlendSpace,
-    ) -> bool {
+    ) -> Result<bool, crate::backend::OverDeviceLimit> {
         let levels = (plan.levels.max(1) as usize).min(MAX_MIP_LEVELS);
-        self.ensure_pyramid(device, region_slot, width, height, levels);
+        self.ensure_pyramid(device, region_slot, width, height, levels)?;
 
         let pyramids = self.pyramids.borrow();
         let pyramid = &pyramids[region_slot];
         if pyramid.levels.is_empty() {
-            return false;
+            return Ok(false);
         }
 
         let offset = plan.offset;
@@ -488,7 +499,7 @@ impl DualFilterPipeline {
             offset,
         );
 
-        true
+        Ok(true)
     }
 
     /// Encodes one downsample or upsample pass with its own uniform buffer and

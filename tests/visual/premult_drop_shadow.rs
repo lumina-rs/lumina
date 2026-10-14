@@ -134,7 +134,7 @@ fn run_pass(content: &[u8], blurred: &[u8], offset: [f32; 2], color: [f32; 4]) -
         },
     );
 
-    let readback = TextureReadback::new(device, W, H);
+    let readback = TextureReadback::new(device, W, H).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &target_tex);
     queue.submit(Some(encoder.finish()));
     readback.read_pixels_blocking(device).expect("readback")

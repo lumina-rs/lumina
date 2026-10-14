@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::api::Color;
+use crate::backend::allocate::{self, OverDeviceLimit};
 use crate::backend::buffers::QuadInstance;
 use crate::compositor::Compositor;
 use crate::compositor::config::OverlayConfig;
@@ -56,7 +57,10 @@ impl OverlayCompositor {
     ///
     /// # Errors
     ///
-    /// Returns [`CompositorError`] if compositor initialization fails.
+    /// Returns [`CompositorError`] if compositor initialization fails, and
+    /// [`CompositorError::OverDeviceLimit`] when a side is longer than the
+    /// device's largest texture: the host composites the overlay at its own
+    /// size, so it is never drawn smaller.
     pub fn new(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -66,7 +70,7 @@ impl OverlayCompositor {
     ) -> Result<Self, CompositorError> {
         let inner = Compositor::from_device(device.clone(), queue, width, height, config.format)?;
 
-        let (ui_texture, ui_view) = Self::create_texture(&device, width, height, &config);
+        let (ui_texture, ui_view) = Self::create_texture(&device, width, height, &config)?;
 
         Ok(Self {
             inner,
@@ -83,23 +87,27 @@ impl OverlayCompositor {
         width: u32,
         height: u32,
         config: &OverlayConfig,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lumina_overlay_target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), OverDeviceLimit> {
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("lumina_overlay_target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        )?;
         let view = texture.create_view(&Default::default());
-        (texture, view)
+        Ok((texture, view))
     }
 
     /// Renders UI to the internal texture and returns its view.
@@ -184,21 +192,26 @@ impl OverlayCompositor {
     /// Resizes the overlay render target.
     ///
     /// Call this when the game window is resized.
-    pub fn resize(&mut self, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] when a side is longer than the device's largest
+    /// texture; the overlay is then unchanged.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), OverDeviceLimit> {
         if Self::resize_is_noop((self.width, self.height), (width, height)) {
-            return;
+            return Ok(());
         }
-
-        self.width = width;
-        self.height = height;
 
         // Clone device Arc to avoid borrow conflict
         if let Some(device) = self.inner.device().cloned() {
-            let (texture, view) = Self::create_texture(&device, width, height, &self.config);
+            let (texture, view) = Self::create_texture(&device, width, height, &self.config)?;
+            self.inner.resize(&device, width, height)?;
             self.ui_texture = texture;
             self.ui_view = view;
-            self.inner.resize(&device, width, height);
         }
+        self.width = width;
+        self.height = height;
+        Ok(())
     }
 
     /// Returns the current overlay size.
@@ -283,7 +296,7 @@ mod tests {
     #[ignore = "requires GPU backend"]
     fn overlay_resize_changes_size() {
         let mut overlay = pollster::block_on(create_overlay(800, 600));
-        overlay.resize(1024, 768);
+        overlay.resize(1024, 768).expect("resize");
         assert_eq!(overlay.size(), (1024, 768));
     }
 
@@ -292,7 +305,7 @@ mod tests {
     fn overlay_resize_noop_same_dimensions() {
         let mut overlay = pollster::block_on(create_overlay(800, 600));
         let tex_ptr = overlay.texture() as *const wgpu::Texture;
-        overlay.resize(800, 600);
+        overlay.resize(800, 600).expect("resize");
         // Same pointer means texture was not recreated
         assert_eq!(overlay.texture() as *const wgpu::Texture, tex_ptr);
         assert_eq!(overlay.size(), (800, 600));
@@ -302,7 +315,7 @@ mod tests {
     #[ignore = "requires GPU backend"]
     fn overlay_resize_creates_new_texture() {
         let mut overlay = pollster::block_on(create_overlay(800, 600));
-        overlay.resize(1024, 768);
+        overlay.resize(1024, 768).expect("resize");
         assert_eq!(overlay.texture().size().width, 1024);
         assert_eq!(overlay.texture().size().height, 768);
     }
@@ -378,7 +391,7 @@ mod tests {
     fn overlay_multiple_resizes() {
         let mut overlay = pollster::block_on(create_overlay(800, 600));
         for (w, h) in [(1024, 768), (640, 480), (1920, 1080), (320, 240)] {
-            overlay.resize(w, h);
+            overlay.resize(w, h).expect("resize");
             assert_eq!(overlay.size(), (w, h));
             assert_eq!(overlay.texture().size().width, w);
             assert_eq!(overlay.texture().size().height, h);

@@ -12,7 +12,7 @@ use lumina::layout::{
     ViewTree,
 };
 use lumina::testing::CompositorTestHarness;
-use lumina::{Degraded, HeadlessConfig, HeadlessContext, Radius, Transition};
+use lumina::{Degraded, HeadlessConfig, HeadlessContext, Radius, Space, Transition};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -464,4 +464,139 @@ fn textures_past_the_device_side_shrink_or_are_refused() {
             actual: 12
         })
     ));
+}
+
+/// A frame the device cannot hold is refused before anything is built: a
+/// headless context sized past the device, a compositor resized past it, and
+/// an overlay a host sizes past it. The compositor and the overlay keep their
+/// size, and the compositor still draws its frame.
+#[test]
+#[ignore = "requires GPU backend"]
+fn frames_past_the_device_side_are_refused() {
+    use lumina::{DeviceLimit, HeadlessError, OverlayCompositor, OverlayConfig};
+    let past = |over: lumina::OverDeviceLimit| {
+        assert_eq!(over.limit, DeviceLimit::TextureSide);
+        assert_eq!((over.requested, over.allowed), (513, 512));
+    };
+
+    match pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(SIDE + 1, H).max_texture_side(SIDE),
+    )) {
+        Err(HeadlessError::OverDeviceLimit(over)) => past(over),
+        Err(other) => panic!("refused for the wrong reason: {other}"),
+        Ok(_) => panic!("a context past the device was made"),
+    }
+
+    let mut capped = harness(Some(SIDE));
+    let mut tree = laid_out(list(10, H as f32));
+    let (before, _) = draw(&mut capped, &mut tree);
+    past(capped.resize(W, SIDE + 1).expect_err("past the device"));
+    assert_eq!(capped.compositor().physical_size(), (W, H));
+    let (after, _) = draw(&mut capped, &mut tree);
+    assert_eq!(differing(&before, &after), 0, "the frame after the refusal");
+
+    let ctx = context(Some(SIDE));
+    let mut overlay = OverlayCompositor::new(
+        ctx.device_arc(),
+        ctx.queue_arc(),
+        W,
+        H,
+        OverlayConfig::default(),
+    )
+    .expect("an overlay within the device");
+    past(overlay.resize(SIDE + 1, H).expect_err("past the device"));
+    assert_eq!(overlay.size(), (W, H));
+    assert_eq!(overlay.texture().width(), W);
+    assert!(
+        OverlayCompositor::new(
+            ctx.device_arc(),
+            ctx.queue_arc(),
+            SIDE + 1,
+            H,
+            OverlayConfig::default()
+        )
+        .is_err()
+    );
+}
+
+/// A checkerboard of 50 × 30 px blocks filling the window: every edge on an
+/// even pixel, so halving the resolution keeps each block whole.
+fn blocks() -> View {
+    let palette = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.2, 0.8, 0.3),
+        Color::srgb(0.2, 0.4, 0.9),
+    ];
+    let rows = (0..10).map(|row| {
+        let cells = (0..8).map(move |column| {
+            View::new().with_style(move |s| {
+                s.width(50.0)
+                    .height(30.0)
+                    .background(palette[(row + column) % palette.len()])
+            })
+        });
+        View::new()
+            .with_style(|s| s.width(W as f32).height(30.0).row().gap(Space::Px(0.0)))
+            .children(cells.collect::<Vec<_>>())
+    });
+    View::new()
+        .with_style(|s| {
+            s.width(W as f32)
+                .height(H as f32)
+                .column()
+                .gap(Space::Px(0.0))
+        })
+        .children(rows.collect::<Vec<_>>())
+}
+
+/// A window past the device renders the way `Renderer` fits it: a frame of
+/// fewer pixels, the compositor's scale cut by the same factor, the layout
+/// untouched. It is the same picture at a lower resolution: each pixel of
+/// the fitted frame is the colour of the 2 × 2 block of the full one it
+/// covers. Where four blocks meet, each frame estimates the corner's coverage
+/// on its own pixels, a few levels apart; a block drawn a pixel off would
+/// differ by the distance between two palette colours.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_fitted_frame_is_the_same_picture_at_fewer_pixels() {
+    const CORNER_COVERAGE_LEVELS: u8 = 8;
+    let tree = laid_out(blocks());
+    let mut full = context(None);
+    let full_frame = full
+        .frame(CLEAR)
+        .view_tree(&tree)
+        .render()
+        .expect("the full frame draws");
+
+    let fit = 0.5;
+    let (fw, fh) = (W / 2, H / 2);
+    let mut fitted = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(fw, fh)))
+        .expect("fitted context");
+    fitted.compositor_mut().set_scale_factor(fit);
+    assert_eq!(fitted.compositor().logical_size(), (W as f32, H as f32));
+    let fitted_frame = fitted
+        .frame(CLEAR)
+        .view_tree(&tree)
+        .render()
+        .expect("the fitted frame draws");
+
+    let texel = |frame: &[u8], width: u32, x: u32, y: u32| {
+        let at = ((y * width + x) * 4) as usize;
+        [frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]
+    };
+    let apart = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max();
+    let worst = (0..fh)
+        .flat_map(|y| (0..fw).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let fitted = texel(&fitted_frame, fw, x, y);
+            (0..4).map(move |i| (x, y, i, fitted))
+        })
+        .filter_map(|(x, y, i, fitted)| {
+            apart(fitted, texel(&full_frame, W, 2 * x + i % 2, 2 * y + i / 2))
+        })
+        .max();
+    assert!(
+        worst.is_some_and(|worst| worst <= CORNER_COVERAGE_LEVELS),
+        "the fitted frame is {worst:?} levels from the full one"
+    );
 }

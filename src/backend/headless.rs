@@ -247,6 +247,9 @@ pub enum HeadlessError {
     /// No GPU adapter is available at all
     #[error("no GPU adapter is available")]
     AdapterRequest,
+    /// The configured size is larger than the device's textures.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] crate::backend::OverDeviceLimit),
     /// No adapter name contains the requested text
     #[error("no GPU adapter named like {requested:?}; available: {available:?}")]
     AdapterNotFound {
@@ -453,7 +456,7 @@ impl HeadlessContext {
             config.height,
             config.format,
             Some("Headless Render Target"),
-        );
+        )?;
 
         // Create compositor - this handles all rendering
         let mut builder = CompositorBuilder::new().size(config.width, config.height);
@@ -481,28 +484,31 @@ impl HeadlessContext {
         );
 
         #[cfg(feature = "hdr")]
-        let hdr = config.hdr.map(|encoding| {
-            let display = crate::api::DisplayTarget::new(encoding);
-            let display_format = match encoding {
-                crate::api::DisplayEncoding::Bt2100Pq => wgpu::TextureFormat::Rgba8Unorm,
-                _ => wgpu::TextureFormat::Rgba8UnormSrgb,
-            };
-            HdrDisplay {
-                target: RenderTarget::new(
-                    &device,
-                    config.width,
-                    config.height,
-                    display_format,
-                    Some("Headless HDR Display Target"),
-                ),
-                resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
-                    &device,
-                    display_format,
-                    display,
-                    crate::api::HdrConfig::default(),
-                )),
-            }
-        });
+        let hdr = config
+            .hdr
+            .map(|encoding| -> Result<HdrDisplay, HeadlessError> {
+                let display = crate::api::DisplayTarget::new(encoding);
+                let display_format = match encoding {
+                    crate::api::DisplayEncoding::Bt2100Pq => wgpu::TextureFormat::Rgba8Unorm,
+                    _ => wgpu::TextureFormat::Rgba8UnormSrgb,
+                };
+                Ok(HdrDisplay {
+                    target: RenderTarget::new(
+                        &device,
+                        config.width,
+                        config.height,
+                        display_format,
+                        Some("Headless HDR Display Target"),
+                    )?,
+                    resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
+                        &device,
+                        display_format,
+                        display,
+                        crate::api::HdrConfig::default(),
+                    )),
+                })
+            })
+            .transpose()?;
 
         Ok(Self {
             adapter_info,
@@ -701,7 +707,7 @@ impl HeadlessContext {
     ///
     /// Returns a Vec with `width * height * 4` bytes (RGBA).
     pub fn read_pixels(&self) -> Result<Vec<u8>, HeadlessError> {
-        let readback = TextureReadback::new(&self.device, self.width, self.height);
+        let readback = TextureReadback::new(&self.device, self.width, self.height)?;
 
         let mut encoder = self
             .device
@@ -717,7 +723,7 @@ impl HeadlessContext {
                     &self.device,
                     &self.render_target,
                     &hdr.target.view,
-                );
+                )?;
                 &hdr.target.texture
             }
             None => &self.render_target.texture,

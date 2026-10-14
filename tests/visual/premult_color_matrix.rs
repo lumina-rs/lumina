@@ -132,7 +132,7 @@ fn apply_premult(w: u32, h: u32, source: &[u8], matrix: &ColorMatrix) -> Vec<u8>
         },
     );
 
-    let readback = TextureReadback::new(device, w, h);
+    let readback = TextureReadback::new(device, w, h).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &tgt_tex);
     queue.submit(Some(encoder.finish()));
     readback.read_pixels_blocking(device).expect("readback")

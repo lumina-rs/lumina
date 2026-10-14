@@ -134,11 +134,20 @@ pub enum Degraded {
     /// An image held at fewer pixels than its source or its box asks for,
     /// because the device's largest texture is shorter: drawn softer.
     Image,
+    /// A frame rendered at fewer pixels than its window, because the window
+    /// is longer than the device's largest texture: the surface presents it
+    /// scaled up, softer.
+    Resolution,
 }
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 3] = [Self::BlurReach, Self::TransformedTree, Self::Image];
+    pub const ALL: [Self; 4] = [
+        Self::BlurReach,
+        Self::TransformedTree,
+        Self::Image,
+        Self::Resolution,
+    ];
 
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -156,6 +165,11 @@ impl Degraded {
                 "image",
                 "images",
                 "held at the device's largest texture, short of its source or box",
+            ),
+            Self::Resolution => (
+                "frame",
+                "frames",
+                "rendered smaller than its window, which is longer than the device's largest texture",
             ),
         }
     }

@@ -263,22 +263,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `state_set_max_backdrop_regions_clamps_to_supported_range`,
   `runtime_setter_clamps_instead_of_panicking`
 
-### `BUCKET_SIZE`
-
-`src/compositor/region_blur_pool.rs`
-
-- **Value:** `64`
-- **Unit:** texels (rounding step of an array side)
-- **Bounds:** granularity of blur texture-array sides, so nearby sizes share one allocation
-- **Derived from:** any value draws the same frame: placement reads the bucketed slot size
-  (`RegionBlurPool::size` into `SlotPlacement`) (audit: harmless)
-- **Past it:** not a cap: a side one past a multiple of 64 rounds up to the next (65 to 128); a
-  resize within one bucket keeps the arrays, and one across a bucket replaces them and frees the old
-- **Tested by:** `round_to_bucket_basic`, `a_resize_within_a_bucket_keeps_the_arrays`,
-  `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
-
-## Text atlases
-
 ### `MIN_ATLAS_SIZE`
 
 `src/compositor/builder.rs`
@@ -581,13 +565,18 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** physical px (rounding step of a target's side)
-- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to
+- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to, and
+  `RegionBlurPool` its blur arrays' sides; no bucket passes the device's longest texture side
 - **Derived from:** any value works: it trades up to 63 unused px per axis of each target against
-  how often a window drag allocates a new one
-- **Past it:** a resize within one 64-px step keeps the scene and normal targets; crossing a step
-  allocates them at the next bucket and frees the old
-- **Tested by:** `round_to_bucket_rounds_up`, `a_resize_within_a_bucket_keeps_every_target`,
-  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`
+  how often a window drag allocates a new one; the blur pool's placement reads the bucketed slot
+  size (`RegionBlurPool::size` into `SlotPlacement`), so its frames draw the same at any value
+- **Past it:** a resize within one 64-px step keeps the targets; crossing a step allocates them at
+  the next bucket and frees the old; a bucket that would pass the device's side stops at it
+- **Tested by:** `round_to_bucket_rounds_up`, `a_bucket_stops_at_the_device_side`,
+  `a_resize_within_a_bucket_keeps_every_target`,
+  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`,
+  `a_resize_within_a_bucket_keeps_the_arrays`,
+  `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
 
 ## Images
 

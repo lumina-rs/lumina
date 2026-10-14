@@ -91,11 +91,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
     ("src/backend/materials.rs", "MaterialBuffer::new"),
     ("src/backend/materials.rs", "ShadowBuffer::new"),
     ("src/backend/materials.rs", "ShadowBuffer::sync"),
-    ("src/backend/pipelines/bloom.rs", "BloomChain::new"),
-    (
-        "src/backend/pipelines/dual_filter.rs",
-        "DualFilterPipeline::ensure_pyramid",
-    ),
     (
         "src/backend/pipelines/material.rs",
         "MaterialPipeline::create_dynamic_uniforms",
@@ -105,39 +100,10 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
         "PolygonBuffer::grow_buffer",
     ),
     ("src/backend/polygon_buffer.rs", "PolygonBuffer::new"),
-    (
-        "src/backend/readback.rs",
-        "TextureReadback::with_bytes_per_pixel",
-    ),
-    ("src/backend/render_targets.rs", "DepthStencilBuffer::new"),
-    (
-        "src/backend/render_targets.rs",
-        "DepthStencilBuffer::resize",
-    ),
-    ("src/backend/render_targets.rs", "RenderTarget::new"),
     ("src/backend/style_buffer.rs", "StyleBuffer::grow_buffer"),
     ("src/backend/style_buffer.rs", "StyleBuffer::new"),
-    (
-        "src/compositor/compositor.rs",
-        "Compositor::new_with_options",
-    ),
-    (
-        "src/compositor/compositor.rs",
-        "Compositor::prewarm_pipelines",
-    ),
-    (
-        "src/compositor/overlay.rs",
-        "OverlayCompositor::create_texture",
-    ),
-    ("src/compositor/region_blur_pool.rs", "create_texture_array"),
-    (
-        "src/compositor/region_blur_pool.rs",
-        "RegionBlurPool::ensure_history_texture",
-    ),
     ("src/compositor/resources.rs", "InstanceBuffer::grow_buffer"),
     ("src/compositor/resources.rs", "InstanceBuffer::new"),
-    ("src/text/atlas.rs", "GlyphAtlas::create_texture"),
-    ("src/text/sdf_atlas.rs", "SdfAtlas::create_texture"),
 ];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.

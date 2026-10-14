@@ -297,6 +297,7 @@ fn chain_rebuilds_when_the_scene_is_resized() {
             wgpu::TextureFormat::Rgba16Float,
             Some("scene"),
         )
+        .expect("scene target")
     };
     let display = RenderTarget::new(
         device,
@@ -304,7 +305,8 @@ fn chain_rebuilds_when_the_scene_is_resized() {
         H,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         Some("display"),
-    );
+    )
+    .expect("display target");
     let mut resolve = HdrResolve::new(
         device,
         display.format,
@@ -314,11 +316,17 @@ fn chain_rebuilds_when_the_scene_is_resized() {
     resolve.set_bloom_config(BloomConfig::default());
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    resolve.encode(&mut encoder, device, &scene_of(64, 64), &display.view);
+    resolve
+        .encode(&mut encoder, device, &scene_of(64, 64), &display.view)
+        .expect("bloom chain");
     assert_eq!(resolve.bloom_chain_depth(), 3, "64 px: mips of 32, 16, 8");
-    resolve.encode(&mut encoder, device, &scene_of(256, 256), &display.view);
+    resolve
+        .encode(&mut encoder, device, &scene_of(256, 256), &display.view)
+        .expect("bloom chain");
     assert_eq!(resolve.bloom_chain_depth(), 5, "256 px: capped at five");
-    resolve.encode(&mut encoder, device, &scene_of(256, 12), &display.view);
+    resolve
+        .encode(&mut encoder, device, &scene_of(256, 12), &display.view)
+        .expect("bloom chain");
     assert_eq!(resolve.bloom_chain_depth(), 0, "the short side rules");
     harness.context().queue().submit([encoder.finish()]);
 }

@@ -103,7 +103,8 @@ fn golden_direct_sdf_text() {
         .expect("render failed");
 
     // Copy texture to readback buffer
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -208,7 +209,8 @@ fn golden_scalable_text_api() {
         .expect("render failed");
 
     // Copy texture to readback buffer
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -340,7 +342,8 @@ fn golden_scalable_vs_direct_comparison() {
         .expect("render failed");
 
     // Copy texture to readback buffer
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 600, 200);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 600, 200).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -437,7 +440,8 @@ fn golden_render_sdf_text_path() {
         Err(e) => println!("Render error: {:?}", e),
     }
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 150);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 150).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -544,7 +548,8 @@ fn golden_scalable_text_hidpi() {
         .expect("render failed");
 
     // Copy texture to readback buffer
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 800, 400);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 800, 400).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -663,7 +668,8 @@ fn golden_scalable_text_animated() {
     }
 
     // Capture the final frame
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), 400, 200).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

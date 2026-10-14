@@ -1418,7 +1418,7 @@ impl Compositor {
             regions,
             default_capture,
             physical,
-        ) {
+        )? {
             self.state.blur_cache.clear();
         }
         Ok(())

@@ -21,6 +21,8 @@ use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 
+use super::allocate;
+
 /// Web-specific renderer context.
 ///
 /// Manages the wgpu device, queue, and surface for browser-based rendering.
@@ -103,9 +105,7 @@ impl WebContext {
             })
             .await?;
 
-        // Get canvas size
-        let width = canvas.width();
-        let height = canvas.height();
+        let fit = canvas_fit(&canvas, &device);
 
         // Configure surface
         let surface_caps = surface.get_capabilities(&adapter);
@@ -119,11 +119,13 @@ impl WebContext {
         // Ensure sRGB rendering for correct gamma (WebGPU often only offers non-sRGB surfaces)
         let render_format = surface_format.add_srgb_suffix();
 
+        // Configuring sets the canvas's backing store to this size, which
+        // the browser scales to the canvas's CSS box.
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
-            width: width.max(1),
-            height: height.max(1),
+            width: fit.width,
+            height: fit.height,
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: if render_format != surface_format {
@@ -189,16 +191,31 @@ impl WebContext {
         self.render_format
     }
 
-    /// Get canvas dimensions in physical pixels.
+    /// Get canvas dimensions in physical pixels: its backing store, which
+    /// the frame renders at.
     pub fn physical_size(&self) -> (u32, u32) {
         (self.canvas.width(), self.canvas.height())
     }
 
-    /// Get canvas dimensions in logical pixels.
+    /// Get canvas dimensions in logical (CSS) pixels.
     pub fn logical_size(&self) -> (f32, f32) {
-        let dpr = self.device_pixel_ratio();
+        let scale = self.render_scale() as f32;
         let (w, h) = self.physical_size();
-        (w as f32 / dpr as f32, h as f32 / dpr as f32)
+        (w as f32 / scale, h as f32 / scale)
+    }
+
+    /// Canvas pixels per CSS pixel: the scale the frame renders at.
+    ///
+    /// It is the device pixel ratio unless the canvas holds fewer pixels: one
+    /// longer than the device's largest texture is fitted to it (see
+    /// [`handle_resize`](Self::handle_resize)), and a page may size the
+    /// backing store as it likes. A canvas not laid out yet has no CSS size,
+    /// and reads the device pixel ratio.
+    pub fn render_scale(&self) -> f64 {
+        match self.canvas.client_width() {
+            css_width if css_width > 0 => f64::from(self.canvas.width()) / f64::from(css_width),
+            _ => self.device_pixel_ratio(),
+        }
     }
 
     /// Get device pixel ratio for HiDPI displays.
@@ -211,13 +228,16 @@ impl WebContext {
     /// Handle canvas resize.
     ///
     /// Call this when the canvas size changes to reconfigure the surface.
+    /// A backing store longer than the device's largest texture is fitted
+    /// to it, keeping its shape: the canvas then holds fewer pixels than
+    /// asked for, and the browser scales them to its CSS box, a lower
+    /// resolution of the same picture.
     pub fn handle_resize(&mut self) {
-        let width = self.canvas.width().max(1);
-        let height = self.canvas.height().max(1);
-
-        if width != self.surface_config.width || height != self.surface_config.height {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
+        let canvas = (self.canvas.width().max(1), self.canvas.height().max(1));
+        if canvas != (self.surface_config.width, self.surface_config.height) {
+            let fit = canvas_fit(&self.canvas, &self.device);
+            self.surface_config.width = fit.width;
+            self.surface_config.height = fit.height;
             self.surface.configure(&self.device, &self.surface_config);
         }
     }
@@ -259,16 +279,16 @@ impl WebContext {
         }
     }
 
-    /// Convert physical coordinates to logical coordinates.
+    /// Convert canvas pixel coordinates to logical (CSS) coordinates.
     pub fn to_logical(&self, physical_x: f32, physical_y: f32) -> (f32, f32) {
-        let dpr = self.device_pixel_ratio() as f32;
-        (physical_x / dpr, physical_y / dpr)
+        let scale = self.render_scale() as f32;
+        (physical_x / scale, physical_y / scale)
     }
 
-    /// Convert logical coordinates to physical coordinates.
+    /// Convert logical (CSS) coordinates to canvas pixel coordinates.
     pub fn to_physical(&self, logical_x: f32, logical_y: f32) -> (f32, f32) {
-        let dpr = self.device_pixel_ratio() as f32;
-        (logical_x * dpr, logical_y * dpr)
+        let scale = self.render_scale() as f32;
+        (logical_x * scale, logical_y * scale)
     }
 
     /// Get performance timing for frame rate calculation.
@@ -278,6 +298,22 @@ impl WebContext {
             .map(|p| p.now())
             .unwrap_or(0.0)
     }
+}
+
+/// The canvas's backing store fitted to `device`'s textures.
+fn canvas_fit(canvas: &HtmlCanvasElement, device: &wgpu::Device) -> allocate::FrameFit {
+    let (width, height) = (canvas.width().max(1), canvas.height().max(1));
+    let fit = allocate::fit_frame(width, height, allocate::max_texture_side(device));
+    if fit.factor < 1.0 {
+        tracing::warn!(
+            width,
+            height,
+            fitted_width = fit.width,
+            fitted_height = fit.height,
+            "canvas is longer than the device's largest texture; rendering it smaller"
+        );
+    }
+    fit
 }
 
 /// Errors that can occur during web context operations.

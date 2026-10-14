@@ -208,7 +208,7 @@ fn resolve(
             filter_space: BlendSpace::Linear,
         },
     );
-    let readback = TextureReadback::new(device, W, H);
+    let readback = TextureReadback::new(device, W, H).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &out_tex);
     queue.submit(Some(encoder.finish()));
     readback.read_pixels_blocking(device).expect("readback")
@@ -246,7 +246,7 @@ fn gaussian(harness: &CompositorTestHarness, source: &[u8], sigma: f32) -> Vec<u
         &params(&pyramid.view, &ping_view, sigma),
     );
     blur.encode_vertical_pass(&mut encoder, device, &params(&ping_view, &pong_view, sigma));
-    let readback = TextureReadback::new(device, W, H);
+    let readback = TextureReadback::new(device, W, H).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &pong_tex);
     queue.submit(Some(encoder.finish()));
     readback.read_pixels_blocking(device).expect("readback")

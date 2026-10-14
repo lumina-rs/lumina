@@ -106,39 +106,52 @@ impl BloomChain {
     ///
     /// Callers size `depth` with [`chain_depth`]; a chain of depth zero has no
     /// mips and nothing to encode.
-    pub fn new(device: &wgpu::Device, width: u32, height: u32, depth: u32) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) for a scene whose half is
+    /// past the device's largest texture.
+    pub fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        depth: u32,
+    ) -> Result<Self, crate::backend::OverDeviceLimit> {
         let mips = mip_sizes(width, height, depth)
             .into_iter()
             .enumerate()
             .map(|(level, (w, h))| {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(&format!("Bloom Mip {level}")),
-                    size: wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
+                let texture = crate::backend::allocate::texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some(&format!("Bloom Mip {level}")),
+                        size: wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: MIP_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
                     },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: MIP_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
+                )?;
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Mip {
+                Ok(Mip {
                     texture,
                     view,
                     width: w,
                     height: h,
-                }
+                })
             })
-            .collect();
-        Self {
+            .collect::<Result<_, crate::backend::OverDeviceLimit>>()?;
+        Ok(Self {
             mips,
             scene_size: (width, height),
-        }
+        })
     }
 
     /// Whether this chain was built for exactly this scene size and depth.

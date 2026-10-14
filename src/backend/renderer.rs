@@ -69,6 +69,7 @@ use thiserror::Error;
 use crate::CursorPosition;
 use crate::api::Quad;
 use crate::api::{ForeignTextureError, ForeignTextureId};
+use crate::backend::allocate::{self, OverDeviceLimit};
 use crate::backend::readback::TextureReadback;
 use crate::backend::screenshot::{Screenshot, ScreenshotError};
 use crate::backend::textures::TextureManager;
@@ -409,7 +410,17 @@ pub struct Renderer<'window> {
 
     // Renderer-specific state
     presentation_mode: PresentationMode,
+    // The window's: physical window pixels per logical pixel.
     scale_factor: f32,
+    // Rendered pixels per window pixel: 1 unless the window is longer than
+    // the device's textures, when the frame renders smaller and the surface
+    // presents it scaled to the window (`allocate::fit_frame`).
+    render_fit: f32,
+    // The window's size in physical pixels, before the fit.
+    window_size: (u32, u32),
+    // A resize the device refused although its size was fitted to it, which
+    // only a fit bug can cause: it fails every frame until a resize succeeds.
+    resize_refusal: Option<OverDeviceLimit>,
 
     // Late-latching cursor position for cursor-relative effects
     cursor: CursorPosition,
@@ -780,11 +791,12 @@ impl<'window> Renderer<'window> {
         let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
             | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC);
 
+        let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&device));
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format: surface_format,
-            width,
-            height,
+            width: fit.width,
+            height: fit.height,
             present_mode: actual_present_mode,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: if render_format != surface_format {
@@ -802,8 +814,8 @@ impl<'window> Renderer<'window> {
 
         // Create Compositor with text support enabled by default (if text feature is available)
         let mut builder = CompositorBuilder::new()
-            .size(width, height)
-            .scale(1.0) // Will be updated via set_scale_factor()
+            .size(fit.width, fit.height)
+            .scale(fit.factor) // The window's scale joins it in set_scale_factor()
             .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
 
         #[cfg(feature = "text")]
@@ -844,11 +856,12 @@ impl<'window> Renderer<'window> {
         #[cfg(feature = "hdr")]
         let hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
             &device,
-            width,
-            height,
+            fit.width,
+            fit.height,
             wgpu::TextureFormat::Rgba16Float,
             Some("Lumina HDR Intermediate"),
-        );
+        )
+        .map_err(CompositorError::from)?;
         #[cfg(feature = "hdr")]
         let hdr_config = if display.is_hdr() {
             // HDR swapchain detected — default to Passthrough so HDR values
@@ -879,6 +892,9 @@ impl<'window> Renderer<'window> {
             textures,
             presentation_mode,
             scale_factor: 1.0,
+            render_fit: fit.factor,
+            window_size: (width, height),
+            resize_refusal: None,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
             design_tokens: crate::DesignTokens::default(),
@@ -1119,7 +1135,8 @@ impl<'window> Renderer<'window> {
             self.surface_config.width,
             self.surface_config.height,
             encoding.bytes_per_pixel(),
-        );
+        )
+        .map_err(crate::backend::ReadbackError::from)?;
         readback.copy_texture_to_buffer(encoder, surface_texture);
         Ok(readback)
     }
@@ -1161,7 +1178,14 @@ impl<'window> Renderer<'window> {
         true
     }
 
-    /// Resizes the rendering surface.
+    /// Resizes the rendering surface to a window of `width` × `height`
+    /// physical pixels.
+    ///
+    /// A window longer than the device's largest texture renders at the
+    /// largest size of its shape that fits, and the surface presents that
+    /// frame scaled to the window: a lower resolution of the same picture,
+    /// reported as [`Degraded::Resolution`](crate::compositor::Degraded::Resolution)
+    /// in every frame's [fidelity report](Self::last_fidelity_report).
     ///
     /// It reconfigures even at the current size, and the window setup relies
     /// on that: once the window is visible it reconfigures at the same size,
@@ -1170,24 +1194,34 @@ impl<'window> Renderer<'window> {
     /// something to skip here.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
-            tracing::info!(width, height, "Renderer resized");
-            self.surface_config.width = width;
-            self.surface_config.height = height;
+            let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&self.device));
+            tracing::info!(width, height, render_fit = fit.factor, "Renderer resized");
+            self.window_size = (width, height);
+            self.render_fit = fit.factor;
+            self.surface_config.width = fit.width;
+            self.surface_config.height = fit.height;
             self.surface.configure(&self.device, &self.surface_config);
-            self.compositor.resize(&self.device, width, height);
-
-            // Recreate HDR intermediate at new size
-            #[cfg(feature = "hdr")]
-            {
-                self.hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
-                    &self.device,
-                    width,
-                    height,
-                    wgpu::TextureFormat::Rgba16Float,
-                    Some("Lumina HDR Intermediate"),
-                );
-            }
+            self.compositor
+                .set_scale_factor(self.scale_factor * self.render_fit);
+            self.resize_refusal = self.resize_targets(fit.width, fit.height).err();
         }
+    }
+
+    /// The compositor's targets, and the HDR intermediate, at a frame size
+    /// fitted to the device.
+    fn resize_targets(&mut self, width: u32, height: u32) -> Result<(), OverDeviceLimit> {
+        self.compositor.resize(&self.device, width, height)?;
+        #[cfg(feature = "hdr")]
+        {
+            self.hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
+                &self.device,
+                width,
+                height,
+                wgpu::TextureFormat::Rgba16Float,
+                Some("Lumina HDR Intermediate"),
+            )?;
+        }
+        Ok(())
     }
 
     /// Sets the HDR rendering configuration.
@@ -1331,13 +1365,15 @@ impl<'window> Renderer<'window> {
         self.compositor.logical_size()
     }
 
-    /// Returns the physical surface dimensions (in physical pixels).
+    /// Returns the window's size in physical pixels, the unit its events'
+    /// positions arrive in.
     ///
     /// Most users should use [`size()`](Self::size) instead, which returns
-    /// logical pixels for layout.
+    /// logical pixels for layout. A window longer than the device's largest
+    /// texture renders smaller than this (see [`resize`](Self::resize)).
     #[inline]
     pub fn physical_size(&self) -> (u32, u32) {
-        (self.surface_config.width, self.surface_config.height)
+        self.window_size
     }
 
     /// Returns the last surface size that was successfully rendered to.
@@ -1549,7 +1585,8 @@ impl<'window> Renderer<'window> {
         &self.adapter
     }
 
-    /// Returns the current HiDPI scale factor.
+    /// Returns the window's HiDPI scale factor: physical window pixels per
+    /// logical pixel.
     #[inline]
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
@@ -1574,7 +1611,7 @@ impl<'window> Renderer<'window> {
     /// for automatic handling of resize and scale factor events.
     pub fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = scale;
-        self.compositor.set_scale_factor(scale);
+        self.compositor.set_scale_factor(scale * self.render_fit);
     }
 
     /// Sets the design tokens of the app.
@@ -1920,7 +1957,10 @@ impl<'window> Renderer<'window> {
     /// ```
     #[inline]
     pub fn to_logical(&self, physical_x: f32, physical_y: f32) -> (f32, f32) {
-        self.compositor.to_logical(physical_x, physical_y)
+        (
+            physical_x / self.scale_factor,
+            physical_y / self.scale_factor,
+        )
     }
 
     /// Returns a reference to the underlying Compositor.
@@ -2338,7 +2378,8 @@ impl<'window> Renderer<'window> {
     /// Views whose bytes fail to decode are skipped with a warning and render
     /// no image.
     pub fn resolve_images(&mut self, tree: &mut crate::layout::ViewTree) {
-        let scale = self.scale_factor();
+        // The pixels the frame draws, which a fitted window has fewer of.
+        let scale = self.compositor.scale_factor();
         super::image_resolve::resolve_images(
             &mut self.textures,
             &self.device,
@@ -2460,6 +2501,9 @@ impl<'window> Renderer<'window> {
         clear_color: wgpu::Color,
         time: f64,
     ) -> Result<Frame<'_, 'window>, RenderError> {
+        if let Some(refusal) = &self.resize_refusal {
+            return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
+        }
         // Acquire surface texture upfront
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -3429,12 +3473,15 @@ impl<'r, 'window> Frame<'r, 'window> {
         // HDR: bloom, then tone-map the Rgba16Float intermediate to the
         // swapchain surface. The hardware applies linear→sRGB gamma after.
         #[cfg(feature = "hdr")]
-        self.renderer.hdr_resolve.encode(
+        if let Err(refusal) = self.renderer.hdr_resolve.encode(
             &mut encoder,
             &self.renderer.device,
             &self.renderer.hdr_intermediate,
             &self.view,
-        );
+        ) {
+            release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
+            return Err(CompositorError::from(refusal).into());
+        }
 
         #[cfg(feature = "profiler")]
         let submit_start = web_time::Instant::now();
@@ -3494,6 +3541,11 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
 
+        if self.renderer.render_fit < 1.0 {
+            self.renderer
+                .compositor
+                .note_degraded(crate::compositor::Degraded::Resolution, 1);
+        }
         let fidelity = self.renderer.compositor.take_fidelity_report();
         crate::compositor::warn_on_start(&fidelity, &self.renderer.last_fidelity);
         self.renderer.last_fidelity = fidelity;

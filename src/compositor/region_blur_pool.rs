@@ -16,9 +16,13 @@
 //!
 //! # Sizes
 //!
-//! Array sides round up to 64-pixel buckets and the layer count to 4, 8 or 16,
-//! so a resize within a bucket keeps the arrays. One that crosses a bucket
-//! allocates new arrays and frees the old: only the live arrays are held.
+//! Array sides round up to 64-pixel buckets, never past the device's longest
+//! texture side, and the layer count to 4, 8 or 16, so a resize within a
+//! bucket keeps the arrays. One that crosses a bucket allocates new arrays and
+//! frees the old: only the live arrays are held.
+
+use crate::backend::allocate::{self, OverDeviceLimit};
+use crate::backend::render_targets::round_to_bucket;
 
 // ============================================================================
 // Constants
@@ -38,15 +42,6 @@ pub const MAX_REGIONS_LIMIT: usize = 16;
 /// of allocating a texture array the pool cannot address.
 pub fn clamp_max_regions(max_regions: usize) -> usize {
     max_regions.clamp(1, MAX_REGIONS_LIMIT)
-}
-
-/// Bucket size for texture dimension rounding (64 pixels).
-pub const BUCKET_SIZE: u32 = 64;
-
-/// Rounds a dimension up to the nearest 64-pixel bucket boundary.
-#[inline]
-fn round_to_bucket(size: u32) -> u32 {
-    ((size.saturating_sub(1) / BUCKET_SIZE) + 1) * BUCKET_SIZE
 }
 
 /// Rounds capacity up to the nearest bucket (4, 8, or 16).
@@ -85,24 +80,27 @@ fn create_texture_array(
     mip_levels: u32,
     format: wgpu::TextureFormat,
     label: &str,
-) -> ArrayTextures {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
-            depth_or_array_layers: layers as u32,
+) -> Result<ArrayTextures, OverDeviceLimit> {
+    let texture = allocate::texture(
+        device,
+        &wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: layers as u32,
+            },
+            mip_level_count: mip_levels.max(1),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
         },
-        mip_level_count: mip_levels.max(1),
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    )?;
 
     // Every view is a plain 2D view of one layer, so the existing single-texture
     // pipelines bind them unchanged.
@@ -131,12 +129,12 @@ fn create_texture_array(
         .map(|layer| layer_view(layer, 0, None))
         .collect();
 
-    ArrayTextures {
+    Ok(ArrayTextures {
         texture,
         base_views,
         level_views,
         full_views,
-    }
+    })
 }
 
 /// Blur arrays A and B for `capacity` regions: A `mip_levels` deep so a
@@ -149,8 +147,8 @@ fn create_blur_arrays(
     capacity: usize,
     mip_levels: u32,
     format: wgpu::TextureFormat,
-) -> (ArrayTextures, ArrayTextures) {
-    (
+) -> Result<(ArrayTextures, ArrayTextures), OverDeviceLimit> {
+    Ok((
         create_texture_array(
             device,
             width,
@@ -159,9 +157,9 @@ fn create_blur_arrays(
             mip_levels,
             format,
             "Region Blur A",
-        ),
-        create_texture_array(device, width, height, capacity, 1, format, "Region Blur B"),
-    )
+        )?,
+        create_texture_array(device, width, height, capacity, 1, format, "Region Blur B")?,
+    ))
 }
 
 // ============================================================================
@@ -225,20 +223,29 @@ impl RegionBlurPool {
     /// * `width` - Width of each blur target in pixels (at downsample resolution)
     /// * `height` - Height of each blur target in pixels (at downsample resolution)
     /// * `format` - Texture format (should match other render targets)
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] for a side longer than the device's largest
+    /// texture.
     pub fn new(
         device: &wgpu::Device,
         max_regions: usize,
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         let requested_capacity = clamp_max_regions(max_regions);
-        let (bucket_width, bucket_height) = (round_to_bucket(width), round_to_bucket(height));
+        let max_side = allocate::max_texture_side(device);
+        let (bucket_width, bucket_height) = (
+            round_to_bucket(width, max_side),
+            round_to_bucket(height, max_side),
+        );
         let capacity = round_capacity_to_bucket(requested_capacity);
         let (blur_a, blur_b) =
-            create_blur_arrays(device, bucket_width, bucket_height, capacity, 1, format);
+            create_blur_arrays(device, bucket_width, bucket_height, capacity, 1, format)?;
 
-        Self {
+        Ok(Self {
             width: bucket_width,
             height: bucket_height,
             capacity,
@@ -253,7 +260,7 @@ impl RegionBlurPool {
             history_textures: vec![None; capacity],
             history_views: vec![None; capacity],
             history_valid: vec![false; capacity],
-        }
+        })
     }
 
     /// Resizes all blur targets and returns whether the arrays were swapped.
@@ -261,33 +268,62 @@ impl RegionBlurPool {
     /// Called when the window is resized and every frame the regions' largest
     /// capture scale changes. A size in the current 64-pixel bucket is a
     /// no-op.
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] for a side longer than the device's largest
+    /// texture; the pool is then unchanged.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, OverDeviceLimit> {
         if width == self.requested_width && height == self.requested_height {
-            return false;
+            return Ok(false);
         }
+        let swapped = self.reacquire(device, (width, height), self.mip_levels)?;
         self.requested_width = width;
         self.requested_height = height;
-        self.reacquire(device, self.mip_levels)
+        Ok(swapped)
     }
 
     /// Gives array A at least `mip_levels` levels so ramped regions can build
     /// their pyramids in place. Returns whether the arrays were swapped; the
     /// pool never shrinks its chain again, so after the first ramped frame
     /// this is a no-op.
-    pub fn ensure_mip_levels(&mut self, device: &wgpu::Device, mip_levels: u32) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] as [`resize`](Self::resize) has it.
+    pub fn ensure_mip_levels(
+        &mut self,
+        device: &wgpu::Device,
+        mip_levels: u32,
+    ) -> Result<bool, OverDeviceLimit> {
         if mip_levels <= self.mip_levels {
-            return false;
+            return Ok(false);
         }
-        self.reacquire(device, mip_levels)
+        self.reacquire(
+            device,
+            (self.requested_width, self.requested_height),
+            mip_levels,
+        )
     }
 
-    /// Replaces the arrays with ones for the requested size at `mip_levels`,
+    /// Replaces the arrays with ones for a `requested` size at `mip_levels`,
     /// freeing the old. Only when the bucket or the mip count actually
     /// changes; history textures are dropped with the arrays they were sized
-    /// for.
-    fn reacquire(&mut self, device: &wgpu::Device, mip_levels: u32) -> bool {
-        let width = round_to_bucket(self.requested_width);
-        let height = round_to_bucket(self.requested_height);
+    /// for. A refusal changes nothing.
+    fn reacquire(
+        &mut self,
+        device: &wgpu::Device,
+        requested: (u32, u32),
+        mip_levels: u32,
+    ) -> Result<bool, OverDeviceLimit> {
+        let max_side = allocate::max_texture_side(device);
+        let width = round_to_bucket(requested.0, max_side);
+        let height = round_to_bucket(requested.1, max_side);
         let capacity = round_capacity_to_bucket(self.requested_capacity);
         let mip_levels = mip_levels.clamp(
             1,
@@ -296,11 +332,11 @@ impl RegionBlurPool {
         if (width, height, capacity, mip_levels)
             == (self.width, self.height, self.capacity, self.mip_levels)
         {
-            return false;
+            return Ok(false);
         }
 
         (self.blur_a, self.blur_b) =
-            create_blur_arrays(device, width, height, capacity, mip_levels, self.format);
+            create_blur_arrays(device, width, height, capacity, mip_levels, self.format)?;
         self.width = width;
         self.height = height;
         self.capacity = capacity;
@@ -309,7 +345,7 @@ impl RegionBlurPool {
         self.history_textures = vec![None; self.capacity];
         self.history_views = vec![None; self.capacity];
         self.history_valid = vec![false; self.capacity];
-        true
+        Ok(true)
     }
 
     /// Mip levels on array A.
@@ -383,33 +419,45 @@ impl RegionBlurPool {
     ///
     /// Returns `false` if `region_index >= capacity` (no-op in that case).
     /// Returns `true` if the texture exists or was successfully created.
-    pub fn ensure_history_texture(&mut self, device: &wgpu::Device, region_index: usize) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] if the arrays' size is past the device, which
+    /// [`new`](Self::new) and [`resize`](Self::resize) would have refused.
+    pub fn ensure_history_texture(
+        &mut self,
+        device: &wgpu::Device,
+        region_index: usize,
+    ) -> Result<bool, OverDeviceLimit> {
         if region_index >= self.capacity {
-            return false;
+            return Ok(false);
         }
 
         // Already exists
         if self.history_textures[region_index].is_some() {
-            return true;
+            return Ok(true);
         }
 
         // Create history texture at current blur target dimensions
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(&format!("Region {} History", region_index)),
-            size: wgpu::Extent3d {
-                width: self.width.max(1),
-                height: self.height.max(1),
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(&format!("Region {} History", region_index)),
+                size: wgpu::Extent3d {
+                    width: self.width.max(1),
+                    height: self.height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some(&format!("Region {} History View", region_index)),
@@ -419,7 +467,7 @@ impl RegionBlurPool {
         self.history_textures[region_index] = Some(texture);
         self.history_views[region_index] = Some(view);
         // history_valid remains false until store_history is called
-        true
+        Ok(true)
     }
 
     /// Returns the history texture view for a region, if it exists and has valid data.
@@ -1103,10 +1151,10 @@ mod tests {
     #[test]
     fn a_resize_within_a_bucket_keeps_the_arrays() {
         let ctx = gpu();
-        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT).expect("pool");
         let arrays = (pool.blur_a.texture.clone(), pool.blur_b.texture.clone());
 
-        assert!(!pool.resize(ctx.device(), 120, 90));
+        assert!(!pool.resize(ctx.device(), 120, 90).expect("resize"));
         assert!((pool.blur_a.texture.clone(), pool.blur_b.texture.clone()) == arrays);
         assert_eq!(pool.size(), (128, 128));
     }
@@ -1114,10 +1162,10 @@ mod tests {
     #[test]
     fn a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket() {
         let ctx = gpu();
-        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT).expect("pool");
         let old_a = pool.blur_a.texture.clone();
 
-        assert!(pool.resize(ctx.device(), 130, 75));
+        assert!(pool.resize(ctx.device(), 130, 75).expect("resize"));
         assert!(pool.blur_a.texture != old_a);
         assert_eq!(pool.size(), (192, 128));
         assert_eq!(pool.capacity(), 8);
@@ -1129,27 +1177,41 @@ mod tests {
     #[test]
     fn a_mip_chain_past_the_size_is_clamped_once() {
         let ctx = gpu();
-        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT);
+        let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT).expect("pool");
         let levels = crate::backend::textures::calculate_mip_levels(128, 128);
 
-        assert!(pool.ensure_mip_levels(ctx.device(), levels + 4));
+        assert!(
+            pool.ensure_mip_levels(ctx.device(), levels + 4)
+                .expect("mips")
+        );
         assert_eq!(pool.mip_levels(), levels);
-        assert!(!pool.ensure_mip_levels(ctx.device(), levels + 4));
+        assert!(
+            !pool
+                .ensure_mip_levels(ctx.device(), levels + 4)
+                .expect("mips")
+        );
     }
 
+    /// On a device of 100-texel sides a 90-texel slot's bucket stops at the
+    /// side, and a slot past it is refused with the arrays kept.
     #[test]
-    fn round_to_bucket_basic() {
-        assert_eq!(round_to_bucket(64), 64);
-        assert_eq!(round_to_bucket(128), 128);
-        assert_eq!(round_to_bucket(1), 64);
-        assert_eq!(round_to_bucket(65), 128);
-        assert_eq!(round_to_bucket(100), 128);
-    }
+    fn slots_fit_the_device_side_and_refuse_past_it() {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(16, 16).software().max_texture_side(100),
+        ))
+        .expect("software GPU capped at 100 texels");
+        let device = ctx.device();
+        let mut pool = RegionBlurPool::new(device, 8, 90, 40, FORMAT).expect("pool");
+        assert_eq!(pool.size(), (100, 64));
+        assert!(pool.ensure_history_texture(device, 0).expect("history"));
 
-    #[test]
-    fn round_to_bucket_zero() {
-        // Zero rounds to minimum bucket (64)
-        assert_eq!(round_to_bucket(0), 64);
+        let arrays = pool.blur_a.texture.clone();
+        assert!(pool.resize(device, 101, 40).is_err());
+        assert!(pool.blur_a.texture == arrays);
+        assert_eq!(pool.size(), (100, 64));
+        assert!(!pool.resize(device, 90, 40).expect("the size it has"));
+        assert!(RegionBlurPool::new(device, 8, 40, 101, FORMAT).is_err());
     }
 
     #[test]

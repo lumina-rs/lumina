@@ -152,7 +152,7 @@ fn composite(
         },
     );
 
-    let readback = TextureReadback::new(device, w, h);
+    let readback = TextureReadback::new(device, w, h).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &tgt_tex);
     queue.submit(Some(encoder.finish()));
     readback.read_pixels_blocking(device).expect("readback")

@@ -381,14 +381,15 @@ pub(crate) fn slot_placement(
 /// slots sized for the largest capture scale over a `scene_physical` scene,
 /// and a mip chain plus the pyramid pipeline when any region is ramped.
 /// Returns whether the pool's arrays were swapped, which invalidates every
-/// cached blur result.
+/// cached blur result. Slots are no larger than the scene, so a refusal means
+/// the scene itself was not fitted to the device.
 pub(crate) fn prepare_pool_for_regions(
     resources: &mut CompositorResources,
     device: &wgpu::Device,
     regions: &[BackdropRegion],
     default_capture_scale: f32,
     scene_physical: (u32, u32),
-) -> bool {
+) -> Result<bool, crate::backend::OverDeviceLimit> {
     let capture = regions
         .iter()
         .map(|r| r.config.capture_scale)
@@ -398,15 +399,16 @@ pub(crate) fn prepare_pool_for_regions(
         resources.ensure_backdrop_pyramid(device);
     }
     let Some(pool) = resources.region_blur_pool.as_mut() else {
-        return false;
+        return Ok(false);
     };
     let (w, h) = crate::compositor::region_blur_pool::slot_size_for(scene_physical, capture);
-    let mut swapped = pool.resize(device, w, h);
+    let mut swapped = pool.resize(device, w, h)?;
     if ramped {
         let (w, h) = pool.size();
-        swapped |= pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h));
+        swapped |=
+            pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h))?;
     }
-    swapped
+    Ok(swapped)
 }
 
 /// Builds a [`MaterialUniforms`] for one backdrop region.
@@ -761,7 +763,7 @@ fn encode_one_region(
             filter_space: config.filter_space,
         },
         fidelity,
-    );
+    )?;
 
     // ----- Pass 3: Composite blurred region into the target ----------------
     //
@@ -847,14 +849,16 @@ pub(crate) struct BlurRegionParams<'a> {
 /// passes the preferred algorithm needs, escalating Kawase to DualFilter
 /// past its reach. A missing pipeline falls back down the chain — Gaussian
 /// to Kawase, DualFilter to Kawase, Kawase to no blur — with a warning, so a
-/// frame never fails for want of a blur.
+/// frame never fails for want of a blur. It fails only when a DualFilter
+/// pyramid for the pool's slot is refused, which the slot fitting the device
+/// rules out.
 pub(crate) fn blur_region(
     resources: &CompositorResources,
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
     p: &BlurRegionParams<'_>,
     fidelity: &mut FidelityReport,
-) -> bool {
+) -> Result<bool, crate::backend::OverDeviceLimit> {
     if let Some(progressive) = p.progressive {
         let source = resources
             .region_blur_pool
@@ -877,7 +881,7 @@ pub(crate) fn blur_region(
                     filter_space: p.filter_space,
                 },
             );
-            return false;
+            return Ok(false);
         }
         tracing::debug!(
             region_slot = p.region_slot,
@@ -912,13 +916,13 @@ pub(crate) fn blur_region(
                         filter_space: p.filter_space,
                     },
                 );
-                return true;
+                return Ok(true);
             }
             tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
-            kawase_region(resources, encoder, device, p, fidelity)
+            Ok(kawase_region(resources, encoder, device, p, fidelity))
         }
         crate::backend::pipelines::BlurPlan::Kawase(_) => {
-            kawase_region(resources, encoder, device, p, fidelity)
+            Ok(kawase_region(resources, encoder, device, p, fidelity))
         }
         crate::backend::pipelines::BlurPlan::DualFilter(plan) => {
             if let Some(ref dual_filter) = resources.dual_filter_pipeline
@@ -932,14 +936,14 @@ pub(crate) fn blur_region(
                     p.blur_h,
                     plan,
                     p.filter_space,
-                )
+                )?
             {
                 if !crate::backend::pipelines::dual_filter_reaches(p.sigma_slot) {
                     fidelity.note_degraded(Degraded::BlurReach, 1);
                 }
-                return false;
+                return Ok(false);
             }
-            kawase_region(resources, encoder, device, p, fidelity)
+            Ok(kawase_region(resources, encoder, device, p, fidelity))
         }
     }
 }

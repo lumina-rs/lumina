@@ -97,6 +97,42 @@ pub(crate) fn max_texture_side(device: &wgpu::Device) -> u32 {
     device.limits().max_texture_dimension_2d
 }
 
+/// A frame fitted to the device: the size to render at, and the factor the
+/// requested size was scaled by to get there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameFit {
+    /// The width to render at, in physical pixels.
+    pub width: u32,
+    /// The height to render at, in physical pixels.
+    pub height: u32,
+    /// Rendered pixels per requested pixel: 1 when the frame fits.
+    pub factor: f32,
+}
+
+/// A `width` × `height` frame (a window, a canvas) fitted within
+/// `max_side`, the device's longest texture side, its shape kept.
+///
+/// A frame that fits renders at its own size. A larger one renders at the
+/// largest size of the same shape that fits, and its presentation scales it
+/// to the window, a lower resolution of the same picture.
+pub(crate) fn fit_frame(width: u32, height: u32, max_side: u32) -> FrameFit {
+    let longest = width.max(height);
+    if longest <= max_side {
+        return FrameFit {
+            width,
+            height,
+            factor: 1.0,
+        };
+    }
+    let factor = max_side as f32 / longest as f32;
+    let fitted = |side: u32| ((side as f32 * factor).floor() as u32).clamp(1, max_side);
+    FrameFit {
+        width: fitted(width),
+        height: fitted(height),
+        factor,
+    }
+}
+
 /// Whether `device` holds a 2D texture of `width` × `height`: a check for a
 /// caller that must refuse before it builds the pixels.
 pub(crate) fn check_texture_side(
@@ -134,6 +170,39 @@ pub(crate) fn texture(
 ) -> Result<wgpu::Texture, OverDeviceLimit> {
     check_texture(&device.limits(), desc)?;
     Ok(device.create_texture(desc))
+}
+
+/// Creates a glyph atlas texture: square, `side` texels wide, cut to the
+/// device's longest side.
+///
+/// An atlas is sized within the device when it is made, and grows only to
+/// that size (`text::atlas::atlas_extent`), so the cut never changes a side
+/// it asks for; it makes the call total, as a growth refused after the packer
+/// grew could not be undone.
+#[cfg(feature = "text")]
+pub(crate) fn atlas_texture(
+    device: &wgpu::Device,
+    label: &str,
+    side: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    let side = side.clamp(1, max_texture_side(device));
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 /// The smallest device wgpu runs on: what a size fixed at compile time is
@@ -388,6 +457,30 @@ mod tests {
             None,
             "a storage buffer is not held to the uniform binding"
         );
+    }
+
+    #[test]
+    fn a_frame_within_the_device_renders_at_its_own_size() {
+        assert_eq!(
+            fit_frame(3840, 2160, 4096),
+            FrameFit {
+                width: 3840,
+                height: 2160,
+                factor: 1.0
+            }
+        );
+    }
+
+    /// Two 4K displays spanned by one window on a Raspberry Pi, whose
+    /// textures stop at 4096: the frame renders at half resolution.
+    #[test]
+    fn a_frame_past_the_device_renders_smaller_keeping_its_shape() {
+        let fit = fit_frame(7680, 2160, 4096);
+        assert_eq!((fit.width, fit.height), (4096, 1152));
+        assert!((fit.factor - 4096.0 / 7680.0).abs() < 1e-6);
+
+        let tall = fit_frame(1000, 9000, 8192);
+        assert!(tall.width <= 8192 && tall.height == 8192);
     }
 
     #[test]

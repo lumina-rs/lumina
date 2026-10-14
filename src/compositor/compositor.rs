@@ -383,7 +383,7 @@ impl Compositor {
             let rtt_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_rtt");
 
             // Render targets for backdrop blur
-            let render_targets = RenderTargetManager::new(&device, width, height, surface_format);
+            let render_targets = RenderTargetManager::new(&device, width, height, surface_format)?;
 
             // Optional pipelines based on prewarm set
             let blur_pipeline = if set.contains(Pipeline::Blur) {
@@ -461,7 +461,7 @@ impl Compositor {
                     blur_w,
                     blur_h,
                     surface_format,
-                ))
+                )?)
             } else {
                 None
             };
@@ -567,33 +567,13 @@ impl Compositor {
                 feedback_view_b,
             ) = if enable_feedback || set.contains(Pipeline::Feedback) {
                 let feedback_pipeline = FeedbackPipeline::new(&device, surface_format);
-
-                // Create two feedback textures for ping-pong rendering
-                let texture_desc = wgpu::TextureDescriptor {
-                    label: Some("Lumina Feedback Texture A"),
-                    size: wgpu::Extent3d {
+                let [(texture_a, view_a), (texture_b, view_b)] =
+                    crate::compositor::resources::feedback_textures(
+                        &device,
                         width,
                         height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: surface_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                };
-
-                let texture_a = device.create_texture(&texture_desc);
-                let texture_b = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Lumina Feedback Texture B"),
-                    ..texture_desc
-                });
-
-                let view_a = texture_a.create_view(&wgpu::TextureViewDescriptor::default());
-                let view_b = texture_b.create_view(&wgpu::TextureViewDescriptor::default());
-
+                        surface_format,
+                    )?;
                 (
                     Some(feedback_pipeline),
                     Some(texture_a),
@@ -791,7 +771,7 @@ impl Compositor {
             );
             let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
 
-            let render_targets = RenderTargetManager::new(device, width, height, format);
+            let render_targets = RenderTargetManager::new(device, width, height, format)?;
 
             let materials = MaterialCache::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -946,8 +926,9 @@ impl Compositor {
                                     self.state.physical_size,
                                     self.state.backdrop_config.capture_scale,
                                 );
-                            resources.region_blur_pool =
-                                Some(RegionBlurPool::new(device, regions, blur_w, blur_h, format));
+                            resources.region_blur_pool = Some(RegionBlurPool::new(
+                                device, regions, blur_w, blur_h, format,
+                            )?);
                         }
                     }
                 }
@@ -957,37 +938,8 @@ impl Compositor {
                 Pipeline::Feedback => {
                     if resources.feedback_pipeline.is_none() {
                         let (width, height) = self.state.physical_size;
+                        resources.create_feedback_textures(device, width, height, format)?;
                         resources.feedback_pipeline = Some(FeedbackPipeline::new(device, format));
-
-                        // Create feedback textures
-                        let texture_desc = wgpu::TextureDescriptor {
-                            label: Some("Lumina Feedback Texture A"),
-                            size: wgpu::Extent3d {
-                                width,
-                                height,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                                | wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
-                        };
-
-                        let texture_a = device.create_texture(&texture_desc);
-                        let texture_b = device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("Lumina Feedback Texture B"),
-                            ..texture_desc
-                        });
-
-                        resources.feedback_view_a =
-                            Some(texture_a.create_view(&wgpu::TextureViewDescriptor::default()));
-                        resources.feedback_view_b =
-                            Some(texture_b.create_view(&wgpu::TextureViewDescriptor::default()));
-                        resources.feedback_texture_a = Some(texture_a);
-                        resources.feedback_texture_b = Some(texture_b);
                     }
                 }
                 Pipeline::ColorMatrix => {
@@ -1097,7 +1049,7 @@ impl Compositor {
             InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
         let rtt_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(&device, width, height, format);
+        let render_targets = RenderTargetManager::new(&device, width, height, format)?;
 
         // Initialize optional pipelines (all available for game engine integration)
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
@@ -1124,7 +1076,7 @@ impl Compositor {
                 blur_w,
                 blur_h,
                 format,
-            ))
+            )?)
         };
 
         let materials = MaterialCache::new(&device)
@@ -1720,7 +1672,7 @@ impl Compositor {
         );
         let rtt_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(device, width, height, surface_format);
+        let render_targets = RenderTargetManager::new(device, width, height, surface_format)?;
 
         let materials = MaterialCache::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -1757,7 +1709,7 @@ impl Compositor {
                 blur_w,
                 blur_h,
                 surface_format,
-            ))
+            )?)
         };
 
         self.resources = Some(CompositorResources {
@@ -1858,11 +1810,31 @@ impl Compositor {
     ///
     /// The `width` and `height` should be **physical** pixel dimensions.
     /// This also clears all bind group caches since render targets change.
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) when a side is longer than
+    /// the device's largest texture; the compositor is then unchanged. A
+    /// window that large renders at a size fitted to the device, the way
+    /// [`Renderer::resize`](crate::Renderer::resize) does.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        // Every frame target is this size or derived from it, so a size the
+        // device holds is held before anything changes.
+        crate::backend::allocate::check_texture_side(
+            device,
+            Some("Compositor frame"),
+            width,
+            height,
+        )?;
         tracing::debug!(width, height, "Compositor resized");
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
-            resources.render_targets.resize(device, width, height);
+            resources.render_targets.resize(device, width, height)?;
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             if let Some(ref mut pool) = resources.region_blur_pool {
@@ -1870,7 +1842,15 @@ impl Compositor {
                     (width, height),
                     self.state.backdrop_config.capture_scale,
                 );
-                pool.resize(device, blur_w, blur_h);
+                pool.resize(device, blur_w, blur_h)?;
+            }
+            // The feedback trails start over at the new size: their pixels
+            // were laid out for the old one.
+            if width > 0
+                && height > 0
+                && let Some(format) = resources.feedback_texture_a.as_ref().map(|a| a.format())
+            {
+                resources.create_feedback_textures(device, width, height, format)?;
             }
         }
         // Blur pool textures changed — cached results are invalid
@@ -1883,6 +1863,7 @@ impl Compositor {
         self.layer_filter_cache.clear();
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
+        Ok(())
     }
 
     /// Enables or disables backdrop blur effects.
@@ -1962,7 +1943,7 @@ impl Compositor {
                     height,
                     format,
                     Some("Output Filter Scene Target"),
-                ));
+                )?);
         }
         Ok(resources
             .output_filter_target
@@ -2118,7 +2099,7 @@ impl Compositor {
             blur_w,
             blur_h,
             format,
-        ));
+        )?);
 
         if let Some(ref mut material_pipeline) = resources.material_pipeline {
             material_pipeline.set_max_regions(device, max_regions);
@@ -4277,7 +4258,7 @@ impl Compositor {
                         height,
                         format,
                         Some("Clipped Scene Target"),
-                    ));
+                    )?);
             }
         }
         let scene_view = self
@@ -4821,7 +4802,7 @@ impl Compositor {
                     &frame_regions,
                     self.state.backdrop_config.capture_scale,
                     self.state.physical_size,
-                )
+                )?
             {
                 self.state.blur_cache.clear();
             }

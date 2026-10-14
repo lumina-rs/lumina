@@ -145,7 +145,7 @@ fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
         },
     );
 
-    let readback = TextureReadback::new(device, w, h);
+    let readback = TextureReadback::new(device, w, h).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &pong_tex);
     queue.submit(Some(encoder.finish()));
 
@@ -341,8 +341,8 @@ fn blur_two_in_one_encoder(
     pass(&mut encoder, false, &a_ping, &a_pong, sigma_a);
     pass(&mut encoder, false, &b_ping, &b_pong, sigma_b);
 
-    let rb_a = TextureReadback::new(device, w, h);
-    let rb_b = TextureReadback::new(device, w, h);
+    let rb_a = TextureReadback::new(device, w, h).expect("readback");
+    let rb_b = TextureReadback::new(device, w, h).expect("readback");
     rb_a.copy_texture_to_buffer(&mut encoder, &a_pong_tex);
     rb_b.copy_texture_to_buffer(&mut encoder, &b_pong_tex);
     queue.submit(Some(encoder.finish()));

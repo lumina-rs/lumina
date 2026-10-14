@@ -163,7 +163,7 @@ impl LuminaApp {
 
         // Create and initialize compositor with pre-warmed pipelines
         let (width, height) = context.physical_size();
-        let scale_factor = context.device_pixel_ratio() as f32;
+        let scale_factor = context.render_scale() as f32;
         let compositor = Compositor::new(
             context.device_arc(),
             context.queue_arc(),
@@ -272,18 +272,28 @@ impl LuminaApp {
 
     /// Handle canvas resize.
     ///
-    /// Call this when the canvas size changes (e.g., on window resize).
+    /// Call this when the canvas size changes (e.g., on window resize). A
+    /// canvas longer than the device's largest texture renders smaller,
+    /// scaled by the browser to its CSS box.
+    ///
+    /// # Errors
+    ///
+    /// Throws when the fitted canvas is still refused, which only a fault in
+    /// the fit can cause.
     #[wasm_bindgen]
-    pub fn handle_resize(&mut self) {
+    pub fn handle_resize(&mut self) -> Result<(), JsValue> {
         self.context.handle_resize();
 
-        // Resize compositor
         let (width, height) = self.context.physical_size();
-        self.compositor.resize(self.context.device(), width, height);
-
-        // Update scale factor in case it changed
         self.compositor
-            .set_scale_factor(self.context.device_pixel_ratio() as f32);
+            .resize(self.context.device(), width, height)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        // The canvas's pixels per CSS pixel change with the device pixel
+        // ratio and with a fit.
+        self.compositor
+            .set_scale_factor(self.context.render_scale() as f32);
+        Ok(())
     }
 
     /// Resize the canvas to fill its container.
@@ -292,11 +302,19 @@ impl LuminaApp {
     ///
     /// * `logical_width` - Width in CSS pixels
     /// * `logical_height` - Height in CSS pixels
+    ///
+    /// # Errors
+    ///
+    /// Throws as [`handle_resize`](Self::handle_resize) does.
     #[wasm_bindgen]
-    pub fn resize_to_logical(&mut self, logical_width: u32, logical_height: u32) {
+    pub fn resize_to_logical(
+        &mut self,
+        logical_width: u32,
+        logical_height: u32,
+    ) -> Result<(), JsValue> {
         self.context
             .resize_to_logical(logical_width, logical_height);
-        self.handle_resize();
+        self.handle_resize()
     }
 
     /// Get the current frames per second.

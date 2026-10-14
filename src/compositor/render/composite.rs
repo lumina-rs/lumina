@@ -206,7 +206,7 @@ pub(super) fn composite_region_adaptive(
             .region_blur_pool
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        pool.ensure_history_texture(device, pool_index);
+        pool.ensure_history_texture(device, pool_index)?;
     }
 
     let pool = resources

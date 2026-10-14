@@ -128,7 +128,7 @@ pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use raster_decode::image_dimensions;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
-    DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
+    DepthStencilBuffer, DepthStencilError, DepthStencilMode, RenderTarget, RenderTargetManager,
 };
 pub use renderer::{
     Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,

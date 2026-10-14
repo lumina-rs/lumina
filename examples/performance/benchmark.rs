@@ -683,7 +683,9 @@ impl ApplicationHandler for BenchmarkApp {
             WindowEvent::Resized(size) => {
                 if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
+                    compositor
+                        .resize(&gpu.device, size.width, size.height)
+                        .expect("the window fits the device's textures");
                 }
             }
             WindowEvent::RedrawRequested => {

@@ -107,7 +107,7 @@ fn kawase_profile(harness: &CompositorTestHarness, plan: KawasePlan) -> Vec<f64>
         plan,
         BlendSpace::Linear,
     );
-    let readback = TextureReadback::new(device, W, H);
+    let readback = TextureReadback::new(device, W, H).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, if in_a { &a_tex } else { &b_tex });
     queue.submit(Some(encoder.finish()));
     row(
@@ -128,19 +128,21 @@ fn dual_filter_profile(harness: &CompositorTestHarness, plan: DualFilterPlan) ->
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("dual filter plan test"),
     });
-    let ok = pipeline.encode_blur_isolated(
-        &mut encoder,
-        device,
-        0,
-        &a_view,
-        &b_view,
-        W,
-        H,
-        plan,
-        BlendSpace::Linear,
-    );
+    let ok = pipeline
+        .encode_blur_isolated(
+            &mut encoder,
+            device,
+            0,
+            &a_view,
+            &b_view,
+            W,
+            H,
+            plan,
+            BlendSpace::Linear,
+        )
+        .expect("pyramid within the device");
     assert!(ok, "pyramid should build for {W}x{H}");
-    let readback = TextureReadback::new(device, W, H);
+    let readback = TextureReadback::new(device, W, H).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &b_tex);
     queue.submit(Some(encoder.finish()));
     row(

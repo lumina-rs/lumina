@@ -313,22 +313,12 @@ impl GlyphAtlas {
 
     /// Creates the GPU texture for the atlas.
     fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Glyph Atlas Texture"),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        })
+        crate::backend::allocate::atlas_texture(
+            device,
+            "Glyph Atlas Texture",
+            size,
+            wgpu::TextureFormat::R8Unorm,
+        )
     }
 
     /// Returns the maximum atlas size.

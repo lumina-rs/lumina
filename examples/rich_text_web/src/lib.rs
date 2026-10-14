@@ -462,7 +462,9 @@ pub async fn main() -> Result<(), JsValue> {
         let resize_closure = Closure::<dyn Fn()>::new(move || {
             resize_canvas(&canvas_clone);
             if let Ok(mut state) = state_clone.try_borrow_mut() {
-                state.app.handle_resize();
+                if let Err(error) = state.app.handle_resize() {
+                    web_sys::console::error_1(&error);
+                }
             }
         });
         js_sys::Reflect::set(&window, &"luminaResize".into(), resize_closure.as_ref())?;
