@@ -320,13 +320,16 @@ fn coverage(image: cosmic_text::SwashImage) -> Vec<u8> {
     match image.content {
         cosmic_text::SwashContent::Mask => image.data,
         cosmic_text::SwashContent::Color => {
-            image.data.chunks_exact(4).map(|rgba| rgba[3]).collect()
+            let (pixels, _) = image.data.as_chunks::<4>();
+            pixels.iter().map(|&[_, _, _, a]| a).collect()
         }
-        cosmic_text::SwashContent::SubpixelMask => image
-            .data
-            .chunks_exact(3)
-            .map(|rgb| ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2])) / 3) as u8)
-            .collect(),
+        cosmic_text::SwashContent::SubpixelMask => {
+            let (pixels, _) = image.data.as_chunks::<3>();
+            pixels
+                .iter()
+                .map(|&[r, g, b]| ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8)
+                .collect()
+        }
     }
 }
 
@@ -3057,6 +3060,33 @@ fn place_on_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_is_one_byte_per_pixel() {
+        let image = |content, data: Vec<u8>| cosmic_text::SwashImage {
+            content,
+            data,
+            ..Default::default()
+        };
+        assert_eq!(
+            coverage(image(cosmic_text::SwashContent::Mask, vec![7, 200])),
+            [7, 200]
+        );
+        assert_eq!(
+            coverage(image(
+                cosmic_text::SwashContent::Color,
+                vec![1, 2, 3, 40, 5, 6, 7, 80]
+            )),
+            [40, 80]
+        );
+        assert_eq!(
+            coverage(image(
+                cosmic_text::SwashContent::SubpixelMask,
+                vec![30, 60, 90, 255, 255, 255]
+            )),
+            [60, 255]
+        );
+    }
 
     #[test]
     fn text_instance_size() {
