@@ -102,8 +102,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
     ("src/backend/polygon_buffer.rs", "PolygonBuffer::new"),
     ("src/backend/style_buffer.rs", "StyleBuffer::grow_buffer"),
     ("src/backend/style_buffer.rs", "StyleBuffer::new"),
-    ("src/compositor/resources.rs", "InstanceBuffer::grow_buffer"),
-    ("src/compositor/resources.rs", "InstanceBuffer::new"),
 ];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.

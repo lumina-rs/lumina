@@ -629,8 +629,9 @@ impl Compositor {
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, &ctx.frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.solid_region_buffer.slice());
-                render_pass.draw(0..6, 0..*count);
+                resources
+                    .solid_region_buffer
+                    .draw(&mut render_pass, 0..*count);
                 drop(render_pass);
 
                 #[cfg(feature = "gpu-profiler")]

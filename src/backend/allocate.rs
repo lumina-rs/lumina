@@ -172,6 +172,31 @@ pub(crate) fn texture(
     Ok(device.create_texture(desc))
 }
 
+/// The most `T` instances one vertex buffer on `device` holds.
+pub(crate) fn instances_per_buffer<T>(device: &wgpu::Device) -> usize {
+    let per_buffer = device.limits().max_buffer_size / std::mem::size_of::<T>().max(1) as u64;
+    usize::try_from(per_buffer).unwrap_or(usize::MAX).max(1)
+}
+
+/// Creates a vertex buffer of `wanted` `T` instances, or of as many as one
+/// buffer on `device` holds where that is fewer, and returns it with the
+/// number it holds. An instance buffer of more spreads them over several
+/// (`compositor::InstanceBuffer`).
+pub(crate) fn instance_buffer<T>(
+    device: &wgpu::Device,
+    label: &str,
+    wanted: usize,
+) -> (wgpu::Buffer, usize) {
+    let held = wanted.clamp(1, instances_per_buffer::<T>(device));
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (held * std::mem::size_of::<T>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (buffer, held)
+}
+
 /// Creates a glyph atlas texture: square, `side` texels wide, cut to the
 /// device's longest side.
 ///

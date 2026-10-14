@@ -600,3 +600,43 @@ fn a_fitted_frame_is_the_same_picture_at_fewer_pixels() {
         "the fitted frame is {worst:?} levels from the full one"
     );
 }
+
+/// More instances than one buffer holds: a device whose buffers stop at
+/// 64 KiB holds 963 quads and 341 styled glyphs a buffer. A grid of 3000 quads
+/// under 64 rows of text draws through several buffers each, and matches the
+/// frame of a device that holds them all in one.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_scene_past_one_instance_buffer_draws_whole() {
+    use lumina::api::Quad;
+    let palette = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.2, 0.8, 0.3),
+        Color::srgb(0.2, 0.4, 0.9),
+        Color::srgb(0.9, 0.8, 0.1),
+    ];
+    let quads: Vec<Quad> = (0..60)
+        .flat_map(|row| (0..50).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            Quad::new()
+                .at(column as f32 * 8.0, row as f32 * 5.0)
+                .size(7.0, 4.0)
+                .color(palette[(row + column) % palette.len()])
+        })
+        .collect();
+    assert_eq!(quads.len(), 3000);
+    let text = laid_out(list(64, H as f32));
+
+    let render = |config: HeadlessConfig| {
+        let mut ctx =
+            pollster::block_on(HeadlessContext::new(config.with_text())).expect("context");
+        ctx.frame(CLEAR)
+            .quads(&quads)
+            .view_tree(&text)
+            .render()
+            .expect("the frame draws")
+    };
+    let chunked = render(HeadlessConfig::new(W, H).max_buffer_size(64 * 1024));
+    let whole = render(HeadlessConfig::new(W, H));
+    assert_eq!(differing(&chunked, &whole), 0);
+}

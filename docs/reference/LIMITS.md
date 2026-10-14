@@ -43,10 +43,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `buffer_capacity()`
 - **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
   `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
   `upload_delta_overflow_is_the_regression_path`,
-  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`,
+  `instances_past_one_buffer_continue_in_the_next`, `a_scene_past_one_instance_buffer_draws_whole`
 
 ### `DEFAULT_BUFFER_CAPACITY`
 
@@ -58,10 +60,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `CompositorState::new`; a second copy of the builder's literal
 - **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
   `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
   `upload_delta_overflow_is_the_regression_path`,
-  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`,
+  `instances_past_one_buffer_continue_in_the_next`, `a_scene_past_one_instance_buffer_draws_whole`
 
 ### `DEFAULT_SOLID_REGION_CAPACITY`
 
@@ -388,7 +392,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** any value works: it is only a first size, and `InstanceBuffer::upload`,
   `upload_delta` and `AppendWriter::write` grow the quad and text buffers within the frame (audit:
   harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** untested
 
 ### `StyleBuffer::INITIAL_CAPACITY`

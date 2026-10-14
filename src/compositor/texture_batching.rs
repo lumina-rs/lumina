@@ -18,6 +18,7 @@ use crate::api::TextureId;
 use crate::backend::buffers::QuadInstance;
 use crate::backend::materials::MaterialCache;
 use crate::backend::textures::TextureManager;
+use crate::compositor::resources::InstanceBuffer;
 
 /// A sub-batch of instances that share the same texture binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,11 +159,13 @@ pub(crate) fn any_instance_has_texture(
 /// `textures` is `Some` and any instance references a texture, draw calls are
 /// split per-texture. Otherwise a single draw call is issued (fast path).
 ///
-/// Indices into `instances` are the vertex buffer's instance indices: the
-/// slice was uploaded at offset 0. Content appended at a per-frame cursor
-/// draws through [`draw_appended_textured_instances`].
+/// Indices into `instances` are `buffer`'s instance indices: the slice was
+/// uploaded at offset 0. Content appended at a per-frame cursor draws through
+/// [`draw_appended_textured_instances`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_textured_instances(
     render_pass: &mut wgpu::RenderPass<'_>,
+    buffer: &InstanceBuffer,
     instances: &[QuadInstance],
     offset: u32,
     count: u32,
@@ -173,6 +176,7 @@ pub(crate) fn draw_textured_instances(
 ) {
     draw_appended_textured_instances(
         render_pass,
+        buffer,
         instances,
         0,
         offset,
@@ -190,6 +194,7 @@ pub(crate) fn draw_textured_instances(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_appended_textured_instances(
     render_pass: &mut wgpu::RenderPass<'_>,
+    buffer: &InstanceBuffer,
     instances: &[QuadInstance],
     instance_base: u32,
     offset: u32,
@@ -209,8 +214,8 @@ pub(crate) fn draw_appended_textured_instances(
             let bind_group =
                 resolve_texture_bind_group(batch.texture_id, textures, fallback_texture, dummy);
             render_pass.set_bind_group(0, bind_group, &[]);
-            render_pass.draw(
-                0..6,
+            buffer.draw(
+                render_pass,
                 (instance_base + batch.start)..(instance_base + batch.end),
             );
         }
@@ -218,8 +223,8 @@ pub(crate) fn draw_appended_textured_instances(
         // Fast path: single texture for all quads
         let tex_bind_group = fallback_texture.unwrap_or(dummy);
         render_pass.set_bind_group(0, tex_bind_group, &[]);
-        render_pass.draw(
-            0..6,
+        buffer.draw(
+            render_pass,
             (instance_base + offset)..(instance_base + offset + count),
         );
     }

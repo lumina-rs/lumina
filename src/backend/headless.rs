@@ -114,6 +114,9 @@ pub struct HeadlessConfig {
     /// The longest side of a 2D texture the device allows, when lower than
     /// the adapter's. See [`max_texture_side`](Self::max_texture_side).
     pub max_texture_side: Option<u32>,
+    /// The largest buffer the device allows, in bytes, when lower than the
+    /// adapter's. See [`max_buffer_size`](Self::max_buffer_size).
+    pub max_buffer_size: Option<u64>,
 }
 
 impl Default for HeadlessConfig {
@@ -130,6 +133,7 @@ impl Default for HeadlessConfig {
             hdr: None,
             report_dropped: false,
             max_texture_side: None,
+            max_buffer_size: None,
         }
     }
 }
@@ -192,6 +196,15 @@ impl HeadlessConfig {
     /// the frame sizes past it fails the test.
     pub fn max_texture_side(mut self, side: u32) -> Self {
         self.max_texture_side = Some(side);
+        self
+    }
+
+    /// Renders on a device whose buffers, and so whose buffer bindings, are
+    /// at most `bytes` long, so a test sees what a scene past one buffer
+    /// draws without building one of 256 MiB. wgpu enforces the limit, so a
+    /// buffer sized past it fails the test.
+    pub fn max_buffer_size(mut self, bytes: u64) -> Self {
+        self.max_buffer_size = Some(bytes);
         self
     }
 
@@ -433,6 +446,14 @@ impl HeadlessContext {
         if let Some(side) = config.max_texture_side {
             required_limits.max_texture_dimension_2d =
                 required_limits.max_texture_dimension_2d.min(side);
+        }
+        if let Some(bytes) = config.max_buffer_size {
+            let limits = &mut required_limits;
+            limits.max_buffer_size = limits.max_buffer_size.min(bytes);
+            limits.max_storage_buffer_binding_size =
+                limits.max_storage_buffer_binding_size.min(bytes);
+            limits.max_uniform_buffer_binding_size =
+                limits.max_uniform_buffer_binding_size.min(bytes);
         }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

@@ -799,15 +799,26 @@ impl TrackedBuffer {
 /// - `background_buffer` — Pass 1a/1b (scene rendering)
 /// - `foreground_buffer` — Pass 4 (overlay rendering)
 ///
+/// # Chunks
+///
+/// One GPU buffer holds as many instances as the device's largest buffer
+/// does (3.9 million 68-byte quads in the 256 MiB lumina asks for); past
+/// that the instances continue in another buffer, and [`draw`](Self::draw)
+/// binds and draws each one a range covers. A scene of any size draws whole.
+///
 /// # Example
 ///
 /// ```rust,ignore
 /// let (count, sync) = buffer.upload(device, queue, &scaled_quads);
-/// render_pass.set_vertex_buffer(1, buffer.slice());
-/// render_pass.draw(0..6, 0..buffer.len() as u32);
+/// buffer.draw(&mut render_pass, 0..buffer.len() as u32);
 /// ```
 pub struct InstanceBuffer<T = CompactInstance> {
-    buffer: TrackedBuffer,
+    /// The instances, `per_chunk` to a buffer: instance `i` is at
+    /// `i % per_chunk` in `chunks[i / per_chunk]`. Every chunk but the last
+    /// is full.
+    chunks: Vec<TrackedBuffer>,
+    /// Instances one chunk holds when full: as many as one device buffer does.
+    per_chunk: usize,
     capacity: usize,
     /// Number of instances currently in the buffer (set after upload)
     len: usize,
@@ -832,20 +843,72 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// * `capacity` - Instances it holds before its first growth
     /// * `label` - Debug label for GPU debugging tools (e.g., RenderDoc)
     pub fn new(device: &wgpu::Device, capacity: usize, label: &'static str) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: (capacity * std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Self {
-            buffer: TrackedBuffer::new(buffer, label),
+        Self::chunked(
+            device,
             capacity,
+            label,
+            allocate::instances_per_buffer::<T>(device),
+        )
+    }
+
+    /// An instance buffer whose chunks hold at most `per_chunk` instances,
+    /// or what one device buffer holds where that is fewer.
+    fn chunked(
+        device: &wgpu::Device,
+        capacity: usize,
+        label: &'static str,
+        per_chunk: usize,
+    ) -> Self {
+        let mut buffer = Self {
+            chunks: Vec::new(),
+            per_chunk: per_chunk.clamp(1, allocate::instances_per_buffer::<T>(device)),
+            capacity: 0,
             len: 0,
             label,
             previous: Vec::new(),
             append_cursor: 0,
+        };
+        buffer.extend_to(device, capacity);
+        buffer
+    }
+
+    /// Makes room for `capacity` instances in all: a last chunk not yet full
+    /// is replaced by a larger one, and full chunks follow it. A replaced
+    /// chunk's instances are gone, as a regrown buffer's always were.
+    fn extend_to(&mut self, device: &wgpu::Device, capacity: usize) {
+        if self.capacity >= capacity.max(1) {
+            return;
+        }
+        let full = self.chunks.len().saturating_sub(1) * self.per_chunk;
+        if self.capacity - full < self.per_chunk && self.chunks.pop().is_some() {
+            self.capacity = full;
+        }
+        while self.capacity < capacity.max(1) {
+            let wanted = (capacity - self.capacity).clamp(1, self.per_chunk);
+            let (buffer, held) = allocate::instance_buffer::<T>(device, self.label, wanted);
+            // A fresh buffer is fresh GPU memory, so its per-frame write log
+            // starts empty — writes to the old one (kept alive by any encoder
+            // that already bound it) can't alias writes to the new one.
+            self.chunks.push(TrackedBuffer::new(buffer, self.label));
+            self.capacity += held;
+        }
+    }
+
+    /// Writes `instances` from instance `start` on, across chunk boundaries.
+    fn write_at(&mut self, queue: &wgpu::Queue, start: usize, instances: &[T]) {
+        let (mut index, mut rest) = (start, instances);
+        while !rest.is_empty() {
+            let local = index % self.per_chunk;
+            let (now, later) = rest.split_at((self.per_chunk - local).min(rest.len()));
+            if let Some(chunk) = self.chunks.get_mut(index / self.per_chunk) {
+                chunk.write(
+                    queue,
+                    (local * std::mem::size_of::<T>()) as u64,
+                    bytemuck::cast_slice(now),
+                );
+            }
+            index += now.len();
+            rest = later;
         }
     }
 
@@ -874,9 +937,7 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
         };
 
         let count = instances.len();
-        if count > 0 {
-            self.buffer.write(queue, 0, bytemuck::cast_slice(instances));
-        }
+        self.write_at(queue, 0, instances);
 
         self.len = count;
         let sync = if reallocated {
@@ -893,27 +954,23 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// that is larger. The old buffer is dropped; any bind groups referencing
     /// it must be rebuilt by the caller.
     fn grow_buffer(&mut self, device: &wgpu::Device, required: usize) {
-        self.capacity = self.capacity.max(required) * 2;
-        // A fresh buffer is fresh GPU memory, so its per-frame write log starts
-        // empty — writes to the old buffer (kept alive by any encoder that
-        // already bound it) can't alias writes to the new one.
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(self.label),
-            size: (self.capacity * std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.buffer = TrackedBuffer::new(buffer, self.label);
+        self.extend_to(device, self.capacity.max(required).saturating_mul(2));
     }
 
-    /// Returns the buffer slice for binding to a render pass.
-    ///
-    /// Use this when setting vertex buffers:
-    /// ```rust,ignore
-    /// render_pass.set_vertex_buffer(1, buffer.slice());
-    /// ```
-    pub fn slice(&self) -> wgpu::BufferSlice<'_> {
-        self.buffer.slice(..)
+    /// Draws instances `range` as unit quads, the pass's pipeline and
+    /// slot-0 quad vertices already set: binds each chunk the range covers at
+    /// vertex slot 1 and draws its part of the range there.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        for (chunk, instances) in chunk_ranges(self.per_chunk, range) {
+            let Some(buffer) = self.chunks.get(chunk) else {
+                return;
+            };
+            pass.set_vertex_buffer(1, buffer.slice(..));
+            pass.draw(
+                0..crate::backend::buffers::QuadVertex::UNIT_QUAD.len() as u32,
+                instances,
+            );
+        }
     }
 
     /// Resets per-frame state for a new frame: returns the [`AppendWriter`]
@@ -926,7 +983,9 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// frame's (the log clear is a no-op in release).
     pub fn begin_frame(&mut self) {
         self.append_cursor = 0;
-        self.buffer.reset_frame_tracking();
+        for chunk in &mut self.chunks {
+            chunk.reset_frame_tracking();
+        }
     }
 
     /// Returns the number of instances currently in the buffer.
@@ -962,13 +1021,28 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
             start_index + instances.len(),
             self.capacity,
         );
-        if instances.is_empty() {
-            return;
-        }
-        let byte_offset = (start_index * std::mem::size_of::<T>()) as u64;
-        self.buffer
-            .write(queue, byte_offset, bytemuck::cast_slice(instances));
+        self.write_at(queue, start_index, instances);
     }
+}
+
+/// The parts of instance `range` in each chunk of `per_chunk` instances: the
+/// chunk's index and the range within it.
+fn chunk_ranges(
+    per_chunk: usize,
+    range: std::ops::Range<u32>,
+) -> impl Iterator<Item = (usize, std::ops::Range<u32>)> {
+    let per_chunk = per_chunk.max(1) as u64;
+    let (mut start, end) = (u64::from(range.start), u64::from(range.end));
+    std::iter::from_fn(move || {
+        (start < end).then(|| {
+            let chunk = start / per_chunk;
+            let base = chunk * per_chunk;
+            let stop = end.min(base + per_chunk);
+            let part = (start - base) as u32..(stop - base) as u32;
+            start = stop;
+            (chunk as usize, part)
+        })
+    })
 }
 
 impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
@@ -1139,10 +1213,7 @@ impl<T: bytemuck::Pod> AppendWriter<'_, T> {
         if end > self.buffer.capacity {
             self.buffer.grow_to(self.device, end);
         }
-        let byte_offset = (start * std::mem::size_of::<T>()) as u64;
-        self.buffer
-            .buffer
-            .write(queue, byte_offset, bytemuck::cast_slice(instances));
+        self.buffer.write_at(queue, start, instances);
         self.buffer.append_cursor = end;
         start as u32
     }
@@ -2357,6 +2428,50 @@ mod tests {
         // Empty write returns the current cursor and leaves it untouched.
         assert_eq!(buffer.append_writer(device).write(queue, &[]), 4);
         assert_eq!(buffer.append_cursor, 4);
+    }
+
+    #[test]
+    fn a_draw_range_splits_at_chunk_boundaries() {
+        let parts = |range| chunk_ranges(5, range).collect::<Vec<_>>();
+        assert_eq!(parts(3..12), [(0, 3..5), (1, 0..5), (2, 0..2)]);
+        assert_eq!(parts(5..10), [(1, 0..5)]);
+        assert_eq!(parts(0..5), [(0, 0..5)]);
+        assert!(parts(7..7).is_empty());
+    }
+
+    /// Instances past what one buffer holds continue in another: growth
+    /// keeps the full chunks and replaces only the partial last one, and
+    /// uploads, delta uploads and appends write across the boundaries.
+    #[test]
+    fn instances_past_one_buffer_continue_in_the_next() {
+        let ctx = test_context();
+        let (device, queue) = (ctx.device(), ctx.queue());
+        let mut buffer = InstanceBuffer::<CompactInstance>::chunked(device, 4, "test_chunks", 5);
+        assert_eq!((buffer.chunks.len(), buffer.capacity), (1, 4));
+
+        let frame: Vec<CompactInstance> =
+            (0..12).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let (_, _, sync) = buffer.upload_delta(device, queue, &frame);
+        assert_eq!(sync, SyncResult::Reallocated);
+        assert_eq!((buffer.chunks.len(), buffer.capacity), (5, 24));
+        let first = buffer.chunks[0].inner.clone();
+
+        let mut moved = frame.clone();
+        moved[4] = make_instance(40.0, 0.0, 0.0);
+        moved[5] = make_instance(50.0, 0.0, 0.0);
+        buffer.begin_frame();
+        let (_, stats, _) = buffer.upload_delta(device, queue, &moved);
+        assert_eq!(stats.dirty_instances, 2);
+
+        buffer.begin_frame();
+        let batch: Vec<CompactInstance> =
+            (0..30).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
+        let mut writer = buffer.append_writer(device);
+        assert_eq!(writer.write(queue, &batch[..3]), 0);
+        assert_eq!(writer.write(queue, &batch), 3);
+        assert_eq!(buffer.capacity, 66);
+        assert!(buffer.chunks[0].inner == first, "a full chunk is kept");
+        flush(device);
     }
 
     // =========================================================================

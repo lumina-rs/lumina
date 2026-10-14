@@ -3206,10 +3206,10 @@ impl Compositor {
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
         render_pass.set_bind_group(2, frame_bind_group, &[]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
         crate::compositor::texture_batching::draw_textured_instances(
             &mut render_pass,
+            &resources.background_buffer,
             &self.state.scaled_quad_buffer,
             start,
             count,
@@ -3330,8 +3330,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        text_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -3442,8 +3441,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        styled_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -3631,8 +3629,7 @@ impl Compositor {
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        vibrant_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -5493,10 +5490,10 @@ impl Compositor {
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_bind_group(2, &frame_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
             crate::compositor::texture_batching::draw_textured_instances(
                 &mut render_pass,
+                &resources.background_buffer,
                 &self.state.scaled_quad_buffer,
                 edit_quad_start,
                 edit_quad_count,
@@ -7080,10 +7077,10 @@ impl Compositor {
                     layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
                     layer_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    layer_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                     if gr.content_count() > 0 {
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut layer_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             gr.content_start(),
                             gr.content_count(),
@@ -7459,9 +7456,9 @@ impl Compositor {
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
                             );
-                            rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut rtt_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 stratum.start,
                                 stratum.count,
@@ -7944,9 +7941,11 @@ impl Compositor {
                     stencil_pass.set_bind_group(2, frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                    resources.background_buffer.draw(
+                        &mut stencil_pass,
+                        gr.stencil_start..gr.stencil_start + gr.stencil_count,
+                    );
                     drop(stencil_pass);
 
                     #[cfg(feature = "gpu-profiler")]
@@ -8007,10 +8006,10 @@ impl Compositor {
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
                             );
-                            content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut content_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 stratum.start,
                                 stratum.count,
@@ -8144,10 +8143,10 @@ impl Compositor {
                     content_pass.set_bind_group(2, frame_bind_group, &[]);
                     content_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut content_pass,
+                        &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
                         gr.content_start(),
                         gr.content_count(),
@@ -8304,8 +8303,6 @@ impl Compositor {
                                         0,
                                         resources.sdf_pipeline.vertex_buffer().slice(..),
                                     );
-                                    rtt_pass
-                                        .set_vertex_buffer(1, resources.background_buffer.slice());
 
                                     // Apply clip_rect as scissor within the RTT, in its
                                     // mask-local pixels.
@@ -8324,6 +8321,7 @@ impl Compositor {
 
                                     crate::compositor::texture_batching::draw_textured_instances(
                                         &mut rtt_pass,
+                                        &resources.background_buffer,
                                         &self.state.scaled_quad_buffer,
                                         stratum.start,
                                         stratum.count,
@@ -8458,7 +8456,6 @@ impl Compositor {
                         rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                         // Draw each group's content with its own scissor rect,
                         // in the RTT's mask-local pixels.
@@ -8479,6 +8476,7 @@ impl Compositor {
 
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut rtt_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 content_gr.content_start(),
                                 content_gr.content_count(),
@@ -8550,9 +8548,8 @@ impl Compositor {
                         mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                         mask_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                        mask_pass.draw(
-                            0..6,
+                        resources.foreground_buffer.draw(
+                            &mut mask_pass,
                             coalesced.mask_instance_start
                                 ..coalesced.mask_instance_start + coalesced.mask_instance_count,
                         );
@@ -8648,10 +8645,10 @@ impl Compositor {
                         render_pass.set_bind_group(2, frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut render_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -8813,10 +8810,10 @@ impl Compositor {
                     render_pass.set_bind_group(2, frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
+                        &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
                         batch_gr.content_start(),
                         batch_gr.content_count(),
@@ -8963,10 +8960,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in plain_groups {
-                render_pass.draw(0..6, start..start + count);
+                text_instance_buffer.draw(&mut render_pass, start..start + count);
             }
             drop(render_pass);
 
@@ -9041,10 +9037,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in styled_groups {
-                render_pass.draw(0..6, start..start + count);
+                styled_instance_buffer.draw(&mut render_pass, start..start + count);
             }
             drop(render_pass);
 
@@ -9105,10 +9100,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in sdf_groups {
-                render_pass.draw(0..6, start..start + count);
+                sdf_instance_buffer.draw(&mut render_pass, start..start + count);
             }
         }
 
@@ -9739,8 +9733,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, instance_buffer.slice());
-        render_pass.draw(0..6, 0..count);
+        instance_buffer.draw(&mut render_pass, 0..count);
 
         Ok(())
     }
@@ -10209,13 +10202,13 @@ impl Compositor {
                     render_pass.set_bind_group(2, &frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
                     // Batch ranges are relative to this call's upload; the
                     // pass's instances were appended at `rtt_instance_base`.
                     // Textured quads bind their texture like the main pass
                     // does, or a raster image flattens to its bare fill.
                     crate::compositor::texture_batching::draw_appended_textured_instances(
                         &mut render_pass,
+                        &resources.rtt_buffer,
                         &render_data.sorted_quads,
                         rtt_instance_base,
                         *start,
@@ -10468,8 +10461,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice());
-        render_pass.draw(0..6, rtt_instances);
+        rtt_text_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
     }
 
@@ -10646,8 +10638,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice());
-        render_pass.draw(0..6, rtt_instances);
+        rtt_sdf_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
     }
 
@@ -10870,8 +10861,10 @@ impl Compositor {
                     stencil_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                    resources.background_buffer.draw(
+                        &mut stencil_pass,
+                        gr.stencil_start..gr.stencil_start + gr.stencil_count,
+                    );
                 }
 
                 // Pass 2: content strata, stencil-tested; backdrop composites
@@ -10915,9 +10908,9 @@ impl Compositor {
                         content_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         content_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut content_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -11212,10 +11205,10 @@ impl Compositor {
                         rtt_pass.set_bind_group(2, &mask_local_offset, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut rtt_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -11327,9 +11320,8 @@ impl Compositor {
                     mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                     mask_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                    mask_pass.draw(
-                        0..6,
+                    resources.foreground_buffer.draw(
+                        &mut mask_pass,
                         mask_instance_start..mask_instance_start + mask_instance_count,
                     );
                 }
@@ -11406,9 +11398,9 @@ impl Compositor {
                         render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut render_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -11475,9 +11467,9 @@ impl Compositor {
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 crate::compositor::texture_batching::draw_textured_instances(
                     &mut render_pass,
+                    &resources.background_buffer,
                     &self.state.scaled_quad_buffer,
                     gr.content_start(),
                     gr.content_count(),
@@ -11581,10 +11573,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in plain_groups {
-            render_pass.draw(0..6, start..start + count);
+            text_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11634,10 +11625,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in styled_groups {
-            render_pass.draw(0..6, start..start + count);
+            styled_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11692,10 +11682,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in sdf_groups {
-            render_pass.draw(0..6, start..start + count);
+            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11832,10 +11821,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
         for &(_clip, start, count) in plain_groups {
-            render_pass.draw(0..6, start..start + count);
+            text_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11879,10 +11867,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
         for &(_clip, start, count) in styled_groups {
-            render_pass.draw(0..6, start..start + count);
+            styled_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11936,10 +11923,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
         for &(_clip, start, count) in sdf_groups {
-            render_pass.draw(0..6, start..start + count);
+            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
