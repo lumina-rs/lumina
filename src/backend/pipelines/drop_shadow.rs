@@ -20,8 +20,8 @@
 //! pointer address — stack-local views alias (the `encode_copy_opaque_isolated`
 //! lesson). This mirrors `ColorMatrixPipeline::encode`.
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 /// GPU uniform block for the drop-shadow shader: the shadow offset in UV
 /// units, the compositing-space flag, and the straight-linear tint.
@@ -238,11 +238,12 @@ impl DropShadowPipeline {
                 crate::backend::BlendSpace::of_format(self.target_format),
             ),
         );
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Drop Shadow Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "Drop Shadow Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Drop Shadow Uniform Bind Group"),

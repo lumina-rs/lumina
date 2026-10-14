@@ -26,10 +26,10 @@
 //!
 //! SIGGRAPH 2015 - ARM "Bandwidth-efficient rendering"
 
+use crate::backend::allocate;
 use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use super::sdf::StencilCompare;
 
@@ -511,11 +511,12 @@ impl DualFilterPipeline {
             offset,
             _padding: 0.0,
         };
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("DualFilter Temp Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "DualFilter Temp Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("DualFilter Temp Uniform Bind Group"),
             layout: &self.uniform_bind_group_layout,
@@ -842,11 +843,12 @@ impl DualFilterStencilPipeline {
             _padding: 0.0,
         };
 
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("DualFilter Stencil Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "DualFilter Stencil Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("DualFilter Stencil Uniform Bind Group"),

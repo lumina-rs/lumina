@@ -24,8 +24,8 @@
 //! GDC 2003 - Kawase, "Frame Buffer Postprocessing Effects in
 //! DOUBLE-S.T.E.A.L (Wreckless)"
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use super::sdf::StencilCompare;
 
@@ -272,12 +272,12 @@ impl KawasePipeline {
             };
 
             // Create a temporary uniform buffer for this specific iteration
-            let temp_uniform_buffer =
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Kawase Temp Uniform Buffer"),
-                    contents: bytemuck::bytes_of(&uniforms),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
+            let temp_uniform_buffer = allocate::buffer_from(
+                device,
+                "Kawase Temp Uniform Buffer",
+                wgpu::BufferUsages::UNIFORM,
+                &uniforms,
+            );
 
             // Create a temporary bind group for the uniforms
             let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
@@ -727,11 +727,12 @@ impl KawaseStencilPipeline {
             };
 
             // Create temporary uniform buffer for this iteration
-            let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Kawase Stencil Uniform Buffer"),
-                contents: bytemuck::bytes_of(&uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let uniform_buffer = allocate::buffer_from(
+                device,
+                "Kawase Stencil Uniform Buffer",
+                wgpu::BufferUsages::UNIFORM,
+                &uniforms,
+            );
 
             let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
             let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

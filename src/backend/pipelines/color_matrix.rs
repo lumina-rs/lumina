@@ -22,8 +22,8 @@
 //! crate docs). This mirrors `BlitPipeline::encode_copy_isolated`. Bind groups
 //! are never keyed by texture-view pointer address — stack-local views alias.
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::api::ColorMatrix;
 
@@ -242,11 +242,12 @@ impl ColorMatrixPipeline {
                 crate::backend::BlendSpace::of_format(self.target_format),
             ),
         );
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Color Matrix Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "Color Matrix Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Color Matrix Uniform Bind Group"),

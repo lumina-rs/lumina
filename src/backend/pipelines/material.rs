@@ -20,6 +20,7 @@
 //!   render each region with dynamic buffer offsets. This avoids the uniform
 //!   race condition where all regions would use the last-written values.
 
+use crate::backend::allocate;
 use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -616,12 +617,12 @@ impl MaterialPipeline {
         let blue_noise_sampler = blue_noise::create_blue_noise_sampler(device);
 
         // Create default polygon buffer (single PolygonData::DEFAULT for initialization)
-        let default_polygon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Default Polygon Buffer"),
-            size: std::mem::size_of::<crate::backend::polygon_buffer::PolygonData>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_polygon_buffer =
+            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonData>(
+                device,
+                "Material Default Polygon Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
 
         // Create auxiliary bind group with blue noise + default polygon buffer
         let auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -912,12 +913,11 @@ impl MaterialPipeline {
             });
 
         // Create uniform buffer (single-region mode)
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Uniform Buffer"),
-            size: std::mem::size_of::<MaterialUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buffer = allocate::buffer_for::<MaterialUniforms>(
+            device,
+            "Material Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         // Create dynamic uniform buffer for multi-region mode
         let max_regions = max_regions.max(1);
@@ -944,12 +944,11 @@ impl MaterialPipeline {
         });
 
         // Create adaptive uniform buffer for temporal path
-        let adaptive_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Adaptive Uniform Buffer"),
-            size: std::mem::size_of::<AdaptiveUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let adaptive_uniform_buffer = allocate::buffer_for::<AdaptiveUniforms>(
+            device,
+            "Material Adaptive Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         Self {
             material_pipeline,

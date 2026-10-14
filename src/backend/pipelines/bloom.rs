@@ -11,8 +11,8 @@
 //! render passes is the classic clobber: a later pass's write lands before an
 //! earlier pass's read executes.
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 /// Texture format of every mip in the chain. Bloom lives in linear light with
 /// values above 1.0, so it needs the same half-float format as the scene.
@@ -370,11 +370,12 @@ impl BloomPipeline {
         uniforms: BloomUniforms,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Bloom Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "Bloom Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Bloom Bind Group"),
             layout: &self.bind_group_layout,

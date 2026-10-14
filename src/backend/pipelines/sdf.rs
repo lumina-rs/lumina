@@ -16,6 +16,7 @@
 //! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
 //! create a stencil-enabled pipeline variant.
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
 
 use crate::backend::buffers::{CompactInstance, QuadVertex};
@@ -523,20 +524,12 @@ impl SdfPipeline {
         // 1x1 transparent dummy scene capture. Caustic shadows weight their
         // tint by the sampled alpha, so passes that bind this dummy (simple
         // path, RTT, the scene render itself) degrade caustic to solid.
-        let dummy_scene_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("SDF Dummy Scene Capture"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        let dummy_scene_texture = allocate::fixed_texture::<1, 1>(
+            device,
+            "SDF Dummy Scene Capture",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let dummy_scene_view =
             dummy_scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let scene_capture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -596,12 +589,11 @@ impl SdfPipeline {
         });
 
         // Create and initialize vertex buffer with unit quad data
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Vertex Buffer"),
-            size: std::mem::size_of_val(&QuadVertex::UNIT_QUAD) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+            device,
+            "SDF Vertex Buffer",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
         queue.write_buffer(
             &vertex_buffer,
             0,
@@ -609,20 +601,12 @@ impl SdfPipeline {
         );
 
         // Create a 1x1 white dummy texture for when no texture is bound
-        let dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("SDF Dummy Texture"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let dummy_texture = allocate::fixed_texture::<1, 1>(
+            device,
+            "SDF Dummy Texture",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &dummy_texture,
@@ -671,12 +655,12 @@ impl SdfPipeline {
         // Create default materials buffer with single default material
         // This matches QuadMaterial::DEFAULT for quads with material_id = 0
         let default_material = crate::backend::materials::QuadMaterial::DEFAULT;
-        let default_materials_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Materials Buffer"),
-            size: std::mem::size_of::<crate::backend::materials::QuadMaterial>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_materials_buffer =
+            allocate::buffer_for::<crate::backend::materials::QuadMaterial>(
+                device,
+                "SDF Default Materials Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
         queue.write_buffer(
             &default_materials_buffer,
             0,
@@ -685,28 +669,28 @@ impl SdfPipeline {
 
         // A single empty gradient at index 0, the "no gradient" placeholder;
         // buffers are zero-initialized, and a zeroed record has no stops.
-        let default_gradients_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Gradients Buffer"),
-            size: std::mem::size_of::<crate::backend::gradients::GradientRecord>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let default_gradient_stops_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Gradient Stops Buffer"),
-            size: std::mem::size_of::<crate::backend::gradients::GradientStop>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_gradients_buffer =
+            allocate::buffer_for::<crate::backend::gradients::GradientRecord>(
+                device,
+                "SDF Default Gradients Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
+        let default_gradient_stops_buffer =
+            allocate::buffer_for::<crate::backend::gradients::GradientStop>(
+                device,
+                "SDF Default Gradient Stops Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
 
         // Create default polygons buffer with a single empty polygon
         // This is index 0 (unused placeholder) - actual polygons start at index 1
         let default_polygon = crate::backend::polygon_buffer::PolygonData::DEFAULT;
-        let default_polygons_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Polygons Buffer"),
-            size: std::mem::size_of::<crate::backend::polygon_buffer::PolygonData>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_polygons_buffer =
+            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonData>(
+                device,
+                "SDF Default Polygons Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
         queue.write_buffer(
             &default_polygons_buffer,
             0,
@@ -718,12 +702,11 @@ impl SdfPipeline {
         let default_style = crate::backend::buffers::InstanceStyle::from_quad(
             &crate::backend::buffers::QuadInstance::DEFAULT,
         );
-        let default_styles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Styles Buffer"),
-            size: std::mem::size_of::<crate::backend::buffers::InstanceStyle>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_styles_buffer = allocate::buffer_for::<crate::backend::buffers::InstanceStyle>(
+            device,
+            "SDF Default Styles Buffer",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
         queue.write_buffer(
             &default_styles_buffer,
             0,
@@ -732,12 +715,12 @@ impl SdfPipeline {
 
         // Empty default shadow buffer (one slot; never indexed when no material
         // has shadows, but storage buffers must be non-zero-sized).
-        let default_shadows_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Default Shadows Buffer"),
-            size: std::mem::size_of::<crate::backend::materials::ShadowInstance>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_shadows_buffer =
+            allocate::buffer_for::<crate::backend::materials::ShadowInstance>(
+                device,
+                "SDF Default Shadows Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
 
         // Create combined materials + gradients + polygons + styles + shadows bind group
         let default_materials_gradients_bind_group =
@@ -861,12 +844,12 @@ impl SdfPipeline {
         uniforms: &SdfFrameUniforms,
         scene: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        use wgpu::util::DeviceExt;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("SDF Frame Uniforms"),
-            contents: uniforms.as_bytes(),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let buffer = allocate::buffer_from(
+            device,
+            "SDF Frame Uniforms",
+            wgpu::BufferUsages::UNIFORM,
+            uniforms,
+        );
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SDF Frame Data Bind Group"),
             layout: &self.frame_data_bind_group_layout,

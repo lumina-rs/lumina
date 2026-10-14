@@ -76,6 +76,7 @@ pub const PORTABLE_TEXTURE_LIMIT: u32 = 4096;
 /// wgpu's recommended default; each further frame adds a frame of latency.
 pub(crate) const MAX_FRAME_LATENCY: u32 = 2;
 
+pub(crate) mod allocate;
 pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;

@@ -32,6 +32,8 @@
 //!     .build(&device, &queue, format)?;
 //! ```
 
+use crate::backend::allocate;
+
 mod blit;
 mod blur;
 mod blur_plan;
@@ -115,20 +117,15 @@ pub(crate) fn shader_time(seconds: f64) -> f32 {
     seconds.rem_euclid(SHADER_TIME_PERIOD) as f32
 }
 
-/// A bind group over a uniform buffer of its own holding `bytes`, for a
+/// A bind group over a uniform buffer of its own holding `uniforms`, for a
 /// `layout` whose one binding is that buffer.
-pub(crate) fn uniform_bind_group(
+pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     label: &str,
-    bytes: &[u8],
+    uniforms: &T,
 ) -> wgpu::BindGroup {
-    use wgpu::util::DeviceExt;
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytes,
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
+    let buffer = allocate::buffer_from(device, label, wgpu::BufferUsages::UNIFORM, uniforms);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout,

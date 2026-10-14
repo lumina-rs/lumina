@@ -7,6 +7,8 @@
 //! The 64x64 R8 texture (~4KB) tiles seamlessly and provides excellent
 //! dithering quality for material compositing.
 
+use crate::backend::allocate;
+
 /// Size of the blue noise texture (64x64 pixels).
 pub const BLUE_NOISE_SIZE: u32 = 64;
 
@@ -295,20 +297,12 @@ pub fn create_blue_noise_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Blue Noise Texture"),
-        size: wgpu::Extent3d {
-            width: BLUE_NOISE_SIZE,
-            height: BLUE_NOISE_SIZE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    let texture = allocate::fixed_texture::<BLUE_NOISE_SIZE, BLUE_NOISE_SIZE>(
+        device,
+        "Blue Noise Texture",
+        wgpu::TextureFormat::R8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
 
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {

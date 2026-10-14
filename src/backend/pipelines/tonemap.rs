@@ -9,8 +9,8 @@
 //! - **Reinhard (extended)** — softer, preserves more highlight detail
 //! - **Passthrough** — no tone mapping (for HDR displays with PQ/scRGB)
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 /// GPU-side uniform data for the tone mapping pass.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -186,22 +186,13 @@ impl TonemapPipeline {
             ..Default::default()
         });
 
-        let no_bloom = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Tonemap No-Bloom Texture"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let no_bloom = allocate::fixed_texture::<1, 1>(
+            device,
+            "Tonemap No-Bloom Texture",
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default());
 
         Self {
             pipeline,
@@ -231,11 +222,12 @@ impl TonemapPipeline {
         )
         .entered();
         // Create isolated uniform buffer for this frame
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Tonemap Uniform Buffer"),
-            contents: bytemuck::bytes_of(&params.uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_buffer = allocate::buffer_from(
+            device,
+            "Tonemap Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &params.uniforms,
+        );
 
         // Create bind group with source texture + sampler + uniforms
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

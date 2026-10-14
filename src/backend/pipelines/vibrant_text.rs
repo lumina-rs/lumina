@@ -12,6 +12,7 @@
 //! - Support for primary and secondary text colors
 
 use super::view_bind_group::ViewBindGroup;
+use crate::backend::allocate;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -296,12 +297,11 @@ impl VibrantTextPipeline {
         });
 
         // Create unit quad vertex buffer
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vibrant Text Vertex Buffer"),
-            size: std::mem::size_of::<[QuadVertex; 6]>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+            device,
+            "Vibrant Text Vertex Buffer",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
 
         Self {
             pipeline,
@@ -415,7 +415,7 @@ impl VibrantTextPipeline {
             device,
             &self.uniform_bind_group_layout,
             "VibrantTextUniforms",
-            bytemuck::bytes_of(uniforms),
+            uniforms,
         )
     }
 

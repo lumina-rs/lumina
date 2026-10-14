@@ -5,6 +5,7 @@
 //! - [`StyledTextPipeline`] - Extended with outline and shadow effects
 
 use super::view_bind_group::ViewBindGroup;
+use crate::backend::allocate;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -197,12 +198,11 @@ impl TextPipeline {
         });
 
         // Create and initialize vertex buffer with unit quad data
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Text Vertex Buffer"),
-            size: std::mem::size_of_val(&QuadVertex::UNIT_QUAD) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+            device,
+            "Text Vertex Buffer",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
         queue.write_buffer(
             &vertex_buffer,
             0,
@@ -300,7 +300,7 @@ impl TextPipeline {
             device,
             &self.uniform_bind_group_layout,
             "TextUniforms",
-            bytemuck::bytes_of(uniforms),
+            uniforms,
         )
     }
 }
@@ -433,12 +433,11 @@ impl StyledTextPipeline {
         });
 
         // Create and initialize vertex buffer with unit quad data
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Styled Text Vertex Buffer"),
-            size: std::mem::size_of_val(&QuadVertex::UNIT_QUAD) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+            device,
+            "Styled Text Vertex Buffer",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
         queue.write_buffer(
             &vertex_buffer,
             0,
@@ -536,7 +535,7 @@ impl StyledTextPipeline {
             device,
             &self.uniform_bind_group_layout,
             "TextUniforms",
-            bytemuck::bytes_of(uniforms),
+            uniforms,
         )
     }
 }

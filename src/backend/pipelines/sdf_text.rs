@@ -17,6 +17,7 @@
 //! | Best for | Body text, fixed-size labels | Headlines, animated text |
 
 use super::view_bind_group::ViewBindGroup;
+use crate::backend::allocate;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -205,12 +206,11 @@ impl SdfTextPipeline {
         });
 
         // Create and initialize vertex buffer with unit quad data
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("SDF Text Vertex Buffer"),
-            size: std::mem::size_of_val(&QuadVertex::UNIT_QUAD) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+            device,
+            "SDF Text Vertex Buffer",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
         queue.write_buffer(
             &vertex_buffer,
             0,
@@ -307,7 +307,7 @@ impl SdfTextPipeline {
             device,
             &self.uniform_bind_group_layout,
             "SdfTextUniforms",
-            bytemuck::bytes_of(uniforms),
+            uniforms,
         )
     }
 }
