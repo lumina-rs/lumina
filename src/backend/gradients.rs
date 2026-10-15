@@ -45,6 +45,8 @@
 use bytemuck::{Pod, Zeroable};
 use thiserror::Error;
 
+use super::runs::Runs;
+use super::table_rows::{TableRow, TableRows};
 use crate::api::Color;
 
 // ============================================================================
@@ -730,6 +732,59 @@ pub enum GradientError {
     /// Failed to create GPU buffer.
     #[error("Failed to create gradient buffer: {0}")]
     BufferCreation(String),
+
+    /// A gradient table was sized past what the device binds.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] super::OverDeviceLimit),
+}
+
+/// A gradient as the table interns it: its record with the run of stops left
+/// at zero, and its stops, which the stop table lays out where it has room.
+#[derive(Debug, Clone)]
+struct GradientRow {
+    record: GradientRecord,
+    stops: std::sync::Arc<[GradientStop]>,
+}
+
+impl GradientRow {
+    fn new(gradient: &GradientDefinition) -> Self {
+        Self {
+            record: GradientRecord {
+                params0: gradient.params0,
+                params1: gradient.params1,
+                gradient_type: gradient.gradient_type as u32,
+                tile_mode: gradient.tile_mode as u32,
+                color_space: gradient.color_space as u32,
+                first_stop: 0,
+                stop_count: gradient.stops.len() as u32,
+                _padding: [0; 3],
+            },
+            stops: gradient.stops.as_slice().into(),
+        }
+    }
+
+    /// The key its stops are laid out under; `None` without stops.
+    fn stops_key(&self) -> Option<u64> {
+        (!self.stops.is_empty()).then(|| Runs::key(&self.stops))
+    }
+}
+
+/// Two gradients that intern alike render alike: everything a gradient draws
+/// with is in its record's bytes and its stops'.
+impl TableRow for GradientRow {
+    fn key(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = crate::hash::FastHasher::default();
+        hasher.write(bytemuck::bytes_of(&self.record));
+        hasher.write_u64(Runs::key(&self.stops));
+        hasher.finish()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(&self.record) == bytemuck::bytes_of(&other.record)
+            && bytemuck::cast_slice::<GradientStop, u8>(&self.stops)
+                == bytemuck::cast_slice::<GradientStop, u8>(&other.stops)
+    }
 }
 
 /// Manages gradient definitions on the GPU.
@@ -738,6 +793,22 @@ pub enum GradientError {
 /// Each gradient is a record in one storage table and a run of stops in a
 /// second; the SDF pipeline binds both in its group 1, and materials name a
 /// gradient by the id [`add`](Self::add) returns.
+///
+/// # Lifecycle
+///
+/// Identical gradients share a row. A gradient a [`Quad`](crate::Quad)
+/// registers as it converts lives while render calls register it or draw a
+/// material that reads it, so an animated gradient frees the last frame's row
+/// for this frame's. One added through [`add`](Self::add) is pinned until
+/// [`unpin_all`](Self::unpin_all).
+///
+/// # Limit
+///
+/// The table holds as many gradients as one storage binding does (two
+/// million in the 128 MiB lumina asks for), and the stop table as many stops
+/// (four million). A new gradient past either gets [`NO_ROW`](super::NO_ROW);
+/// a material reading it gets none either, and its quad is not drawn and is
+/// reported.
 ///
 /// # Example
 ///
@@ -769,17 +840,11 @@ pub enum GradientError {
 /// gradients.sync(&device, &queue)?;
 /// ```
 pub struct GradientBuffer {
-    records: Vec<GradientRecord>,
-    stops: Vec<GradientStop>,
-    /// Content hash → id, so re-adding an identical definition returns the
-    /// existing entry. Styles are rebuilt every frame and hand their gradient
-    /// to [`add`](GradientBuffer::add) each time; without interning, a single
-    /// animated gradient quad would append a new record per frame and churn
-    /// its material id (which embeds the gradient id) along with it.
-    lookup: std::collections::HashMap<u64, u32>,
-    records_gpu: GrowableTable,
-    stops_gpu: GrowableTable,
-    dirty: bool,
+    rows: TableRows<GradientRow>,
+    gpu: wgpu::Buffer,
+    /// Records the GPU table holds.
+    capacity: usize,
+    stops: Runs<GradientStop>,
 }
 
 impl GradientBuffer {
@@ -794,52 +859,92 @@ impl GradientBuffer {
     /// The buffer starts with a single "empty" gradient at index 0. When
     /// `material.gradient_id == 0`, the shader falls back to simple 2-color
     /// gradient behavior.
+    ///
+    /// # Errors
+    /// [`GradientError::OverDeviceLimit`] only for a table the device cannot
+    /// bind; its rows are cut to what it binds first.
     pub fn new(device: &wgpu::Device) -> Result<Self, GradientError> {
+        let max_rows = super::allocate::table_rows::<GradientRecord>(device);
+        let capacity = Self::INITIAL_CAPACITY.min(max_rows);
+        let empty = GradientRow {
+            record: GradientRecord::zeroed(),
+            stops: std::sync::Arc::new([]),
+        };
         Ok(Self {
-            records: vec![GradientRecord::zeroed()], // Index 0 = empty
-            stops: Vec::new(),
-            lookup: std::collections::HashMap::new(),
-            records_gpu: GrowableTable::new::<GradientRecord>(
-                device,
-                "Gradient Storage Buffer",
-                Self::INITIAL_CAPACITY,
-            ),
-            stops_gpu: GrowableTable::new::<GradientStop>(
+            rows: TableRows::new(empty, max_rows),
+            gpu: Self::create_table(device, capacity)?,
+            capacity,
+            stops: Runs::new(
                 device,
                 "Gradient Stop Storage Buffer",
                 Self::INITIAL_STOP_CAPACITY,
-            ),
-            dirty: true,
+            )?,
         })
     }
 
-    /// Adds a gradient and returns its ID (1-indexed).
+    fn create_table(device: &wgpu::Device, rows: usize) -> Result<wgpu::Buffer, GradientError> {
+        Ok(super::allocate::table_buffer::<GradientRecord>(
+            device,
+            "Gradient Storage Buffer",
+            rows,
+        )?)
+    }
+
+    /// Adds a gradient, pinned, and returns its ID (1-indexed).
     ///
     /// ID 0 is reserved for "no gradient" (uses simple 2-color gradient in material).
-    /// The returned ID can be used with `Material::advanced_gradient(id)`.
+    /// The returned ID can be used with `Material::advanced_gradient(id)`, and
+    /// stays valid across frames that do not draw it.
     ///
     /// Identical definitions are interned: adding the same gradient twice
-    /// returns the same ID and stores one entry.
+    /// returns the same ID and stores one entry. [`NO_ROW`](super::NO_ROW)
+    /// when the tables are as long as the device binds.
     pub fn add(&mut self, gradient: &GradientDefinition) -> u32 {
-        let hash = hash_gradient(gradient);
-        if let Some(&id) = self.lookup.get(&hash) {
-            return id;
+        self.insert(gradient, true)
+    }
+
+    /// Registers a gradient for the current render call and returns its ID,
+    /// as [`add`](Self::add) but unpinned: the row lives while render calls
+    /// register it or draw a material that reads it.
+    pub(crate) fn intern(&mut self, gradient: &GradientDefinition) -> u32 {
+        self.insert(gradient, false)
+    }
+
+    fn insert(&mut self, gradient: &GradientDefinition, pin: bool) -> u32 {
+        let row = GradientRow::new(gradient);
+        let new = self.rows.find(&row).is_none();
+        if new
+            && let Some(key) = row.stops_key()
+            && !self.stops.has_room(key, row.stops.len())
+        {
+            return super::NO_ROW;
         }
-        let id = self.records.len() as u32;
-        self.records.push(GradientRecord {
-            params0: gradient.params0,
-            params1: gradient.params1,
-            gradient_type: gradient.gradient_type as u32,
-            tile_mode: gradient.tile_mode as u32,
-            color_space: gradient.color_space as u32,
-            first_stop: self.stops.len() as u32,
-            stop_count: gradient.stops.len() as u32,
-            _padding: [0; 3],
-        });
-        self.stops.extend_from_slice(&gradient.stops);
-        self.lookup.insert(hash, id);
-        self.dirty = true;
+        let Some(id) = self.rows.intern(row.clone(), pin) else {
+            return super::NO_ROW;
+        };
+        if new && let Some(key) = row.stops_key() {
+            self.stops.add_user(key, row.stops.len());
+        }
         id
+    }
+
+    /// Unpins every gradient added with [`add`](Self::add); each is then kept
+    /// only while render calls draw a material that reads it.
+    pub fn unpin_all(&mut self) {
+        self.rows.unpin_all();
+    }
+
+    /// Ends a render call once it has recorded its draws: keeps the gradients
+    /// `read` names (those the live materials read), and frees every unpinned
+    /// one the call neither registered nor read.
+    pub(crate) fn end_render_call(&mut self, read: impl IntoIterator<Item = u32>) {
+        self.rows.mark_drawn(read);
+        let stops = &mut self.stops;
+        self.rows.end_call(|row| {
+            if let Some(key) = row.stops_key() {
+                stops.remove_user(key);
+            }
+        });
     }
 
     /// Syncs gradient data to the GPU.
@@ -851,20 +956,49 @@ impl GradientBuffer {
     /// - `SyncResult::NoChanges` if buffer was already up-to-date
     /// - `SyncResult::Updated` if data was uploaded in place
     /// - `SyncResult::Reallocated` if either table was recreated (bind groups must be rebuilt)
+    ///
+    /// # Errors
+    /// [`GradientError::OverDeviceLimit`] only if a table grew past what the
+    /// device binds, which interning never lets it.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, GradientError> {
-        if !self.dirty {
-            return Ok(super::SyncResult::NoChanges);
+        let relaid = self.stops.is_stale();
+        let mut reallocated = relaid
+            && self.stops.lay_out(
+                device,
+                queue,
+                self.rows
+                    .live_rows()
+                    .filter_map(|(_, row)| Some((row.stops_key()?, &row.stops[..]))),
+            )?;
+        let written = self.rows.take_written();
+        let len = self.rows.rows().len();
+        // A layout moves runs: every record's first stop is uploaded again.
+        let mut range = if relaid { Some(0..len) } else { written };
+        if len > self.capacity {
+            let capacity = (self.capacity.max(len) * 2).min(self.rows.max_rows());
+            self.gpu = Self::create_table(device, capacity)?;
+            self.capacity = capacity;
+            reallocated = true;
+            range = Some(0..len);
         }
-
-        let records_grew = self.records_gpu.upload(device, queue, &self.records);
-        let stops_grew = self.stops_gpu.upload(device, queue, &self.stops);
-        self.dirty = false;
-
-        Ok(if records_grew || stops_grew {
+        let Some(range) = range else {
+            return Ok(super::SyncResult::NoChanges);
+        };
+        let stops = &self.stops;
+        let staged: Vec<GradientRecord> = self.rows.rows()[range.clone()]
+            .iter()
+            .map(|row| GradientRecord {
+                first_stop: row.stops_key().map_or(0, |key| stops.offset(key)),
+                ..row.record
+            })
+            .collect();
+        let at = (range.start * std::mem::size_of::<GradientRecord>()) as wgpu::BufferAddress;
+        queue.write_buffer(&self.gpu, at, bytemuck::cast_slice(&staged));
+        Ok(if reallocated {
             super::SyncResult::Reallocated
         } else {
             super::SyncResult::Updated
@@ -876,88 +1010,23 @@ impl GradientBuffer {
     /// Bind it with [`stops_gpu_buffer`](Self::stops_gpu_buffer) through
     /// `SdfPipeline::create_materials_gradients_bind_group`.
     pub fn gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.records_gpu.buffer
+        &self.gpu
     }
 
     /// The GPU table of every gradient's stops, which the records index into.
     pub fn stops_gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.stops_gpu.buffer
+        self.stops.gpu_buffer()
     }
 
-    /// Returns the number of gradients (including the empty one at index 0).
+    /// Returns the number of live gradients, the empty one at index 0 included.
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.rows.live()
     }
 
-    /// Returns true if no user gradients have been added.
+    /// Returns true if no user gradients are live.
     pub fn is_empty(&self) -> bool {
-        self.records.len() <= 1 // Only the default empty gradient
+        self.len() <= 1
     }
-
-    /// Clears all gradients except the default empty one at index 0.
-    pub fn clear(&mut self) {
-        self.records.truncate(1);
-        self.stops.clear();
-        self.lookup.clear();
-        self.dirty = true;
-    }
-}
-
-/// A storage buffer that holds a table of `Pod` rows, reallocated at twice the
-/// row count when an upload outgrows it.
-struct GrowableTable {
-    buffer: wgpu::Buffer,
-    label: &'static str,
-    /// Rows the buffer holds.
-    capacity: usize,
-}
-
-impl GrowableTable {
-    fn new<T: Pod>(device: &wgpu::Device, label: &'static str, capacity: usize) -> Self {
-        Self {
-            buffer: Self::allocate::<T>(device, label, capacity),
-            label,
-            capacity,
-        }
-    }
-
-    fn allocate<T: Pod>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: (capacity * std::mem::size_of::<T>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    /// Uploads `rows` from offset 0, first reallocating if they outgrow the
-    /// buffer. Returns whether it reallocated, after which bind groups that
-    /// hold the old buffer must be rebuilt.
-    fn upload<T: Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rows: &[T]) -> bool {
-        let grew = rows.len() > self.capacity;
-        if grew {
-            self.capacity = rows.len() * 2;
-            self.buffer = Self::allocate::<T>(device, self.label, self.capacity);
-        }
-        if !rows.is_empty() {
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(rows));
-        }
-        grew
-    }
-}
-
-/// Hashes everything a gradient draws with, for interning: two gradients
-/// that hash alike render alike.
-fn hash_gradient(gradient: &GradientDefinition) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = crate::hash::FastHasher::default();
-    (gradient.gradient_type as u32).hash(&mut hasher);
-    (gradient.tile_mode as u32).hash(&mut hasher);
-    (gradient.color_space as u32).hash(&mut hasher);
-    bytemuck::bytes_of(&gradient.params0).hash(&mut hasher);
-    bytemuck::bytes_of(&gradient.params1).hash(&mut hasher);
-    bytemuck::cast_slice::<GradientStop, u8>(&gradient.stops).hash(&mut hasher);
-    hasher.finish()
 }
 
 // ============================================================================
@@ -973,32 +1042,35 @@ mod tests {
     const GREEN: Color = Color::linear_rgb(0.0, 1.0, 0.0);
     const BLUE: Color = Color::linear_rgb(0.0, 0.0, 1.0);
 
-    /// Interning keys on the definition's bytes, so equal gradients must hash
-    /// equal (or the buffer grows without bound) and differing ones must not
-    /// (or two gradients would share one entry and render as each other).
+    /// Interning keys on the definition's bytes, so equal gradients must key
+    /// equal (or the table holds a row per repeat) and differing ones must
+    /// not (or two gradients would share one entry and render as each other).
     #[test]
-    fn hash_gradient_distinguishes_definitions() {
+    fn gradient_keys_distinguish_definitions() {
         let a = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
         let same = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 1.0).build();
-        assert_eq!(hash_gradient(&a), hash_gradient(&same));
+        assert_eq!(GradientRow::new(&a).key(), GradientRow::new(&same).key());
 
         let angle = Gradient::linear(90.0)
             .stop(RED, 0.0)
             .stop(BLUE, 1.0)
             .build();
-        assert_ne!(hash_gradient(&a), hash_gradient(&angle));
+        assert_ne!(GradientRow::new(&a).key(), GradientRow::new(&angle).key());
 
         let color = Gradient::linear(0.0)
             .stop(RED, 0.0)
             .stop(GREEN, 1.0)
             .build();
-        assert_ne!(hash_gradient(&a), hash_gradient(&color));
+        assert_ne!(GradientRow::new(&a).key(), GradientRow::new(&color).key());
 
         let position = Gradient::linear(0.0).stop(RED, 0.0).stop(BLUE, 0.5).build();
-        assert_ne!(hash_gradient(&a), hash_gradient(&position));
+        assert_ne!(
+            GradientRow::new(&a).key(),
+            GradientRow::new(&position).key()
+        );
 
         let conic = Gradient::conic().stop(RED, 0.0).stop(BLUE, 1.0).build();
-        assert_ne!(hash_gradient(&a), hash_gradient(&conic));
+        assert_ne!(GradientRow::new(&a).key(), GradientRow::new(&conic).key());
     }
 
     /// `GradientRecord` in `sdf.wgsl`: two vec4s, then five u32s padded to a
@@ -1354,5 +1426,115 @@ mod tests {
 
         let blended = target.flattened_to(Color::WHITE).lerp(&target, 1.0);
         assert_eq!(blended, target);
+    }
+
+    fn buffer_on(config: crate::HeadlessConfig) -> (crate::HeadlessContext, GradientBuffer) {
+        let ctx = pollster::block_on(crate::HeadlessContext::new(config.software()))
+            .expect("software GPU for gradient table tests");
+        let gradients = GradientBuffer::new(ctx.device()).expect("gradient tables");
+        (ctx, gradients)
+    }
+
+    /// A distinct gradient per `n`: its angle `n` hundredths of a degree.
+    fn angled(n: u32) -> GradientDefinition {
+        Gradient::linear(n as f32 / 100.0)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .build()
+    }
+
+    /// A gradient animated through its angle registers a new row each render
+    /// call; the last call's row is freed, so the table holds one call's
+    /// gradients. One a live material reads stays, and so does a pinned one.
+    #[test]
+    fn gradients_live_while_registered_read_or_pinned() {
+        let (ctx, mut gradients) = buffer_on(crate::HeadlessConfig::new(16, 16));
+        for call in 0..50 {
+            gradients.intern(&angled(call));
+            gradients.sync(ctx.device(), ctx.queue()).expect("sync");
+            gradients.end_render_call([]);
+            assert_eq!(
+                gradients.len(),
+                2,
+                "call {call}: the empty one and the frame's"
+            );
+        }
+
+        let read = gradients.intern(&angled(1000));
+        let pinned = gradients.add(&angled(2000));
+        for _ in 0..5 {
+            gradients.end_render_call([read]);
+        }
+        assert_eq!(
+            gradients.len(),
+            3,
+            "the empty one, the read one and the pinned one"
+        );
+        assert_eq!(gradients.intern(&angled(2000)), pinned);
+        gradients.unpin_all();
+        gradients.end_render_call([read]);
+        gradients.end_render_call([read]);
+        assert_eq!(gradients.len(), 2, "unpinned, it lives only while read");
+    }
+
+    /// Gradients with the same stops share their run, and the stop table is
+    /// laid out from the live gradients when new stops arrive.
+    #[test]
+    fn identical_stops_share_a_run_laid_out_from_live_gradients() {
+        let (ctx, mut gradients) = buffer_on(crate::HeadlessConfig::new(16, 16));
+        gradients.intern(&angled(1));
+        gradients.intern(&angled(2));
+        gradients.sync(ctx.device(), ctx.queue()).expect("sync");
+        assert_eq!(
+            (gradients.stops.laid_out(), gradients.stops.total()),
+            (1, 2)
+        );
+
+        gradients.end_render_call([]);
+        gradients.end_render_call([]);
+        let green = Gradient::linear(0.0)
+            .stop(GREEN, 0.0)
+            .stop(RED, 1.0)
+            .build();
+        gradients.intern(&green);
+        gradients.sync(ctx.device(), ctx.queue()).expect("sync");
+        assert_eq!(
+            (gradients.stops.laid_out(), gradients.stops.total()),
+            (1, 2)
+        );
+    }
+
+    /// On a device whose buffers stop at 64 KiB the table holds 1024 records
+    /// of 64 bytes and 2048 stops of 32: a gradient past either gets no row.
+    #[test]
+    fn gradients_past_what_the_device_binds_have_no_row() {
+        let (ctx, mut gradients) =
+            buffer_on(crate::HeadlessConfig::new(16, 16).max_buffer_size(64 * 1024));
+        let held: Vec<u32> = (0..1023).map(|n| gradients.intern(&angled(n))).collect();
+        assert!(held.iter().all(|&id| id != crate::backend::NO_ROW));
+        assert_eq!(gradients.intern(&angled(1023)), crate::backend::NO_ROW);
+        assert_eq!(gradients.intern(&angled(7)), held[7]);
+        gradients
+            .sync(ctx.device(), ctx.queue())
+            .expect("a table the device binds");
+
+        gradients.end_render_call([]);
+        gradients.end_render_call([]);
+        let stops = |n: usize, color: Color| {
+            (0..n)
+                .fold(Gradient::linear(0.0), |g, i| {
+                    g.stop(color, i as f32 / n as f32)
+                })
+                .build()
+        };
+        assert_ne!(gradients.intern(&stops(2000, RED)), crate::backend::NO_ROW);
+        assert_eq!(
+            gradients.intern(&stops(100, BLUE)),
+            crate::backend::NO_ROW,
+            "2100 stops"
+        );
+        gradients
+            .sync(ctx.device(), ctx.queue())
+            .expect("2000 stops fit");
     }
 }

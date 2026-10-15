@@ -41,6 +41,7 @@ use std::hash::{Hash, Hasher};
 
 use bytemuck::{Pod, Zeroable};
 
+use super::runs::Runs;
 use super::table_rows::{TableRow, TableRows};
 
 use crate::ColorScheme;
@@ -2289,7 +2290,7 @@ impl MaterialRow {
 
     /// The key its shadow list is laid out under; `None` without shadows.
     fn shadow_key(&self) -> Option<u64> {
-        (!self.shadows.is_empty()).then(|| hash_shadow_instances(&self.shadows))
+        (!self.shadows.is_empty()).then(|| Runs::key(&self.shadows))
     }
 }
 
@@ -2298,7 +2299,7 @@ impl TableRow for MaterialRow {
         use std::hash::Hasher;
         let mut hasher = crate::hash::FastHasher::default();
         hasher.write_u64(self.material.content_hash());
-        hasher.write_u64(hash_shadow_instances(&self.shadows));
+        hasher.write_u64(Runs::key(&self.shadows));
         hasher.finish()
     }
 
@@ -2350,20 +2351,7 @@ pub struct MaterialCache {
     gpu: wgpu::Buffer,
     /// Rows the GPU table holds.
     capacity: usize,
-    shadow_gpu: wgpu::Buffer,
-    /// Shadows the GPU shadow table holds.
-    shadow_capacity: usize,
-    /// The most shadows the device binds.
-    max_shadows: usize,
-    /// How many live materials use each shadow list, by its key, and its
-    /// length.
-    shadow_users: crate::hash::FastHashMap<u64, (usize, usize)>,
-    /// The shadows of every list a live material uses: what a layout holds.
-    shadow_total: usize,
-    /// Where the last layout put each list.
-    shadow_offsets: crate::hash::FastHashMap<u64, u32>,
-    /// A live list has no place in the last layout.
-    layout_stale: bool,
+    shadows: Runs<ShadowInstance>,
     hits: usize,
     misses: usize,
 }
@@ -2379,38 +2367,26 @@ impl MaterialCache {
     /// bind; its rows are cut to what it binds first.
     pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
         let max_rows = super::allocate::table_rows::<QuadMaterial>(device);
-        let max_shadows = super::allocate::table_rows::<ShadowInstance>(device);
         let capacity = Self::INITIAL_CAPACITY.min(max_rows);
-        let shadow_capacity = Self::INITIAL_CAPACITY.min(max_shadows);
         Ok(Self {
             rows: TableRows::new(
                 MaterialRow::new(QuadMaterial::DEFAULT, std::sync::Arc::new([])),
                 max_rows,
             ),
-            gpu: Self::create_table::<QuadMaterial>(device, "Material Storage Buffer", capacity)?,
+            gpu: Self::create_table(device, capacity)?,
             capacity,
-            shadow_gpu: Self::create_table::<ShadowInstance>(
-                device,
-                "Shadow Storage Buffer",
-                shadow_capacity,
-            )?,
-            shadow_capacity,
-            max_shadows,
-            shadow_users: crate::hash::FastHashMap::default(),
-            shadow_total: 0,
-            shadow_offsets: crate::hash::FastHashMap::default(),
-            layout_stale: false,
+            shadows: Runs::new(device, "Shadow Storage Buffer", Self::INITIAL_CAPACITY)?,
             hits: 0,
             misses: 0,
         })
     }
 
-    fn create_table<T>(
-        device: &wgpu::Device,
-        label: &str,
-        rows: usize,
-    ) -> Result<wgpu::Buffer, MaterialError> {
-        Ok(super::allocate::table_buffer::<T>(device, label, rows)?)
+    fn create_table(device: &wgpu::Device, rows: usize) -> Result<wgpu::Buffer, MaterialError> {
+        Ok(super::allocate::table_buffer::<QuadMaterial>(
+            device,
+            "Material Storage Buffer",
+            rows,
+        )?)
     }
 
     /// Interns a material (and its box-shadow list), pinned, and returns its
@@ -2439,8 +2415,7 @@ impl MaterialCache {
         let new = self.rows.find(&row).is_none();
         if new
             && let Some(key) = row.shadow_key()
-            && !self.shadow_users.contains_key(&key)
-            && self.shadow_total + row.shadows.len() > self.max_shadows
+            && !self.shadows.has_room(key, row.shadows.len())
         {
             return super::NO_ROW;
         }
@@ -2449,7 +2424,9 @@ impl MaterialCache {
         };
         if new {
             self.misses += 1;
-            self.use_shadows(&row);
+            if let Some(key) = row.shadow_key() {
+                self.shadows.add_user(key, row.shadows.len());
+            }
         } else {
             self.hits += 1;
         }
@@ -2471,10 +2448,12 @@ impl MaterialCache {
     /// Use this for per-frame animation of material properties: quads holding
     /// the ID draw the new values on the next render.
     pub fn update(&mut self, id: u32, material: QuadMaterial) -> bool {
-        let Some(old) = self.rows.get(id).cloned() else {
+        let Some(old) = self.rows.get(id) else {
             return false;
         };
-        Self::release_shadows(&mut self.shadow_users, &mut self.shadow_total, &old);
+        if let Some(key) = old.shadow_key() {
+            self.shadows.remove_user(key);
+        }
         self.rows
             .set(id, MaterialRow::new(material, std::sync::Arc::new([])))
     }
@@ -2497,76 +2476,19 @@ impl MaterialCache {
     /// registered nor drew.
     pub(crate) fn end_render_call(&mut self, drawn: impl IntoIterator<Item = u32>) {
         self.rows.mark_drawn(drawn);
-        let (users, total) = (&mut self.shadow_users, &mut self.shadow_total);
-        self.rows
-            .end_call(|row| Self::release_shadows(users, total, row));
-    }
-
-    /// Counts a new row's use of its shadow list; a list no live row used
-    /// before needs the table laid out again.
-    fn use_shadows(&mut self, row: &MaterialRow) {
-        let Some(key) = row.shadow_key() else {
-            return;
-        };
-        let (users, _) = self
-            .shadow_users
-            .entry(key)
-            .or_insert((0, row.shadows.len()));
-        if *users == 0 {
-            self.shadow_total += row.shadows.len();
-            self.layout_stale |= !self.shadow_offsets.contains_key(&key);
-        }
-        *users += 1;
-    }
-
-    /// Ends a freed or replaced row's use of its shadow list.
-    fn release_shadows(
-        users: &mut crate::hash::FastHashMap<u64, (usize, usize)>,
-        total: &mut usize,
-        row: &MaterialRow,
-    ) {
-        let Some(key) = row.shadow_key() else {
-            return;
-        };
-        if let Some((count, len)) = users.get_mut(&key) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                *total = total.saturating_sub(*len);
-                users.remove(&key);
-            }
-        }
-    }
-
-    /// Lays the shadow lists live materials use out in the shadow table, each
-    /// once, and uploads it. Returns whether the table was reallocated.
-    fn lay_out_shadows(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<bool, MaterialError> {
-        let mut table = Vec::with_capacity(self.shadow_total);
-        self.shadow_offsets.clear();
-        for (_, row) in self.rows.live_rows() {
+        let shadows = &mut self.shadows;
+        self.rows.end_call(|row| {
             if let Some(key) = row.shadow_key() {
-                self.shadow_offsets.entry(key).or_insert_with(|| {
-                    let offset = table.len() as u32;
-                    table.extend_from_slice(&row.shadows);
-                    offset
-                });
+                shadows.remove_user(key);
             }
-        }
-        let reallocated = table.len() > self.shadow_capacity;
-        if reallocated {
-            let capacity = (self.shadow_capacity.max(table.len()) * 2).min(self.max_shadows);
-            self.shadow_gpu =
-                Self::create_table::<ShadowInstance>(device, "Shadow Storage Buffer", capacity)?;
-            self.shadow_capacity = capacity;
-        }
-        if !table.is_empty() {
-            queue.write_buffer(&self.shadow_gpu, 0, bytemuck::cast_slice(&table));
-        }
-        self.layout_stale = false;
-        Ok(reallocated)
+        });
+    }
+
+    /// The gradients the live materials read: the gradient rows they keep.
+    pub(crate) fn gradient_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.rows
+            .live_rows()
+            .flat_map(|(_, row)| [row.material.gradient_id, row.material.border_gradient_id])
     }
 
     /// Uploads the materials and shadows changed since the last sync,
@@ -2586,15 +2508,22 @@ impl MaterialCache {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, MaterialError> {
-        let relaid = self.layout_stale;
-        let mut reallocated = relaid && self.lay_out_shadows(device, queue)?;
+        let relaid = self.shadows.is_stale();
+        let mut reallocated = relaid
+            && self.shadows.lay_out(
+                device,
+                queue,
+                self.rows
+                    .live_rows()
+                    .filter_map(|(_, row)| Some((row.shadow_key()?, &row.shadows[..]))),
+            )?;
         let written = self.rows.take_written();
         let len = self.rows.rows().len();
+        // A layout moves runs: every material's offset is uploaded again.
         let mut range = if relaid { Some(0..len) } else { written };
         if len > self.capacity {
             let capacity = (self.capacity.max(len) * 2).min(self.rows.max_rows());
-            self.gpu =
-                Self::create_table::<QuadMaterial>(device, "Material Storage Buffer", capacity)?;
+            self.gpu = Self::create_table(device, capacity)?;
             self.capacity = capacity;
             reallocated = true;
             range = Some(0..len);
@@ -2602,14 +2531,11 @@ impl MaterialCache {
         let Some(range) = range else {
             return Ok(super::SyncResult::NoChanges);
         };
-        let offsets = &self.shadow_offsets;
+        let shadows = &self.shadows;
         let staged: Vec<QuadMaterial> = self.rows.rows()[range.clone()]
             .iter()
             .map(|row| QuadMaterial {
-                shadow_offset: row
-                    .shadow_key()
-                    .and_then(|key| offsets.get(&key).copied())
-                    .unwrap_or(0),
+                shadow_offset: row.shadow_key().map_or(0, |key| shadows.offset(key)),
                 ..row.material
             })
             .collect();
@@ -2629,7 +2555,7 @@ impl MaterialCache {
 
     /// The GPU shadow table, for binding at `@group(1) @binding(4)`.
     pub fn shadow_gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.shadow_gpu
+        self.shadows.gpu_buffer()
     }
 
     /// Returns the number of live materials, the default included.
@@ -2646,15 +2572,6 @@ impl MaterialCache {
     pub fn stats(&self) -> (usize, usize) {
         (self.hits, self.misses)
     }
-}
-
-/// Hashes a shadow list by its raw GPU bytes. Padding in [`ShadowInstance`] is
-/// zeroed by [`Shadow::to_instance`], so the hash is deterministic.
-fn hash_shadow_instances(instances: &[ShadowInstance]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = crate::hash::FastHasher::default();
-    bytemuck::cast_slice::<ShadowInstance, u8>(instances).hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(test)]
@@ -3172,17 +3089,17 @@ mod tests {
         let b = cache.intern(shadowed(1).border(2.0, Color::WHITE));
         assert_ne!(a, b);
         cache.sync(ctx.device(), ctx.queue()).expect("sync");
-        assert_eq!((cache.shadow_offsets.len(), cache.shadow_total), (1, 1));
+        assert_eq!((cache.shadows.laid_out(), cache.shadows.total()), (1, 1));
 
         cache.end_render_call([]);
         cache.end_render_call([]);
-        assert_eq!(cache.shadow_total, 0, "no live material uses the list");
+        assert_eq!(cache.shadows.total(), 0, "no live material uses the list");
 
         let c = cache.intern(shadowed(2));
         let d = cache.intern(shadowed(3));
         cache.sync(ctx.device(), ctx.queue()).expect("sync");
         assert_eq!(
-            cache.shadow_offsets.len(),
+            cache.shadows.laid_out(),
             2,
             "only the live lists are laid out"
         );

@@ -642,14 +642,14 @@ fn a_scene_past_one_instance_buffer_draws_whole() {
 }
 
 /// Tables past what the device binds: on 64 KiB buffers the style table holds
-/// 512 appearances, the polygon table 226 polygons and the material table 109
-/// materials beside their default rows. Quads past them are not drawn and the frame reports each; the quads
+/// 512 appearances, the polygon table 226 polygons, the material table 109
+/// materials beside their default rows, and the stop table 2048 stops. Quads past them are not drawn and the frame reports each; the quads
 /// with rows draw where they are, and so does everything after the dropped.
 #[test]
 #[ignore = "requires GPU backend"]
 fn quads_past_a_full_table_are_dropped_and_reported() {
     use lumina::api::{Quad, Style};
-    use lumina::{Dropped, Shape};
+    use lumina::{Dropped, Gradient, Shape};
     let context = || {
         pollster::block_on(HeadlessContext::new(
             HeadlessConfig::new(W, H).max_buffer_size(64 * 1024),
@@ -738,4 +738,42 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .render()
         .expect("the frame draws");
     assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 11);
+
+    // A gradient of 2100 stops, past the stop table's 2048: neither it nor
+    // the material reading it has a row. A two-stop gradient beside it draws.
+    let stops = |n: usize, color: Color| {
+        (0..n)
+            .fold(Gradient::linear(0.0), |g, i| {
+                g.stop(color, i as f32 / n as f32)
+            })
+            .build()
+    };
+    let graded = [
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(100.0, 100.0)
+            .with_style(Style::new().inline_gradient(stops(2100, Color::WHITE))),
+        Quad::new()
+            .at(200.0, 0.0)
+            .size(100.0, 100.0)
+            .with_style(Style::new().inline_gradient(stops(2, Color::WHITE))),
+    ];
+    let mut ctx = context();
+    ctx.allow_dropped(Dropped::TableFull, "the test passes the stop table");
+    let pixels = ctx
+        .frame(CLEAR)
+        .quads(&graded)
+        .render()
+        .expect("the frame draws");
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 1);
+    assert_eq!(
+        at(&pixels, 50, 50),
+        at(&pixels, W - 1, H - 1),
+        "no row, not drawn"
+    );
+    assert_eq!(
+        at(&pixels, 250, 50),
+        [255, 255, 255],
+        "the two-stop one draws"
+    );
 }

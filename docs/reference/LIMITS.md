@@ -440,10 +440,15 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the gradient record table
 - **Derived from:** any value works: `sync` reallocates at twice the record count before it uploads,
   in the same frame, and `sync_tables` rebuilds the SDF bind group on `Reallocated`
-- **Past it:** a 33rd record reallocates once and every gradient draws. Records are interned and never
-  cleared, so a gradient that animates adds a record (and its stops) each frame it changes, for the
-  compositor's life
-- **Tested by:** `gradients_past_the_tables_first_size_all_draw`
+- **Past it:** a 33rd record reallocates once and every gradient draws. Records are interned, and a
+  gradient lives while render calls register it or draw a material that reads it, or while pinned
+  through `GradientBuffer::add`, so an animated gradient frees the last frame's record for this
+  frame's. The table grows to what one storage binding holds (two million records in 128 MiB); a
+  new gradient past that gets `NO_ROW`, as does a material reading it, and its quad counts as
+  `Dropped::TableFull`
+- **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
+  `gradients_live_while_registered_read_or_pinned`,
+  `gradients_past_what_the_device_binds_have_no_row`
 
 ### `GradientBuffer::INITIAL_STOP_CAPACITY`
 
@@ -456,9 +461,14 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the same frame, and reports `Reallocated` so the bind group is rebuilt; two stops for each starting
   record is the fewest a blend has.
 - **Past it:** a 65th stop reallocates once and every gradient draws. A gradient holds any number of
-  stops; there is no cap per gradient.
+  stops; there is no cap per gradient. Identical stops share one run, laid out from the live
+  gradients, so the table holds their stops; it grows to what one storage binding holds (four
+  million stops in 128 MiB), and a gradient whose stops are past that gets `NO_ROW` and its quad
+  counts as `Dropped::TableFull`
 - **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
-  `every_stop_of_a_many_stop_gradient_draws`
+  `every_stop_of_a_many_stop_gradient_draws`,
+  `a_gradient_keeps_its_stops_as_the_stop_table_is_laid_out_again`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ### `PolygonBuffer::INITIAL_CAPACITY`
 

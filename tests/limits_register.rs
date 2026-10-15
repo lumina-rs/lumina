@@ -14,8 +14,7 @@
 //! - a cap is written inline (`for _ in 0..16`, `.min(4096)`, `max_x: 64`)
 //!   rather than as a named constant, and is not in the literal allowlist;
 //! - a GPU texture or buffer is created outside `backend::allocate`, which
-//!   holds every size against the device's limits, at a site not yet listed
-//!   in [`UNCHECKED_CREATIONS`].
+//!   holds every size against the device's limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -82,11 +81,6 @@ const ALLOCATE: &str = "src/backend/allocate.rs";
 /// wgpu's resource-creating `Device` methods. Each takes one descriptor, which
 /// tells them from same-named methods of other types.
 const CREATION_METHODS: &[&str] = &["create_texture", "create_buffer", "create_buffer_init"];
-
-/// Sites, as file and enclosing item, that still create a GPU resource without
-/// `backend::allocate`. Shortened as sites move into it; never lengthened.
-const UNCHECKED_CREATIONS: &[(&str, &str)] =
-    &[("src/backend/gradients.rs", "GrowableTable::allocate")];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
 #[derive(Debug)]
@@ -807,36 +801,22 @@ fn problems(
         ));
     }
 
-    problems.extend(creation_problems(&scan.creations, UNCHECKED_CREATIONS));
+    problems.extend(creation_problems(&scan.creations));
     problems
 }
 
-/// Creations outside [`ALLOCATE`] that `unchecked` does not list, and entries
-/// of `unchecked` no creation matches.
-fn creation_problems(creations: &[Creation], unchecked: &[(&str, &str)]) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut matched = BTreeSet::new();
-    for creation in creations {
-        let key = (creation.file.as_str(), creation.scope.as_str());
-        if unchecked.contains(&key) {
-            matched.insert(key);
-        } else {
-            problems.push(format!(
+/// Every creation outside [`ALLOCATE`].
+fn creation_problems(creations: &[Creation]) -> Vec<String> {
+    creations
+        .iter()
+        .map(|creation| {
+            format!(
                 "{}:{}: `{}` in `{}` creates a GPU resource outside {ALLOCATE}. Create it \
                  through `backend::allocate`, which holds its size against the device's limits",
                 creation.file, creation.line, creation.method, creation.scope
-            ));
-        }
-    }
-    for &(file, scope) in unchecked {
-        if !matched.contains(&(file, scope)) {
-            problems.push(format!(
-                "`UNCHECKED_CREATIONS` lists `{file}` `{scope}`, which creates nothing outside \
-                 {ALLOCATE} now: delete the entry"
-            ));
-        }
-    }
-    problems
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -1010,7 +990,7 @@ mod scanner {
     /// `create_buffer_init` is a wgpu creation; same-named methods with other
     /// arities, test code and the allocate module itself are not.
     #[test]
-    fn gpu_creations_outside_allocate_are_found_and_held_to_the_list() {
+    fn gpu_creations_outside_allocate_are_found_and_refused() {
         let scan = scan_source(
             "struct Atlas;
              impl Atlas {
@@ -1038,17 +1018,14 @@ mod scanner {
             ]
         );
 
-        let listed = creation_problems(&scan.creations, &[("src/fixture.rs", "Atlas::grow")]);
-        assert!(listed.is_empty(), "{listed:?}");
-
-        let unlisted = creation_problems(&scan.creations, &[("src/fixture.rs", "gone")]).join("\n");
+        let refused = creation_problems(&scan.creations).join("\n");
         for expected in [
             "`create_texture` in `Atlas::grow` creates a GPU resource outside",
-            "lists `src/fixture.rs` `gone`, which creates nothing",
+            "`create_buffer_init` in `Atlas::grow` creates a GPU resource outside",
         ] {
             assert!(
-                unlisted.contains(expected),
-                "missing `{expected}` in:\n{unlisted}"
+                refused.contains(expected),
+                "missing `{expected}` in:\n{refused}"
             );
         }
 

@@ -19,8 +19,7 @@
 //! is a `const` assertion in a generic function: `cargo build` and `cargo
 //! test` evaluate it, `cargo check` does not.
 //!
-//! `tests/limits_register.rs` lists the creation calls still made anywhere
-//! else, and fails on a new one.
+//! `tests/limits_register.rs` fails on a creation call made anywhere else.
 
 use std::fmt;
 

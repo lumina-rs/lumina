@@ -9725,6 +9725,10 @@ impl Compositor {
         resources
             .materials
             .end_render_call(resources.styles.material_ids());
+        // After the materials: a gradient lives while a live material reads it.
+        resources
+            .gradients
+            .end_render_call(resources.materials.gradient_ids());
         let dropped = resources.styles.take_dropped();
         self.state
             .fidelity

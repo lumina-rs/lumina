@@ -99,6 +99,7 @@ pub mod polygon_buffer;
 mod raster_decode;
 pub mod readback;
 pub mod render_targets;
+mod runs;
 pub mod screenshot;
 pub mod shaders;
 pub mod style_buffer;

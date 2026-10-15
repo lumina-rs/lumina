@@ -1,9 +1,10 @@
-//! The material table holds what a render call draws and the materials an app
-//! pinned, however long the compositor runs; each material's box-shadows are
-//! a run in the shadow table, laid out again as the live materials change.
+//! The material and gradient tables hold what a render call draws and what an
+//! app pinned, however long the compositor runs; each material's box-shadows
+//! and each gradient's stops are a run in a table beside it, laid out again as
+//! the live rows change.
 
 use lumina::api::{Quad, Style};
-use lumina::{Color, HeadlessConfig, HeadlessContext, Shadow};
+use lumina::{Color, Gradient, HeadlessConfig, HeadlessContext, Shadow};
 
 const W: u32 = 400;
 const H: u32 = 140;
@@ -78,4 +79,55 @@ fn a_material_keeps_its_shadow_as_the_shadow_table_is_laid_out_again() {
     assert_eq!(materials, Some(4), "the default, yellow, blue and green");
     assert_eq!(around(&last, 300), around(&first, 300), "blue's shadow");
     assert_eq!(around(&last, 160), around(&first, 160), "green's shadow");
+}
+
+/// A 60 px square at `x` filled left to right through `colors`.
+fn graded(x: f32, colors: &[Color]) -> Quad {
+    let last = (colors.len() - 1).max(1) as f32;
+    let gradient = colors
+        .iter()
+        .enumerate()
+        .fold(Gradient::linear(0.0), |g, (i, &c)| {
+            g.stop(c, i as f32 / last)
+        })
+        .in_oklab()
+        .build();
+    Quad::new()
+        .at(x, 40.0)
+        .size(60.0, 60.0)
+        .with_style(Style::new().inline_gradient(gradient))
+}
+
+/// A gradient that keeps drawing while the others come and go: the stop
+/// table is laid out again, its run moves down into a freed gradient's and
+/// the next gradient's run covers where it was, though only the new
+/// gradient's record was written, and it still draws its own stops.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_gradient_keeps_its_stops_as_the_stop_table_is_laid_out_again() {
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H))).expect("context");
+    let (red, white, black) = (Color::srgb(1.0, 0.0, 0.0), Color::WHITE, Color::BLACK);
+    let first_red = graded(20.0, &[red, white, red]);
+    let blue = graded(300.0, &[Color::srgb(0.0, 0.0, 1.0), white]);
+    let green = graded(160.0, &[Color::srgb(0.0, 1.0, 0.0), black]);
+    let yellow = graded(20.0, &[Color::srgb(1.0, 1.0, 0.0), black]);
+
+    let first = ctx
+        .frame(CLEAR)
+        .quads(&[first_red, blue.clone(), green.clone()])
+        .render()
+        .expect("red, blue and green");
+    ctx.frame(CLEAR)
+        .quads(&[blue.clone(), green.clone()])
+        .render()
+        .expect("without red");
+    let last = ctx
+        .frame(CLEAR)
+        .quads(&[yellow, blue, green])
+        .render()
+        .expect("yellow in red's place");
+
+    assert_eq!(around(&last, 300), around(&first, 300), "blue's stops");
+    assert_eq!(around(&last, 160), around(&first, 160), "green's stops");
 }
