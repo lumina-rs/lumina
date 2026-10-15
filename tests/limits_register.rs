@@ -74,7 +74,7 @@ const UNDERIVED_CEILING: usize = 17;
 
 /// Entries no test drives past their limit. Lowered as tests are written;
 /// never raised.
-const UNTESTED_CEILING: usize = 20;
+const UNTESTED_CEILING: usize = 18;
 
 /// The module that creates every GPU texture and buffer.
 const ALLOCATE: &str = "src/backend/allocate.rs";
@@ -85,13 +85,8 @@ const CREATION_METHODS: &[&str] = &["create_texture", "create_buffer", "create_b
 
 /// Sites, as file and enclosing item, that still create a GPU resource without
 /// `backend::allocate`. Shortened as sites move into it; never lengthened.
-const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
-    ("src/backend/gradients.rs", "GrowableTable::allocate"),
-    ("src/backend/materials.rs", "MaterialBuffer::grow_buffer"),
-    ("src/backend/materials.rs", "MaterialBuffer::new"),
-    ("src/backend/materials.rs", "ShadowBuffer::new"),
-    ("src/backend/materials.rs", "ShadowBuffer::sync"),
-];
+const UNCHECKED_CREATIONS: &[(&str, &str)] =
+    &[("src/backend/gradients.rs", "GrowableTable::allocate")];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
 #[derive(Debug)]

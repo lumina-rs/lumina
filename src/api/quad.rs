@@ -700,7 +700,7 @@ impl Quad {
                 built = built.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(built)
+                cache.intern(built)
             } else {
                 0
             }
@@ -717,7 +717,7 @@ impl Quad {
                 mat = mat.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(mat)
+                cache.intern(mat)
             } else {
                 0 // Compositor doesn't support materials
             }

@@ -41,6 +41,8 @@ use std::hash::{Hash, Hasher};
 
 use bytemuck::{Pod, Zeroable};
 
+use super::table_rows::{TableRow, TableRows};
+
 use crate::ColorScheme;
 use crate::api::Color;
 
@@ -384,6 +386,10 @@ pub enum MaterialError {
     /// Material buffer sync failed.
     #[error("Material buffer sync failed: {0}")]
     SyncFailed(String),
+
+    /// A material table was sized past what the device binds.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] super::OverDeviceLimit),
 
     /// `Material::build()` was called on a material carrying box-shadows.
     ///
@@ -924,7 +930,7 @@ const _SHADOW_INSTANCE_SIZE_CHECK: () = {
 impl QuadMaterial {
     /// Default material with all effects disabled.
     ///
-    /// This is the material at index 0 in any MaterialBuffer. Quads with
+    /// This is the material at index 0 in any MaterialCache. Quads with
     /// `material_id = 0` use this, meaning no material effects are applied.
     pub const DEFAULT: Self = Self {
         border_width: 0.0,
@@ -1053,10 +1059,9 @@ impl QuadMaterial {
         for c in &self.border_color {
             c.to_bits().hash(&mut hasher);
         }
-        // Shadow appearance is fully captured by the (offset, count) range:
-        // identical shadow lists intern to the same range (see MaterialCache),
-        // so equal ranges imply equal shadows.
-        self.shadow_offset.hash(&mut hasher);
+        // The shadow list is not part of the material: `MaterialCache` hashes
+        // it beside the material, and the offset is where its shadow table
+        // lays the list out, not what the material looks like.
         self.shadow_count.hash(&mut hasher);
         self.shadow_mode.hash(&mut hasher);
         self.shadow_saturation_boost.to_bits().hash(&mut hasher);
@@ -1199,9 +1204,8 @@ impl QuadMaterial {
 #[derive(Debug, Clone)]
 pub struct Material {
     inner: QuadMaterial,
-    /// Box-shadow list. Interned into the shadow buffer (and the resulting
-    /// `(offset, count)` range written onto `inner`) when the material is
-    /// added to a [`MaterialCache`]. Empty = no shadows.
+    /// Box-shadow list, which a [`MaterialCache`] keeps beside the material
+    /// and lays out in its shadow table. Empty = no shadows.
     shadows: Vec<Shadow>,
 }
 
@@ -1212,9 +1216,9 @@ impl Default for Material {
 }
 
 impl From<QuadMaterial> for Material {
-    /// A pre-built [`QuadMaterial`] is a shadowless `Material` (its baked-in
-    /// `shadow_offset`/`shadow_count` range is preserved as-is). Lets callers
-    /// intern raw materials and builder materials through the same path.
+    /// A pre-built [`QuadMaterial`] is a shadowless `Material`: shadows come
+    /// only from a `Material`'s own list. Lets callers intern raw materials
+    /// and builder materials through the same path.
     fn from(inner: QuadMaterial) -> Self {
         Self {
             inner,
@@ -2267,316 +2271,69 @@ impl Material {
     }
 }
 
-/// Manages material storage and GPU buffer.
-///
-/// Materials are stored in a **storage buffer** (bind group 3, binding 0)
-/// which allows dynamic sizing without the 64KB uniform buffer limit.
-///
-/// The default material (all effects disabled) is always at index 0.
-/// Quads with `material_id = 0` have no material effects applied.
-///
-/// # Thread Safety
-///
-/// This type is not thread-safe. For multi-threaded access, wrap in
-/// appropriate synchronization primitives.
-pub struct MaterialBuffer {
-    materials: Vec<QuadMaterial>,
-    gpu_buffer: wgpu::Buffer,
-    bind_group_layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
-    dirty: bool,
-    capacity: usize,
+/// A material as the table interns it: its [`QuadMaterial`] with the shadow
+/// offset left at zero, and its box-shadow list, which the shadow table lays
+/// out where it has room.
+#[derive(Debug, Clone)]
+struct MaterialRow {
+    material: QuadMaterial,
+    shadows: std::sync::Arc<[ShadowInstance]>,
 }
 
-impl MaterialBuffer {
-    /// Initial capacity for the material buffer.
-    const INITIAL_CAPACITY: usize = 64;
-
-    /// Creates a new material buffer with default material at index 0.
-    ///
-    /// # Arguments
-    /// * `device` - The wgpu device for buffer creation
-    ///
-    /// # Errors
-    /// Returns `MaterialError::BufferCreation` if GPU buffer allocation fails.
-    pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
-        let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size = (capacity * std::mem::size_of::<QuadMaterial>()) as wgpu::BufferAddress;
-
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Material Bind Group Layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT, // Materials accessed in fragment shader only
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Material Bind Group"),
-            layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: gpu_buffer.as_entire_binding(),
-            }],
-        });
-
-        // Start with default material at index 0
-        let materials = vec![QuadMaterial::DEFAULT];
-
-        Ok(Self {
-            materials,
-            gpu_buffer,
-            bind_group_layout,
-            bind_group,
-            dirty: true,
-            capacity,
-        })
+impl MaterialRow {
+    fn new(mut material: QuadMaterial, shadows: std::sync::Arc<[ShadowInstance]>) -> Self {
+        material.shadow_offset = 0;
+        material.shadow_count = shadows.len() as u32;
+        Self { material, shadows }
     }
 
-    /// Adds a material and returns its ID.
-    ///
-    /// This operation is infallible - materials are stored in a Vec.
-    pub fn add(&mut self, material: QuadMaterial) -> u32 {
-        let id = self.materials.len() as u32;
-        self.materials.push(material);
-        self.dirty = true;
-        id
-    }
-
-    /// Updates an existing material.
-    ///
-    /// # Panics
-    /// Panics if `id` is out of bounds. Use `get()` to check first.
-    pub fn update(&mut self, id: u32, material: QuadMaterial) {
-        self.materials[id as usize] = material;
-        self.dirty = true;
-    }
-
-    /// Gets a material by ID, if it exists.
-    pub fn get(&self, id: u32) -> Option<&QuadMaterial> {
-        self.materials.get(id as usize)
-    }
-
-    /// Uploads changes to GPU if dirty.
-    ///
-    /// # Arguments
-    /// * `device` - The wgpu device (needed if buffer needs to grow)
-    /// * `queue` - The wgpu queue for buffer writes
-    ///
-    /// # Returns
-    /// - `SyncResult::NoChanges` if buffer was already up-to-date
-    /// - `SyncResult::Updated` if data was uploaded in place
-    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
-    ///
-    /// # Errors
-    /// Returns `MaterialError::SyncFailed` if buffer write fails.
-    pub fn sync(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<super::SyncResult, MaterialError> {
-        if !self.dirty {
-            return Ok(super::SyncResult::NoChanges);
-        }
-
-        // Check if we need to grow the buffer
-        let reallocated = if self.materials.len() > self.capacity {
-            self.grow_buffer(device)?;
-            true
-        } else {
-            false
-        };
-
-        // Upload data
-        let data = bytemuck::cast_slice(&self.materials);
-        queue.write_buffer(&self.gpu_buffer, 0, data);
-
-        self.dirty = false;
-
-        Ok(if reallocated {
-            super::SyncResult::Reallocated
-        } else {
-            super::SyncResult::Updated
-        })
-    }
-
-    /// Grows the GPU buffer to accommodate more materials.
-    fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), MaterialError> {
-        // Double capacity
-        self.capacity = self.capacity.max(self.materials.len()) * 2;
-        let buffer_size =
-            (self.capacity * std::mem::size_of::<QuadMaterial>()) as wgpu::BufferAddress;
-
-        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Recreate bind group with new buffer
-        self.bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Material Bind Group"),
-            layout: &self.bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.gpu_buffer.as_entire_binding(),
-            }],
-        });
-
-        Ok(())
-    }
-
-    /// Returns the bind group for shader access.
-    #[deprecated(note = "Use gpu_buffer() with combined bind group instead")]
-    pub fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
-    }
-
-    /// Returns the bind group layout for pipeline creation.
-    #[deprecated(note = "Use SdfPipeline::materials_gradients_bind_group_layout() instead")]
-    pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.bind_group_layout
-    }
-
-    /// Returns a reference to the underlying GPU buffer.
-    ///
-    /// Use this with `GradientBuffer::gpu_buffer()` to create a combined bind group
-    /// via `SdfPipeline::materials_gradients_bind_group_layout()`.
-    pub fn gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.gpu_buffer
-    }
-
-    /// Returns the number of materials (including default at index 0).
-    pub fn len(&self) -> usize {
-        self.materials.len()
-    }
-
-    /// Returns true if only the default material exists.
-    pub fn is_empty(&self) -> bool {
-        self.materials.len() <= 1
-    }
-
-    /// Clears all materials except the default at index 0.
-    ///
-    /// Use this at the start of each frame if materials are recreated.
-    pub fn clear(&mut self) {
-        self.materials.truncate(1);
-        self.dirty = true;
+    /// The key its shadow list is laid out under; `None` without shadows.
+    fn shadow_key(&self) -> Option<u64> {
+        (!self.shadows.is_empty()).then(|| hash_shadow_instances(&self.shadows))
     }
 }
 
-/// GPU storage buffer of [`ShadowInstance`]s, bound at `@group(1) @binding(4)`.
-///
-/// Materials reference a contiguous `(offset, count)` slice of this buffer.
-/// Unlike [`MaterialBuffer`] it owns no bind group of its own — it is one
-/// binding of the shared SDF group — so it only manages the GPU buffer,
-/// growth, and upload. Mirrors the grow/sync lifecycle of `MaterialBuffer`.
-pub struct ShadowBuffer {
-    shadows: Vec<ShadowInstance>,
-    gpu_buffer: wgpu::Buffer,
-    dirty: bool,
-    capacity: usize,
-}
-
-impl ShadowBuffer {
-    const INITIAL_CAPACITY: usize = 64;
-
-    /// Creates an empty shadow buffer.
-    fn new(device: &wgpu::Device) -> Self {
-        let capacity = Self::INITIAL_CAPACITY;
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Shadow Storage Buffer"),
-            size: (capacity * std::mem::size_of::<ShadowInstance>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Self {
-            // Empty: index 0 is the first real shadow. Materials with
-            // shadow_count == 0 never index the buffer.
-            shadows: Vec::new(),
-            gpu_buffer,
-            dirty: true,
-            capacity,
-        }
+impl TableRow for MaterialRow {
+    fn key(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = crate::hash::FastHasher::default();
+        hasher.write_u64(self.material.content_hash());
+        hasher.write_u64(hash_shadow_instances(&self.shadows));
+        hasher.finish()
     }
 
-    /// Appends shadow instances, returning nothing (caller tracks the range).
-    fn extend(&mut self, instances: &[ShadowInstance]) {
-        self.shadows.extend_from_slice(instances);
-        self.dirty = true;
-    }
-
-    /// Number of shadow instances currently buffered.
-    fn len(&self) -> usize {
-        self.shadows.len()
-    }
-
-    /// Uploads changes to the GPU, growing the buffer if needed.
-    fn sync(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> Result<super::SyncResult, MaterialError> {
-        if !self.dirty {
-            return Ok(super::SyncResult::NoChanges);
-        }
-
-        let reallocated = if self.shadows.len() > self.capacity {
-            self.capacity = self.capacity.max(self.shadows.len()) * 2;
-            self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Shadow Storage Buffer"),
-                size: (self.capacity * std::mem::size_of::<ShadowInstance>())
-                    as wgpu::BufferAddress,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            true
-        } else {
-            false
-        };
-
-        // Empty Vec uploads nothing; the (capacity-sized) buffer still exists.
-        queue.write_buffer(&self.gpu_buffer, 0, bytemuck::cast_slice(&self.shadows));
-        self.dirty = false;
-
-        Ok(if reallocated {
-            super::SyncResult::Reallocated
-        } else {
-            super::SyncResult::Updated
-        })
-    }
-
-    /// The underlying GPU buffer, for binding into the shared SDF group.
-    fn gpu_buffer(&self) -> &wgpu::Buffer {
-        &self.gpu_buffer
-    }
-
-    /// Clears all shadows. Call at the start of a frame that rebuilds materials.
-    fn clear(&mut self) {
-        self.shadows.clear();
-        self.dirty = true;
+    fn same(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(&self.material) == bytemuck::bytes_of(&other.material)
+            && bytemuck::cast_slice::<ShadowInstance, u8>(&self.shadows)
+                == bytemuck::cast_slice::<ShadowInstance, u8>(&other.shadows)
     }
 }
 
-/// Cache for deduplicating materials.
+/// The GPU table of materials, and of the box-shadow lists beside it.
 ///
-/// Wraps a `MaterialBuffer` and provides hash-based lookup to avoid
-/// creating duplicate materials. Useful when many UI elements share
-/// the same visual style (cards, buttons, etc.).
+/// Materials live in a **storage buffer** the SDF pipeline binds in its group
+/// 1, indexed by a quad's `material_id`; the default material (all effects
+/// off) is always at index 0, so `material_id = 0` applies none. A material's
+/// box-shadows are a run in a second table, which the cache lays out from the
+/// lists its materials hold.
+///
+/// # Lifecycle
+///
+/// Identical materials share a row. A row a [`Quad`](crate::Quad) registers
+/// as it converts lives while render calls register or draw it, so a material
+/// drawn every frame keeps one row and one that changes every frame (an
+/// animated shadow) frees the last frame's row for this frame's. A material
+/// added through [`get_or_insert`](Self::get_or_insert) or
+/// [`add_unique`](Self::add_unique) is pinned: its ID stays valid across
+/// frames that do not draw it, until [`unpin_all`](Self::unpin_all).
+///
+/// # Limit
+///
+/// The table holds as many materials as one storage binding does (226
+/// thousand in the 128 MiB lumina asks for), and the shadow table as many
+/// shadows (2.8 million). A new material past either gets
+/// [`NO_ROW`](super::NO_ROW), and a quad using it is not drawn and is
+/// reported.
 ///
 /// # Example
 ///
@@ -2584,156 +2341,310 @@ impl ShadowBuffer {
 /// let mut cache = MaterialCache::new(device)?;
 ///
 /// // These return the same ID because the materials are identical
-/// let id1 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK).build());
-/// let id2 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK).build());
+/// let id1 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK));
+/// let id2 = cache.get_or_insert(Material::new().border(1.0, Color::BLACK));
 /// assert_eq!(id1, id2);
 /// ```
 pub struct MaterialCache {
-    buffer: MaterialBuffer,
-    lookup: crate::hash::FastHashMap<u64, u32>, // content hash -> material_id
-    shadows: ShadowBuffer,
-    shadow_ranges: crate::hash::FastHashMap<u64, (u32, u32)>, // shadow-list hash -> (offset, count)
+    rows: TableRows<MaterialRow>,
+    gpu: wgpu::Buffer,
+    /// Rows the GPU table holds.
+    capacity: usize,
+    shadow_gpu: wgpu::Buffer,
+    /// Shadows the GPU shadow table holds.
+    shadow_capacity: usize,
+    /// The most shadows the device binds.
+    max_shadows: usize,
+    /// How many live materials use each shadow list, by its key, and its
+    /// length.
+    shadow_users: crate::hash::FastHashMap<u64, (usize, usize)>,
+    /// The shadows of every list a live material uses: what a layout holds.
+    shadow_total: usize,
+    /// Where the last layout put each list.
+    shadow_offsets: crate::hash::FastHashMap<u64, u32>,
+    /// A live list has no place in the last layout.
+    layout_stale: bool,
     hits: usize,
     misses: usize,
 }
 
 impl MaterialCache {
-    /// Creates a new cache with default material at index 0.
+    /// Rows each GPU table holds before its first growth.
+    const INITIAL_CAPACITY: usize = 64;
+
+    /// Creates a cache holding the default material at index 0.
     ///
     /// # Errors
-    /// Returns `MaterialError::BufferCreation` if GPU buffer allocation fails.
+    /// [`MaterialError::OverDeviceLimit`] only for a table the device cannot
+    /// bind; its rows are cut to what it binds first.
     pub fn new(device: &wgpu::Device) -> Result<Self, MaterialError> {
+        let max_rows = super::allocate::table_rows::<QuadMaterial>(device);
+        let max_shadows = super::allocate::table_rows::<ShadowInstance>(device);
+        let capacity = Self::INITIAL_CAPACITY.min(max_rows);
+        let shadow_capacity = Self::INITIAL_CAPACITY.min(max_shadows);
         Ok(Self {
-            buffer: MaterialBuffer::new(device)?,
-            lookup: crate::hash::FastHashMap::default(),
-            shadows: ShadowBuffer::new(device),
-            shadow_ranges: crate::hash::FastHashMap::default(),
+            rows: TableRows::new(
+                MaterialRow::new(QuadMaterial::DEFAULT, std::sync::Arc::new([])),
+                max_rows,
+            ),
+            gpu: Self::create_table::<QuadMaterial>(device, "Material Storage Buffer", capacity)?,
+            capacity,
+            shadow_gpu: Self::create_table::<ShadowInstance>(
+                device,
+                "Shadow Storage Buffer",
+                shadow_capacity,
+            )?,
+            shadow_capacity,
+            max_shadows,
+            shadow_users: crate::hash::FastHashMap::default(),
+            shadow_total: 0,
+            shadow_offsets: crate::hash::FastHashMap::default(),
+            layout_stale: false,
             hits: 0,
             misses: 0,
         })
     }
 
-    /// Interns a material (and its box-shadow list) and returns its ID,
-    /// deduplicating both against everything inserted since the last
-    /// [`clear`](Self::clear).
-    ///
-    /// The shadow list is interned first: identical lists map to the same
-    /// `(offset, count)` range in the shadow buffer, so two elements with the
-    /// same style produce the same range — and therefore the same deduplicated
-    /// material.
+    fn create_table<T>(
+        device: &wgpu::Device,
+        label: &str,
+        rows: usize,
+    ) -> Result<wgpu::Buffer, MaterialError> {
+        Ok(super::allocate::table_buffer::<T>(device, label, rows)?)
+    }
+
+    /// Interns a material (and its box-shadow list), pinned, and returns its
+    /// ID: identical materials share one, so the ID can live in a hand-built
+    /// `QuadInstance` across frames. [`NO_ROW`](super::NO_ROW) when the
+    /// tables are as long as the device binds, or the material reads a
+    /// gradient that had no row.
     pub fn get_or_insert(&mut self, material: impl Into<Material>) -> u32 {
-        let mut material = material.into();
-        let (offset, count) = self.intern_shadows(&material.shadows);
-        material.inner.shadow_offset = offset;
-        material.inner.shadow_count = count;
-        let quad = material.inner;
+        self.insert(material.into(), true)
+    }
 
-        let hash = quad.content_hash();
-        if let Some(&id) = self.lookup.get(&hash) {
-            self.hits += 1;
-            return id;
+    /// Registers a material for the current render call and returns its ID,
+    /// as [`get_or_insert`](Self::get_or_insert) but unpinned: the row lives
+    /// while render calls register or draw it.
+    pub(crate) fn intern(&mut self, material: impl Into<Material>) -> u32 {
+        self.insert(material.into(), false)
+    }
+
+    fn insert(&mut self, material: Material, pin: bool) -> u32 {
+        let inner = material.inner;
+        if inner.gradient_id == super::NO_ROW || inner.border_gradient_id == super::NO_ROW {
+            return super::NO_ROW;
         }
-
-        self.misses += 1;
-        let id = self.buffer.add(quad);
-        self.lookup.insert(hash, id);
+        let shadows = material.shadows.iter().map(Shadow::to_instance).collect();
+        let row = MaterialRow::new(inner, shadows);
+        let new = self.rows.find(&row).is_none();
+        if new
+            && let Some(key) = row.shadow_key()
+            && !self.shadow_users.contains_key(&key)
+            && self.shadow_total + row.shadows.len() > self.max_shadows
+        {
+            return super::NO_ROW;
+        }
+        let Some(id) = self.rows.intern(row.clone(), pin) else {
+            return super::NO_ROW;
+        };
+        if new {
+            self.misses += 1;
+            self.use_shadows(&row);
+        } else {
+            self.hits += 1;
+        }
         id
     }
 
-    /// Interns a box-shadow list into the shadow buffer, returning the
-    /// `(offset, count)` range. Identical lists share a range; an empty list
-    /// returns `(0, 0)` and allocates nothing.
-    fn intern_shadows(&mut self, shadows: &[Shadow]) -> (u32, u32) {
-        if shadows.is_empty() {
-            return (0, 0);
-        }
-        let instances: Vec<ShadowInstance> = shadows.iter().map(Shadow::to_instance).collect();
-        let hash = hash_shadow_instances(&instances);
-        if let Some(&range) = self.shadow_ranges.get(&hash) {
-            return range;
-        }
-        let range = (self.shadows.len() as u32, instances.len() as u32);
-        self.shadows.extend(&instances);
-        self.shadow_ranges.insert(hash, range);
-        range
-    }
-
-    /// The shadow GPU buffer, for binding at `@group(1) @binding(4)`.
-    pub fn shadow_gpu_buffer(&self) -> &wgpu::Buffer {
-        self.shadows.gpu_buffer()
-    }
-
-    /// Adds a material without deduplication.
-    ///
-    /// Use this for dynamic/animated materials that shouldn't be cached.
+    /// Adds a material without interning it, pinned, for a material updated
+    /// in place every frame ([`update`](Self::update)) rather than added
+    /// anew. [`NO_ROW`](super::NO_ROW) when the table is full.
     pub fn add_unique(&mut self, material: QuadMaterial) -> u32 {
         self.misses += 1;
-        self.buffer.add(material)
+        let row = MaterialRow::new(material, std::sync::Arc::new([]));
+        self.rows.insert_unique(row, true).unwrap_or(super::NO_ROW)
     }
 
-    /// Updates an existing material in-place. Returns `false` if the ID is out of bounds.
+    /// Replaces a live material in place, without box-shadows; its ID is
+    /// unchanged. Returns `false` if no live material has the ID.
     ///
-    /// Use this for per-frame animation of material properties. The material ID
-    /// remains stable so Quads referencing it update automatically on next render.
+    /// Use this for per-frame animation of material properties: quads holding
+    /// the ID draw the new values on the next render.
     pub fn update(&mut self, id: u32, material: QuadMaterial) -> bool {
-        if self.buffer.get(id).is_some() {
-            self.buffer.update(id, material);
-            true
-        } else {
-            false
+        let Some(old) = self.rows.get(id).cloned() else {
+            return false;
+        };
+        Self::release_shadows(&mut self.shadow_users, &mut self.shadow_total, &old);
+        self.rows
+            .set(id, MaterialRow::new(material, std::sync::Arc::new([])))
+    }
+
+    /// Returns the live material with the given ID; its shadow range reads
+    /// zero, since the shadow table places it.
+    pub fn get(&self, id: u32) -> Option<&QuadMaterial> {
+        self.rows.get(id).map(|row| &row.material)
+    }
+
+    /// Unpins every material added with [`get_or_insert`](Self::get_or_insert)
+    /// or [`add_unique`](Self::add_unique); each is then kept only while
+    /// render calls draw it.
+    pub fn unpin_all(&mut self) {
+        self.rows.unpin_all();
+    }
+
+    /// Ends a render call once it has recorded its draws: keeps the materials
+    /// `drawn` names, and frees every unpinned one the call neither
+    /// registered nor drew.
+    pub(crate) fn end_render_call(&mut self, drawn: impl IntoIterator<Item = u32>) {
+        self.rows.mark_drawn(drawn);
+        let (users, total) = (&mut self.shadow_users, &mut self.shadow_total);
+        self.rows
+            .end_call(|row| Self::release_shadows(users, total, row));
+    }
+
+    /// Counts a new row's use of its shadow list; a list no live row used
+    /// before needs the table laid out again.
+    fn use_shadows(&mut self, row: &MaterialRow) {
+        let Some(key) = row.shadow_key() else {
+            return;
+        };
+        let (users, _) = self
+            .shadow_users
+            .entry(key)
+            .or_insert((0, row.shadows.len()));
+        if *users == 0 {
+            self.shadow_total += row.shadows.len();
+            self.layout_stale |= !self.shadow_offsets.contains_key(&key);
+        }
+        *users += 1;
+    }
+
+    /// Ends a freed or replaced row's use of its shadow list.
+    fn release_shadows(
+        users: &mut crate::hash::FastHashMap<u64, (usize, usize)>,
+        total: &mut usize,
+        row: &MaterialRow,
+    ) {
+        let Some(key) = row.shadow_key() else {
+            return;
+        };
+        if let Some((count, len)) = users.get_mut(&key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                *total = total.saturating_sub(*len);
+                users.remove(&key);
+            }
         }
     }
 
-    /// Returns the material at the given ID, if it exists.
-    pub fn get(&self, id: u32) -> Option<&QuadMaterial> {
-        self.buffer.get(id)
+    /// Lays the shadow lists live materials use out in the shadow table, each
+    /// once, and uploads it. Returns whether the table was reallocated.
+    fn lay_out_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<bool, MaterialError> {
+        let mut table = Vec::with_capacity(self.shadow_total);
+        self.shadow_offsets.clear();
+        for (_, row) in self.rows.live_rows() {
+            if let Some(key) = row.shadow_key() {
+                self.shadow_offsets.entry(key).or_insert_with(|| {
+                    let offset = table.len() as u32;
+                    table.extend_from_slice(&row.shadows);
+                    offset
+                });
+            }
+        }
+        let reallocated = table.len() > self.shadow_capacity;
+        if reallocated {
+            let capacity = (self.shadow_capacity.max(table.len()) * 2).min(self.max_shadows);
+            self.shadow_gpu =
+                Self::create_table::<ShadowInstance>(device, "Shadow Storage Buffer", capacity)?;
+            self.shadow_capacity = capacity;
+        }
+        if !table.is_empty() {
+            queue.write_buffer(&self.shadow_gpu, 0, bytemuck::cast_slice(&table));
+        }
+        self.layout_stale = false;
+        Ok(reallocated)
     }
 
-    /// Syncs underlying buffer to GPU.
+    /// Uploads the materials and shadows changed since the last sync,
+    /// growing either table first if it must.
     ///
     /// # Returns
-    /// - `SyncResult::NoChanges` if buffer was already up-to-date
+    /// - `SyncResult::NoChanges` if both tables were already up to date
     /// - `SyncResult::Updated` if data was uploaded in place
-    /// - `SyncResult::Reallocated` if the buffer was recreated (bind groups must be rebuilt)
+    /// - `SyncResult::Reallocated` if a table was recreated (the SDF bind
+    ///   group, which binds both, must be rebuilt)
     ///
     /// # Errors
-    /// Returns `MaterialError::SyncFailed` if buffer write fails.
+    /// [`MaterialError::OverDeviceLimit`] only if a table grew past what the
+    /// device binds, which interning never lets it.
     pub fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, MaterialError> {
-        // Both buffers share the SDF group's bind group, so a reallocation of
-        // either requires the same rebuild. Report the stronger result.
-        let mat = self.buffer.sync(device, queue)?;
-        let shadow = self.shadows.sync(device, queue)?;
-        Ok(combine_sync(mat, shadow))
+        let relaid = self.layout_stale;
+        let mut reallocated = relaid && self.lay_out_shadows(device, queue)?;
+        let written = self.rows.take_written();
+        let len = self.rows.rows().len();
+        let mut range = if relaid { Some(0..len) } else { written };
+        if len > self.capacity {
+            let capacity = (self.capacity.max(len) * 2).min(self.rows.max_rows());
+            self.gpu =
+                Self::create_table::<QuadMaterial>(device, "Material Storage Buffer", capacity)?;
+            self.capacity = capacity;
+            reallocated = true;
+            range = Some(0..len);
+        }
+        let Some(range) = range else {
+            return Ok(super::SyncResult::NoChanges);
+        };
+        let offsets = &self.shadow_offsets;
+        let staged: Vec<QuadMaterial> = self.rows.rows()[range.clone()]
+            .iter()
+            .map(|row| QuadMaterial {
+                shadow_offset: row
+                    .shadow_key()
+                    .and_then(|key| offsets.get(&key).copied())
+                    .unwrap_or(0),
+                ..row.material
+            })
+            .collect();
+        let at = (range.start * std::mem::size_of::<QuadMaterial>()) as wgpu::BufferAddress;
+        queue.write_buffer(&self.gpu, at, bytemuck::cast_slice(&staged));
+        Ok(if reallocated {
+            super::SyncResult::Reallocated
+        } else {
+            super::SyncResult::Updated
+        })
     }
 
-    /// Returns number of unique materials.
+    /// The GPU material table, for binding at `@group(1) @binding(0)`.
+    pub fn gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.gpu
+    }
+
+    /// The GPU shadow table, for binding at `@group(1) @binding(4)`.
+    pub fn shadow_gpu_buffer(&self) -> &wgpu::Buffer {
+        &self.shadow_gpu
+    }
+
+    /// Returns the number of live materials, the default included.
     pub fn len(&self) -> usize {
-        self.buffer.len()
+        self.rows.live()
     }
 
-    /// Returns true if only the default material exists.
+    /// Returns true if only the default material is live.
     pub fn is_empty(&self) -> bool {
-        self.buffer.is_empty()
+        self.len() <= 1
     }
 
     /// Returns cache hit statistics (hits, misses) for profiling.
     pub fn stats(&self) -> (usize, usize) {
         (self.hits, self.misses)
-    }
-
-    /// Clears all materials and cache entries except the default.
-    ///
-    /// Use this at the start of each frame if materials are recreated.
-    pub fn clear(&mut self) {
-        self.buffer.clear();
-        self.lookup.clear();
-        self.shadows.clear();
-        self.shadow_ranges.clear();
-        // Don't reset stats - they're cumulative for profiling
     }
 }
 
@@ -2744,25 +2655,6 @@ fn hash_shadow_instances(instances: &[ShadowInstance]) -> u64 {
     let mut hasher = crate::hash::FastHasher::default();
     bytemuck::cast_slice::<ShadowInstance, u8>(instances).hash(&mut hasher);
     hasher.finish()
-}
-
-/// Combines two [`SyncResult`](super::SyncResult)s into the stronger one
-/// (`Reallocated` > `Updated` > `NoChanges`).
-fn combine_sync(a: super::SyncResult, b: super::SyncResult) -> super::SyncResult {
-    use super::SyncResult::*;
-    match (a, b) {
-        (Reallocated, _) | (_, Reallocated) => Reallocated,
-        (Updated, _) | (_, Updated) => Updated,
-        _ => NoChanges,
-    }
-}
-
-impl std::ops::Deref for MaterialCache {
-    type Target = MaterialBuffer;
-
-    fn deref(&self) -> &Self::Target {
-        &self.buffer
-    }
 }
 
 #[cfg(test)]
@@ -3202,84 +3094,157 @@ mod tests {
         assert_eq!(std::mem::size_of::<QuadMaterial>(), 592);
     }
 
+    fn cache_on(
+        config: crate::backend::headless::HeadlessConfig,
+    ) -> (crate::HeadlessContext, MaterialCache) {
+        let ctx = pollster::block_on(crate::HeadlessContext::new(config.software()))
+            .expect("software GPU for material cache tests");
+        let cache = MaterialCache::new(ctx.device()).expect("material tables");
+        (ctx, cache)
+    }
+
+    fn cache() -> (crate::HeadlessContext, MaterialCache) {
+        cache_on(crate::HeadlessConfig::new(16, 16))
+    }
+
+    /// A distinct material per `n`: a border `n` hundredths of a pixel wide.
+    fn bordered(n: u32) -> Material {
+        Material::new().border(1.0 + n as f32 / 100.0, Color::BLACK)
+    }
+
+    fn shadowed(n: u32) -> Material {
+        Material::new().shadow(1.0 + n as f32, Color::BLACK, [0.0, 2.0])
+    }
+
+    /// Particles with a material each, new every frame, as an animated
+    /// shadow makes: each render call frees the last call's rows, so the
+    /// table holds one call's materials however long the animation runs.
     #[test]
-    fn test_material_accumulation_pattern_with_clear() {
-        // Regression test: without clearing, dynamic materials (like animated shadows)
-        // would accumulate across frames until exceeding GPU buffer limits (~128MB).
-        //
-        // This test simulates the pattern using a simple Vec to verify the fix works.
-        // With clear(), each frame resets to ~particles_per_frame materials.
-
-        // Simulate material storage (like MaterialBuffer.materials)
-        let mut materials: Vec<QuadMaterial> = vec![QuadMaterial::DEFAULT]; // default at index 0
-
-        let particles_per_frame = 500;
-        let num_frames = 100;
-
-        for frame in 0..num_frames {
-            // Clear at start of frame (the fix) - keep only default material
-            materials.truncate(1);
-
-            // Simulate particles with dynamic shadow sizes
-            for particle in 0..particles_per_frame {
-                let dynamic_size = 10.0 + (frame as f32 * 0.1) + (particle as f32 * 0.01);
-                // A per-particle dynamic material (varying border width gives a
-                // distinct QuadMaterial without routing through the shadow buffer).
-                let material = Material::new()
-                    .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build()
-                    .unwrap();
-                materials.push(material);
+    fn animated_materials_keep_the_table_at_one_calls_rows() {
+        let (ctx, mut cache) = cache();
+        for call in 0..20u32 {
+            for particle in 0..50 {
+                cache.intern(bordered(call * 50 + particle));
             }
-
-            // After each frame, we should have at most particles_per_frame + 1 materials
-            // (+1 for the default material at index 0)
-            assert!(
-                materials.len() <= particles_per_frame + 1,
-                "Frame {}: material count {} exceeds expected {} (unbounded growth detected)",
-                frame,
-                materials.len(),
-                particles_per_frame + 1
+            cache.sync(ctx.device(), ctx.queue()).expect("sync");
+            cache.end_render_call([]);
+            assert_eq!(
+                cache.len(),
+                51,
+                "call {call}: the default and its particles"
             );
+            assert!(cache.rows.rows().len() <= 101, "call {call}");
         }
     }
 
     #[test]
-    fn test_material_accumulation_pattern_without_clear() {
-        // This test documents the failure mode that clear() prevents.
-        // Without clearing, unique materials accumulate across frames.
-
-        // Simulate material storage (like MaterialBuffer.materials)
-        let mut materials: Vec<QuadMaterial> = vec![QuadMaterial::DEFAULT];
-
-        let particles_per_frame = 100;
-        let num_frames = 10;
-
-        for frame in 0..num_frames {
-            // NO clear() - materials accumulate
-            for particle in 0..particles_per_frame {
-                let dynamic_size = 10.0 + (frame as f32 * 0.1) + (particle as f32 * 0.01);
-                // A per-particle dynamic material (varying border width gives a
-                // distinct QuadMaterial without routing through the shadow buffer).
-                let material = Material::new()
-                    .border(dynamic_size, Color::BLACK.with_alpha(0.5))
-                    .build()
-                    .unwrap();
-                materials.push(material);
-            }
+    fn a_drawn_material_keeps_its_row_and_a_pinned_one_outlives_frames_without_it() {
+        let (_ctx, mut cache) = cache();
+        let drawn = cache.intern(bordered(1));
+        let pinned = cache.get_or_insert(bordered(2));
+        for _ in 0..5 {
+            cache.end_render_call([drawn]);
         }
-
-        // Without clear, we accumulate all materials across all frames
+        assert!(cache.get(drawn).is_some() && cache.get(pinned).is_some());
         assert_eq!(
-            materials.len(),
-            particles_per_frame * num_frames + 1, // +1 for default
-            "Materials should accumulate without clear()"
+            cache.intern(bordered(2)),
+            pinned,
+            "interning finds the pinned row"
         );
 
-        // This is the bug: 1001 materials after just 10 frames with 100 particles.
-        // With the music visualizer's 500+ particles and 60fps, this would be:
-        // 500 particles * 60 fps * 60 seconds = 1,800,000 materials in one minute!
-        // At 256 bytes per QuadMaterial = 460MB, exceeding the 128MB GPU limit.
+        cache.unpin_all();
+        cache.end_render_call([drawn]);
+        cache.end_render_call([drawn]);
+        assert!(
+            cache.get(pinned).is_none(),
+            "unpinned, it lives only while drawn"
+        );
+        assert!(cache.get(drawn).is_some());
+    }
+
+    /// Materials with identical shadow lists share one run; the table is laid
+    /// out again when a new list arrives, without the lists no live material
+    /// uses.
+    #[test]
+    fn shadow_lists_are_shared_and_laid_out_from_live_materials() {
+        let (ctx, mut cache) = cache();
+        let a = cache.intern(shadowed(1));
+        let b = cache.intern(shadowed(1).border(2.0, Color::WHITE));
+        assert_ne!(a, b);
+        cache.sync(ctx.device(), ctx.queue()).expect("sync");
+        assert_eq!((cache.shadow_offsets.len(), cache.shadow_total), (1, 1));
+
+        cache.end_render_call([]);
+        cache.end_render_call([]);
+        assert_eq!(cache.shadow_total, 0, "no live material uses the list");
+
+        let c = cache.intern(shadowed(2));
+        let d = cache.intern(shadowed(3));
+        cache.sync(ctx.device(), ctx.queue()).expect("sync");
+        assert_eq!(
+            cache.shadow_offsets.len(),
+            2,
+            "only the live lists are laid out"
+        );
+        assert_eq!(cache.get(c).map(|m| m.shadow_count), Some(1));
+        assert_ne!(
+            c, d,
+            "materials apart only in their shadows have rows of their own"
+        );
+    }
+
+    /// On a device whose buffers stop at 64 KiB the material table holds 110
+    /// rows of 592 bytes and the shadow table 1365 shadows; a material past
+    /// either, or reading a gradient that had no row, gets no row.
+    #[test]
+    fn materials_past_what_the_device_binds_have_no_row() {
+        let (ctx, mut cache) =
+            cache_on(crate::HeadlessConfig::new(16, 16).max_buffer_size(64 * 1024));
+        let held: Vec<u32> = (0..109).map(|n| cache.intern(bordered(n))).collect();
+        assert!(held.iter().all(|&id| id != crate::backend::NO_ROW));
+        assert_eq!(cache.intern(bordered(109)), crate::backend::NO_ROW);
+        assert_eq!(
+            cache.intern(bordered(5)),
+            held[5],
+            "a material it holds is found"
+        );
+
+        cache.end_render_call([]);
+        cache.end_render_call([]);
+        let shadow = |blur: f32| Shadow {
+            offset: [0.0, 1.0],
+            blur,
+            spread: 0.0,
+            color: Color::BLACK,
+            inset: false,
+        };
+        let many = Material::new().box_shadow(vec![shadow(2.0); 1000]);
+        assert_ne!(cache.intern(many), crate::backend::NO_ROW);
+        cache
+            .sync(ctx.device(), ctx.queue())
+            .expect("1000 shadows fit");
+        let more = Material::new().box_shadow(vec![shadow(3.0); 400]);
+        assert_eq!(cache.intern(more), crate::backend::NO_ROW, "1400 shadows");
+
+        let no_gradient = Material::new().advanced_gradient(crate::backend::NO_ROW);
+        assert_eq!(cache.intern(no_gradient), crate::backend::NO_ROW);
+    }
+
+    #[test]
+    fn a_unique_material_is_updated_in_place_and_keeps_its_id() {
+        let (ctx, mut cache) = cache();
+        let id = cache.add_unique(bordered(1).build().expect("no shadows"));
+        assert_ne!(
+            cache.intern(bordered(1)),
+            id,
+            "a unique row is not interned"
+        );
+        assert!(cache.update(id, bordered(7).build().expect("no shadows")));
+        assert_eq!(cache.get(id).map(|m| m.border_width), Some(1.07));
+        cache.end_render_call([]);
+        assert!(cache.get(id).is_some(), "pinned");
+        assert!(!cache.update(9999, QuadMaterial::DEFAULT));
+        cache.sync(ctx.device(), ctx.queue()).expect("sync");
     }
 
     #[test]

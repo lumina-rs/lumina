@@ -734,7 +734,7 @@ pub enum GradientError {
 
 /// Manages gradient definitions on the GPU.
 ///
-/// Similar to [`MaterialBuffer`](crate::MaterialBuffer) but for gradient definitions.
+/// Similar to [`MaterialCache`](crate::MaterialCache) but for gradient definitions.
 /// Each gradient is a record in one storage table and a run of stops in a
 /// second; the SDF pipeline binds both in its group 1, and materials name a
 /// gradient by the id [`add`](Self::add) returns.

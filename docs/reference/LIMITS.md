@@ -413,31 +413,23 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `a_full_table_drops_new_appearances_and_keeps_their_place`,
   `quads_past_a_full_table_are_dropped_and_reported`
 
-### `MaterialBuffer::INITIAL_CAPACITY`
+### `MaterialCache::INITIAL_CAPACITY`
 
 `src/backend/materials.rs`
 
 - **Value:** `64`
-- **Unit:** count (`QuadMaterial` rows)
-- **Bounds:** the starting size of the material table
-- **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
-  in the same frame, and `sync_tables` rebuilds the SDF bind group on `Reallocated`
-- **Past it:** a 65th material reallocates once; nothing is dropped. The clipped path clears the
-  table each frame; the direct render entry points never do, so animated materials pile up there
-- **Tested by:** untested
-
-### `ShadowBuffer::INITIAL_CAPACITY`
-
-`src/backend/materials.rs`
-
-- **Value:** `64`
-- **Unit:** count (`ShadowInstance` rows)
-- **Bounds:** the starting size of the box-shadow table; each material reads a range of it
-- **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
-  and `MaterialCache::sync` reports either buffer's reallocation, so the bind group is rebuilt
-- **Past it:** a 65th shadow instance reallocates once; nothing is dropped. The table is cleared
-  with the material cache
-- **Tested by:** untested
+- **Unit:** count (rows: 592-byte `QuadMaterial`s, and 48-byte `ShadowInstance`s)
+- **Bounds:** the starting size of the material table and of the box-shadow table beside it
+- **Derived from:** any value works: `sync` reallocates either table at twice its rows before it
+  uploads, in the same frame, and reports `Reallocated` so `sync_tables` rebuilds the SDF bind group
+- **Past it:** a 65th material or shadow reallocates once; nothing is dropped. A material lives
+  while render calls draw it or while pinned, so the table holds one call's materials plus the
+  pinned ones. It grows to what one storage binding holds (226 thousand materials, 2.8 million
+  shadows in 128 MiB); a new material past that gets `NO_ROW`, and its quad counts as
+  `Dropped::TableFull`
+- **Tested by:** `animated_materials_keep_the_table_at_one_calls_rows`,
+  `materials_past_what_the_device_binds_have_no_row`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ### `GradientBuffer::INITIAL_CAPACITY`
 

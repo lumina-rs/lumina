@@ -638,7 +638,7 @@ impl QuadVertex {
 ///
 /// This is the data passed per-instance to render many quads in a single draw call.
 /// 3D-ready with explicit transform fields. Material properties (borders, shadows,
-/// gradients, textures) are stored in a separate `MaterialBuffer` and referenced
+/// gradients, textures) are stored in a separate `MaterialCache` and referenced
 /// by `material_id`.
 ///
 /// This is the CPU-side form. The GPU never binds it as a vertex buffer: each
@@ -671,7 +671,7 @@ pub struct QuadInstance {
     pub radii: [f32; 4],
 
     // === Material Reference ===
-    /// Index into MaterialBuffer. 0 = default material (no effects).
+    /// Index into the MaterialCache. 0 = default material (no effects).
     pub material_id: u32,
     /// Instance flags for future features (shape_type, visibility, etc.).
     /// Bit 0-7: shape_type (0=RoundedRect, 1=Ellipse, 2=Polygon)
@@ -1001,17 +1001,16 @@ impl QuadInstance {
     /// Sets the material ID for this quad.
     ///
     /// Material ID 0 is the default (no material effects).
-    /// Use [`MaterialBuffer`](crate::MaterialBuffer) or [`MaterialCache`](crate::MaterialCache)
+    /// Use [`MaterialCache::get_or_insert`](crate::MaterialCache::get_or_insert)
     /// to create materials and obtain IDs.
     ///
     /// # Example
     /// ```ignore
     /// // Create material once
-    /// let card_material_id = materials.add(
+    /// let card_material_id = materials.get_or_insert(
     ///     Material::new()
     ///         .border(2.0, Color::BLACK)
-    ///         .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0])
-    ///         .build()
+    ///         .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]),
     /// );
     ///
     /// // Quads reference material by ID
@@ -1399,7 +1398,7 @@ pub struct InstanceStyle {
     pub radii: [f32; 4],
 
     // === Material References (16 bytes) ===
-    /// Index into MaterialBuffer. 0 = default material.
+    /// Index into the MaterialCache. 0 = default material.
     pub material_id: u32,
     /// Instance flags (shape_type bits 0-7, layer bits 9-10, backdrop bit 8, vertex_count bits 16-23).
     pub flags: u32,

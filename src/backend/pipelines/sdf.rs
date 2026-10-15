@@ -947,10 +947,10 @@ impl SdfPipeline {
     /// # Example
     ///
     /// ```ignore
-    /// let materials_buffer = MaterialBuffer::new(device)?;
+    /// let materials = MaterialCache::new(device)?;
     /// let bind_group = sdf_pipeline.create_materials_bind_group_with_defaults(
     ///     device,
-    ///     materials_buffer.gpu_buffer(),
+    ///     materials.gpu_buffer(),
     /// );
     /// render_pass.set_bind_group(1, &bind_group, &[]);
     /// ```

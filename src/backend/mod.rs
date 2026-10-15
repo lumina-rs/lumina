@@ -102,6 +102,7 @@ pub mod render_targets;
 pub mod screenshot;
 pub mod shaders;
 pub mod style_buffer;
+mod table_rows;
 pub mod textures;
 
 mod renderer;
@@ -127,8 +128,8 @@ pub use headless::{
     HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
 };
 pub use materials::{
-    DisplacementShape, GlassVariant, LightingMode, Material, MaterialBuffer, MaterialCache,
-    MaterialError, QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
+    DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
+    QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use raster_decode::image_dimensions;

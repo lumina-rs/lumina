@@ -69,8 +69,8 @@ pub enum StyleError {
 ///
 /// The table holds as many appearances as the device binds, a million in
 /// the 128 MiB lumina asks for. A quad whose appearance is past them, or names
-/// a polygon its table had no row for ([`NO_ROW`](super::NO_ROW)), is not
-/// drawn, and is counted for the frame's fidelity report.
+/// a polygon or material its table had no row for ([`NO_ROW`](super::NO_ROW)),
+/// is not drawn, and is counted for the frame's fidelity report.
 pub struct StyleBuffer {
     styles: Vec<InstanceStyle>,
     dedup_map: crate::hash::FastHashMap<u64, u32>,
@@ -130,16 +130,22 @@ impl StyleBuffer {
         self.styles.iter().map(|style| style.polygon_id)
     }
 
+    /// The material IDs the table's appearances read: the material rows the
+    /// frame draws.
+    pub(crate) fn material_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.styles.iter().map(|style| style.material_id)
+    }
+
     /// The vertex data that draws `quad`, its appearance interned in the
     /// table.
     ///
     /// A quad with no row, because the table is as long as the device binds or
-    /// its polygon has [`NO_ROW`](super::NO_ROW), keeps its place among the
+    /// its polygon or material has [`NO_ROW`](super::NO_ROW), keeps its place among the
     /// instances, so the draw ranges counted over them hold, but draws
     /// nothing: an empty clip rect discards every fragment it covers. It is
     /// counted for [`take_dropped`](Self::take_dropped).
     pub fn compact(&mut self, quad: &QuadInstance) -> CompactInstance {
-        let id = (quad.polygon_id != super::NO_ROW)
+        let id = (quad.polygon_id != super::NO_ROW && quad.material_id != super::NO_ROW)
             .then(|| self.add_or_get(InstanceStyle::from_quad(quad)))
             .flatten();
         match id {

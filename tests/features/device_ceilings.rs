@@ -642,8 +642,8 @@ fn a_scene_past_one_instance_buffer_draws_whole() {
 }
 
 /// Tables past what the device binds: on 64 KiB buffers the style table holds
-/// 512 appearances and the polygon table 226 polygons beside its default
-/// row. Quads past them are not drawn and the frame reports each; the quads
+/// 512 appearances, the polygon table 226 polygons and the material table 109
+/// materials beside their default rows. Quads past them are not drawn and the frame reports each; the quads
 /// with rows draw where they are, and so does everything after the dropped.
 #[test]
 #[ignore = "requires GPU backend"]
@@ -719,4 +719,23 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .render()
         .expect("the frame draws");
     assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 14);
+
+    // 120 borders of distinct widths: the material table's 110 rows hold the
+    // default and 109.
+    let bordered: Vec<Quad> = (0..120u32)
+        .map(|i| {
+            Quad::new()
+                .at((i % 20 * 20) as f32, (i / 20 * 20) as f32)
+                .size(18.0, 18.0)
+                .color(Color::WHITE)
+                .border(1.0 + i as f32 / 100.0, Color::BLACK)
+        })
+        .collect();
+    let mut ctx = context();
+    ctx.allow_dropped(Dropped::TableFull, "the test fills the material table");
+    ctx.frame(CLEAR)
+        .quads(&bordered)
+        .render()
+        .expect("the frame draws");
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 11);
 }

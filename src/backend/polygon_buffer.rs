@@ -31,9 +31,21 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::{CapStyle, Shape, StrokePattern};
 
-mod rows;
+use super::table_rows::{TableRow, TableRows};
 
-use rows::PolygonRows;
+/// Identical polygons are identical bytes, interned under their hash.
+impl TableRow for PolygonData {
+    fn key(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = crate::hash::FastHasher::default();
+        hasher.write(bytemuck::bytes_of(self));
+        hasher.finish()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
+    }
+}
 
 /// Error type for polygon buffer operations.
 #[derive(Debug, thiserror::Error)]
@@ -375,7 +387,7 @@ impl PolygonData {
 /// call draws plus the pinned rows, however long the compositor runs, and
 /// uploads only the rows that changed.
 pub struct PolygonBuffer {
-    rows: PolygonRows,
+    rows: TableRows<PolygonData>,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
     /// The most rows the device binds.
@@ -397,7 +409,7 @@ impl PolygonBuffer {
         let max_rows = super::allocate::table_rows::<PolygonData>(device);
         let capacity = Self::INITIAL_CAPACITY.min(max_rows);
         Ok(Self {
-            rows: PolygonRows::new(max_rows),
+            rows: TableRows::new(PolygonData::DEFAULT, max_rows),
             gpu_buffer: Self::create_table(device, capacity)?,
             capacity,
             max_rows,
@@ -469,7 +481,7 @@ impl PolygonBuffer {
     /// of draws that read the row it held.
     pub(crate) fn end_render_call(&mut self, drawn: impl IntoIterator<Item = u32>) {
         self.rows.mark_drawn(drawn);
-        self.rows.end_call();
+        self.rows.end_call(|_| {});
     }
 
     /// Unpins every polygon added with [`add`](Self::add); each is then kept

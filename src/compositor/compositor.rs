@@ -2290,41 +2290,6 @@ impl Compositor {
         self.resources.as_mut().map(|r| &mut r.materials)
     }
 
-    /// Clears all cached materials, resetting the material buffer.
-    ///
-    /// Use this for applications with many dynamically-animated materials that
-    /// would otherwise accumulate (e.g., particle systems with per-frame shadow
-    /// colors). Most applications don't need this - the material cache uses
-    /// content hashing to deduplicate identical materials automatically.
-    ///
-    /// **Note:** This invalidates all previously returned material IDs. Call this
-    /// at the start of a frame, before creating new materials.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // For visualizers with animated particle effects
-    /// fn render_frame(&mut self) {
-    ///     // Clear at frame start - animated shadows create unique materials
-    ///     compositor.clear_materials();
-    ///
-    ///     // Create particle quads with dynamic shadow colors
-    ///     let quads: Vec<Quad> = particles.iter().map(|p| {
-    ///         Quad::new()
-    ///             .at(p.x, p.y)
-    ///             .size(p.size, p.size)
-    ///             .shadow(p.size * 0.5, p.color.with_alpha(p.alpha), [0.0, 0.0])
-    ///     }).collect();
-    ///
-    ///     compositor.render(...)?;
-    /// }
-    /// ```
-    pub fn clear_materials(&mut self) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-        }
-    }
-
     /// Returns a reference to the gradient buffer.
     ///
     /// Use this to inspect gradients. For adding gradients,
@@ -9757,6 +9722,9 @@ impl Compositor {
         resources
             .polygons
             .end_render_call(resources.styles.polygon_ids());
+        resources
+            .materials
+            .end_render_call(resources.styles.material_ids());
         let dropped = resources.styles.take_dropped();
         self.state
             .fidelity
@@ -9901,15 +9869,16 @@ impl Compositor {
     // Render-to-Texture API
     // ==========================================================================
 
-    /// Begins the clipped path's frame: the material and style registries'
-    /// epoch, then the instance buffers' write tracking and append cursors.
+    /// Begins the clipped path's frame: the style registry's epoch, then the
+    /// instance buffers' write tracking and append cursors.
     ///
     /// Buffer writes are immediate while render passes are deferred, so an
     /// RTT prep pass (a transformed tree's `render_quads_and_text_to_texture`)
-    /// that records draws referencing material/style slots must not have those
-    /// slots re-assigned by the terminal render call's own registration. The
-    /// registries clear only if no prep pass began the epoch already; the
-    /// caller then closes the frame by clearing the flag.
+    /// that records draws referencing style slots must not have those slots
+    /// re-assigned by the terminal render call's own registration. The
+    /// registry clears only if no prep pass began the epoch already; the
+    /// caller then closes the frame by clearing the flag. Materials, like
+    /// polygons, live while render calls draw them (`end_render_call`).
     ///
     /// The buffers' frame begins regardless, as the auto-backdrop path's
     /// terminal call begins it: prep passes write only the RTT buffers, which
@@ -9924,7 +9893,6 @@ impl Compositor {
         let began_epoch = std::mem::replace(&mut self.state.frame_resources_prepared, true);
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {
-                resources.materials.clear();
                 resources.styles.clear();
             }
             resources.begin_frame();
@@ -9949,10 +9917,6 @@ impl Compositor {
     /// mirroring `render_clipped_quads` — safe because prep passes begin
     /// the epoch themselves before the entry point runs, and every in-tree
     /// `render_to_view` caller submits its encoder before the next entry.
-    ///
-    /// Unlike the clipped path this deliberately leaves `materials` alone:
-    /// the direct entry points document that pre-registered material ids
-    /// stay valid across frames.
     pub(crate) fn prepare_frame_styles(&mut self) {
         if self.state.frame_resources_prepared {
             return;
