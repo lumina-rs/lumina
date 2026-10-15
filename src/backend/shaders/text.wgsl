@@ -59,6 +59,9 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) clip_rect: vec4<f32>,
+    // The sample point in texels from the glyph rect's corner (common.wgsl).
+    @location(3) texel_pos: vec2<f32>,
+    @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -146,6 +149,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         instance.inst_uv.zw,
         vertex.uv
     ) / atlas_texels;
+    out.texel_pos = vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
+    out.glyph_rect = instance.inst_uv;
 
     out.color = instance.inst_color;
     out.clip_rect = instance.inst_clip_rect;
@@ -168,8 +173,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Sample the glyph alpha from the atlas (R channel)
-    let glyph_alpha = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    let filtered = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
+    let glyph_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, filtered);
 
     // Multiply glyph alpha with text color. On raw targets the color is
     // gamma-encoded so the hardware coverage blend runs on encoded bytes
