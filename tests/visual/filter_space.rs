@@ -5,25 +5,31 @@
 //! The contract is measured on a black/white stripe field: any blur with
 //! σ ≫ stripe period converges to the 50/50 mix of black and white *in its
 //! working space* at every interior pixel, so the readout is
-//! position-independent — encoded ~188 for linear light, ~128 for gamma
+//! position-independent — encoded 187.5 for linear light, 127.5 for gamma
 //! sRGB. (An edge-midpoint probe was tried first and abandoned: the blurred
 //! profile sits ~2px off the geometric edge, so a fixed-position sample
-//! measures geometry, not color space. A double conversion — decoding
-//! already-linear values, the bug this branch fixed — would read ~224;
-//! the linear assertions pin that regression out.)
+//! measures geometry, not color space.)
 //!
-//! Two different fidelity regimes, both asserted below:
+//! Under linear compositing the working textures are sRGB-format: the
+//! hardware decodes every read, and a gamma blur re-encodes each tap in the
+//! shader. That is exact only where nothing averages texels before the
+//! shader sees them:
 //!
-//! - **Layer filters** (`Style::filter`, CSS `filter: blur()`) run at full
-//!   resolution: their `Srgb` mode hits the pure gamma value.
-//! - **Backdrop blur** copies the scene into globally half-res blur buffers
-//!   through the hardware sampler, which mixes texels in *linear* light
-//!   before the gamma-space blur ever runs (browsers downsample encoded
-//!   values). `Srgb` backdrop output therefore lands part-way between pure
-//!   gamma (128) and linear (188) on pixel-frequency content — measured
-//!   ~147 on this fixture, identically across all three algorithms. Exact
-//!   backdrop gamma needs a gamma-aware downsample blit or full-res
-//!   buffers; tracked in the per-operation color-space plan.
+//! - **Layer filters** (`Style::filter`, CSS `filter: blur()`) and the
+//!   **Gaussian backdrop blur** tap texel centres, so `Srgb` hits pure gamma.
+//! - **Kawase and DualFilter** tap between texels: the hardware averages the
+//!   texels under a tap in linear light before the shader encodes it, so
+//!   `Srgb` lands part-way to linear.
+//! - **The backdrop capture** copies the scene into its blur slot at
+//!   `capture_scale` (0.5 by default) through the same filter, averaging
+//!   each 2×2 footprint in linear light. The stripes' edges fall on even
+//!   pixels, so every footprint stays inside one stripe and the capture
+//!   stays out of these readouts; shifted by a pixel, the Gaussian reads 135
+//!   on an RTX 5090.
+//!
+//! Exact gamma for the last two needs the averaging done on encoded values,
+//! through the textures' non-sRGB views — which is how gamma compositing
+//! already blurs: its textures hold encoded bytes, and every path is exact.
 
 use crate::common::pixel_at;
 use lumina::api::{Color, Filter, View};
@@ -36,11 +42,35 @@ use lumina::{BlendSpace, FilterChain, Radius, Space};
 const W: u32 = 256;
 const H: u32 = 128;
 
+/// The stripes' 50/50 mix averaged as encoded values: 127.5, which renderers
+/// round either way (an RTX 5090 reads 128; lavapipe and an M4 read 127).
+const GAMMA_MIX: i32 = 128;
+
+/// The 50/50 mix averaged in linear light, then encoded: 187.5.
+const LINEAR_MIX: i32 = 188;
+
+/// Kawase's and DualFilter's gamma mix, diluted by their between-texel taps
+/// (see the module docs): 163 on an RTX 5090, 164 on lavapipe. Measured, not
+/// derived; once their taps average encoded values it is `GAMMA_MIX`.
+const DILUTED_GAMMA_MIX: i32 = 164;
+
+/// How far a readout may sit from its expected mix: room for rounding, well
+/// short of the next value a blur could read — gamma 128, diluted 164,
+/// linear 188, or ~224 from decoding already-linear values.
+const MIX_TOLERANCE: i32 = 6;
+
+fn assert_mix(readout: u8, expected: i32, blur: &str) {
+    assert!(
+        (i32::from(readout) - expected).abs() <= MIX_TOLERANCE,
+        "{blur}: 50% black/white should read {expected} ± {MIX_TOLERANCE}, got {readout}"
+    );
+}
+
 /// 16px vertical black stripes over a white clear: 50% black / 50% white.
-/// Wide enough that the SDF edge antialiasing (~1px per side) and the
-/// backdrop path's half-res downsample keep most texels at full black or
-/// full white — a 1px-stripe version rasterises as flat grey and leaves the
-/// blur nothing to mix.
+/// Wide enough that the SDF edge antialiasing (~1px per side) keeps most
+/// texels at full black or full white — a 1px-stripe version rasterises as
+/// flat grey and leaves the blur nothing to mix. Every edge is on an even
+/// pixel, for the backdrop capture (see the module docs).
 fn stripe_background() -> Vec<QuadInstance> {
     (0..W / 32)
         .map(|i| {
@@ -77,47 +107,39 @@ fn backdrop_stripe_mix(algorithm: BlurAlgorithm, filter_space: BlendSpace) -> u8
     pixel_at(&pixels, W / 2, H / 2, W).expect("center in bounds")[0]
 }
 
-fn assert_backdrop_mixes(algorithm: BlurAlgorithm) {
-    let linear = backdrop_stripe_mix(algorithm, BlendSpace::Linear);
-    assert!(
-        (linear as i32 - 188).abs() <= 6,
-        "{algorithm:?} linear blur: 50% black/white should encode to ~188, got {linear}"
+fn assert_backdrop_mixes(algorithm: BlurAlgorithm, gamma_mix: i32) {
+    assert_mix(
+        backdrop_stripe_mix(algorithm, BlendSpace::Linear),
+        LINEAR_MIX,
+        &format!("{algorithm:?} backdrop blur (linear)"),
     );
-
-    // Diluted-gamma band: pure gamma is 128; the half-res linear downsample
-    // pulls the measured value up to ~147 (see module docs). The band pins
-    // both failure directions: a broken flag reads ~188 (linear), the old
-    // double-conversion bug reads ~224.
-    let srgb = backdrop_stripe_mix(algorithm, BlendSpace::Srgb);
-    assert!(
-        (128..=165).contains(&(srgb as i32)),
-        "{algorithm:?} gamma backdrop blur should land in the diluted-gamma band \
-         [128, 165] (pure gamma 128 + half-res linear-downsample dilution), got {srgb}"
+    assert_mix(
+        backdrop_stripe_mix(algorithm, BlendSpace::Srgb),
+        gamma_mix,
+        &format!("{algorithm:?} backdrop blur (srgb)"),
     );
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
 fn gaussian_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::Gaussian);
+    assert_backdrop_mixes(BlurAlgorithm::Gaussian, GAMMA_MIX);
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
 fn kawase_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::Kawase);
+    assert_backdrop_mixes(BlurAlgorithm::Kawase, DILUTED_GAMMA_MIX);
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
 fn dual_filter_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::DualFilter);
+    assert_backdrop_mixes(BlurAlgorithm::DualFilter, DILUTED_GAMMA_MIX);
 }
 
 /// Renders a stripe-filled view carrying `filter: blur(24)` in the given
 /// space through the real scene pipeline, and returns the center pixel.
-/// The layer-filter chain works at full resolution, so unlike the backdrop
-/// path there is no downsample dilution — `Srgb` must hit pure gamma.
 fn layer_blur_stripe_mix(filter_space: BlendSpace) -> u8 {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
 
@@ -152,25 +174,23 @@ fn layer_blur_stripe_mix(filter_space: BlendSpace) -> u8 {
 #[test]
 #[ignore = "requires GPU backend"]
 fn layer_blur_respects_filter_space() {
-    let linear = layer_blur_stripe_mix(BlendSpace::Linear);
-    assert!(
-        (linear as i32 - 188).abs() <= 6,
-        "layer blur (linear): 50% black/white should encode to ~188, got {linear}"
+    assert_mix(
+        layer_blur_stripe_mix(BlendSpace::Linear),
+        LINEAR_MIX,
+        "layer blur (linear)",
     );
-
-    let srgb = layer_blur_stripe_mix(BlendSpace::Srgb);
-    assert!(
-        (srgb as i32 - 128).abs() <= 6,
-        "layer blur (srgb): 50% black/white should encode to ~128 (pure gamma, \
-         browser parity), got {srgb}"
+    assert_mix(
+        layer_blur_stripe_mix(BlendSpace::Srgb),
+        GAMMA_MIX,
+        "layer blur (srgb)",
     );
 }
 
-/// Exploratory readout of every backdrop algorithm in both spaces — run with
+/// Exploratory readout of every blur in both spaces — run with
 /// `--nocapture` to see the raw values.
 #[test]
 #[ignore = "requires GPU backend"]
-fn report_edge_midpoints() {
+fn report_stripe_mixes() {
     for algorithm in [
         BlurAlgorithm::Gaussian,
         BlurAlgorithm::Kawase,
