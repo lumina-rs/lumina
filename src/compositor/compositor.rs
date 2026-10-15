@@ -2106,7 +2106,7 @@ impl Compositor {
         )?);
 
         if let Some(ref mut material_pipeline) = resources.material_pipeline {
-            material_pipeline.set_max_regions(device, max_regions);
+            material_pipeline.set_max_regions(max_regions);
         }
 
         self.state.set_max_backdrop_regions(max_regions);

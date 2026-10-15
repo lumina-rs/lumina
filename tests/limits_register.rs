@@ -91,10 +91,6 @@ const UNCHECKED_CREATIONS: &[(&str, &str)] = &[
     ("src/backend/materials.rs", "MaterialBuffer::new"),
     ("src/backend/materials.rs", "ShadowBuffer::new"),
     ("src/backend/materials.rs", "ShadowBuffer::sync"),
-    (
-        "src/backend/pipelines/material.rs",
-        "MaterialPipeline::create_dynamic_uniforms",
-    ),
 ];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
