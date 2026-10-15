@@ -70,7 +70,7 @@ Mask configuration is stored in `QuadMaterial` (GPU storage buffer), not as vert
 - **`clip_shape: Option<Shape>`** on `Style` — hard-edge stencil-based clipping
 - **`AlphaMaskRegion`** / **`ClipRegion`** / **`ClippedQuadGroup`** in `src/layout/types.rs`
 - **`MaskedBlitPipeline`** in `src/backend/pipelines/blit.rs` — composites RTT through mask
-- **`AlphaMaskTargetPool`** in `src/compositor/resources.rs` — paired RTT + R8 textures
+- **`AlphaMaskTargets`** in `src/compositor/resources.rs` — paired RTT + R8 textures
 - **`SdfStencilPipeline`** / **`SdfMaskWritePipeline`** — stencil and mask write variants
 - **`DepthStencilBuffer`** in `src/backend/render_targets.rs`
 
@@ -421,7 +421,7 @@ alpha *= mask_factor;
 
 #### 2D: Mask Blur Support
 
-When `blur_radius > 0`, the compositor routes through the existing `AlphaMaskTargetPool`:
+When `blur_radius > 0`, the compositor routes through the existing `AlphaMaskTargets`:
 
 1. Render mask texture to temporary R8 texture
 2. Apply existing blur pipeline to the R8 texture

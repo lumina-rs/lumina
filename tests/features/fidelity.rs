@@ -17,7 +17,7 @@ use lumina::layout::{
 use lumina::testing::CompositorTestHarness;
 use lumina::{
     Degraded, Dropped, FidelityReport, HeadlessConfig, HeadlessContext, HeadlessError, Overflow,
-    Transition,
+    Radius, Transition,
 };
 
 const W: u32 = 400;
@@ -286,6 +286,109 @@ fn every_morph_fragment_draws_however_many_morphs() {
         undrawn.is_empty(),
         "heroes drawn without their fragments: {undrawn:?}"
     );
+}
+
+/// The top-left corners of a grid of 78 cells, 26 × 40 px, filling the window.
+fn cell_origins() -> Vec<(u32, u32)> {
+    (0..78)
+        .map(|i| (2 + 30 * (i % 13), 5 + 50 * (i / 13)))
+        .collect()
+}
+
+/// A rounded `overflow: hidden` box at each of [`cell_origins`], filled red
+/// by its child: an alpha mask apiece, none sharing another's shape.
+fn rounded_cells() -> Vec<View> {
+    cell_origins()
+        .into_iter()
+        .map(|(left, top)| {
+            View::new()
+                .style(
+                    Style::new()
+                        .absolute()
+                        .left(left as f32)
+                        .top(top as f32)
+                        .width(26.0)
+                        .height(40.0)
+                        .corner_radius(Radius::Px(8.0))
+                        .overflow(Overflow::Hidden),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width_percent(100.0)
+                            .height_percent(100.0)
+                            .background(Color::RED),
+                    ),
+                )
+        })
+        .collect()
+}
+
+/// The indices of [`cell_origins`] that did not draw as a masked cell: red
+/// at the centre, and the clear colour at the corner the radius cuts away.
+fn unmasked_cells(pixels: &[u8]) -> Vec<usize> {
+    let red = |x: u32, y: u32| {
+        let at = ((y * W + x) * 4) as usize;
+        pixels[at] > 240 && pixels[at + 1] < 16 && pixels[at + 2] < 16
+    };
+    cell_origins()
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, (left, top))| !red(left + 13, top + 20) || red(left, top))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn every_rounded_clip_draws_however_many_a_frame_holds() {
+    let mut ctx = text_context();
+    let tree = laid_out(&mut ctx, window(rounded_cells()));
+    // A mask's targets are the next mask's once its blit is recorded, so 78
+    // masks need no more targets than one; the next frame draws them again.
+    for frame in 0..2 {
+        let pixels = ctx
+            .render_clipped_view_tree(&tree, CLEAR)
+            .expect("every mask draws");
+        assert_eq!(
+            unmasked_cells(&pixels),
+            Vec::<usize>::new(),
+            "frame {frame}"
+        );
+    }
+}
+
+/// Masks inside a cached scroller render into its layer, through their own
+/// arm of the compositor: a headless frame draws scroll content inline, so
+/// the scene goes to the compositor with its scroll containers.
+#[test]
+#[ignore = "requires GPU backend"]
+fn every_rounded_clip_in_a_cached_scroller_draws() {
+    // Taller than the window, so the scroller has content to scroll past.
+    let spacer = View::new().style(Style::new().width(1.0).height(2.0 * H as f32));
+    let scroller = View::new()
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .children(std::iter::once(spacer).chain(rounded_cells()));
+    let mut tree = ViewTree::new(scroller).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let scene = tree.generate_clipped_scene_with_cache(
+        &InteractionContext::new(),
+        1.0,
+        &std::collections::HashSet::new(),
+    );
+    assert_eq!(scene.scroll_containers.len(), 1, "the scroller is cached");
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+    let pixels = harness
+        .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
+        .expect("every mask in the container's layer draws");
+    assert_eq!(unmasked_cells(&pixels), Vec::<usize>::new());
 }
 
 #[test]

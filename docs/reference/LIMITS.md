@@ -130,16 +130,17 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `1`
 - **Unit:** screens of texels (physical window width × height)
-- **Bounds:** texels of idle scratch a frame did not use that the layer-filter pool and the
-  isolation pool each keep for reuse (`IdleLimit::Texels`)
+- **Bounds:** texels of idle scratch a frame did not use that the layer-filter, isolation and
+  alpha-mask pools each keep for reuse (`IdleLimit::Texels`)
 - **Derived from:** idle scratch saves only an allocation, and `end_frame` never drops a target the
-  frame used, so a layer or morph sum drawn every frame keeps its own targets however many there
-  are (audit: reasoned)
+  frame used, so a layer, morph sum or mask drawn every frame keeps its own targets however many
+  there are (audit: reasoned)
 - **Past it:** at the end of a frame, unused idle targets past one screen are dropped, least
-  recently released first; a later layer or sum of a dropped size allocates anew. Nothing drawn
-  changes
+  recently released first; a later layer, sum or mask of a dropped size allocates anew. Nothing
+  drawn changes
 - **Tested by:** `a_texel_limit_drops_the_least_recently_released_unused_first`,
-  `the_targets_a_frame_used_are_kept_past_any_limit`
+  `the_targets_a_frame_used_are_kept_past_any_limit`,
+  `alpha_masks_keep_a_frames_pairs_and_let_go_of_unused_ones`
 
 ### `TARGETS_PER_SUM`
 
@@ -181,7 +182,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `4`
 - **Unit:** frames (`ViewTreeTargetPool::end_frame` calls)
 - **Bounds:** how long an idle target in a `ViewTreeTargetPool` (transformed trees, filter scratch,
-  isolation) waits unused before its texture is dropped
+  isolation, alpha masks) waits unused before its texture is dropped
 - **Derived from:** any value draws the same frame: past it a texture is freed and the next request
   for its size allocates one, so the value trades held memory against reallocation (audit: harmless)
 - **Past it:** a target idle for four frames is dropped at the next `end_frame`; reuse restarts its
@@ -194,26 +195,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** texels (target side)
-- **Bounds:** the smallest side `AlphaMaskTargetPool` allocates
+- **Bounds:** the smallest side `AlphaMaskTargets` allocates
 - **Derived from:** any value draws the same frame: the pool rounds sides up to a power of two and
   samples only the content's corner (`texture_dims_for`) (audit: harmless)
 - **Past it:** below it, a side is raised to 64 before power-of-two rounding, which stops at the
   device's longest texture side
-- **Tested by:** `pooled_target_size_has_a_minimum`, `alpha_mask_pool_rounding_stays_within_the_device`
-
-### `DEFAULT_MAX_ALPHA_MASK_TARGETS`
-
-`src/compositor/resources.rs`
-
-- **Value:** `64`
-- **Unit:** count (alpha-mask target pairs alive at once, held to frame end)
-- **Bounds:** alpha-masked sets (rounded `overflow: hidden` clips) in one frame, scene and layer
-  targets together
-- **Derived from:** none. "This needs to be large enough to handle all `overflow:hidden +
-  corner_radius` containers in a single frame." (audit L9)
-- **Past it:** the 65th fails the frame (`RenderFailed`); the error skips the end-of-frame `reset`,
-  so every later frame drawing a mask fails too, until the compositor is initialized again
-- **Tested by:** untested
+- **Tested by:** `pooled_target_size_has_a_minimum`, `alpha_mask_rounding_stays_within_the_device`
 
 ## Scroll content cache
 

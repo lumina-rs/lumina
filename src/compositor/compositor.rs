@@ -47,7 +47,9 @@ use crate::compositor::layer_overlay::{
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
 use crate::compositor::request::ScreenComposite;
-use crate::compositor::resources::{CompositorResources, InstanceBuffer, ViewTreeTargetPool};
+use crate::compositor::resources::{
+    AlphaMaskTargets, AlphaMaskViews, CompositorResources, InstanceBuffer, ViewTreeTargetPool,
+};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
@@ -107,10 +109,10 @@ const TARGETS_PER_SUM: usize = 2;
 /// while they fit.
 const CACHED_LAYER_SCREENS: u64 = 4;
 
-/// Screens of texels the layer-filter and isolation pools each keep of the
-/// scratch a frame did not use, for content that comes back. Scratch saves
-/// only an allocation, and what the frame used is kept past the limit, so one
-/// screen is enough.
+/// Screens of texels the layer-filter, isolation and alpha-mask pools each
+/// keep of the scratch a frame did not use, for content that comes back.
+/// Scratch saves only an allocation, and what the frame used is kept past
+/// the limit, so one screen is enough.
 const IDLE_SCRATCH_SCREENS: u64 = 1;
 
 /// The compositor orchestrates rendering passes.
@@ -631,7 +633,7 @@ impl Compositor {
                 clipped_scene_target: None,
                 sdf_mask_write: None,
                 masked_blit: None,
-                alpha_mask_pool: None,
+                alpha_mask_targets: AlphaMaskTargets::new(surface_format),
                 layer_filter_pool: None,
                 isolation_pool: None,
                 isolation_add: None,
@@ -817,7 +819,7 @@ impl Compositor {
                 clipped_scene_target: None,
                 sdf_mask_write: None,
                 masked_blit: None,
-                alpha_mask_pool: None,
+                alpha_mask_targets: AlphaMaskTargets::new(format),
                 layer_filter_pool: None,
                 isolation_pool: None,
                 isolation_add: None,
@@ -1123,7 +1125,7 @@ impl Compositor {
             clipped_scene_target: None,
             sdf_mask_write: None,
             masked_blit: None,
-            alpha_mask_pool: None,
+            alpha_mask_targets: AlphaMaskTargets::new(format),
             layer_filter_pool: None,
             isolation_pool: None,
             isolation_add: None,
@@ -1735,7 +1737,7 @@ impl Compositor {
             clipped_scene_target: None,
             sdf_mask_write: None,
             masked_blit: None,
-            alpha_mask_pool: None,
+            alpha_mask_targets: AlphaMaskTargets::new(surface_format),
             layer_filter_pool: None,
             isolation_pool: None,
             isolation_add: None,
@@ -3849,9 +3851,8 @@ impl Compositor {
         self.prepare_frame_resources();
         self.state.frame_resources_prepared = false;
 
-        // Check if any group uses shape clipping or alpha masks
+        // Check if any group uses shape clipping
         let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
-        let needs_alpha_mask = groups.iter().any(|g| g.alpha_mask.is_some());
 
         // Overlay and screen-transition phase counts, from group metadata.
         // Groups with no content produce no `ClippedGroupRange` (they are
@@ -5809,20 +5810,14 @@ impl Compositor {
             height,
         )?;
 
-        // =========================================================================
-        // Alpha mask + content layer pool cleanup
-        // =========================================================================
-        if needs_alpha_mask
-            && let Some(resources) = self.resources.as_mut()
-            && let Some(pool) = resources.alpha_mask_pool.as_mut()
-        {
-            pool.reset();
-        }
-
-        // Each filter layer and morph sum returned the previous one's scratch
-        // as it began; the last one's goes back here. Every frame, filtered or
-        // not: idle targets age by frames, so a frame without filters or
-        // morphs still lets go of the scratch a finished animation left behind.
+        // Each filter layer, morph sum and alpha mask returned the previous
+        // one's scratch as it began; the last one's goes back here. Every
+        // frame, whatever it drew: idle targets age by frames, so a frame
+        // without them still lets go of the scratch a finished animation left
+        // behind.
+        let idle_scratch = crate::compositor::resources::IdleLimit::Texels(
+            IDLE_SCRATCH_SCREENS * self.screen_texels(),
+        );
         if let Some(resources) = self.resources.as_mut() {
             for pool in [
                 resources.layer_filter_pool.as_mut(),
@@ -5833,6 +5828,7 @@ impl Compositor {
             {
                 pool.end_frame();
             }
+            resources.alpha_mask_targets.end_frame(idle_scratch);
         }
 
         // Free filter layers not drawn for a few frames: a layer that left the
@@ -6594,7 +6590,6 @@ impl Compositor {
             group_indices: Vec<usize>,
             /// The part of the set's mask box the target shows.
             window: crate::compositor::render::backdrop_subpass::MaskWindow,
-            target_idx: usize,
             mask_instance_start: u32,
             mask_instance_count: u32,
         }
@@ -6625,12 +6620,6 @@ impl Compositor {
                     resources.masked_blit =
                         Some(resources.blit_pipeline.create_masked_variant(
                             &device,
-                            resources.sdf_pipeline.surface_format(),
-                        ));
-                }
-                if resources.alpha_mask_pool.is_none() {
-                    resources.alpha_mask_pool =
-                        Some(crate::compositor::resources::AlphaMaskTargetPool::new(
                             resources.sdf_pipeline.surface_format(),
                         ));
                 }
@@ -6706,20 +6695,6 @@ impl Compositor {
                     [0.0, 0.0, width as f32, height as f32],
                 );
 
-                let target_idx = {
-                    let resources = self
-                        .resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask pool not initialized".into())
-                    })?;
-                    pool.acquire(&device, window.size.0, window.size.1)
-                        .map_err(|e| {
-                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
-                        })?
-                };
-
                 // One mask quad per coalesced set (not per group), the mask
                 // box's whole shape, placed where the box starts in the window.
                 let mask_quad = crate::api::Quad {
@@ -6762,7 +6737,6 @@ impl Compositor {
                 coalesced_masks.push(CoalescedMask {
                     group_indices,
                     window,
-                    target_idx,
                     mask_instance_start,
                     mask_instance_count,
                 });
@@ -8161,30 +8135,22 @@ impl Compositor {
                         .clone()
                         .ok_or(CompositorError::NotInitialized)?;
 
-                    // Clone RTT views and pool dimensions upfront so the immutable
-                    // resources borrow can be dropped before taking &mut for
-                    // backdrop sub-passes.
-                    let (rtt_view, mask_view, tex_w, tex_h) = {
-                        let resources = self
-                            .resources
-                            .as_ref()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        let pool_target = resources
-                            .alpha_mask_pool
-                            .as_ref()
-                            .ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "alpha mask pool not available".into(),
-                                )
-                            })?
-                            .get(coalesced.target_idx);
-                        (
-                            pool_target.rtt_view.clone(),
-                            pool_target.mask_view.clone(),
-                            pool_target.width,
-                            pool_target.height,
-                        )
-                    };
+                    // The previous set's blit is recorded, so its textures
+                    // are this set's to reuse.
+                    let AlphaMaskViews {
+                        content: rtt_view,
+                        mask: mask_view,
+                        width: tex_w,
+                        height: tex_h,
+                    } = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?
+                        .alpha_mask_targets
+                        .acquire(&device, coalesced.window.size.0, coalesced.window.size.1)
+                        .map_err(|e| {
+                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                        })?;
 
                     // --- Pass 1: Render content groups into RTT ---
                     // When any group has backdrop regions, we use per-stratum
@@ -10968,8 +10934,8 @@ impl Compositor {
                     ],
                 );
 
-                // Lazily initialize the mask pipelines and pool (the main
-                // pass only initializes them when *it* sees a mask group).
+                // Lazily initialize the mask pipelines (the main pass only
+                // initializes them when *it* sees a mask group).
                 {
                     let resources = self
                         .resources
@@ -10986,27 +10952,7 @@ impl Compositor {
                                 resources.sdf_pipeline.surface_format(),
                             ));
                     }
-                    if resources.alpha_mask_pool.is_none() {
-                        resources.alpha_mask_pool =
-                            Some(crate::compositor::resources::AlphaMaskTargetPool::new(
-                                resources.sdf_pipeline.surface_format(),
-                            ));
-                    }
                 }
-
-                let target_idx = {
-                    let resources = self
-                        .resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask pool not initialized".into())
-                    })?;
-                    pool.acquire(&device, window.size.0, window.size.1)
-                        .map_err(|e| {
-                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
-                        })?
-                };
 
                 // The mask shape instance, pre-scaled to physical pixels and
                 // appended to the foreground buffer (the writer owns the
@@ -11069,25 +11015,22 @@ impl Compositor {
                     (base, compact.len() as u32)
                 };
 
-                let (rtt_view, mask_view, tex_w, tex_h) = {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let pool_target = resources
-                        .alpha_mask_pool
-                        .as_ref()
-                        .ok_or_else(|| {
-                            CompositorError::RenderFailed("alpha mask pool not available".into())
-                        })?
-                        .get(target_idx);
-                    (
-                        pool_target.rtt_view.clone(),
-                        pool_target.mask_view.clone(),
-                        pool_target.width,
-                        pool_target.height,
-                    )
-                };
+                // The previous mask's blit is recorded, so its textures are
+                // this one's to reuse.
+                let AlphaMaskViews {
+                    content: rtt_view,
+                    mask: mask_view,
+                    width: tex_w,
+                    height: tex_h,
+                } = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .alpha_mask_targets
+                    .acquire(&device, window.size.0, window.size.1)
+                    .map_err(|e| {
+                        CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                    })?;
 
                 // Pass 1: content into the pool RTT, in mask-local space,
                 // one pass per stratum with the backdrop sub-pass between

@@ -162,7 +162,7 @@ call site. (The dead `kawase` / `dual_filter` copies are already gone — Phase 
 > a cache, the correct key is a **stable generation id**, not an address: mint a
 > `u64` on each pool slot at creation, bump it on recreate, key the cache on
 > `(slot_id, generation)`. The pools (`ViewTreeTargetPool`,
-> `AlphaMaskTargetPool`, `RegionBlurPool`) are the natural home for the
+> `AlphaMaskTargets`, `RegionBlurPool`) are the natural home for the
 > counter. We do **not** need this today — fresh-per-use covers every current
 > path — but it's the sanctioned escape valve so nobody reaches back for a
 > pointer.

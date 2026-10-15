@@ -41,7 +41,7 @@ fn render_alpha_mask_groups(
 
 This function:
 - Coalesces consecutive alpha-mask groups sharing the same mask
-- Allocates temporary content RTT + R8 mask texture from `AlphaMaskTargetPool`
+- Allocates temporary content RTT + R8 mask texture from `AlphaMaskTargets`
 - Renders content to temporary RTT with per-group scissor rects
 - Renders SDF mask shape to R8 texture
 - Composites (content * mask) onto `target` via `masked_blit`
@@ -67,10 +67,10 @@ Remove the current workaround that renders alpha-mask groups without masking.
 
 ### Phase 3: Target pool management
 
-The `AlphaMaskTargetPool` allocates temporary RTTs for the content pass. When rendering alpha masks into a scroll container's RTT (which is itself a temporary target), the pool needs to handle nested allocation correctly:
+The `AlphaMaskTargets` allocates temporary RTTs for the content pass. When rendering alpha masks into a scroll container's RTT (which is itself a temporary target), the pool needs to handle nested allocation correctly:
 
 - The scroll container RTT is owned by `ContentLayerCache`
-- The alpha mask temporary RTTs are owned by `AlphaMaskTargetPool`
+- The alpha mask temporary RTTs are owned by `AlphaMaskTargets`
 - These are independent pools; no nesting conflict
 
 The mask pool's `reset()` is called at frame end. Verify it's called after both the main render and any scroll container RTT renders.
@@ -91,7 +91,7 @@ Stencil-clipped groups (`has_stencil`) are also skipped in the RTT path. The sam
 | File | Change |
 |------|--------|
 | `src/compositor/compositor.rs` | Extract `render_alpha_mask_groups`, call from RTT path |
-| `src/compositor/resources.rs` | Ensure `AlphaMaskTargetPool` supports concurrent scroll + mask targets |
+| `src/compositor/resources.rs` | Ensure `AlphaMaskTargets` supports concurrent scroll + mask targets |
 | `tests/visual/alpha_masks.rs` | Add scroll container alpha mask golden tests |
 
 ## Complexity

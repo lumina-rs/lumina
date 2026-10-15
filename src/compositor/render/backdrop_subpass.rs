@@ -39,7 +39,7 @@ use crate::backend::pipelines::{BlitCopyParams, BlurPassParams, MaterialUniforms
 use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, PlacedRegion, SlotPlacement};
-use crate::compositor::resources::{AlphaMaskTargetPool, CompositorResources};
+use crate::compositor::resources::{AlphaMaskTargets, CompositorResources};
 use crate::compositor::{BlurAlgorithm, Degraded, Dropped, FidelityReport};
 use crate::layout::FilterRegion;
 
@@ -161,11 +161,7 @@ impl RttCoordinateTransform {
     pub fn alpha_mask_pool(window: &MaskWindow, max_side: u32) -> Self {
         Self {
             origin: window.origin,
-            target_dims: AlphaMaskTargetPool::texture_dims_for(
-                window.size.0,
-                window.size.1,
-                max_side,
-            ),
+            target_dims: AlphaMaskTargets::texture_dims_for(window.size.0, window.size.1, max_side),
         }
     }
 

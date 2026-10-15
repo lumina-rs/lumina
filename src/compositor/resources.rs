@@ -130,7 +130,8 @@ impl ViewTreeTarget {
 }
 
 /// Pool of reusable offscreen render targets, each acquired at an exact size:
-/// transformed trees' images, filter layers' scratch, morph sums.
+/// transformed trees' images, filter layers' scratch, morph sums, and alpha
+/// masks' content and coverage.
 ///
 /// # Memory Budget
 ///
@@ -378,188 +379,94 @@ impl ViewTreeTargetPool {
 }
 
 // ============================================================================
-// AlphaMaskTargetPool - Paired RTT + R8 textures for alpha mask rendering
+// AlphaMaskTargets - content and coverage textures for alpha-masked sets
 // ============================================================================
 
-/// A pair of textures for alpha mask rendering: RGBA for children content,
-/// R8Unorm for the mask shape.
-pub struct AlphaMaskTarget {
-    /// RGBA render target for children content.
-    #[allow(dead_code)]
-    rtt_texture: wgpu::Texture,
-    /// View into the RGBA render target.
-    pub rtt_view: wgpu::TextureView,
-    /// R8Unorm render target for the SDF mask.
-    #[allow(dead_code)]
-    mask_texture: wgpu::Texture,
-    /// View into the R8 mask texture.
-    pub mask_view: wgpu::TextureView,
-    /// Width in physical pixels.
+/// The textures one alpha-masked set renders through, both the same size.
+pub(crate) struct AlphaMaskViews {
+    /// The set's content, drawn in mask-local pixels from the top-left corner.
+    pub content: wgpu::TextureView,
+    /// The mask shape's coverage, in R8.
+    pub mask: wgpu::TextureView,
+    /// Width of both textures, in physical pixels.
     pub width: u32,
-    /// Height in physical pixels.
+    /// Height of both textures, in physical pixels.
     pub height: u32,
 }
 
-impl AlphaMaskTarget {
-    fn new(
-        device: &wgpu::Device,
-        rtt_format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, OverDeviceLimit> {
-        let rtt_texture = allocate::texture(
-            device,
-            &wgpu::TextureDescriptor {
-                label: Some("Alpha Mask RTT"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: rtt_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-        )?;
-        let rtt_view = rtt_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let mask_texture = allocate::texture(
-            device,
-            &wgpu::TextureDescriptor {
-                label: Some("Alpha Mask R8"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-        )?;
-        let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        Ok(Self {
-            rtt_texture,
-            rtt_view,
-            mask_texture,
-            mask_view,
-            width,
-            height,
-        })
-    }
+/// Scratch textures for alpha-masked sets: each set's content, and its mask
+/// shape's coverage, from a [`ViewTreeTargetPool`] apiece.
+///
+/// A set holds its pair from its first content pass to its masked blit,
+/// recorded back to back with no other set's passes between them, so the
+/// next set's [`acquire`](Self::acquire) releases it: passes run in
+/// recording order, and the next set clears the pair before drawing into it.
+/// A frame holds one pair at a time however many masks it draws.
+pub struct AlphaMaskTargets {
+    content: ViewTreeTargetPool,
+    masks: ViewTreeTargetPool,
 }
 
-/// Pool of reusable texture pairs for alpha mask rendering.
-///
-/// Each alpha-masked group needs two offscreen textures (RGBA + R8). This pool
-/// reuses them across frames and groups to avoid per-frame allocation, sizing
-/// them in power-of-two steps so masks of nearby sizes share a pair.
-pub struct AlphaMaskTargetPool {
-    available: Vec<AlphaMaskTarget>,
-    active: Vec<AlphaMaskTarget>,
-    rtt_format: wgpu::TextureFormat,
-    max_active: usize,
-}
-
-/// Default maximum concurrent alpha mask targets per frame.
-///
-/// This needs to be large enough to handle all `overflow:hidden + corner_radius`
-/// containers in a single frame. Each container's children may generate multiple
-/// alpha-mask groups (one per distinct clip_rect), each consuming a pool target.
-pub const DEFAULT_MAX_ALPHA_MASK_TARGETS: usize = 64;
-
-impl AlphaMaskTargetPool {
-    /// Creates a new empty pool.
-    pub fn new(rtt_format: wgpu::TextureFormat) -> Self {
+impl AlphaMaskTargets {
+    /// Creates empty pools whose content textures take `content_format`.
+    pub fn new(content_format: wgpu::TextureFormat) -> Self {
         Self {
-            available: Vec::new(),
-            active: Vec::new(),
-            rtt_format,
-            max_active: DEFAULT_MAX_ALPHA_MASK_TARGETS,
+            content: ViewTreeTargetPool::unbounded(content_format),
+            masks: ViewTreeTargetPool::unbounded(wgpu::TextureFormat::R8Unorm),
         }
     }
 
     /// The texture size [`acquire`](Self::acquire) hands out for a mask of
     /// `width × height` physical pixels on a device whose textures stop at
-    /// `max_side`: the next power of two, held to the device's side. Callers
-    /// that address the texture before acquiring it — the upfront backdrop
-    /// uniform prep — round through here so they cannot disagree with the
-    /// pool.
+    /// `max_side`: the next power of two, held to the device's side, so a
+    /// mask whose size changes a little keeps its textures. Callers that
+    /// address the texture before acquiring it — the upfront backdrop uniform
+    /// prep — round through here so they cannot disagree with the pool.
     pub(crate) fn texture_dims_for(width: u32, height: u32, max_side: u32) -> (u32, u32) {
         let side = |n: u32| pooled_target_size(n).min(max_side).max(n);
         (side(width), side(height))
     }
 
-    /// Acquires a target pair for the given dimensions, sized exactly
-    /// [`texture_dims_for`](Self::texture_dims_for).
+    /// Releases the previous set's textures and acquires a pair sized
+    /// [`texture_dims_for`](Self::texture_dims_for) a mask of
+    /// `width × height`. Call once the previous set's masked blit is
+    /// recorded.
     ///
-    /// Only a pooled target of that exact size is reused. A merely larger
-    /// one would do for the pixels, but the backdrop uniform prep addressed
-    /// the texture through `texture_dims_for` before this call, so handing
-    /// back a bigger leftover (a dropdown's mask, say) makes the composite
-    /// land at the wrong scale. Distinct sizes accumulate one target each,
-    /// bounded by the power-of-two buckets up to the viewport.
-    ///
-    /// Returns the index into active targets.
+    /// Only textures of exactly that size serve: the backdrop uniform prep
+    /// placed its composites by that size, so a larger leftover would land
+    /// them at the wrong scale.
     ///
     /// # Errors
     ///
-    /// [`AcquireError::Exhausted`] when the pool's cap is reached, and
     /// [`AcquireError::OverDeviceLimit`] when a side is longer than `device`
-    /// allows; a mask fits its target, which fits the device.
-    pub fn acquire(
+    /// allows; a mask fits its texture, which fits the device.
+    pub(crate) fn acquire(
         &mut self,
         device: &wgpu::Device,
         width: u32,
         height: u32,
-    ) -> Result<usize, AcquireError> {
-        if self.active.len() >= self.max_active {
-            return Err(AcquireError::Exhausted(self.max_active));
-        }
-
-        let (target_width, target_height) =
+    ) -> Result<AlphaMaskViews, AcquireError> {
+        self.content.release_active();
+        self.masks.release_active();
+        let (width, height) =
             Self::texture_dims_for(width, height, allocate::max_texture_side(device));
-
-        let target = if let Some(idx) = self
-            .available
-            .iter()
-            .position(|t| t.width == target_width && t.height == target_height)
-        {
-            self.available.swap_remove(idx)
-        } else {
-            AlphaMaskTarget::new(device, self.rtt_format, target_width, target_height)?
-        };
-
-        let index = self.active.len();
-        self.active.push(target);
-        Ok(index)
+        let content = self.content.acquire(device, width, height, 1)?;
+        let mask = self.masks.acquire(device, width, height, 1)?;
+        Ok(AlphaMaskViews {
+            content: self.content.get(content).view.clone(),
+            mask: self.masks.get(mask).view.clone(),
+            width,
+            height,
+        })
     }
 
-    /// Gets a reference to an active target pair.
-    pub fn get(&self, index: usize) -> &AlphaMaskTarget {
-        &self.active[index]
-    }
-
-    /// Returns all active targets to the available pool.
-    ///
-    /// Call at the end of each frame.
-    pub fn reset(&mut self) {
-        self.available.append(&mut self.active);
-    }
-
-    /// Returns the number of active targets this frame.
-    #[allow(dead_code)]
-    pub fn active_count(&self) -> usize {
-        self.active.len()
+    /// Ends the frame: keeps the textures it used, and of the rest what
+    /// `idle` allows, as [`ViewTreeTargetPool::end_frame`] does.
+    pub fn end_frame(&mut self, idle: IdleLimit) {
+        for pool in [&mut self.content, &mut self.masks] {
+            pool.set_idle_limit(idle);
+            pool.end_frame();
+        }
     }
 }
 
@@ -1371,9 +1278,8 @@ pub struct CompositorResources {
     /// Per-region blur target pool for artifact-free multi-region rendering
     pub region_blur_pool: Option<RegionBlurPool>,
 
-    /// Pool of reusable texture pairs for alpha mask RTT rendering.
-    /// Lazily created alongside sdf_mask_write and masked_blit pipelines.
-    pub alpha_mask_pool: Option<AlphaMaskTargetPool>,
+    /// Scratch textures for alpha-masked sets.
+    pub alpha_mask_targets: AlphaMaskTargets,
 
     /// Pool of `Rgba16Float`/render-format targets for the layer-filter arm.
     /// Each filtered element needs three exact-size targets (the subtree RTT plus
@@ -2006,44 +1912,44 @@ mod tests {
     }
 
     // =========================================================================
-    // AlphaMaskTargetPool tests
+    // AlphaMaskTargets tests
     // =========================================================================
-
-    #[test]
-    fn alpha_mask_pool_starts_empty() {
-        let pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
-        assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available.len(), 0);
-    }
-
-    #[test]
-    fn alpha_mask_pool_reset_moves_active_to_available() {
-        let mut pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
-        // Simulate having active targets by directly manipulating internal state
-        // (acquire() requires a device, but reset() logic is pure)
-        assert_eq!(pool.active.len(), 0);
-        assert_eq!(pool.available.len(), 0);
-        pool.reset();
-        assert_eq!(pool.active.len(), 0);
-        assert_eq!(pool.available.len(), 0);
-    }
 
     /// The pool rounds a side up to a power of two, but never past the
     /// device's side; a side already past it is left for the device to refuse.
     #[test]
-    fn alpha_mask_pool_rounding_stays_within_the_device() {
+    fn alpha_mask_rounding_stays_within_the_device() {
         assert_eq!(
-            AlphaMaskTargetPool::texture_dims_for(3000, 100, 4096),
+            AlphaMaskTargets::texture_dims_for(3000, 100, 4096),
             (4096, 128)
         );
         assert_eq!(
-            AlphaMaskTargetPool::texture_dims_for(3000, 10, 3500),
+            AlphaMaskTargets::texture_dims_for(3000, 10, 3500),
             (3500, 64)
         );
         assert_eq!(
-            AlphaMaskTargetPool::texture_dims_for(5000, 64, 4096),
+            AlphaMaskTargets::texture_dims_for(5000, 64, 4096),
             (5000, 64)
         );
+    }
+
+    /// Each pool's targets out and waiting, content and masks alike.
+    fn pair_counts(targets: &AlphaMaskTargets) -> [(usize, usize); 2] {
+        [&targets.content, &targets.masks].map(|pool| (pool.active.len(), pool.idle_count()))
+    }
+
+    /// Each acquisition releases the previous set's pair, so masks share it
+    /// and a frame of a hundred holds one.
+    #[test]
+    fn alpha_masks_hold_one_pair_however_many_a_frame_draws() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut targets = AlphaMaskTargets::new(wgpu::TextureFormat::Bgra8Unorm);
+        for i in 0..100 {
+            let pair = targets.acquire(device, 20 + i % 30, 40).expect("a pair");
+            assert_eq!((pair.width, pair.height), (64, 64));
+        }
+        assert_eq!(pair_counts(&targets), [(1, 0); 2]);
     }
 
     /// A pooled target larger than the request must not be reused: the
@@ -2052,31 +1958,44 @@ mod tests {
     /// (the workshop's dropdown mask, then a small panel mask, tripped the
     /// size assertion in the layer-target path).
     #[test]
-    fn alpha_mask_pool_reuses_exact_bucket_only() {
+    fn alpha_masks_reuse_their_exact_bucket_only() {
         let ctx = test_context();
         let device = ctx.device();
-        let mut pool = AlphaMaskTargetPool::new(wgpu::TextureFormat::Bgra8Unorm);
+        let mut targets = AlphaMaskTargets::new(wgpu::TextureFormat::Bgra8Unorm);
 
-        let large = pool.acquire(device, 500, 250).expect("large target");
-        assert_eq!((pool.get(large).width, pool.get(large).height), (512, 256));
-        pool.reset();
+        let large = targets.acquire(device, 500, 250).expect("large pair");
+        assert_eq!((large.width, large.height), (512, 256));
 
-        let small = pool.acquire(device, 128, 64).expect("small target");
+        let small = targets.acquire(device, 128, 64).expect("small pair");
         assert_eq!(
-            (pool.get(small).width, pool.get(small).height),
-            AlphaMaskTargetPool::texture_dims_for(128, 64, allocate::max_texture_side(device)),
+            (small.width, small.height),
+            (128, 64),
             "a larger pooled target must not stand in for a smaller bucket"
         );
-        assert_eq!(pool.available.len(), 1, "the large target stays pooled");
-        pool.reset();
+        assert_eq!(pair_counts(&targets), [(1, 1); 2], "the large pair waits");
 
-        let again = pool.acquire(device, 100, 60).expect("same bucket");
-        assert_eq!((pool.get(again).width, pool.get(again).height), (128, 64));
+        targets.acquire(device, 500, 250).expect("large pair");
+        let again = targets.acquire(device, 100, 60).expect("same bucket");
+        assert_eq!((again.width, again.height), (128, 64));
         assert_eq!(
-            pool.available.len(),
-            1,
-            "the exact bucket is reused, not recreated"
+            pair_counts(&targets),
+            [(1, 1); 2],
+            "each bucket is reused, not recreated"
         );
+    }
+
+    #[test]
+    fn alpha_masks_keep_a_frames_pairs_and_let_go_of_unused_ones() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut targets = AlphaMaskTargets::new(wgpu::TextureFormat::Bgra8Unorm);
+        targets.acquire(device, 500, 250).expect("large pair");
+        targets.acquire(device, 100, 60).expect("small pair");
+        targets.end_frame(IdleLimit::Texels(0));
+        assert_eq!(pair_counts(&targets), [(0, 2); 2], "the frame used both");
+
+        targets.end_frame(IdleLimit::Texels(0));
+        assert_eq!(pair_counts(&targets), [(0, 0); 2], "the next used neither");
     }
 
     // =========================================================================

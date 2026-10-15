@@ -132,7 +132,7 @@ N's completion hash lands in slice N+1's commit (house workflow).
   the blur inside any RTT (latent in the alpha-mask arm; only the
   displacement path, which addresses through `clip_rect`, was correct).
   Alpha-mask rounding is single-sourced through the pool
-  (`AlphaMaskTargetPool::texture_dims_for`; the prep had skipped the pool's
+  (`AlphaMaskTargets::texture_dims_for`; the prep had skipped the pool's
   64 px floor). The filter arm already takes its layer frame from
   `filter_layer`, so Slice 2's uniform transform cannot drift from it.
   Unit tests cover the re-anchoring, both pool constructors agreeing, the
