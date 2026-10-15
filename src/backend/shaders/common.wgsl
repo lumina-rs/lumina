@@ -55,3 +55,43 @@ fn coverage_single(d: f32, px: f32) -> f32 {
 fn coverage_needs_grid(d: f32, px: f32) -> bool {
     return abs(d) <= 2.0 * px;
 }
+
+// ============================================================================
+// Glyph coverage
+// ============================================================================
+//
+// A raster glyph is rasterized at the size it is drawn, so drawn untransformed
+// on the pixel grid, every pixel's sample point lands on a texel centre and the
+// pixel must show that texel's coverage exactly. Through a linear filter it
+// does so only to the sampler's precision: the sample point reaches the
+// fragment through the target's size and the quad's interpolation a few ulps
+// off the centre, by an amount that differs between targets (a texture cut to
+// fit a device and a full one). A texture unit weighs subtexel positions with
+// about 8 bits and rounds that away; a sampler with full float weights
+// (llvmpipe's) keeps it, and an edge pixel on a rounding boundary moves a
+// level. So wherever the sample point is on a texel centre, the glyph shaders
+// read the texel itself. The test is the sample point, not how the quad was
+// placed, because a target may map content to its pixels at any scale (a
+// downsampled capture, a zoomed subtree) that the vertex stage cannot see.
+
+// How far a sample point may sit from a texel centre and still read that texel,
+// in texels. Inside the 1/512 texel within which a texture unit with 8
+// subtexel bits rounds a sample onto the centre (4 bits, the Vulkan minimum,
+// round coarser still), so wherever this reads the texel, a GPU's filter
+// returns the same one; far outside the float error of the sample point of a
+// glyph drawn texel for pixel, a few ulps of a position within one glyph.
+const TEXEL_CENTRE_TOLERANCE: f32 = 0.0009765625; // 1/1024
+
+// A glyph's coverage at `texel_pos`, the sample point in texels from the corner
+// of the glyph's atlas rect `rect` (u0, v0, u1, v1, whole texels). On a texel
+// centre, the texel itself, or 0 outside the rect; elsewhere `filtered`, the
+// caller's linear sample at the same point (textureSample has to stay in
+// uniform control flow, so the caller takes it unconditionally). The load is
+// clamped into the rect so it stays in bounds whether or not it is used.
+fn glyph_coverage(atlas: texture_2d<f32>, rect: vec4<f32>, texel_pos: vec2<f32>, filtered: f32) -> f32 {
+    let centred = all(abs(fract(texel_pos) - 0.5) <= vec2<f32>(TEXEL_CENTRE_TOLERANCE));
+    let inside = all(texel_pos >= vec2<f32>(0.0)) && all(texel_pos < rect.zw - rect.xy);
+    let texel = clamp(rect.xy + floor(texel_pos), rect.xy, rect.zw - 1.0);
+    let exact = select(0.0, textureLoad(atlas, vec2<i32>(texel), 0).r, inside);
+    return select(filtered, exact, centred);
+}

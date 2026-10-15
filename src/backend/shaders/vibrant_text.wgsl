@@ -73,6 +73,9 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) screen_pos: vec2<f32>,
+    // The sample point in texels from the glyph rect's corner (common.wgsl).
+    @location(3) texel_pos: vec2<f32>,
+    @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -160,6 +163,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         instance.inst_uv.zw,
         vertex.uv
     ) / atlas_texels;
+    out.texel_pos = vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
+    out.glyph_rect = instance.inst_uv;
 
     out.color = instance.inst_color;
 
@@ -176,10 +181,14 @@ fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+fn glyph_alpha_at(in: VertexOutput) -> f32 {
+    let filtered = textureSample(text_atlas, text_sampler, in.uv).r;
+    return glyph_coverage(text_atlas, in.glyph_rect, in.texel_pos, filtered);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Sample text glyph alpha
-    let glyph_alpha = textureSample(text_atlas, text_sampler, in.uv).r;
+    let glyph_alpha = glyph_alpha_at(in);
 
     if glyph_alpha < 0.01 {
         discard;
@@ -226,7 +235,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 // Simple variant without backdrop sampling (fallback)
 @fragment
 fn fs_simple(in: VertexOutput) -> @location(0) vec4<f32> {
-    let glyph_alpha = textureSample(text_atlas, text_sampler, in.uv).r;
+    let glyph_alpha = glyph_alpha_at(in);
 
     if glyph_alpha < 0.01 {
         discard;

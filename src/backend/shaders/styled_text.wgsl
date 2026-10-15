@@ -61,6 +61,10 @@ struct VertexOutput {
     @location(7) uv_scale: vec2<f32>,  // For computing pixel offsets in UV space
     @location(8) uv_bounds: vec4<f32>, // [uv_min.x, uv_min.y, uv_max.x, uv_max.y] for clamping
     @location(9) @interpolate(flat) clip_rect: vec4<f32>,
+    // The sample point in texels from the glyph rect's corner (common.wgsl);
+    // the padded quad reaches past the rect, so it can be negative.
+    @location(10) texel_pos: vec2<f32>,
+    @location(11) @interpolate(flat) glyph_rect: vec4<f32>,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -191,6 +195,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // (This is the actual glyph region, not the expanded quad region)
     out.uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
+
+    // From the glyph's corner, not the padded quad's: the padding's extent is
+    // a small difference, where the atlas coordinates are large numbers.
+    out.texel_pos = (instance.inst_uv.xy - instance.inst_glyph_uv_bounds.xy)
+        + vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
+    out.glyph_rect = instance.inst_glyph_uv_bounds;
 
     return out;
 }
@@ -324,7 +334,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Sample the base glyph alpha WITH bounds check
     // This prevents sampling adjacent glyphs when we're in the expanded padding region
-    let fill_alpha = sample_alpha_at(in.uv, in.uv_bounds);
+    // The outline and shadow taps sit at fractional offsets by design and keep
+    // the filter; only the fill can land on a texel centre.
+    let fill_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, sample_alpha_at(in.uv, in.uv_bounds));
     let fill_final_alpha = in.color.a * fill_alpha;
 
     // Build layers from back to front: shadow -> outline -> fill
