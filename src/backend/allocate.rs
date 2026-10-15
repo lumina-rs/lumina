@@ -172,6 +172,36 @@ pub(crate) fn texture(
     Ok(device.create_texture(desc))
 }
 
+/// The most `T` rows a table on `device` holds: lumina binds every table
+/// whole as a storage buffer, so one binding's worth, and no more than one
+/// buffer's.
+pub(crate) fn table_rows<T>(device: &wgpu::Device) -> usize {
+    let limits = device.limits();
+    let bytes = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let rows = bytes / std::mem::size_of::<T>().max(1) as u64;
+    usize::try_from(rows).unwrap_or(usize::MAX).max(1)
+}
+
+/// Creates a storage table of `rows` `T` rows, or refuses one longer than
+/// [`table_rows`] allows.
+pub(crate) fn table_buffer<T>(
+    device: &wgpu::Device,
+    label: &str,
+    rows: usize,
+) -> Result<wgpu::Buffer, OverDeviceLimit> {
+    buffer(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            size: rows.saturating_mul(std::mem::size_of::<T>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+    )
+}
+
 /// The most `T` instances one vertex buffer on `device` holds.
 pub(crate) fn instances_per_buffer<T>(device: &wgpu::Device) -> usize {
     let per_buffer = device.limits().max_buffer_size / std::mem::size_of::<T>().max(1) as u64;

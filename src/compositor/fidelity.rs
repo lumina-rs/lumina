@@ -52,11 +52,15 @@ pub enum Dropped {
     /// holds: a transition screen shrunk so far that what shows of it is past
     /// the device's texture side. The middle of what shows is drawn.
     OverDeviceLimit,
+    /// A quad whose appearance or polygon has no row in its GPU table, the
+    /// table being as long as the device binds (a million appearances, half
+    /// a million polygons in the 128 MiB lumina asks for): it is not drawn.
+    TableFull,
 }
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
@@ -69,6 +73,7 @@ impl Dropped {
         Self::Image,
         Self::TextFeature,
         Self::OverDeviceLimit,
+        Self::TableFull,
     ];
 
     /// What one is, what several are, and why it was dropped.
@@ -113,6 +118,11 @@ impl Dropped {
                 "region past the device's texture side",
                 "regions past the device's texture side",
                 "what shows is longer than the largest texture the device holds",
+            ),
+            Self::TableFull => (
+                "quad",
+                "quads",
+                "its row did not fit a GPU table as long as the device binds",
             ),
         }
     }

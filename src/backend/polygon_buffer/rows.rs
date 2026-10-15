@@ -51,11 +51,14 @@ pub(super) struct PolygonRows {
     call: u64,
     /// Rows written since the last upload.
     written: Option<std::ops::Range<usize>>,
+    /// The most rows the device binds; past it a new row has no id.
+    max_rows: usize,
 }
 
 impl PolygonRows {
-    /// A table holding only the default row, pinned at id 0.
-    pub(super) fn new() -> Self {
+    /// A table holding only the default row, pinned at id 0, that grows to
+    /// at most `max_rows` rows.
+    pub(super) fn new(max_rows: usize) -> Self {
         Self {
             rows: vec![PolygonData::DEFAULT],
             slots: vec![Slot::Live {
@@ -67,13 +70,15 @@ impl PolygonRows {
             free: std::collections::BTreeSet::new(),
             call: 0,
             written: Some(0..1),
+            max_rows: max_rows.max(1),
         }
     }
 
     /// The id of a row holding `data`, live for the current render call and
     /// pinned if `pin`: an identical live row if there is one, otherwise a new
-    /// row in the lowest free id or at the end.
-    pub(super) fn intern(&mut self, data: PolygonData, pin: bool) -> u32 {
+    /// row in the lowest free id or at the end. `None` when a new row is
+    /// needed and the table is as long as the device binds, with none free.
+    pub(super) fn intern(&mut self, data: PolygonData, pin: bool) -> Option<u32> {
         let hash = content_hash(&data);
         if let Some(&id) = self.lookup.get(&hash)
             && let Some(Slot::Live {
@@ -86,11 +91,12 @@ impl PolygonRows {
         {
             *last_used = self.call;
             *pinned |= pin;
-            return id;
+            return Some(id);
         }
 
         let index = match self.free.pop_first() {
             Some(id) if (id as usize) < self.rows.len() => id as usize,
+            _ if self.rows.len() >= self.max_rows => return None,
             _ => {
                 self.rows.push(PolygonData::DEFAULT);
                 self.slots.push(Slot::Free);
@@ -113,7 +119,7 @@ impl PolygonRows {
             Some(range) => range.start.min(index)..range.end.max(index + 1),
             None => index..index + 1,
         });
-        id
+        Some(id)
     }
 
     /// Stamps the rows `ids` name as used by the current render call.
@@ -202,6 +208,11 @@ mod tests {
     use crate::Shape;
 
     /// A distinct row per `n`: an arc whose sweep is `n` hundredths of a turn.
+    /// The row `data` interns to, in a table with room for it.
+    fn held(rows: &mut PolygonRows, data: PolygonData, pin: bool) -> u32 {
+        rows.intern(data, pin).expect("a table with room")
+    }
+
     fn arc(n: u32) -> PolygonData {
         PolygonData::from_shape(&Shape::progress_ring(n as f32 / 100.0)).unwrap()
     }
@@ -212,11 +223,11 @@ mod tests {
 
     #[test]
     fn a_shape_registered_every_call_keeps_one_row() {
-        let mut rows = PolygonRows::new();
-        let id = rows.intern(arc(30), false);
+        let mut rows = PolygonRows::new(usize::MAX);
+        let id = held(&mut rows, arc(30), false);
         rows.end_call();
         for _ in 0..100 {
-            assert_eq!(rows.intern(arc(30), false), id);
+            assert_eq!(held(&mut rows, arc(30), false), id);
             rows.end_call();
         }
         assert_eq!(rows.live(), 2, "the default and the arc");
@@ -228,9 +239,9 @@ mod tests {
     /// at the rows one call uses.
     #[test]
     fn an_animated_shape_keeps_the_table_at_one_calls_rows() {
-        let mut rows = PolygonRows::new();
+        let mut rows = PolygonRows::new(usize::MAX);
         for n in 0..1000 {
-            let id = rows.intern(arc(n % 100 + 1), false);
+            let id = held(&mut rows, arc(n % 100 + 1), false);
             assert!(id <= 2, "call {n} took id {id}");
             rows.end_call();
             assert!(
@@ -243,11 +254,11 @@ mod tests {
 
     #[test]
     fn a_row_drawn_without_being_registered_again_is_kept() {
-        let mut rows = PolygonRows::new();
-        let id = rows.intern(arc(30), false);
+        let mut rows = PolygonRows::new(usize::MAX);
+        let id = held(&mut rows, arc(30), false);
         rows.end_call();
         for n in 0..10 {
-            rows.intern(arc(n + 40), false);
+            held(&mut rows, arc(n + 40), false);
             rows.mark_drawn([id]);
             rows.end_call();
         }
@@ -256,15 +267,15 @@ mod tests {
 
     #[test]
     fn a_row_a_call_neither_registers_nor_draws_is_freed_and_its_id_reused() {
-        let mut rows = PolygonRows::new();
-        let first = rows.intern(arc(30), false);
-        let second = rows.intern(arc(40), false);
+        let mut rows = PolygonRows::new(usize::MAX);
+        let first = held(&mut rows, arc(30), false);
+        let second = held(&mut rows, arc(40), false);
         rows.end_call();
-        rows.intern(arc(40), false);
+        held(&mut rows, arc(40), false);
         rows.end_call();
         assert!(rows.get(first).is_none(), "the arc no call drew is freed");
 
-        let next = rows.intern(arc(50), false);
+        let next = held(&mut rows, arc(50), false);
         assert_eq!(next, first, "the lowest free id is taken first");
         assert!(rows.get(next).is_some_and(|row| same(row, &arc(50))));
         assert!(rows.get(second).is_some_and(|row| same(row, &arc(40))));
@@ -272,20 +283,20 @@ mod tests {
 
     #[test]
     fn free_rows_at_the_end_of_the_table_are_dropped() {
-        let mut rows = PolygonRows::new();
-        rows.intern(arc(30), false);
-        rows.intern(arc(40), false);
+        let mut rows = PolygonRows::new(usize::MAX);
+        held(&mut rows, arc(30), false);
+        held(&mut rows, arc(40), false);
         rows.end_call();
         rows.end_call();
         assert_eq!(rows.rows.len(), 1, "only the default is left");
         assert!(rows.free.is_empty());
-        assert_eq!(rows.intern(arc(50), false), 1);
+        assert_eq!(held(&mut rows, arc(50), false), 1);
     }
 
     #[test]
     fn a_pinned_row_outlives_calls_that_neither_register_nor_draw_it() {
-        let mut rows = PolygonRows::new();
-        let id = rows.intern(arc(30), true);
+        let mut rows = PolygonRows::new(usize::MAX);
+        let id = held(&mut rows, arc(30), true);
         for _ in 0..10 {
             rows.end_call();
         }
@@ -302,9 +313,9 @@ mod tests {
 
     #[test]
     fn a_registered_shape_resolves_to_the_pinned_row_of_the_same_shape() {
-        let mut rows = PolygonRows::new();
-        let pinned = rows.intern(arc(30), true);
-        assert_eq!(rows.intern(arc(30), false), pinned);
+        let mut rows = PolygonRows::new(usize::MAX);
+        let pinned = held(&mut rows, arc(30), true);
+        assert_eq!(held(&mut rows, arc(30), false), pinned);
         rows.end_call();
         rows.end_call();
         assert!(
@@ -312,8 +323,12 @@ mod tests {
             "registering it did not unpin it"
         );
 
-        let registered = rows.intern(arc(40), false);
-        assert_eq!(rows.intern(arc(40), true), registered, "pinning finds it");
+        let registered = held(&mut rows, arc(40), false);
+        assert_eq!(
+            held(&mut rows, arc(40), true),
+            registered,
+            "pinning finds it"
+        );
         rows.end_call();
         rows.end_call();
         assert!(rows.get(registered).is_some(), "and keeps it");
@@ -321,17 +336,17 @@ mod tests {
 
     #[test]
     fn only_rows_written_since_the_last_upload_are_uploaded() {
-        let mut rows = PolygonRows::new();
+        let mut rows = PolygonRows::new(usize::MAX);
         assert_eq!(rows.take_written(), Some(0..1), "the default, once");
         assert_eq!(rows.take_written(), None);
 
-        rows.intern(arc(30), false);
-        rows.intern(arc(40), false);
+        held(&mut rows, arc(30), false);
+        held(&mut rows, arc(40), false);
         assert_eq!(rows.take_written(), Some(1..3));
         rows.end_call();
 
-        rows.intern(arc(30), false);
-        rows.intern(arc(40), false);
+        held(&mut rows, arc(30), false);
+        held(&mut rows, arc(40), false);
         assert_eq!(
             rows.take_written(),
             None,
@@ -341,11 +356,29 @@ mod tests {
 
     #[test]
     fn rows_written_and_then_dropped_from_the_end_are_not_uploaded() {
-        let mut rows = PolygonRows::new();
+        let mut rows = PolygonRows::new(usize::MAX);
         rows.take_written();
-        rows.intern(arc(30), false);
+        held(&mut rows, arc(30), false);
         rows.end_call();
         rows.end_call();
         assert_eq!(rows.take_written(), None);
+    }
+
+    /// A table as long as the device binds gives a new row no id, until a
+    /// render call frees one; a row it holds is still found.
+    #[test]
+    fn a_full_table_has_no_row_for_new_content_until_one_is_freed() {
+        let mut rows = PolygonRows::new(3);
+        let (first, second) = (
+            held(&mut rows, arc(30), false),
+            held(&mut rows, arc(40), false),
+        );
+        assert_eq!(rows.intern(arc(50), false), None);
+        assert_eq!(rows.intern(arc(30), false), Some(first));
+        rows.end_call();
+
+        held(&mut rows, arc(30), false);
+        rows.end_call();
+        assert_eq!(rows.intern(arc(50), false), Some(second), "the freed id");
     }
 }

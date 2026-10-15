@@ -597,7 +597,8 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+            let styles = crate::backend::style_buffer::StyleBuffer::new(&device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline
@@ -782,7 +783,8 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+            let styles = crate::backend::style_buffer::StyleBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline
@@ -1088,7 +1090,8 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+        let styles = crate::backend::style_buffer::StyleBuffer::new(&device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
         // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
@@ -1683,7 +1686,8 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+        let styles = crate::backend::style_buffer::StyleBuffer::new(device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
         // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
@@ -4565,13 +4569,12 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             self.state.compact_instance_buffer.clear();
-            self.state
-                .compact_instance_buffer
-                .extend(self.state.scaled_quad_buffer.iter().map(|q| {
-                    let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                    let style_id = resources.styles.add_or_get(style);
-                    crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                }));
+            self.state.compact_instance_buffer.extend(
+                self.state
+                    .scaled_quad_buffer
+                    .iter()
+                    .map(|q| resources.styles.compact(q)),
+            );
         }
 
         // Upload compact instances and sync styles to GPU
@@ -6822,11 +6825,7 @@ impl Compositor {
                 let compact_masks: Vec<crate::backend::buffers::CompactInstance> =
                     all_mask_instances
                         .iter()
-                        .map(|q| {
-                            let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                            let style_id = resources.styles.add_or_get(style);
-                            crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                        })
+                        .map(|q| resources.styles.compact(q))
                         .collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
 
@@ -9758,6 +9757,10 @@ impl Compositor {
         resources
             .polygons
             .end_render_call(resources.styles.polygon_ids());
+        let dropped = resources.styles.take_dropped();
+        self.state
+            .fidelity
+            .note_dropped(super::Dropped::TableFull, dropped);
         #[cfg(feature = "text")]
         {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
@@ -11072,11 +11075,7 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     let compact: Vec<crate::backend::buffers::CompactInstance> = mask_instances
                         .iter()
-                        .map(|q| {
-                            let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                            let style_id = resources.styles.add_or_get(style);
-                            crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                        })
+                        .map(|q| resources.styles.compact(q))
                         .collect();
                     let base = resources
                         .foreground_buffer

@@ -640,3 +640,83 @@ fn a_scene_past_one_instance_buffer_draws_whole() {
     let whole = render(HeadlessConfig::new(W, H));
     assert_eq!(differing(&chunked, &whole), 0);
 }
+
+/// Tables past what the device binds: on 64 KiB buffers the style table holds
+/// 512 appearances and the polygon table 226 polygons beside its default
+/// row. Quads past them are not drawn and the frame reports each; the quads
+/// with rows draw where they are, and so does everything after the dropped.
+#[test]
+#[ignore = "requires GPU backend"]
+fn quads_past_a_full_table_are_dropped_and_reported() {
+    use lumina::api::{Quad, Style};
+    use lumina::{Dropped, Shape};
+    let context = || {
+        pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(W, H).max_buffer_size(64 * 1024),
+        ))
+        .expect("context")
+    };
+    let at = |pixels: &[u8], x: u32, y: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+
+    // 600 cells of 8 × 6 px, each its own colour: 512 appearances fit. A
+    // quad after them in cell 0's red finds its row in the full table.
+    let cells: Vec<Quad> = (0..600u32)
+        .map(|i| {
+            Quad::new()
+                .at((i % 50 * 8) as f32, (i / 50 * 6) as f32)
+                .size(8.0, 6.0)
+                .color(Color::srgb(
+                    1.0,
+                    (i % 256) as f32 / 255.0,
+                    (i / 256) as f32 / 4.0,
+                ))
+        })
+        .chain(std::iter::once(
+            Quad::new()
+                .at(0.0, 200.0)
+                .size(40.0, 40.0)
+                .color(Color::srgb(1.0, 0.0, 0.0)),
+        ))
+        .collect();
+    let mut ctx = context();
+    ctx.allow_dropped(Dropped::TableFull, "the test fills the style table");
+    let pixels = ctx
+        .frame(CLEAR)
+        .quads(&cells)
+        .render()
+        .expect("the frame draws");
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 88);
+    let clear = at(&pixels, W - 1, H - 1);
+    assert_eq!(at(&pixels, 4, 3), [255, 0, 0], "the first cell draws");
+    assert_eq!(at(&pixels, 396, 69), clear, "the 600th has no row");
+    assert_eq!(
+        at(&pixels, 20, 220),
+        [255, 0, 0],
+        "the quad after them draws"
+    );
+
+    // 240 rings of distinct sweeps under a full turn: 226 fit.
+    let arcs: Vec<Quad> = (0..240u32)
+        .map(|i| {
+            let sweep = 0.5 + i as f32 * 0.02;
+            Quad::new()
+                .at((i % 20 * 20) as f32, (i / 20 * 20) as f32)
+                .size(20.0, 20.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::arc(0.0, sweep, 0.5, 1.0))
+                        .background(Color::WHITE),
+                )
+        })
+        .collect();
+    let mut ctx = context();
+    ctx.allow_dropped(Dropped::TableFull, "the test fills the polygon table");
+    ctx.frame(CLEAR)
+        .quads(&arcs)
+        .render()
+        .expect("the frame draws");
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 14);
+}

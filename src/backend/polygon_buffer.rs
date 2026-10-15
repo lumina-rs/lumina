@@ -45,6 +45,10 @@ pub enum PolygonError {
     /// Polygon buffer sync failed.
     #[error("Polygon buffer sync failed: {0}")]
     SyncFailed(String),
+
+    /// The table was sized past what the device binds.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] super::OverDeviceLimit),
 }
 
 /// GPU-side polygon data for SDF rendering.
@@ -374,6 +378,8 @@ pub struct PolygonBuffer {
     rows: PolygonRows,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
+    /// The most rows the device binds.
+    max_rows: usize,
 }
 
 impl PolygonBuffer {
@@ -388,21 +394,22 @@ impl PolygonBuffer {
     /// # Errors
     /// Returns `PolygonError::BufferCreation` if GPU buffer allocation fails.
     pub fn new(device: &wgpu::Device) -> Result<Self, PolygonError> {
-        let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size = (capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
-
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Polygon Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
+        let max_rows = super::allocate::table_rows::<PolygonData>(device);
+        let capacity = Self::INITIAL_CAPACITY.min(max_rows);
         Ok(Self {
-            rows: PolygonRows::new(),
-            gpu_buffer,
+            rows: PolygonRows::new(max_rows),
+            gpu_buffer: Self::create_table(device, capacity)?,
             capacity,
+            max_rows,
         })
+    }
+
+    fn create_table(device: &wgpu::Device, rows: usize) -> Result<wgpu::Buffer, PolygonError> {
+        Ok(super::allocate::table_buffer::<PolygonData>(
+            device,
+            "Polygon Storage Buffer",
+            rows,
+        )?)
     }
 
     /// Adds a polygon, pinned, and returns its ID.
@@ -412,8 +419,12 @@ impl PolygonBuffer {
     /// `QuadInstance` across frames. Identical polygons share a row: adding
     /// one twice returns the same ID, and so does a quad of the same shape
     /// converted with [`Quad::to_instance`](crate::Quad::to_instance).
+    ///
+    /// A new polygon in a table as long as the device binds (half a million
+    /// rows in the 128 MiB lumina asks for) has no row: the ID is
+    /// [`NO_ROW`](super::NO_ROW), and a quad using it is not drawn.
     pub fn add(&mut self, polygon: PolygonData) -> u32 {
-        self.rows.intern(polygon, true)
+        self.rows.intern(polygon, true).unwrap_or(super::NO_ROW)
     }
 
     /// Adds polygon data from a Shape, pinned, and returns its ID.
@@ -442,9 +453,11 @@ impl PolygonBuffer {
     ///
     /// The row lives while render calls draw it: an instance converted once
     /// and drawn every frame keeps it. A render call that neither registers
-    /// nor draws it frees it, and a later row may then take the ID.
+    /// nor draws it frees it, and a later row may then take the ID. A new
+    /// polygon in a full table gets [`NO_ROW`](super::NO_ROW), as in
+    /// [`add`](Self::add).
     pub(crate) fn intern(&mut self, polygon: PolygonData) -> u32 {
-        self.rows.intern(polygon, false)
+        self.rows.intern(polygon, false).unwrap_or(super::NO_ROW)
     }
 
     /// Ends a render call once it has recorded its draws: keeps the rows
@@ -505,20 +518,12 @@ impl PolygonBuffer {
         Ok(super::SyncResult::Updated)
     }
 
-    /// Grows the GPU buffer to accommodate more polygons.
+    /// Grows the GPU buffer to accommodate more polygons: twice the rows,
+    /// no more than the device binds, which the rows never pass.
     fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), PolygonError> {
-        // Double capacity
-        self.capacity = self.capacity.max(self.rows.rows().len()) * 2;
-        let buffer_size =
-            (self.capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
-
-        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Polygon Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
+        let capacity = (self.capacity.max(self.rows.rows().len()) * 2).min(self.max_rows);
+        self.gpu_buffer = Self::create_table(device, capacity)?;
+        self.capacity = capacity;
         Ok(())
     }
 

@@ -405,9 +405,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the per-frame table of distinct quad appearances
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and the caller rebuilds the bind group; the table is cleared every frame
-- **Past it:** a 65th distinct appearance reallocates the buffer once and rebuilds a bind group;
-  nothing is dropped, and the capacity is kept
-- **Tested by:** `golden_many_overlapping_quads`
+- **Past it:** a 65th distinct appearance reallocates the buffer once and rebuilds a bind group,
+  and the capacity is kept. The table grows to what one storage binding holds (a million rows in
+  the 128 MiB lumina asks for); a quad whose appearance is past that is not drawn and counts as
+  `Dropped::TableFull`, keeping its place so the draw ranges hold
+- **Tested by:** `golden_many_overlapping_quads`,
+  `a_full_table_drops_new_appearances_and_keeps_their_place`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ### `MaterialBuffer::INITIAL_CAPACITY`
 
@@ -475,8 +479,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   in the same frame, and `sync_tables` rebuilds both bind groups that read it
 - **Past it:** a 65th row reallocates once and every polygon draws. Identical rows share one, and a
   row lives while render calls register or draw it, or while pinned through `PolygonBuffer::add`, so
-  the table holds one render call's rows plus the pinned ones
-- **Tested by:** `a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one`
+  the table holds one render call's rows plus the pinned ones. It grows to what one storage binding
+  holds (466 thousand rows in 128 MiB); a new polygon past that gets `NO_ROW`, and its quad is not
+  drawn and counts as `Dropped::TableFull`
+- **Tested by:** `a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one`,
+  `a_full_table_has_no_row_for_new_content_until_one_is_freed`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ## Blur, bloom and dither
 

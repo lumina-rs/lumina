@@ -66,6 +66,12 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .using_alignment(adapter_limits)
 }
 
+/// The ID a GPU table gives an entry it has no row for, because the table is
+/// already as long as the device binds. A quad whose appearance names it is
+/// not drawn, and the frame reports it as
+/// [`Dropped::TableFull`](crate::compositor::Dropped::TableFull).
+pub const NO_ROW: u32 = u32::MAX;
+
 /// The largest 2D texture dimension every target lumina runs on supports:
 /// V3DV on Raspberry Pi caps it at 4096, below WebGPU's default of 8192.
 /// Textures sized before the device is known (atlas maxima) stay within it.

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 use crate::api::Color;
-use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
+use crate::backend::buffers::{CompactInstance, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
 use crate::compositor::render::RenderPlan;
 
@@ -1705,11 +1705,7 @@ impl CompositorState {
         // Phase 15: Extract styles and build compact instances
         self.compact_instance_buffer.clear();
         self.compact_instance_buffer
-            .extend(self.scaled_quad_buffer.iter().map(|q| {
-                let style = InstanceStyle::from_quad(q);
-                let style_id = styles.add_or_get(style);
-                CompactInstance::from_quad(q, style_id)
-            }));
+            .extend(self.scaled_quad_buffer.iter().map(|q| styles.compact(q)));
 
         // Delta upload: skip unchanged, partial-write dirty ranges, full-write on structural change or overflow
         let (count, stats, sync) =
@@ -1776,11 +1772,7 @@ impl CompositorState {
 
         self.compact_instance_buffer.clear();
         self.compact_instance_buffer
-            .extend(self.scaled_quad_buffer.iter().map(|q| {
-                let style = InstanceStyle::from_quad(q);
-                let style_id = styles.add_or_get(style);
-                CompactInstance::from_quad(q, style_id)
-            }));
+            .extend(self.scaled_quad_buffer.iter().map(|q| styles.compact(q)));
 
         let base = buffer
             .append_writer(device)
@@ -2899,7 +2891,7 @@ mod tests {
         // Start with a tiny capacity — the regression required an overflow on
         // the delta path, so `upload_delta` is what runs under the wrapper.
         let mut buffer = InstanceBuffer::new(device, 8, "test_state_grow");
-        let mut styles = StyleBuffer::new(device);
+        let mut styles = StyleBuffer::new(device).expect("style table");
         let mut state = CompositorState::new(800, 600, 1.0);
 
         let quads: Vec<QuadInstance> = (0..64)
