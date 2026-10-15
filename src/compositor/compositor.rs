@@ -107,10 +107,10 @@ const TARGETS_PER_SUM: usize = 2;
 /// while they fit.
 const CACHED_LAYER_SCREENS: u64 = 4;
 
-/// Screens of texels the layer-filter and isolation pools each keep of
-/// released scratch, for layers and morph sums that render every frame.
-/// Scratch saves only an allocation, and the set just released is kept past
-/// the limit, so one screen is enough.
+/// Screens of texels the layer-filter and isolation pools each keep of the
+/// scratch a frame did not use, for content that comes back. Scratch saves
+/// only an allocation, and what the frame used is kept past the limit, so one
+/// screen is enough.
 const IDLE_SCRATCH_SCREENS: u64 = 1;
 
 /// The compositor orchestrates rendering passes.

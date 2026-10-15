@@ -130,15 +130,16 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `1`
 - **Unit:** screens of texels (physical window width × height)
-- **Bounds:** texels of released scratch the layer-filter pool and the isolation pool each keep for
-  reuse (`IdleLimit::Texels`)
-- **Derived from:** idle scratch saves only an allocation, and `release_active` never drops the set
-  it just released, so a layer or morph sum drawn every frame keeps its own targets (audit:
-  reasoned)
-- **Past it:** idle targets past one screen are dropped, least recently released first, never the
-  set just released; a later layer or sum of a dropped size allocates anew. Nothing drawn changes
-- **Tested by:** `a_texel_limit_drops_the_least_recently_released_first`,
-  `the_targets_just_released_are_kept_past_any_limit`
+- **Bounds:** texels of idle scratch a frame did not use that the layer-filter pool and the
+  isolation pool each keep for reuse (`IdleLimit::Texels`)
+- **Derived from:** idle scratch saves only an allocation, and `end_frame` never drops a target the
+  frame used, so a layer or morph sum drawn every frame keeps its own targets however many there
+  are (audit: reasoned)
+- **Past it:** at the end of a frame, unused idle targets past one screen are dropped, least
+  recently released first; a later layer or sum of a dropped size allocates anew. Nothing drawn
+  changes
+- **Tested by:** `a_texel_limit_drops_the_least_recently_released_unused_first`,
+  `the_targets_a_frame_used_are_kept_past_any_limit`
 
 ### `TARGETS_PER_SUM`
 

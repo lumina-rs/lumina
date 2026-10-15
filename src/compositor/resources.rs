@@ -136,9 +136,10 @@ impl ViewTreeTarget {
 ///
 /// Each target holds width × height texels of the pool's format (more with
 /// a mip chain). At most `max_active` targets are out at once, when the pool
-/// has a cap, and released targets wait for reuse within the pool's
-/// [`IdleLimit`], each for at most [`MAX_IDLE_FRAMES`] frames — so a size
-/// seen once does not hold its texture for the pool's lifetime.
+/// has a cap. At the end of a frame the pool keeps every target the frame
+/// used, and of the rest what its [`IdleLimit`] allows, each for at most
+/// [`MAX_IDLE_FRAMES`] frames — so a size seen once does not hold its
+/// texture for the pool's lifetime.
 pub struct ViewTreeTargetPool {
     /// Targets waiting for reuse, least recently released first.
     idle: Vec<IdleTarget>,
@@ -149,17 +150,20 @@ pub struct ViewTreeTargetPool {
     /// Maximum number of targets out at once; `None` when the caller bounds
     /// what it acquires.
     max_active: Option<usize>,
-    /// How much of what it released the pool keeps for reuse.
+    /// How much the pool keeps of the targets a frame did not use.
     idle_limit: IdleLimit,
     /// Frames ended since the pool was created: the clock idle targets age by.
     frame: u64,
 }
 
-/// How much a [`ViewTreeTargetPool`] keeps of the targets it has released.
+/// How much a [`ViewTreeTargetPool`] keeps, at the end of a frame, of the
+/// idle targets that frame did not use.
 ///
-/// The targets just released are kept whatever the limit: they are the ones
-/// the next acquisition most likely asks for, and a set larger than the limit
-/// would otherwise be reallocated on every use.
+/// The targets the frame used are kept whatever the limit. The next frame
+/// most likely asks for them again, a working set larger than the limit
+/// would otherwise be reallocated every frame, and keeping them costs no
+/// memory the frame did not already hold: wgpu keeps a texture alive until
+/// the commands that use it have run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdleLimit {
     /// At most this many targets.
@@ -296,9 +300,8 @@ impl ViewTreeTargetPool {
         Some(self.idle.remove(index).target)
     }
 
-    /// Returns every active target to the idle list, then drops the least
-    /// recently released until the list is within the [`IdleLimit`] —
-    /// never one released by this call. Indices from earlier acquisitions
+    /// Returns every active target to the idle list, where the next
+    /// acquisition of its size finds it. Indices from earlier acquisitions
     /// become invalid.
     ///
     /// Call once nothing recorded later reads the targets: passes execute
@@ -306,30 +309,41 @@ impl ViewTreeTargetPool {
     /// target an earlier pass sampled.
     pub fn release_active(&mut self) {
         let frame = self.frame;
-        let released_from = self.idle.len();
         self.idle
             .extend(self.active.drain(..).map(|target| IdleTarget {
                 target,
                 released: frame,
             }));
-        let mut targets = self.idle.len();
-        let mut texels: u64 = self.idle.iter().map(|idle| idle.target.texels()).sum();
-        let mut dropped = 0;
-        while dropped < released_from && self.idle_limit.exceeded_by(targets, texels) {
-            targets -= 1;
-            texels -= self.idle[dropped].target.texels();
-            dropped += 1;
-        }
-        self.idle.drain(..dropped);
     }
 
-    /// Ends the frame: releases every active target, and drops idle targets
-    /// unused for [`MAX_IDLE_FRAMES`] frames.
+    /// Ends the frame: releases every active target, drops idle targets
+    /// unused for [`MAX_IDLE_FRAMES`] frames, then drops the least recently
+    /// released of those this frame did not use until they are within the
+    /// [`IdleLimit`].
+    ///
+    /// Only here, never as a target is released: a target last frame left
+    /// idle waits for this frame's acquisitions, however late in the frame
+    /// they come.
     pub fn end_frame(&mut self) {
         self.release_active();
         let frame = self.frame;
         self.idle
             .retain(|idle| frame.saturating_sub(idle.released) < MAX_IDLE_FRAMES);
+        // Released in order, so the targets this frame did not use lead the
+        // list, least recently released first.
+        let unused = self.idle.partition_point(|idle| idle.released < frame);
+        let mut targets = unused;
+        let mut texels: u64 = self.idle[..unused]
+            .iter()
+            .map(|idle| idle.target.texels())
+            .sum();
+        let mut dropped = 0;
+        while dropped < unused && self.idle_limit.exceeded_by(targets, texels) {
+            targets -= 1;
+            texels -= self.idle[dropped].target.texels();
+            dropped += 1;
+        }
+        self.idle.drain(..dropped);
         self.frame += 1;
     }
 
@@ -1870,21 +1884,21 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_list_keeps_the_most_recently_released() {
+    fn a_target_limit_keeps_the_most_recently_released_unused() {
         let ctx = test_context();
         let device = ctx.device();
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
-        pool.set_idle_limit(IdleLimit::Targets(2));
+        pool.set_idle_limit(IdleLimit::Targets(1));
         for size in [10, 20, 30] {
             cycle(&mut pool, device, size);
         }
-        assert_eq!(pool.idle_count(), 2);
+        pool.end_frame();
+        assert_eq!(pool.idle_count(), 3, "the frame used all three");
 
-        pool.acquire(device, 20, 20, 1).expect("a target");
-        assert_eq!(pool.idle_count(), 1, "the 20 px target was kept");
-        pool.release_active();
-        pool.acquire(device, 10, 10, 1).expect("a target");
-        assert_eq!(pool.idle_count(), 2, "the 10 px target was dropped");
+        pool.end_frame();
+        assert_eq!(pool.idle_count(), 1);
+        pool.acquire(device, 30, 30, 1).expect("a target");
+        assert_eq!(pool.idle_count(), 0, "the 30 px target was kept");
     }
 
     /// The pool's idle texels, every mip level counted.
@@ -1893,43 +1907,64 @@ mod tests {
     }
 
     #[test]
-    fn a_texel_limit_drops_the_least_recently_released_first() {
+    fn a_texel_limit_drops_the_least_recently_released_unused_first() {
         let ctx = test_context();
         let device = ctx.device();
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
-        pool.set_idle_limit(IdleLimit::Texels(950));
+        pool.set_idle_limit(IdleLimit::Texels(450));
         for size in [10, 20, 30] {
             cycle(&mut pool, device, size);
         }
+        pool.end_frame();
+        assert_eq!(idle_texels(&pool), 1_400, "the frame used all three");
+
+        cycle(&mut pool, device, 30);
+        pool.end_frame();
         assert_eq!(
             idle_texels(&pool),
-            900,
-            "the 30 px target alone fits; the 10 and 20 px ones were dropped"
+            900 + 400,
+            "of the unused 10 and 20 px targets, the 20 px one fits"
         );
 
-        cycle(&mut pool, device, 10);
-        assert_eq!(idle_texels(&pool), 100, "the 30 px target was dropped");
+        pool.end_frame();
+        assert_eq!(idle_texels(&pool), 0, "neither unused target fits now");
     }
 
     #[test]
-    fn the_targets_just_released_are_kept_past_any_limit() {
+    fn the_targets_a_frame_used_are_kept_past_any_limit() {
         let ctx = test_context();
         let device = ctx.device();
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 3);
-        pool.set_idle_limit(IdleLimit::Texels(1_000));
+        pool.set_idle_limit(IdleLimit::Texels(0));
         cycle(&mut pool, device, 10);
         for _ in 0..3 {
             pool.acquire(device, 40, 40, 1).expect("a target");
         }
-        pool.release_active();
-        assert_eq!(
-            idle_texels(&pool),
-            3 * 1_600,
-            "the set just released stays whole; the older target goes"
-        );
+        pool.end_frame();
+        assert_eq!(idle_texels(&pool), 100 + 3 * 1_600);
+    }
 
-        pool.acquire(device, 40, 40, 1).expect("a released target");
-        assert_eq!(pool.idle_count(), 2, "and serves the next acquisition");
+    /// Idle targets are dropped only as a frame ends, so one last frame used
+    /// waits for this frame's acquisitions however late they come.
+    #[test]
+    fn last_frames_targets_wait_for_this_frames_acquisitions() {
+        let ctx = test_context();
+        let device = ctx.device();
+        let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
+        pool.set_idle_limit(IdleLimit::Texels(0));
+        for size in [30, 10] {
+            cycle(&mut pool, device, size);
+        }
+        pool.end_frame();
+
+        cycle(&mut pool, device, 30);
+        assert_eq!(
+            pool.idle_count(),
+            2,
+            "releasing the 30 px target kept the 10"
+        );
+        pool.acquire(device, 10, 10, 1).expect("a target");
+        assert_eq!(pool.idle_count(), 1, "which served the acquisition");
     }
 
     #[test]
@@ -1939,8 +1974,9 @@ mod tests {
         let mut pool = ViewTreeTargetPool::with_capacity(wgpu::TextureFormat::Bgra8Unorm, 1);
         pool.set_idle_limit(IdleLimit::Texels(16 + 4));
         pool.acquire(device, 4, 4, 3).expect("a target");
-        pool.release_active();
+        pool.end_frame();
         cycle(&mut pool, device, 1);
+        pool.end_frame();
         assert_eq!(
             idle_texels(&pool),
             1,
