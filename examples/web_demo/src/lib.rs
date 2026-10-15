@@ -481,7 +481,9 @@ pub async fn main() -> Result<(), JsValue> {
             resize_canvas(&canvas_clone);
             // Trigger a resize on the Lumina app
             if let Ok(mut state) = state_clone.try_borrow_mut() {
-                state.app.handle_resize();
+                if let Err(error) = state.app.handle_resize() {
+                    web_sys::console::error_1(&error);
+                }
             }
         });
 

@@ -2,11 +2,11 @@
 //!
 //! Used for copying textures between render targets and final compositing.
 
+use crate::backend::allocate;
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::compositor::clamp_scissor_rect;
 
@@ -347,12 +347,11 @@ impl BlitPipeline {
             cache: None,
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Blit Uniform Buffer"),
-            size: std::mem::size_of::<BlitUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buffer = allocate::buffer_for::<BlitUniforms>(
+            device,
+            "Blit Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Blit Uniform Bind Group"),
@@ -607,11 +606,12 @@ impl BlitPipeline {
         };
 
         // Create a temporary uniform buffer for this specific blit
-        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Blit Temp Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Blit Temp Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         // Create a temporary bind group for the uniforms
         let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
@@ -738,11 +738,12 @@ impl BlitPipeline {
             source_premultiplied: 0.0,
         };
 
-        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Blit Opaque Temp Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Blit Opaque Temp Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group_layout = self.opaque_copy_pipeline.get_bind_group_layout(0);
         let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -860,11 +861,12 @@ impl BlitPipeline {
         };
 
         // Create isolated uniform buffer for this blit
-        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Blit Positioned Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Blit Positioned Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
         let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1222,11 +1224,12 @@ impl MaskedBlitPipeline {
         };
 
         // Isolated uniform buffer (avoids GPU race conditions with multiple blits)
-        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Masked Blit Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Masked Blit Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Masked Blit Uniform Bind Group"),
@@ -1348,11 +1351,12 @@ impl PremultCompositePipeline {
 
         // Isolated uniform buffer (avoids the deferred-write clobber when several
         // composites are encoded into one command encoder).
-        let temp_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Premultiplied Composite Uniform Buffer"),
-            contents: bytemuck::bytes_of(&uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Premultiplied Composite Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Premultiplied Composite Uniform Bind Group"),

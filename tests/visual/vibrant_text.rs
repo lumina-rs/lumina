@@ -155,7 +155,8 @@ fn golden_vibrant_text_adapts_to_background() {
 
     // Copy texture to readback buffer
     let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT)
+            .expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -261,7 +262,8 @@ fn golden_vibrant_vs_normal_comparison() {
         .expect("render failed");
 
     let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT)
+            .expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -401,7 +403,8 @@ fn golden_vibrant_alignment() {
         )
         .expect("render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), width, height);
+    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), width, height)
+        .expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

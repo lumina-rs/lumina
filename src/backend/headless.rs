@@ -33,7 +33,9 @@ use crate::backend::buffers::QuadInstance;
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
-use crate::compositor::{Compositor, CompositorBuilder, DropPolicy, Dropped, FidelityReport};
+use crate::compositor::{
+    Compositor, CompositorBuilder, Degraded, DropPolicy, Dropped, FidelityReport,
+};
 use crate::layout::{InteractionContext, PositionedText, ViewTree};
 
 /// Which GPU a [`HeadlessContext`] renders on.
@@ -109,6 +111,12 @@ pub struct HeadlessConfig {
     /// [`HeadlessError::ContentDropped`]. See
     /// [`report_dropped`](Self::report_dropped).
     pub report_dropped: bool,
+    /// The longest side of a 2D texture the device allows, when lower than
+    /// the adapter's. See [`max_texture_side`](Self::max_texture_side).
+    pub max_texture_side: Option<u32>,
+    /// The largest buffer the device allows, in bytes, when lower than the
+    /// adapter's. See [`max_buffer_size`](Self::max_buffer_size).
+    pub max_buffer_size: Option<u64>,
 }
 
 impl Default for HeadlessConfig {
@@ -124,6 +132,8 @@ impl Default for HeadlessConfig {
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
+            max_texture_side: None,
+            max_buffer_size: None,
         }
     }
 }
@@ -180,6 +190,24 @@ impl HeadlessConfig {
         self
     }
 
+    /// Renders on a device whose 2D textures are at most `side` texels a
+    /// side, as a Raspberry Pi (4096) or a browser (8192) allows, so a test
+    /// sees what such a device draws. wgpu enforces the limit, so a texture
+    /// the frame sizes past it fails the test.
+    pub fn max_texture_side(mut self, side: u32) -> Self {
+        self.max_texture_side = Some(side);
+        self
+    }
+
+    /// Renders on a device whose buffers, and so whose buffer bindings, are
+    /// at most `bytes` long, so a test sees what a scene past one buffer
+    /// draws without building one of 256 MiB. wgpu enforces the limit, so a
+    /// buffer sized past it fails the test.
+    pub fn max_buffer_size(mut self, bytes: u64) -> Self {
+        self.max_buffer_size = Some(bytes);
+        self
+    }
+
     /// Enables the high-level text API.
     ///
     /// When enabled, you can use `ctx.compositor_mut().text("Hello").at(x, y).queue()`
@@ -232,6 +260,9 @@ pub enum HeadlessError {
     /// No GPU adapter is available at all
     #[error("no GPU adapter is available")]
     AdapterRequest,
+    /// The configured size is larger than the device's textures.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] crate::backend::OverDeviceLimit),
     /// No adapter name contains the requested text
     #[error("no GPU adapter named like {requested:?}; available: {available:?}")]
     AdapterNotFound {
@@ -411,12 +442,24 @@ impl HeadlessContext {
             "Headless adapter"
         );
 
-        // Request device
+        let mut required_limits = super::device_limits(&adapter);
+        if let Some(side) = config.max_texture_side {
+            required_limits.max_texture_dimension_2d =
+                required_limits.max_texture_dimension_2d.min(side);
+        }
+        if let Some(bytes) = config.max_buffer_size {
+            let limits = &mut required_limits;
+            limits.max_buffer_size = limits.max_buffer_size.min(bytes);
+            limits.max_storage_buffer_binding_size =
+                limits.max_storage_buffer_binding_size.min(bytes);
+            limits.max_uniform_buffer_binding_size =
+                limits.max_uniform_buffer_binding_size.min(bytes);
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Headless Device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: super::device_limits(&adapter),
+                required_limits,
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -434,7 +477,7 @@ impl HeadlessContext {
             config.height,
             config.format,
             Some("Headless Render Target"),
-        );
+        )?;
 
         // Create compositor - this handles all rendering
         let mut builder = CompositorBuilder::new().size(config.width, config.height);
@@ -462,28 +505,31 @@ impl HeadlessContext {
         );
 
         #[cfg(feature = "hdr")]
-        let hdr = config.hdr.map(|encoding| {
-            let display = crate::api::DisplayTarget::new(encoding);
-            let display_format = match encoding {
-                crate::api::DisplayEncoding::Bt2100Pq => wgpu::TextureFormat::Rgba8Unorm,
-                _ => wgpu::TextureFormat::Rgba8UnormSrgb,
-            };
-            HdrDisplay {
-                target: RenderTarget::new(
-                    &device,
-                    config.width,
-                    config.height,
-                    display_format,
-                    Some("Headless HDR Display Target"),
-                ),
-                resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
-                    &device,
-                    display_format,
-                    display,
-                    crate::api::HdrConfig::default(),
-                )),
-            }
-        });
+        let hdr = config
+            .hdr
+            .map(|encoding| -> Result<HdrDisplay, HeadlessError> {
+                let display = crate::api::DisplayTarget::new(encoding);
+                let display_format = match encoding {
+                    crate::api::DisplayEncoding::Bt2100Pq => wgpu::TextureFormat::Rgba8Unorm,
+                    _ => wgpu::TextureFormat::Rgba8UnormSrgb,
+                };
+                Ok(HdrDisplay {
+                    target: RenderTarget::new(
+                        &device,
+                        config.width,
+                        config.height,
+                        display_format,
+                        Some("Headless HDR Display Target"),
+                    )?,
+                    resolve: std::cell::RefCell::new(crate::backend::HdrResolve::new(
+                        &device,
+                        display_format,
+                        display,
+                        crate::api::HdrConfig::default(),
+                    )),
+                })
+            })
+            .transpose()?;
 
         Ok(Self {
             adapter_info,
@@ -530,6 +576,8 @@ impl HeadlessContext {
     fn settle_fidelity(&mut self) -> Result<(), HeadlessError> {
         let images = self.textures.take_failed_images();
         self.compositor.note_dropped(Dropped::Image, images);
+        let shrunk = self.textures.take_shrunk_images();
+        self.compositor.note_degraded(Degraded::Image, shrunk);
         let report = self.compositor.take_fidelity_report();
         let checked = self.drop_policy.check(&report);
         if checked.is_ok() {
@@ -680,7 +728,7 @@ impl HeadlessContext {
     ///
     /// Returns a Vec with `width * height * 4` bytes (RGBA).
     pub fn read_pixels(&self) -> Result<Vec<u8>, HeadlessError> {
-        let readback = TextureReadback::new(&self.device, self.width, self.height);
+        let readback = TextureReadback::new(&self.device, self.width, self.height)?;
 
         let mut encoder = self
             .device
@@ -696,7 +744,7 @@ impl HeadlessContext {
                     &self.device,
                     &self.render_target,
                     &hdr.target.view,
-                );
+                )?;
                 &hdr.target.texture
             }
             None => &self.render_target.texture,

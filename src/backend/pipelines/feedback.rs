@@ -6,6 +6,7 @@
 //! - Kaleidoscope rotations
 //! - Warp distortions (radial, swirl, wave)
 
+use crate::backend::allocate;
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
@@ -279,12 +280,11 @@ impl FeedbackPipeline {
             cache: None,
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Feedback Uniform Buffer"),
-            size: std::mem::size_of::<FeedbackUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buffer = allocate::buffer_for::<FeedbackUniforms>(
+            device,
+            "Feedback Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Feedback Uniform Bind Group"),

@@ -26,6 +26,9 @@ pub enum ProbeRenderError {
     /// The compositor failed to build or render.
     #[error("compositor error: {0}")]
     Compositor(#[from] CompositorError),
+    /// The probe image could not be uploaded.
+    #[error("texture error: {0}")]
+    Texture(#[from] crate::backend::textures::TextureError),
     /// The probe image is not at the geometry's physical size.
     #[error("probe is {probe_width}x{probe_height} but the geometry is {width}x{height} physical")]
     SizeMismatch {
@@ -199,7 +202,7 @@ impl ProbeRenderer {
             probe.height,
             &probe.rgba,
             Some("probe backdrop"),
-        );
+        )?;
 
         let g = self.geometry;
         let quads = [

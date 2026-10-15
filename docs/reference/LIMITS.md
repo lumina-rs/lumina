@@ -43,10 +43,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `buffer_capacity()`
 - **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
   `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
   `upload_delta_overflow_is_the_regression_path`,
-  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`,
+  `instances_past_one_buffer_continue_in_the_next`, `a_scene_past_one_instance_buffer_draws_whole`
 
 ### `DEFAULT_BUFFER_CAPACITY`
 
@@ -58,10 +60,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `CompositorState::new`; a second copy of the builder's literal
 - **Derived from:** any value works: `InstanceBuffer::upload`, `upload_delta` and
   `AppendWriter::write` grow the quad and text buffers within the frame (audit: harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** `upload_overflow_grows_and_uploads_full_data`,
   `upload_delta_overflow_is_the_regression_path`,
-  `text_past_the_starting_buffer_all_draws_on_the_first_frame`
+  `text_past_the_starting_buffer_all_draws_on_the_first_frame`,
+  `instances_past_one_buffer_continue_in_the_next`, `a_scene_past_one_instance_buffer_draws_whole`
 
 ### `DEFAULT_SOLID_REGION_CAPACITY`
 
@@ -163,9 +167,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   each, at the layer cache's budget (audit: reasoned)
 - **Past it:** the tree draws primitive by primitive (`Degraded::TransformedTree`): its opacity
   applies to each primitive, so translucent content shows through itself, and its text rasterizes
-  at the scaled size. Its transition, morphs and overlays draw, which an image leaves out
+  at the scaled size. Its transition, morphs and overlays draw, which an image leaves out. A tree
+  with a side past the device's longest texture draws the same way, whatever the budget
 - **Tested by:** `a_transformed_tree_past_the_image_budget_draws_primitive_by_primitive`,
-  `twelve_small_transformed_trees_all_draw_as_images`
+  `twelve_small_transformed_trees_all_draw_as_images`,
+  `a_transformed_tree_wider_than_the_device_draws_primitive_by_primitive`
 
 ### `MAX_IDLE_FRAMES`
 
@@ -190,8 +196,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the smallest side `AlphaMaskTargetPool` allocates
 - **Derived from:** any value draws the same frame: the pool rounds sides up to a power of two and
   samples only the content's corner (`texture_dims_for`) (audit: harmless)
-- **Past it:** below it, a side is raised to 64 before power-of-two rounding
-- **Tested by:** `pooled_target_size_has_a_minimum`
+- **Past it:** below it, a side is raised to 64 before power-of-two rounding, which stops at the
+  device's longest texture side
+- **Tested by:** `pooled_target_size_has_a_minimum`, `alpha_mask_pool_rounding_stays_within_the_device`
 
 ### `DEFAULT_MAX_ALPHA_MASK_TARGETS`
 
@@ -219,9 +226,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   to the content that exists
 - **Derived from:** none. "1.0 = up to one full viewport before and after the visible window"
   states the size, not a reason (audit L16)
-- **Past it:** scrolling past the coverage re-renders the container; the texture, up to three times
-  the container per scrolled axis, is never held against `max_texture_dimension_2d`
-- **Tested by:** `overscan_clamps_to_content_edges`, `invalid_when_scroll_past_overscan`
+- **Past it:** scrolling past the coverage re-renders the container. The texture, up to three times
+  the container per scrolled axis, is fitted to the device's `max_texture_dimension_2d`
+  (`content_layer::fit_to_device`): the overscan shrinks first, and a container longer than the
+  device allows renders only what shows of it, re-rendered every frame
+- **Tested by:** `overscan_clamps_to_content_edges`, `invalid_when_scroll_past_overscan`,
+  `a_scroll_cache_past_the_device_side_draws_and_serves_scrolling`,
+  `a_scroller_longer_than_the_device_side_draws_what_shows`
 
 ## Backdrop blur
 
@@ -255,22 +266,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `builder_max_backdrop_regions_clamped_max`,
   `state_set_max_backdrop_regions_clamps_to_supported_range`,
   `runtime_setter_clamps_instead_of_panicking`
-
-### `BUCKET_SIZE`
-
-`src/compositor/region_blur_pool.rs`
-
-- **Value:** `64`
-- **Unit:** texels (rounding step of an array side)
-- **Bounds:** granularity of blur texture-array sides, so nearby sizes share one allocation
-- **Derived from:** any value draws the same frame: placement reads the bucketed slot size
-  (`RegionBlurPool::size` into `SlotPlacement`) (audit: harmless)
-- **Past it:** not a cap: a side one past a multiple of 64 rounds up to the next (65 to 128); a
-  resize within one bucket keeps the arrays, and one across a bucket replaces them and frees the old
-- **Tested by:** `round_to_bucket_basic`, `a_resize_within_a_bucket_keeps_the_arrays`,
-  `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
-
-## Text atlases
 
 ### `MIN_ATLAS_SIZE`
 
@@ -397,7 +392,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** any value works: it is only a first size, and `InstanceBuffer::upload`,
   `upload_delta` and `AppendWriter::write` grow the quad and text buffers within the frame (audit:
   harmless)
-- **Past it:** the buffer grows to twice the need in the same frame, and everything draws
+- **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
+  holds into further buffers, and everything draws
 - **Tested by:** untested
 
 ### `StyleBuffer::INITIAL_CAPACITY`
@@ -409,35 +405,31 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the per-frame table of distinct quad appearances
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and the caller rebuilds the bind group; the table is cleared every frame
-- **Past it:** a 65th distinct appearance reallocates the buffer once and rebuilds a bind group;
-  nothing is dropped, and the capacity is kept
-- **Tested by:** `golden_many_overlapping_quads`
+- **Past it:** a 65th distinct appearance reallocates the buffer once and rebuilds a bind group,
+  and the capacity is kept. The table grows to what one storage binding holds (a million rows in
+  the 128 MiB lumina asks for); a quad whose appearance is past that is not drawn and counts as
+  `Dropped::TableFull`, keeping its place so the draw ranges hold
+- **Tested by:** `golden_many_overlapping_quads`,
+  `a_full_table_drops_new_appearances_and_keeps_their_place`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
-### `MaterialBuffer::INITIAL_CAPACITY`
-
-`src/backend/materials.rs`
-
-- **Value:** `64`
-- **Unit:** count (`QuadMaterial` rows)
-- **Bounds:** the starting size of the material table
-- **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
-  in the same frame, and `sync_tables` rebuilds the SDF bind group on `Reallocated`
-- **Past it:** a 65th material reallocates once; nothing is dropped. The clipped path clears the
-  table each frame; the direct render entry points never do, so animated materials pile up there
-- **Tested by:** untested
-
-### `ShadowBuffer::INITIAL_CAPACITY`
+### `MaterialCache::INITIAL_CAPACITY`
 
 `src/backend/materials.rs`
 
 - **Value:** `64`
-- **Unit:** count (`ShadowInstance` rows)
-- **Bounds:** the starting size of the box-shadow table; each material reads a range of it
-- **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
-  and `MaterialCache::sync` reports either buffer's reallocation, so the bind group is rebuilt
-- **Past it:** a 65th shadow instance reallocates once; nothing is dropped. The table is cleared
-  with the material cache
-- **Tested by:** untested
+- **Unit:** count (rows: 592-byte `QuadMaterial`s, and 48-byte `ShadowInstance`s)
+- **Bounds:** the starting size of the material table and of the box-shadow table beside it
+- **Derived from:** any value works: `sync` reallocates either table at twice its rows before it
+  uploads, in the same frame, and reports `Reallocated` so `sync_tables` rebuilds the SDF bind group
+- **Past it:** a 65th material or shadow reallocates once; nothing is dropped. A material lives
+  while render calls draw it or while pinned, so the table holds one call's materials plus the
+  pinned ones. It grows to what one storage binding holds (226 thousand materials, 2.8 million
+  shadows in 128 MiB); a new material past that gets `NO_ROW`, and its quad counts as
+  `Dropped::TableFull`
+- **Tested by:** `animated_materials_keep_the_table_at_one_calls_rows`,
+  `materials_past_what_the_device_binds_have_no_row`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ### `GradientBuffer::INITIAL_CAPACITY`
 
@@ -448,10 +440,15 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the gradient record table
 - **Derived from:** any value works: `sync` reallocates at twice the record count before it uploads,
   in the same frame, and `sync_tables` rebuilds the SDF bind group on `Reallocated`
-- **Past it:** a 33rd record reallocates once and every gradient draws. Records are interned and never
-  cleared, so a gradient that animates adds a record (and its stops) each frame it changes, for the
-  compositor's life
-- **Tested by:** `gradients_past_the_tables_first_size_all_draw`
+- **Past it:** a 33rd record reallocates once and every gradient draws. Records are interned, and a
+  gradient lives while render calls register it or draw a material that reads it, or while pinned
+  through `GradientBuffer::add`, so an animated gradient frees the last frame's record for this
+  frame's. The table grows to what one storage binding holds (two million records in 128 MiB); a
+  new gradient past that gets `NO_ROW`, as does a material reading it, and its quad counts as
+  `Dropped::TableFull`
+- **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
+  `gradients_live_while_registered_read_or_pinned`,
+  `gradients_past_what_the_device_binds_have_no_row`
 
 ### `GradientBuffer::INITIAL_STOP_CAPACITY`
 
@@ -464,9 +461,14 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the same frame, and reports `Reallocated` so the bind group is rebuilt; two stops for each starting
   record is the fewest a blend has.
 - **Past it:** a 65th stop reallocates once and every gradient draws. A gradient holds any number of
-  stops; there is no cap per gradient.
+  stops; there is no cap per gradient. Identical stops share one run, laid out from the live
+  gradients, so the table holds their stops; it grows to what one storage binding holds (four
+  million stops in 128 MiB), and a gradient whose stops are past that gets `NO_ROW` and its quad
+  counts as `Dropped::TableFull`
 - **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
-  `every_stop_of_a_many_stop_gradient_draws`
+  `every_stop_of_a_many_stop_gradient_draws`,
+  `a_gradient_keeps_its_stops_as_the_stop_table_is_laid_out_again`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ### `PolygonBuffer::INITIAL_CAPACITY`
 
@@ -477,9 +479,14 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Bounds:** the starting size of the table that polygon, line and arc shapes index into
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and `sync_tables` rebuilds both bind groups that read it
-- **Past it:** a 65th row reallocates once. Rows are neither deduplicated nor cleared
-  (`clear_polygons` has no caller), so each polygon, line or arc quad adds one every frame
-- **Tested by:** untested
+- **Past it:** a 65th row reallocates once and every polygon draws. Identical rows share one, and a
+  row lives while render calls register or draw it, or while pinned through `PolygonBuffer::add`, so
+  the table holds one render call's rows plus the pinned ones. It grows to what one storage binding
+  holds (466 thousand rows in 128 MiB); a new polygon past that gets `NO_ROW`, and its quad is not
+  drawn and counts as `Dropped::TableFull`
+- **Tested by:** `a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one`,
+  `a_full_table_has_no_row_for_new_content_until_one_is_freed`,
+  `quads_past_a_full_table_are_dropped_and_reported`
 
 ## Blur, bloom and dither
 
@@ -573,29 +580,37 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** physical px (rounding step of a target's side)
-- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to
+- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to, and
+  `RegionBlurPool` its blur arrays' sides; no bucket passes the device's longest texture side
 - **Derived from:** any value works: it trades up to 63 unused px per axis of each target against
-  how often a window drag allocates a new one
-- **Past it:** a resize within one 64-px step keeps the scene and normal targets; crossing a step
-  allocates them at the next bucket and frees the old
-- **Tested by:** `round_to_bucket_rounds_up`, `a_resize_within_a_bucket_keeps_every_target`,
-  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`
+  how often a window drag allocates a new one; the blur pool's placement reads the bucketed slot
+  size (`RegionBlurPool::size` into `SlotPlacement`), so its frames draw the same at any value
+- **Past it:** a resize within one 64-px step keeps the targets; crossing a step allocates them at
+  the next bucket and frees the old; a bucket that would pass the device's side stops at it
+- **Tested by:** `round_to_bucket_rounds_up`, `a_bucket_stops_at_the_device_side`,
+  `a_resize_within_a_bucket_keeps_every_target`,
+  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`,
+  `a_resize_within_a_bucket_keeps_the_arrays`,
+  `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
 
 ## Images
 
-### `RASTER_DECODE_LADDER`
+### `RASTER_DECODE_FLOOR`
 
 `src/backend/raster_decode.rs`
 
-- **Value:** `&[256, 512, 1024, 2048]`
+- **Value:** `256`
 - **Unit:** physical px (longest edge of a decode)
-- **Bounds:** the sizes a raster image decodes to; a draw takes the first step at or above what
-  its box needs
+- **Bounds:** the smallest size a raster image decodes to; the sizes above it double up to the
+  device's `max_texture_dimension_2d`, and a draw takes the first at or above what its box needs
 - **Derived from:** none. "the ladder buys both, at the cost of at most one step of oversampling"
-  (audit L17): doubling keeps a decode within 2× of its draw; 256 and 2048 are not derived
-- **Past it:** a box needing more than 2048 px decodes at the image's native size, which reaches
-  texture creation unchecked against the device's `max_texture_dimension_2d`
-- **Tested by:** `ladder_step_climbs_with_the_box`
+  (audit L17): doubling keeps a decode within 2× of its draw, and the device's side tops the
+  ladder; the floor of 256 is not derived
+- **Past it:** below the floor, a decode is 256 px whatever its box, and its mip chain keeps it from
+  aliasing. A box needing more than the device's side decodes at that side, and the frame reports
+  `Degraded::Image`
+- **Tested by:** `ladder_step_climbs_with_the_box`, `the_ladder_tops_out_at_the_devices_side`,
+  `an_image_view_past_the_device_side_draws_at_the_devices_side`
 
 ### `BOX_AVERAGE_RATIO`
 
@@ -871,7 +886,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it
 - **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 73,980 glyphs, each
   shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 13.0 MiB
-- **Past it:** at the end of each render call (`Compositor::end_text_frame`), runs the frame did not
+- **Past it:** at the end of each render call (`Compositor::end_render_call`), runs the frame did not
   use are evicted, least recently used first, until their bytes fit; an evicted run is shaped
   again when next measured or drawn. Nothing drawn changes
 - **Tested by:** `a_frame_keeps_every_run_it_shapes_however_many`,

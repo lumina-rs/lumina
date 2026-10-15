@@ -661,7 +661,7 @@ impl Quad {
         let resolved_gradient_id = if let Some(ref gradient_def) = self.style.inline_gradient {
             compositor
                 .gradients_mut()
-                .map(|g| g.add(gradient_def))
+                .map(|g| g.intern(gradient_def))
                 .unwrap_or(0)
         } else if let Some(promoted) = self
             .style
@@ -669,7 +669,7 @@ impl Quad {
         {
             compositor
                 .gradients_mut()
-                .map(|g| g.add(&promoted))
+                .map(|g| g.intern(&promoted))
                 .unwrap_or(0)
         } else {
             0
@@ -680,7 +680,7 @@ impl Quad {
         let resolved_border_gradient_id = match self.style.border_gradient {
             Some(ref gradient_def) => compositor
                 .gradients_mut()
-                .map(|g| g.add(gradient_def))
+                .map(|g| g.intern(gradient_def))
                 .unwrap_or(0),
             None => 0,
         };
@@ -700,7 +700,7 @@ impl Quad {
                 built = built.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(built)
+                cache.intern(built)
             } else {
                 0
             }
@@ -717,7 +717,7 @@ impl Quad {
                 mat = mat.border_gradient(resolved_border_gradient_id);
             }
             if let Some(cache) = compositor.materials_mut() {
-                cache.get_or_insert(mat)
+                cache.intern(mat)
             } else {
                 0 // Compositor doesn't support materials
             }
@@ -743,7 +743,7 @@ impl Quad {
                 // needs_polygon_buffer_agrees_with_from_shape). Were that to
                 // drift, a polygon shape would silently mask to slot 0.
                 PolygonData::from_shape_with_stroke(&self.style.shape, &self.style.stroke_pattern)
-                    .map(|data| polygons.add(data))
+                    .map(|data| polygons.intern(data))
                     .unwrap_or(0)
             } else {
                 0

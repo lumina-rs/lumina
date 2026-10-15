@@ -383,7 +383,7 @@ impl Compositor {
             let rtt_buffer = InstanceBuffer::new(&device, buffer_capacity, "lumina_rtt");
 
             // Render targets for backdrop blur
-            let render_targets = RenderTargetManager::new(&device, width, height, surface_format);
+            let render_targets = RenderTargetManager::new(&device, width, height, surface_format)?;
 
             // Optional pipelines based on prewarm set
             let blur_pipeline = if set.contains(Pipeline::Blur) {
@@ -461,7 +461,7 @@ impl Compositor {
                     blur_w,
                     blur_h,
                     surface_format,
-                ))
+                )?)
             } else {
                 None
             };
@@ -567,33 +567,13 @@ impl Compositor {
                 feedback_view_b,
             ) = if enable_feedback || set.contains(Pipeline::Feedback) {
                 let feedback_pipeline = FeedbackPipeline::new(&device, surface_format);
-
-                // Create two feedback textures for ping-pong rendering
-                let texture_desc = wgpu::TextureDescriptor {
-                    label: Some("Lumina Feedback Texture A"),
-                    size: wgpu::Extent3d {
+                let [(texture_a, view_a), (texture_b, view_b)] =
+                    crate::compositor::resources::feedback_textures(
+                        &device,
                         width,
                         height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: surface_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                };
-
-                let texture_a = device.create_texture(&texture_desc);
-                let texture_b = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Lumina Feedback Texture B"),
-                    ..texture_desc
-                });
-
-                let view_a = texture_a.create_view(&wgpu::TextureViewDescriptor::default());
-                let view_b = texture_b.create_view(&wgpu::TextureViewDescriptor::default());
-
+                        surface_format,
+                    )?;
                 (
                     Some(feedback_pipeline),
                     Some(texture_a),
@@ -617,7 +597,8 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+            let styles = crate::backend::style_buffer::StyleBuffer::new(&device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline
@@ -791,7 +772,7 @@ impl Compositor {
             );
             let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
 
-            let render_targets = RenderTargetManager::new(device, width, height, format);
+            let render_targets = RenderTargetManager::new(device, width, height, format)?;
 
             let materials = MaterialCache::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -802,7 +783,8 @@ impl Compositor {
             let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
                 .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-            let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+            let styles = crate::backend::style_buffer::StyleBuffer::new(device)
+                .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
             // Create combined materials + gradients + polygons + styles bind group
             let materials_gradients_bind_group = sdf_pipeline
@@ -946,8 +928,9 @@ impl Compositor {
                                     self.state.physical_size,
                                     self.state.backdrop_config.capture_scale,
                                 );
-                            resources.region_blur_pool =
-                                Some(RegionBlurPool::new(device, regions, blur_w, blur_h, format));
+                            resources.region_blur_pool = Some(RegionBlurPool::new(
+                                device, regions, blur_w, blur_h, format,
+                            )?);
                         }
                     }
                 }
@@ -957,37 +940,8 @@ impl Compositor {
                 Pipeline::Feedback => {
                     if resources.feedback_pipeline.is_none() {
                         let (width, height) = self.state.physical_size;
+                        resources.create_feedback_textures(device, width, height, format)?;
                         resources.feedback_pipeline = Some(FeedbackPipeline::new(device, format));
-
-                        // Create feedback textures
-                        let texture_desc = wgpu::TextureDescriptor {
-                            label: Some("Lumina Feedback Texture A"),
-                            size: wgpu::Extent3d {
-                                width,
-                                height,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                                | wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
-                        };
-
-                        let texture_a = device.create_texture(&texture_desc);
-                        let texture_b = device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("Lumina Feedback Texture B"),
-                            ..texture_desc
-                        });
-
-                        resources.feedback_view_a =
-                            Some(texture_a.create_view(&wgpu::TextureViewDescriptor::default()));
-                        resources.feedback_view_b =
-                            Some(texture_b.create_view(&wgpu::TextureViewDescriptor::default()));
-                        resources.feedback_texture_a = Some(texture_a);
-                        resources.feedback_texture_b = Some(texture_b);
                     }
                 }
                 Pipeline::ColorMatrix => {
@@ -1097,7 +1051,7 @@ impl Compositor {
             InstanceBuffer::new(&device, state.solid_region_capacity, "lumina_solid_regions");
         let rtt_buffer = InstanceBuffer::new(&device, state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(&device, width, height, format);
+        let render_targets = RenderTargetManager::new(&device, width, height, format)?;
 
         // Initialize optional pipelines (all available for game engine integration)
         let blur_pipeline = Some(BlurPipeline::new(&device, format));
@@ -1124,7 +1078,7 @@ impl Compositor {
                 blur_w,
                 blur_h,
                 format,
-            ))
+            )?)
         };
 
         let materials = MaterialCache::new(&device)
@@ -1136,7 +1090,8 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(&device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        let styles = crate::backend::style_buffer::StyleBuffer::new(&device);
+        let styles = crate::backend::style_buffer::StyleBuffer::new(&device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
         // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
@@ -1463,6 +1418,17 @@ impl Compositor {
         self.state.fidelity.note_degraded(kind, count);
     }
 
+    /// The longest side a 2D texture can have on the compositor's device, in
+    /// texels; unbounded before a device is attached, when nothing renders.
+    pub(crate) fn max_texture_side(&self) -> u32 {
+        self.state
+            .stored_device
+            .as_ref()
+            .map_or(u32::MAX, |device| {
+                crate::backend::allocate::max_texture_side(device)
+            })
+    }
+
     /// Finalizes the active frame capture tracker.
     ///
     /// Takes the tracker, attaches GPU timing, produces a [`FrameCapture`],
@@ -1709,7 +1675,7 @@ impl Compositor {
         );
         let rtt_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(device, width, height, surface_format);
+        let render_targets = RenderTargetManager::new(device, width, height, surface_format)?;
 
         let materials = MaterialCache::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
@@ -1720,7 +1686,8 @@ impl Compositor {
         let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
             .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
-        let styles = crate::backend::style_buffer::StyleBuffer::new(device);
+        let styles = crate::backend::style_buffer::StyleBuffer::new(device)
+            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
 
         // Create combined materials + gradients + polygons + styles bind group
         let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
@@ -1746,7 +1713,7 @@ impl Compositor {
                 blur_w,
                 blur_h,
                 surface_format,
-            ))
+            )?)
         };
 
         self.resources = Some(CompositorResources {
@@ -1847,11 +1814,31 @@ impl Compositor {
     ///
     /// The `width` and `height` should be **physical** pixel dimensions.
     /// This also clears all bind group caches since render targets change.
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) when a side is longer than
+    /// the device's largest texture; the compositor is then unchanged. A
+    /// window that large renders at a size fitted to the device, the way
+    /// [`Renderer::resize`](crate::Renderer::resize) does.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        // Every frame target is this size or derived from it, so a size the
+        // device holds is held before anything changes.
+        crate::backend::allocate::check_texture_side(
+            device,
+            Some("Compositor frame"),
+            width,
+            height,
+        )?;
         tracing::debug!(width, height, "Compositor resized");
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
-            resources.render_targets.resize(device, width, height);
+            resources.render_targets.resize(device, width, height)?;
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             if let Some(ref mut pool) = resources.region_blur_pool {
@@ -1859,7 +1846,15 @@ impl Compositor {
                     (width, height),
                     self.state.backdrop_config.capture_scale,
                 );
-                pool.resize(device, blur_w, blur_h);
+                pool.resize(device, blur_w, blur_h)?;
+            }
+            // The feedback trails start over at the new size: their pixels
+            // were laid out for the old one.
+            if width > 0
+                && height > 0
+                && let Some(format) = resources.feedback_texture_a.as_ref().map(|a| a.format())
+            {
+                resources.create_feedback_textures(device, width, height, format)?;
             }
         }
         // Blur pool textures changed — cached results are invalid
@@ -1872,6 +1867,7 @@ impl Compositor {
         self.layer_filter_cache.clear();
         // Clear bind group caches since texture views have changed
         self.clear_bind_group_caches();
+        Ok(())
     }
 
     /// Enables or disables backdrop blur effects.
@@ -1951,7 +1947,7 @@ impl Compositor {
                     height,
                     format,
                     Some("Output Filter Scene Target"),
-                ));
+                )?);
         }
         Ok(resources
             .output_filter_target
@@ -2107,10 +2103,10 @@ impl Compositor {
             blur_w,
             blur_h,
             format,
-        ));
+        )?);
 
         if let Some(ref mut material_pipeline) = resources.material_pipeline {
-            material_pipeline.set_max_regions(device, max_regions);
+            material_pipeline.set_max_regions(max_regions);
         }
 
         self.state.set_max_backdrop_regions(max_regions);
@@ -2294,41 +2290,6 @@ impl Compositor {
         self.resources.as_mut().map(|r| &mut r.materials)
     }
 
-    /// Clears all cached materials, resetting the material buffer.
-    ///
-    /// Use this for applications with many dynamically-animated materials that
-    /// would otherwise accumulate (e.g., particle systems with per-frame shadow
-    /// colors). Most applications don't need this - the material cache uses
-    /// content hashing to deduplicate identical materials automatically.
-    ///
-    /// **Note:** This invalidates all previously returned material IDs. Call this
-    /// at the start of a frame, before creating new materials.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // For visualizers with animated particle effects
-    /// fn render_frame(&mut self) {
-    ///     // Clear at frame start - animated shadows create unique materials
-    ///     compositor.clear_materials();
-    ///
-    ///     // Create particle quads with dynamic shadow colors
-    ///     let quads: Vec<Quad> = particles.iter().map(|p| {
-    ///         Quad::new()
-    ///             .at(p.x, p.y)
-    ///             .size(p.size, p.size)
-    ///             .shadow(p.size * 0.5, p.color.with_alpha(p.alpha), [0.0, 0.0])
-    ///     }).collect();
-    ///
-    ///     compositor.render(...)?;
-    /// }
-    /// ```
-    pub fn clear_materials(&mut self) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.materials.clear();
-        }
-    }
-
     /// Returns a reference to the gradient buffer.
     ///
     /// Use this to inspect gradients. For adding gradients,
@@ -2371,8 +2332,10 @@ impl Compositor {
 
     /// Returns a mutable reference to the polygon buffer.
     ///
-    /// Use this to register polygon shapes (triangles, stars, callouts, etc.)
-    /// for GPU rendering. Polygons are referenced by ID from [`QuadInstance::polygon_id`].
+    /// [`Quad::to_instance`](crate::Quad::to_instance) registers a quad's
+    /// polygon itself, for as long as render calls draw it. Add one here to
+    /// pin it: its ID stays valid in a hand-built [`QuadInstance::polygon_id`]
+    /// until [`PolygonBuffer::unpin_all`](crate::PolygonBuffer::unpin_all).
     ///
     /// # Example
     ///
@@ -2392,20 +2355,6 @@ impl Compositor {
     /// ```
     pub fn polygons_mut(&mut self) -> Option<&mut crate::backend::polygon_buffer::PolygonBuffer> {
         self.resources.as_mut().map(|r| &mut r.polygons)
-    }
-
-    /// Clears all registered polygons, resetting the polygon buffer.
-    ///
-    /// Use this at the start of a frame if you have many dynamically-generated
-    /// shapes. Most applications don't need this - use `Quad::to_instance()`
-    /// which handles polygon registration automatically.
-    ///
-    /// **Note:** This invalidates all previously returned polygon IDs. Call this
-    /// at the start of a frame, before creating new shapes.
-    pub fn clear_polygons(&mut self) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.polygons.clear();
-        }
     }
 
     // =========================================================================
@@ -2464,11 +2413,11 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_to_view`](Self::render_to_view), short of ending the glyph atlases' frame.
+    /// [`render_to_view`](Self::render_to_view), short of ending the render call.
     // `textures` and `scale` feed the text passes, gated inside.
     #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn record_to_view(
@@ -3226,10 +3175,10 @@ impl Compositor {
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
         render_pass.set_bind_group(2, frame_bind_group, &[]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
         crate::compositor::texture_batching::draw_textured_instances(
             &mut render_pass,
+            &resources.background_buffer,
             &self.state.scaled_quad_buffer,
             start,
             count,
@@ -3350,8 +3299,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        text_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -3462,8 +3410,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        styled_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -3651,8 +3598,7 @@ impl Compositor {
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
-        render_pass.draw(0..6, start..start + count);
+        vibrant_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -3861,11 +3807,11 @@ impl Compositor {
             screen_composites,
             quiescent,
         );
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the glyph atlases' frame.
+    /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the render call.
     fn record_clipped_quads(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -4216,6 +4162,24 @@ impl Compositor {
         let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
 
+        // Each transition screen fitted to the device: one longer than the
+        // largest texture renders only what shows of it this frame.
+        let mut screens_cut_short = 0;
+        let fitted_screens: Vec<ScreenComposite> = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (fitted, cut_short) = composite.fitted_to_device(
+                    scale,
+                    max_texture_dim,
+                    [width as f32 / scale, height as f32 / scale],
+                )?;
+                screens_cut_short += usize::from(cut_short);
+                Some(fitted)
+            })
+            .collect();
+        self.note_dropped(super::Dropped::OverDeviceLimit, screens_cut_short);
+        let screen_composites = fitted_screens.as_slice();
+
         // Render the entire clipped path into a primary scene render target
         // instead of the caller's `target` parameter, then blit scene → target
         // as the final step (see the end of this function).
@@ -4260,7 +4224,7 @@ impl Compositor {
                         height,
                         format,
                         Some("Clipped Scene Target"),
-                    ));
+                    )?);
             }
         }
         let scene_view = self
@@ -4570,13 +4534,12 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             self.state.compact_instance_buffer.clear();
-            self.state
-                .compact_instance_buffer
-                .extend(self.state.scaled_quad_buffer.iter().map(|q| {
-                    let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                    let style_id = resources.styles.add_or_get(style);
-                    crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                }));
+            self.state.compact_instance_buffer.extend(
+                self.state
+                    .scaled_quad_buffer
+                    .iter()
+                    .map(|q| resources.styles.compact(q)),
+            );
         }
 
         // Upload compact instances and sync styles to GPU
@@ -4656,6 +4619,34 @@ impl Compositor {
         // then resamples exactly as the old full-window texture did, keeping
         // fractional-DPI clip rects pixel-identical.
         //
+        // Each texture is first fitted to the device (`fit_to_device`). The
+        // geometry here, the coverage each render records and the blit all
+        // read the fitted containers, so they agree on what a texture holds.
+        // A container cut to what shows is recorded as not reusable.
+        let unfitted_scroll_containers = scroll_containers;
+        let fitted_scroll: Vec<crate::compositor::content_layer::FittedContainer> =
+            scroll_containers
+                .iter()
+                .map(|sc| {
+                    crate::compositor::content_layer::fit_to_device(
+                        sc,
+                        scale,
+                        max_texture_dim,
+                        [width as f32 / scale, height as f32 / scale],
+                    )
+                })
+                .collect();
+        let single_use_scroll: std::collections::HashSet<String> = fitted_scroll
+            .iter()
+            .filter(|fitted| !fitted.reusable)
+            .map(|fitted| fitted.info.key.clone())
+            .collect();
+        let fitted_scroll_infos: Vec<crate::layout::ScrollContainerInfo> = fitted_scroll
+            .into_iter()
+            .map(|fitted| fitted.info)
+            .collect();
+        let scroll_containers = fitted_scroll_infos.as_slice();
+
         // key → (texture origin in physical px, texture size in px).
         let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
             let mut geometry = std::collections::HashMap::new();
@@ -4776,7 +4767,7 @@ impl Compositor {
                     &frame_regions,
                     self.state.backdrop_config.capture_scale,
                     self.state.physical_size,
-                )
+                )?
             {
                 self.state.blur_cache.clear();
             }
@@ -4859,13 +4850,30 @@ impl Compositor {
                             let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
                                 (Some(filter), _, None) => Some(filter.target),
                                 (Some(_), _, Some(_)) => None,
-                                (None, Some(mask), None) => Some(
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale),
-                                ),
-                                (None, Some(mask), Some((layer_origin, _))) => Some(
-                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(mask.bounds, scale)
-                                        .in_layer_space(layer_origin),
-                                ),
+                                (None, Some(mask), None) => {
+                                    let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                                        mask.bounds,
+                                        scale,
+                                        [0.0, 0.0, source_w as f32, source_h as f32],
+                                    );
+                                    Some(crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(&window, max_texture_dim))
+                                }
+                                (None, Some(mask), Some((layer_origin, (layer_w, layer_h)))) => {
+                                    let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                                        mask.bounds,
+                                        scale,
+                                        [
+                                            layer_origin[0],
+                                            layer_origin[1],
+                                            layer_origin[0] + layer_w as f32,
+                                            layer_origin[1] + layer_h as f32,
+                                        ],
+                                    );
+                                    Some(
+                                        crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(&window, max_texture_dim)
+                                            .in_layer_space(layer_origin),
+                                    )
+                                }
                                 (None, None, _) => None,
                             };
                             gr.strata.iter()
@@ -5005,8 +5013,10 @@ impl Compositor {
             keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
             let mut sorted: Vec<String> = keys.into_iter().collect();
             sorted.sort_by(|a, b| {
+                // The bounds as laid out: fitting can cut an outer container
+                // below an inner one.
                 let area = |key: &str| -> f32 {
-                    scroll_containers
+                    unfitted_scroll_containers
                         .iter()
                         .find(|sc| sc.key == key)
                         .map(|sc| sc.bounds[2] * sc.bounds[3])
@@ -5060,15 +5070,19 @@ impl Compositor {
                     .content_layer_cache
                     .get(key)
                     .and_then(|entry| entry.target.clone())
-                    .filter(|t| t.width == tex_w && t.height == tex_h)
-                    .unwrap_or_else(|| {
-                        std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
+                    .filter(|t| t.width == tex_w && t.height == tex_h);
+                let target = match target {
+                    Some(target) => target,
+                    None => std::sync::Arc::new(
+                        crate::compositor::resources::ViewTreeTarget::new(
                             &device,
                             surface_format,
                             tex_w,
                             tex_h,
-                        ))
-                    });
+                        )
+                        .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                    ),
+                };
                 scroll_rtt_targets.push((key.clone(), target, origin));
             }
             // No fresh content: subtree was skipped, cached RTT is still valid
@@ -5280,7 +5294,7 @@ impl Compositor {
                 bounds_origin,
                 coverage,
                 rebuild_counter,
-                quiescent,
+                quiescent && !single_use_scroll.contains(key.as_str()),
             );
             #[cfg(feature = "text")]
             {
@@ -5444,10 +5458,10 @@ impl Compositor {
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_bind_group(2, &frame_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
             crate::compositor::texture_batching::draw_textured_instances(
                 &mut render_pass,
+                &resources.background_buffer,
                 &self.state.scaled_quad_buffer,
                 edit_quad_start,
                 edit_quad_count,
@@ -5493,35 +5507,34 @@ impl Compositor {
         }
 
         let mut allocated_any = false;
-        let screen_targets: Vec<_> = screen_composites
-            .iter()
-            .filter_map(|composite| {
-                let (origin, (tex_w, tex_h)) =
-                    screen_rtt_geometry.get(&composite.layer).copied()?;
-                let key = crate::compositor::screen_snapshot::SnapshotKey {
-                    content: composite.content_key,
-                    physical_size: (tex_w, tex_h),
-                };
-                // The same decision the region budget was computed against —
-                // looked up, not re-derived, so the two cannot disagree.
-                let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
-                    Some(target) => (std::sync::Arc::clone(target), true),
-                    None => {
-                        allocated_any = true;
-                        (
-                            std::sync::Arc::new(crate::compositor::resources::ViewTreeTarget::new(
-                                &device,
-                                surface_format,
-                                tex_w,
-                                tex_h,
-                            )),
-                            false,
-                        )
-                    }
-                };
-                Some((composite, origin, (tex_w, tex_h), target, rendered, key))
-            })
-            .collect();
+        let mut screen_targets = Vec::with_capacity(screen_composites.len());
+        for composite in screen_composites {
+            let Some((origin, (tex_w, tex_h))) = screen_rtt_geometry.get(&composite.layer).copied()
+            else {
+                continue;
+            };
+            let key = crate::compositor::screen_snapshot::SnapshotKey {
+                content: composite.content_key,
+                physical_size: (tex_w, tex_h),
+            };
+            // The same decision the region budget was computed against —
+            // looked up, not re-derived, so the two cannot disagree.
+            let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
+                Some(target) => (std::sync::Arc::clone(target), true),
+                None => {
+                    allocated_any = true;
+                    let target = crate::compositor::resources::ViewTreeTarget::new(
+                        &device,
+                        surface_format,
+                        tex_w,
+                        tex_h,
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                    (std::sync::Arc::new(target), false)
+                }
+            };
+            screen_targets.push((composite, origin, (tex_w, tex_h), target, rendered, key));
+        }
         // Only when a target was actually allocated: a freed texture's address
         // can be reused, so anything cached against it would describe the wrong
         // texture. Clearing on every frame instead would throw away the cache
@@ -5875,6 +5888,7 @@ impl Compositor {
         // two whole screens in a band between the main content and the
         // overlays, each screen in its own phase so the on-top screen
         // occludes the beneath screen's text.
+        let max_side = self.max_texture_side();
         // Take all queued text for partitioning between phases
         let all_text = std::mem::take(&mut self.state.queued_text);
 
@@ -6294,7 +6308,15 @@ impl Compositor {
                 let Some(layer) = group_ranges[gi].isolated_layer.as_ref() else {
                     continue;
                 };
-                let (origin_x, origin_y) = (layer.bounds[0], layer.bounds[1]);
+                // The layer's origin as its target renders it: the same
+                // extent the isolation arm computes, in logical pixels.
+                let [ex, ey, ..] = crate::compositor::render::backdrop_subpass::isolation_extent(
+                    layer.bounds,
+                    scale,
+                    max_side,
+                    self.state.physical_size,
+                );
+                let (origin_x, origin_y) = (ex / scale, ey / scale);
                 let shifted: Vec<_> = items
                     .into_iter()
                     .map(|mut t| {
@@ -6570,10 +6592,8 @@ impl Compositor {
         struct CoalescedMask {
             /// Indices into `group_ranges` for all groups in this set.
             group_indices: Vec<usize>,
-            mask_x: u32,
-            mask_y: u32,
-            mask_w: u32,
-            mask_h: u32,
+            /// The part of the set's mask box the target shows.
+            window: crate::compositor::render::backdrop_subpass::MaskWindow,
             target_idx: usize,
             mask_instance_start: u32,
             mask_instance_count: u32,
@@ -6680,10 +6700,11 @@ impl Compositor {
 
                 // All groups in the set share the same mask bounds
                 let mask_region = first_mask;
-                let mask_x = (mask_region.bounds[0] * scale) as u32;
-                let mask_y = (mask_region.bounds[1] * scale) as u32;
-                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
-                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+                let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                    mask_region.bounds,
+                    scale,
+                    [0.0, 0.0, width as f32, height as f32],
+                );
 
                 let target_idx = {
                     let resources = self
@@ -6693,15 +6714,17 @@ impl Compositor {
                     let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
                         CompositorError::RenderFailed("alpha mask pool not initialized".into())
                     })?;
-                    pool.acquire(&device, mask_w, mask_h).ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask target pool exhausted".into())
-                    })?
+                    pool.acquire(&device, window.size.0, window.size.1)
+                        .map_err(|e| {
+                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                        })?
                 };
 
-                // One mask quad per coalesced set (not per group)
+                // One mask quad per coalesced set (not per group), the mask
+                // box's whole shape, placed where the box starts in the window.
                 let mask_quad = crate::api::Quad {
-                    position: [0.0, 0.0, 0.5],
-                    size: [mask_w as f32, mask_h as f32],
+                    position: [window.box_offset.0, window.box_offset.1, 0.5],
+                    size: [window.box_size.0, window.box_size.1],
                     style: crate::api::Style::new()
                         .background(crate::api::Color::linear(
                             1.0,
@@ -6732,16 +6755,13 @@ impl Compositor {
                 tracing::debug!(
                     group_count = group_indices.len(),
                     groups = ?group_indices,
-                    mask_bounds = ?[mask_x, mask_y, mask_w, mask_h],
+                    mask_window = ?window,
                     "Coalesced alpha-mask groups"
                 );
 
                 coalesced_masks.push(CoalescedMask {
                     group_indices,
-                    mask_x,
-                    mask_y,
-                    mask_w,
-                    mask_h,
+                    window,
                     target_idx,
                     mask_instance_start,
                     mask_instance_count,
@@ -6770,11 +6790,7 @@ impl Compositor {
                 let compact_masks: Vec<crate::backend::buffers::CompactInstance> =
                     all_mask_instances
                         .iter()
-                        .map(|q| {
-                            let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                            let style_id = resources.styles.add_or_get(style);
-                            crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                        })
+                        .map(|q| resources.styles.compact(q))
                         .collect();
                 trace_quad_upload(&all_mask_instances, 1, "foreground");
 
@@ -6879,15 +6895,21 @@ impl Compositor {
                     .clone()
                     .ok_or(CompositorError::NotInitialized)?;
 
-                // Layer extent in physical px. The origin keeps its fractional
-                // part: the quad pass shifts by it through `viewport_offset`
-                // and the text was pre-shifted by the logical original, so
-                // rounding here would slide the glyphs off the quads.
+                // Layer extent in physical px, fitted to the device. The origin
+                // keeps its fractional part: the quad pass shifts by it
+                // through `viewport_offset` and the text was pre-shifted by
+                // the same extent, so rounding here would slide the glyphs off
+                // the quads.
                 let [bx, by, bw, bh] = layer.bounds;
-                let origin_x = bx * scale;
-                let origin_y = by * scale;
-                let layer_w = ((bw * scale).ceil() as u32).max(1);
-                let layer_h = ((bh * scale).ceil() as u32).max(1);
+                let [origin_x, origin_y, extent_w, extent_h] =
+                    crate::compositor::render::backdrop_subpass::isolation_extent(
+                        layer.bounds,
+                        scale,
+                        crate::backend::allocate::max_texture_side(&device),
+                        (width, height),
+                    );
+                let layer_w = extent_w as u32;
+                let layer_h = extent_h as u32;
 
                 let format = {
                     let resources = self
@@ -6947,10 +6969,8 @@ impl Compositor {
                         })?;
                         pool.release_active();
                         let mut acquire = || {
-                            pool.acquire(&device, layer_w, layer_h, 1).ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "isolation pool holds fewer targets than one sum".into(),
-                                )
+                            pool.acquire(&device, layer_w, layer_h, 1).map_err(|e| {
+                                CompositorError::RenderFailed(format!("a morph sum's target: {e}"))
                             })
                         };
                         let scratch = acquire()?;
@@ -7021,10 +7041,10 @@ impl Compositor {
                     layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
                     layer_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    layer_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                     if gr.content_count() > 0 {
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut layer_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             gr.content_start(),
                             gr.content_count(),
@@ -7309,11 +7329,11 @@ impl Compositor {
                         pool.release_active();
                         (0..target_count)
                             .map(|_| pool.acquire(&device, rtt_w, rtt_h, mip_levels))
-                            .collect::<Option<_>>()
-                            .ok_or_else(|| {
-                                CompositorError::RenderFailed(
-                                    "layer filter pool holds fewer targets than one layer".into(),
-                                )
+                            .collect::<Result<_, _>>()
+                            .map_err(|e| {
+                                CompositorError::RenderFailed(format!(
+                                    "a filter layer's target: {e}"
+                                ))
                             })?
                     };
 
@@ -7400,9 +7420,9 @@ impl Compositor {
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
                             );
-                            rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut rtt_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 stratum.start,
                                 stratum.count,
@@ -7885,9 +7905,11 @@ impl Compositor {
                     stencil_pass.set_bind_group(2, frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                    resources.background_buffer.draw(
+                        &mut stencil_pass,
+                        gr.stencil_start..gr.stencil_start + gr.stencil_count,
+                    );
                     drop(stencil_pass);
 
                     #[cfg(feature = "gpu-profiler")]
@@ -7948,10 +7970,10 @@ impl Compositor {
                                 0,
                                 resources.sdf_pipeline.vertex_buffer().slice(..),
                             );
-                            content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut content_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 stratum.start,
                                 stratum.count,
@@ -8085,10 +8107,10 @@ impl Compositor {
                     content_pass.set_bind_group(2, frame_bind_group, &[]);
                     content_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut content_pass,
+                        &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
                         gr.content_start(),
                         gr.content_count(),
@@ -8178,7 +8200,7 @@ impl Compositor {
                             .with_debug_mode(self.state.debug_mode)
                             .with_scale(self.state.scale_factor);
                     rtt_uniforms.viewport_offset =
-                        [coalesced.mask_x as f32, coalesced.mask_y as f32];
+                        [coalesced.window.origin.0, coalesced.window.origin.1];
                     let rtt_frame_bind_group = {
                         let resources = self
                             .resources
@@ -8245,21 +8267,12 @@ impl Compositor {
                                         0,
                                         resources.sdf_pipeline.vertex_buffer().slice(..),
                                     );
-                                    rtt_pass
-                                        .set_vertex_buffer(1, resources.background_buffer.slice());
 
                                     // Apply clip_rect as scissor within the RTT, in its
                                     // mask-local pixels.
-                                    if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                        let sx =
-                                            ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
-                                        let sy =
-                                            ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
-                                        let sw = (w * scale).ceil() as u32;
-                                        let sh = (h * scale).ceil() as u32;
-
+                                    if let Some(clip) = content_gr.clip_rect {
                                         if let Some((cx, cy, cw, ch)) =
-                                            super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                                            coalesced.window.scissor(clip, scale, (tex_w, tex_h))
                                         {
                                             rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                         } else {
@@ -8272,6 +8285,7 @@ impl Compositor {
 
                                     crate::compositor::texture_batching::draw_textured_instances(
                                         &mut rtt_pass,
+                                        &resources.background_buffer,
                                         &self.state.scaled_quad_buffer,
                                         stratum.start,
                                         stratum.count,
@@ -8328,9 +8342,9 @@ impl Compositor {
                                         .clone();
                                     let (source_w, source_h) = self.state.physical_size;
 
-                                    let transform = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
-                                        (coalesced.mask_x, coalesced.mask_y),
-                                        (coalesced.mask_w, coalesced.mask_h),
+                                    let transform = crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(
+                                        &coalesced.window,
+                                        crate::backend::allocate::max_texture_side(&device),
                                     );
                                     debug_assert_eq!(
                                         transform.target_dims,
@@ -8406,21 +8420,15 @@ impl Compositor {
                         rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                         // Draw each group's content with its own scissor rect,
                         // in the RTT's mask-local pixels.
                         for &content_gi in &coalesced.group_indices {
                             let content_gr = &group_ranges[content_gi];
 
-                            if let Some([x, y, w, h]) = content_gr.clip_rect {
-                                let sx = ((x * scale) - coalesced.mask_x as f32).max(0.0) as u32;
-                                let sy = ((y * scale) - coalesced.mask_y as f32).max(0.0) as u32;
-                                let sw = (w * scale).ceil() as u32;
-                                let sh = (h * scale).ceil() as u32;
-
+                            if let Some(clip) = content_gr.clip_rect {
                                 if let Some((cx, cy, cw, ch)) =
-                                    super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
+                                    coalesced.window.scissor(clip, scale, (tex_w, tex_h))
                                 {
                                     rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                                 } else {
@@ -8432,6 +8440,7 @@ impl Compositor {
 
                             crate::compositor::texture_batching::draw_textured_instances(
                                 &mut rtt_pass,
+                                &resources.background_buffer,
                                 &self.state.scaled_quad_buffer,
                                 content_gr.content_start(),
                                 content_gr.content_count(),
@@ -8503,9 +8512,8 @@ impl Compositor {
                         mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                         mask_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                        mask_pass.draw(
-                            0..6,
+                        resources.foreground_buffer.draw(
+                            &mut mask_pass,
                             coalesced.mask_instance_start
                                 ..coalesced.mask_instance_start + coalesced.mask_instance_count,
                         );
@@ -8532,14 +8540,14 @@ impl Compositor {
                                 source_rect: [
                                     0.0,
                                     0.0,
-                                    coalesced.mask_w as f32 / tex_w as f32,
-                                    coalesced.mask_h as f32 / tex_h as f32,
+                                    coalesced.window.size.0 as f32 / tex_w as f32,
+                                    coalesced.window.size.1 as f32 / tex_h as f32,
                                 ],
                                 dest_rect: [
-                                    coalesced.mask_x as f32,
-                                    coalesced.mask_y as f32,
-                                    coalesced.mask_w as f32,
-                                    coalesced.mask_h as f32,
+                                    coalesced.window.origin.0,
+                                    coalesced.window.origin.1,
+                                    coalesced.window.size.0 as f32,
+                                    coalesced.window.size.1 as f32,
                                 ],
                                 viewport_size: [width as f32, height as f32],
                                 opacity: 1.0,
@@ -8601,10 +8609,10 @@ impl Compositor {
                         render_pass.set_bind_group(2, frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut render_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -8766,10 +8774,10 @@ impl Compositor {
                     render_pass.set_bind_group(2, frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
                     crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
+                        &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
                         batch_gr.content_start(),
                         batch_gr.content_count(),
@@ -8916,10 +8924,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in plain_groups {
-                render_pass.draw(0..6, start..start + count);
+                text_instance_buffer.draw(&mut render_pass, start..start + count);
             }
             drop(render_pass);
 
@@ -8994,10 +9001,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in styled_groups {
-                render_pass.draw(0..6, start..start + count);
+                styled_instance_buffer.draw(&mut render_pass, start..start + count);
             }
             drop(render_pass);
 
@@ -9058,10 +9064,9 @@ impl Compositor {
             render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
             for &(_clip_bounds, start, count) in sdf_groups {
-                render_pass.draw(0..6, start..start + count);
+                sdf_instance_buffer.draw(&mut render_pass, start..start + count);
             }
         }
 
@@ -9692,25 +9697,44 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, instance_buffer.slice());
-        render_pass.draw(0..6, 0..count);
+        instance_buffer.draw(&mut render_pass, 0..count);
 
         Ok(())
     }
 
-    /// Ends the text caches' frame once a render call has recorded its
-    /// draws: the glyphs it drew and the runs it shaped may be evicted from
-    /// the next frame on.
+    /// Ends a render call once it has recorded its draws: the glyphs it drew,
+    /// the runs it shaped and the polygon rows it drew stay, and what it did
+    /// not use may be evicted from the next call on.
     ///
     /// Every caller submits a render call's encoder before the next compositor
-    /// entry prepares text — the contract the frame's style epoch already
-    /// rests on ([`prepare_frame_styles`](Self::prepare_frame_styles)) — so no
-    /// later insert can overwrite texels ahead of the draws that sample them.
-    /// Text prepared or measured before the render call (a transformed tree's
-    /// prep pass, a caller's own instances, layout) belongs to the same frame.
-    pub(crate) fn end_text_frame(&mut self) {
+    /// entry prepares text or polygons — the contract the frame's style epoch
+    /// already rests on ([`prepare_frame_styles`](Self::prepare_frame_styles))
+    /// — so no later insert can overwrite texels or rows ahead of the draws
+    /// that read them. Work done before the render call (a transformed tree's
+    /// prep pass, a caller's own instances, layout) belongs to the same call.
+    /// The style table still holds the call's appearances here (the next
+    /// epoch clears it), so its polygon IDs are the rows the call drew,
+    /// instances a caller converted in an earlier frame included.
+    pub(crate) fn end_render_call(&mut self) {
+        let Some(resources) = self.resources.as_mut() else {
+            return;
+        };
+        resources
+            .polygons
+            .end_render_call(resources.styles.polygon_ids());
+        resources
+            .materials
+            .end_render_call(resources.styles.material_ids());
+        // After the materials: a gradient lives while a live material reads it.
+        resources
+            .gradients
+            .end_render_call(resources.materials.gradient_ids());
+        let dropped = resources.styles.take_dropped();
+        self.state
+            .fidelity
+            .note_dropped(super::Dropped::TableFull, dropped);
         #[cfg(feature = "text")]
-        if let Some(resources) = self.resources.as_mut() {
+        {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
             }
@@ -9849,15 +9873,16 @@ impl Compositor {
     // Render-to-Texture API
     // ==========================================================================
 
-    /// Begins the clipped path's frame: the material and style registries'
-    /// epoch, then the instance buffers' write tracking and append cursors.
+    /// Begins the clipped path's frame: the style registry's epoch, then the
+    /// instance buffers' write tracking and append cursors.
     ///
     /// Buffer writes are immediate while render passes are deferred, so an
     /// RTT prep pass (a transformed tree's `render_quads_and_text_to_texture`)
-    /// that records draws referencing material/style slots must not have those
-    /// slots re-assigned by the terminal render call's own registration. The
-    /// registries clear only if no prep pass began the epoch already; the
-    /// caller then closes the frame by clearing the flag.
+    /// that records draws referencing style slots must not have those slots
+    /// re-assigned by the terminal render call's own registration. The
+    /// registry clears only if no prep pass began the epoch already; the
+    /// caller then closes the frame by clearing the flag. Materials, like
+    /// polygons, live while render calls draw them (`end_render_call`).
     ///
     /// The buffers' frame begins regardless, as the auto-backdrop path's
     /// terminal call begins it: prep passes write only the RTT buffers, which
@@ -9872,7 +9897,6 @@ impl Compositor {
         let began_epoch = std::mem::replace(&mut self.state.frame_resources_prepared, true);
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {
-                resources.materials.clear();
                 resources.styles.clear();
             }
             resources.begin_frame();
@@ -9897,10 +9921,6 @@ impl Compositor {
     /// mirroring `render_clipped_quads` — safe because prep passes begin
     /// the epoch themselves before the entry point runs, and every in-tree
     /// `render_to_view` caller submits its encoder before the next entry.
-    ///
-    /// Unlike the clipped path this deliberately leaves `materials` alone:
-    /// the direct entry points document that pre-registered material ids
-    /// stay valid across frames.
     pub(crate) fn prepare_frame_styles(&mut self) {
         if self.state.frame_resources_prepared {
             return;
@@ -9963,8 +9983,8 @@ impl Compositor {
         let target_index = resources
             .view_tree_targets
             .acquire(device, width, height, 1)
-            .ok_or_else(|| {
-                CompositorError::RenderFailed("the transformed-tree pool refused a target".into())
+            .map_err(|e| {
+                CompositorError::RenderFailed(format!("a transformed tree's image: {e}"))
             })?;
 
         // Convert Quad -> QuadInstance, translating to RTT texture coordinates.
@@ -10153,13 +10173,13 @@ impl Compositor {
                     render_pass.set_bind_group(2, &frame_bind_group, &[]);
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    render_pass.set_vertex_buffer(1, resources.rtt_buffer.slice());
                     // Batch ranges are relative to this call's upload; the
                     // pass's instances were appended at `rtt_instance_base`.
                     // Textured quads bind their texture like the main pass
                     // does, or a raster image flattens to its bare fill.
                     crate::compositor::texture_batching::draw_appended_textured_instances(
                         &mut render_pass,
+                        &resources.rtt_buffer,
                         &render_data.sorted_quads,
                         rtt_instance_base,
                         *start,
@@ -10412,8 +10432,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_text_instance_buffer.slice());
-        render_pass.draw(0..6, rtt_instances);
+        rtt_text_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
     }
 
@@ -10590,8 +10609,7 @@ impl Compositor {
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, rtt_sdf_instance_buffer.slice());
-        render_pass.draw(0..6, rtt_instances);
+        rtt_sdf_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
     }
 
@@ -10814,8 +10832,10 @@ impl Compositor {
                     stencil_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                     stencil_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    stencil_pass.set_vertex_buffer(1, resources.background_buffer.slice());
-                    stencil_pass.draw(0..6, gr.stencil_start..gr.stencil_start + gr.stencil_count);
+                    resources.background_buffer.draw(
+                        &mut stencil_pass,
+                        gr.stencil_start..gr.stencil_start + gr.stencil_count,
+                    );
                 }
 
                 // Pass 2: content strata, stencil-tested; backdrop composites
@@ -10859,9 +10879,9 @@ impl Compositor {
                         content_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         content_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        content_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut content_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -10935,10 +10955,18 @@ impl Compositor {
                 let Some(mask_region) = gr.alpha_mask.clone() else {
                     continue;
                 };
-                let mask_x = (mask_region.bounds[0] * scale) as u32;
-                let mask_y = (mask_region.bounds[1] * scale) as u32;
-                let mask_w = (mask_region.bounds[2] * scale).ceil() as u32;
-                let mask_h = (mask_region.bounds[3] * scale).ceil() as u32;
+                // The mask's bounds are in window space, where this target
+                // spans `origin` to `origin + its size`.
+                let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                    mask_region.bounds,
+                    scale,
+                    [
+                        origin[0],
+                        origin[1],
+                        origin[0] + target.width as f32,
+                        origin[1] + target.height as f32,
+                    ],
+                );
 
                 // Lazily initialize the mask pipelines and pool (the main
                 // pass only initializes them when *it* sees a mask group).
@@ -10974,9 +11002,10 @@ impl Compositor {
                     let pool = resources.alpha_mask_pool.as_mut().ok_or_else(|| {
                         CompositorError::RenderFailed("alpha mask pool not initialized".into())
                     })?;
-                    pool.acquire(&device, mask_w, mask_h).ok_or_else(|| {
-                        CompositorError::RenderFailed("alpha mask target pool exhausted".into())
-                    })?
+                    pool.acquire(&device, window.size.0, window.size.1)
+                        .map_err(|e| {
+                            CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                        })?
                 };
 
                 // The mask shape instance, pre-scaled to physical pixels and
@@ -10987,8 +11016,8 @@ impl Compositor {
                 // mask color's alpha channel — same contract as the main
                 // pass's mask quads.
                 let mask_quad = crate::api::Quad {
-                    position: [0.0, 0.0, 0.5],
-                    size: [mask_w as f32, mask_h as f32],
+                    position: [window.box_offset.0, window.box_offset.1, 0.5],
+                    size: [window.box_size.0, window.box_size.1],
                     style: crate::api::Style::new()
                         .background(crate::api::Color::linear(
                             1.0,
@@ -11014,11 +11043,7 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     let compact: Vec<crate::backend::buffers::CompactInstance> = mask_instances
                         .iter()
-                        .map(|q| {
-                            let style = crate::backend::buffers::InstanceStyle::from_quad(q);
-                            let style_id = resources.styles.add_or_get(style);
-                            crate::backend::buffers::CompactInstance::from_quad(q, style_id)
-                        })
+                        .map(|q| resources.styles.compact(q))
                         .collect();
                     let base = resources
                         .foreground_buffer
@@ -11075,7 +11100,7 @@ impl Compositor {
                         .with_blend_space(self.blend_space())
                         .with_debug_mode(self.state.debug_mode)
                         .with_scale(self.state.scale_factor);
-                mask_local_uniforms.viewport_offset = [mask_x as f32, mask_y as f32];
+                mask_local_uniforms.viewport_offset = [window.origin.0, window.origin.1];
                 let mask_local_offset = {
                     let resources = self
                         .resources
@@ -11092,13 +11117,7 @@ impl Compositor {
                 // texture: nothing to draw, exactly as the main target's mask
                 // arm skips it.
                 let content_scissor = match gr.clip_rect {
-                    Some([x, y, w, h]) => {
-                        let sx = ((x * scale) - mask_x as f32).max(0.0) as u32;
-                        let sy = ((y * scale) - mask_y as f32).max(0.0) as u32;
-                        let sw = (w * scale).ceil() as u32;
-                        let sh = (h * scale).ceil() as u32;
-                        super::clamp_scissor_rect(sx, sy, sw, sh, tex_w, tex_h)
-                    }
+                    Some(clip) => window.scissor(clip, scale, (tex_w, tex_h)),
                     None => Some((0, 0, tex_w, tex_h)),
                 };
                 // The composite runs in the pool's pixels; this group's
@@ -11106,9 +11125,9 @@ impl Compositor {
                 // front, so the mask origin is re-based the same way — the
                 // uniform prep built the identical transform.
                 let composite_transform =
-                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool_px(
-                        (mask_x, mask_y),
-                        (mask_w, mask_h),
+                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(
+                        &window,
+                        crate::backend::allocate::max_texture_side(&device),
                     )
                     .in_layer_space(origin);
                 debug_assert_eq!(
@@ -11153,10 +11172,10 @@ impl Compositor {
                         rtt_pass.set_bind_group(2, &mask_local_offset, &[]);
                         rtt_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         rtt_pass.set_scissor_rect(cx, cy, cw, ch);
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut rtt_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -11268,9 +11287,8 @@ impl Compositor {
                     mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
                     mask_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    mask_pass.set_vertex_buffer(1, resources.foreground_buffer.slice());
-                    mask_pass.draw(
-                        0..6,
+                    resources.foreground_buffer.draw(
+                        &mut mask_pass,
                         mask_instance_start..mask_instance_start + mask_instance_count,
                     );
                 }
@@ -11295,14 +11313,14 @@ impl Compositor {
                             source_rect: [
                                 0.0,
                                 0.0,
-                                mask_w as f32 / tex_w as f32,
-                                mask_h as f32 / tex_h as f32,
+                                window.size.0 as f32 / tex_w as f32,
+                                window.size.1 as f32 / tex_h as f32,
                             ],
                             dest_rect: [
-                                mask_x as f32 - origin[0],
-                                mask_y as f32 - origin[1],
-                                mask_w as f32,
-                                mask_h as f32,
+                                window.origin.0 - origin[0],
+                                window.origin.1 - origin[1],
+                                window.size.0 as f32,
+                                window.size.1 as f32,
                             ],
                             viewport_size: [target.width as f32, target.height as f32],
                             opacity: 1.0,
@@ -11347,9 +11365,9 @@ impl Compositor {
                         render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                         render_pass
                             .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                         crate::compositor::texture_batching::draw_textured_instances(
                             &mut render_pass,
+                            &resources.background_buffer,
                             &self.state.scaled_quad_buffer,
                             stratum.start,
                             stratum.count,
@@ -11416,9 +11434,9 @@ impl Compositor {
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
                 crate::compositor::texture_batching::draw_textured_instances(
                     &mut render_pass,
+                    &resources.background_buffer,
                     &self.state.scaled_quad_buffer,
                     gr.content_start(),
                     gr.content_count(),
@@ -11522,10 +11540,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in plain_groups {
-            render_pass.draw(0..6, start..start + count);
+            text_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11575,10 +11592,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in styled_groups {
-            render_pass.draw(0..6, start..start + count);
+            styled_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11633,10 +11649,9 @@ fn render_text_groups_to_target(
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
         for &(_clip_bounds, start, count) in sdf_groups {
-            render_pass.draw(0..6, start..start + count);
+            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11773,10 +11788,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
 
         for &(_clip, start, count) in plain_groups {
-            render_pass.draw(0..6, start..start + count);
+            text_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11820,10 +11834,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, styled_instance_buffer.slice());
 
         for &(_clip, start, count) in styled_groups {
-            render_pass.draw(0..6, start..start + count);
+            styled_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 
@@ -11877,10 +11890,9 @@ fn render_text_ranges_to_rtt(
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, sdf_instance_buffer.slice());
 
         for &(_clip, start, count) in sdf_groups {
-            render_pass.draw(0..6, start..start + count);
+            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
         }
     }
 

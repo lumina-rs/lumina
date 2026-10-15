@@ -15,8 +15,8 @@
 //!
 //! [`Filter::ProgressiveBlur`]: crate::api::Filter::ProgressiveBlur
 
+use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::api::BlurRamp;
 use crate::backend::BlendSpace;
@@ -274,19 +274,15 @@ impl MipPyramidPipeline {
         })
     }
 
-    fn uniform_bind_group(
+    fn uniform_bind_group<T: bytemuck::Pod>(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         binding: u32,
-        contents: &[u8],
+        uniforms: &T,
         label: &str,
     ) -> wgpu::BindGroup {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let buffer = allocate::buffer_from(device, label, wgpu::BufferUsages::UNIFORM, uniforms);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -347,7 +343,7 @@ impl MipPyramidPipeline {
                 device,
                 &self.downsample_uniform_layout,
                 0,
-                bytemuck::bytes_of(&uniforms),
+                &uniforms,
                 "Mip Pyramid Downsample Uniforms",
             );
             let source_group = self.texture_bind_group(device, &target.level_views[level - 1]);
@@ -397,7 +393,7 @@ impl MipPyramidPipeline {
             device,
             &self.resolve_uniform_layout,
             1,
-            bytemuck::bytes_of(&uniforms),
+            &uniforms,
             "Mip Pyramid Resolve Uniforms",
         );
         let source_group = self.texture_bind_group(device, params.source.view);

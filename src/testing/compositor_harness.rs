@@ -247,10 +247,16 @@ impl CompositorTestHarness {
     /// Does NOT resize the headless context's render target or readback
     /// buffer — use this for testing cache invalidation behavior, not
     /// for rendering at the new size.
-    pub fn resize(&mut self, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) when a side is longer than
+    /// the device's largest texture; the harness is then unchanged.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), crate::OverDeviceLimit> {
+        self.compositor.resize(self.ctx.device(), width, height)?;
         self.width = width;
         self.height = height;
-        self.compositor.resize(self.ctx.device(), width, height);
+        Ok(())
     }
 
     /// Returns the dimensions of the test render target.

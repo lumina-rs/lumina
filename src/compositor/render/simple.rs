@@ -101,10 +101,10 @@ pub(super) fn render_quad_batch(
     render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
     render_pass.set_bind_group(2, frame_bind_group, &[]);
     render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-    render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
     texture_batching::draw_textured_instances(
         &mut render_pass,
+        &resources.background_buffer,
         instances,
         start,
         count,

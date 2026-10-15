@@ -1427,11 +1427,6 @@ impl VisualizerApp {
             }
         }
 
-        // Clear material cache - this example creates unique materials each frame
-        // due to animated shadow colors on particles. Without clearing, the buffer
-        // would grow indefinitely.
-        self.compositor.as_mut().unwrap().clear_materials();
-
         let (background_quads, blur_regions, foreground_quads) =
             self.generate_instances(width, height, time);
 
@@ -1693,7 +1688,9 @@ impl ApplicationHandler for VisualizerApp {
             WindowEvent::Resized(size) => {
                 if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
                     gpu.resize(size.width, size.height);
-                    compositor.resize(&gpu.device, size.width, size.height);
+                    compositor
+                        .resize(&gpu.device, size.width, size.height)
+                        .expect("the window fits the device's textures");
                     let (lw, lh) = compositor.logical_size();
                     self.init_particles(lw, lh);
                 }

@@ -32,7 +32,9 @@ fn load_rgba_returns_valid_id() {
         .expect("compositor initialized");
 
     let pixels = vec![255u8; 64 * 64 * 4];
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 64, 64, &pixels, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 64, 64, &pixels, None)
+        .expect("the texture fits the device");
 
     assert_ne!(id, TextureId::NONE);
     assert_eq!(textures.len(), 1);
@@ -51,9 +53,15 @@ fn load_rgba_increments_ids() {
         .expect("compositor initialized");
     let pixels = vec![255u8; 16 * 16 * 4];
 
-    let id1 = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
-    let id2 = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
-    let id3 = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
+    let id1 = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None)
+        .expect("the texture fits the device");
+    let id2 = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None)
+        .expect("the texture fits the device");
+    let id3 = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None)
+        .expect("the texture fits the device");
 
     assert!(id1.0 > 0);
     assert!(id2.0 > id1.0);
@@ -90,15 +98,17 @@ fn create_procedural_texture() {
         .texture_bind_group_layout()
         .expect("compositor initialized");
 
-    let id = textures.create_procedural(
-        ctx.device(),
-        ctx.queue(),
-        layout,
-        32,
-        32,
-        |x, y| [(x * 8) as u8, (y * 8) as u8, 128, 255],
-        Some("Gradient"),
-    );
+    let id = textures
+        .create_procedural(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            32,
+            32,
+            |x, y| [(x * 8) as u8, (y * 8) as u8, 128, 255],
+            Some("Gradient"),
+        )
+        .expect("the texture fits the device");
 
     assert_ne!(id, TextureId::NONE);
     assert_eq!(textures.dimensions(id), Some((32, 32)));
@@ -119,7 +129,9 @@ fn dimensions_returns_correct_size() {
         .expect("compositor initialized");
     let pixels = vec![0u8; 128 * 64 * 4];
 
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 128, 64, &pixels, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 128, 64, &pixels, None)
+        .expect("the texture fits the device");
 
     assert_eq!(textures.dimensions(id), Some((128, 64)));
 }
@@ -150,7 +162,9 @@ fn bind_group_returns_valid_group() {
         .expect("compositor initialized");
     let pixels = vec![0u8; 16 * 16 * 4];
 
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None)
+        .expect("the texture fits the device");
 
     assert!(textures.bind_group(id).is_some());
 }
@@ -182,7 +196,9 @@ fn update_valid_texture() {
         .expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None)
+        .expect("the texture fits the device");
 
     let updated = vec![255u8; 32 * 32 * 4];
     let result = textures.update(ctx.queue(), id, &updated);
@@ -218,7 +234,9 @@ fn update_wrong_size_returns_error() {
         .expect("compositor initialized");
 
     let initial = vec![0u8; 32 * 32 * 4];
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 32, 32, &initial, None)
+        .expect("the texture fits the device");
 
     let wrong_size = vec![0u8; 64 * 64 * 4];
     let result = textures.update(ctx.queue(), id, &wrong_size);
@@ -241,7 +259,9 @@ fn remove_valid_texture() {
         .expect("compositor initialized");
 
     let pixels = vec![0u8; 16 * 16 * 4];
-    let id = textures.load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None);
+    let id = textures
+        .load_rgba(ctx.device(), ctx.queue(), layout, 16, 16, &pixels, None)
+        .expect("the texture fits the device");
     assert_eq!(textures.len(), 1);
 
     let result = textures.remove(id);
@@ -417,18 +437,20 @@ fn load_with_mipmaps() {
         .expect("compositor initialized");
 
     let pixels = vec![255u8; 256 * 256 * 4];
-    let id = textures.load_rgba_with_options(
-        ctx.device(),
-        ctx.queue(),
-        layout,
-        256,
-        256,
-        &pixels,
-        None,
-        TextureOptions {
-            mipmaps: lumina::Mipmaps::Trilinear,
-        },
-    );
+    let id = textures
+        .load_rgba_with_options(
+            ctx.device(),
+            ctx.queue(),
+            layout,
+            256,
+            256,
+            &pixels,
+            None,
+            TextureOptions {
+                mipmaps: lumina::Mipmaps::Trilinear,
+            },
+        )
+        .expect("the texture fits the device");
 
     assert_ne!(id, TextureId::NONE);
     assert_eq!(textures.dimensions(id), Some((256, 256)));

@@ -55,8 +55,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::allocate;
+#[cfg(feature = "hdr")]
+use super::raster_decode::fit_float_to_side;
 use super::raster_decode::{
-    RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, ladder_step, mip_policy,
+    RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, fit_to_side, ladder_step,
+    mip_policy,
 };
 use crate::api::{ImageFit, TextureId};
 use crate::cache_budget::{Stamped, evict_unused};
@@ -128,6 +132,9 @@ pub enum TextureError {
     /// Buffer mapping failed.
     #[error("Buffer mapping failed: {0}")]
     BufferMapFailed(String),
+    /// The texture or buffer is larger than the device can hold.
+    #[error(transparent)]
+    TooLarge(#[from] crate::backend::OverDeviceLimit),
 }
 
 /// Hook a host installs so a decode that finishes on a worker thread can ask
@@ -253,6 +260,10 @@ pub struct TextureManager {
     /// Images that failed to decode or rasterize synchronously since the
     /// last [`take_failed_images`](Self::take_failed_images).
     failed_images: usize,
+    /// Images held at fewer pixels than their source or box asked for,
+    /// because the device's textures stop short, since the last
+    /// [`take_shrunk_images`](Self::take_shrunk_images).
+    shrunk_images: usize,
 }
 
 /// A cached image texture with LRU bookkeeping.
@@ -367,6 +378,7 @@ impl TextureManager {
             frame_target_ids: Vec::new(),
             frame_targets_bound: 0,
             failed_images: 0,
+            shrunk_images: 0,
         }
     }
 
@@ -436,10 +448,10 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let rgba = decode_rgba(bytes)?;
+        let rgba = self.fit_to_device(device, decode_rgba(bytes)?);
         let (width, height) = rgba.dimensions();
 
-        Ok(self.load_rgba_with_options(
+        self.load_rgba_with_options(
             device,
             queue,
             bind_group_layout,
@@ -448,7 +460,7 @@ impl TextureManager {
             &rgba,
             label,
             options,
-        ))
+        )
     }
 
     /// Loads a texture from encoded image bytes.
@@ -496,10 +508,10 @@ impl TextureManager {
         label: Option<&str>,
         options: TextureOptions,
     ) -> Result<TextureId, TextureError> {
-        let rgba = decode_rgba(bytes)?;
+        let rgba = self.fit_to_device(device, decode_rgba(bytes)?);
         let (width, height) = rgba.dimensions();
 
-        Ok(self.load_rgba_with_options(
+        self.load_rgba_with_options(
             device,
             queue,
             bind_group_layout,
@@ -508,7 +520,7 @@ impl TextureManager {
             &rgba,
             label,
             options,
-        ))
+        )
     }
 
     /// Loads a texture from raw RGBA pixel data.
@@ -530,9 +542,11 @@ impl TextureManager {
     /// * `pixels` - RGBA pixel data (4 bytes per pixel, row-major order)
     /// * `label` - Optional debug label for the texture
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `pixels.len() != width * height * 4` (data length mismatch).
+    /// [`TextureError::SizeMismatch`] if `pixels.len() != width * height * 4`,
+    /// and [`TextureError::TooLarge`] if a side is longer than the device
+    /// allows.
     #[allow(clippy::too_many_arguments)]
     pub fn load_rgba(
         &mut self,
@@ -543,7 +557,7 @@ impl TextureManager {
         height: u32,
         pixels: &[u8],
         label: Option<&str>,
-    ) -> TextureId {
+    ) -> Result<TextureId, TextureError> {
         self.load_rgba_with_options(
             device,
             queue,
@@ -569,9 +583,9 @@ impl TextureManager {
     /// * `label` - Optional debug label for the texture
     /// * `options` - Texture creation options (mipmapping, etc.)
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `pixels.len() != width * height * 4` (data length mismatch).
+    /// As [`load_rgba`](Self::load_rgba).
     #[allow(clippy::too_many_arguments)]
     pub fn load_rgba_with_options(
         &mut self,
@@ -583,15 +597,15 @@ impl TextureManager {
         pixels: &[u8],
         label: Option<&str>,
         options: TextureOptions,
-    ) -> TextureId {
+    ) -> Result<TextureId, TextureError> {
         tracing::debug!(width, height, label, "Loading texture");
-        assert_eq!(
-            pixels.len(),
-            (width * height * 4) as usize,
-            "Pixel data size mismatch: expected {} bytes, got {}",
-            width * height * 4,
-            pixels.len()
-        );
+        let expected = u64::from(width) * u64::from(height) * 4;
+        if pixels.len() as u64 != expected {
+            return Err(TextureError::SizeMismatch {
+                expected: usize::try_from(expected).unwrap_or(usize::MAX),
+                actual: pixels.len(),
+            });
+        }
 
         let mip_levels = if options.mipmaps.generates_chain() {
             calculate_mip_levels(width, height)
@@ -599,20 +613,23 @@ impl TextureManager {
             1
         };
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         // Write base mip level
         queue.write_texture(
@@ -676,7 +693,7 @@ impl TextureManager {
         );
         self.bind_groups.insert(id, bind_group);
 
-        TextureId(id)
+        Ok(TextureId(id))
     }
 
     /// Creates a procedural texture using a generator function.
@@ -718,8 +735,11 @@ impl TextureManager {
         height: u32,
         generator: impl Fn(u32, u32) -> [u8; 4],
         label: Option<&str>,
-    ) -> TextureId {
-        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    ) -> Result<TextureId, TextureError> {
+        // Before the pixels are built: a size the device refuses could be
+        // too large to hold in memory at all.
+        allocate::check_texture_side(device, label, width, height)?;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
         for y in 0..height {
             for x in 0..width {
                 let rgba = generator(x, y);
@@ -782,11 +802,21 @@ impl TextureManager {
         scale_factor: f32,
         label: Option<&str>,
     ) -> Result<TextureId, TextureError> {
+        // An SVG longer than the device holds rasterizes smaller, a texel
+        // inside the side so its ceiled size cannot round past it.
+        let max_side = allocate::max_texture_side(device) as f32;
+        let longest = (width.max(height) as f32 * scale_factor).ceil();
+        let scale_factor = if longest > max_side {
+            self.shrunk_images += 1;
+            scale_factor * (max_side - 1.0) / longest
+        } else {
+            scale_factor
+        };
         let pixels = rasterize_svg_to_straight_alpha(svg_data, width, height, scale_factor)?;
         let physical_w = (width as f32 * scale_factor).ceil() as u32;
         let physical_h = (height as f32 * scale_factor).ceil() as u32;
 
-        Ok(self.load_rgba(
+        self.load_rgba(
             device,
             queue,
             bind_group_layout,
@@ -794,7 +824,7 @@ impl TextureManager {
             physical_h,
             &pixels,
             label,
-        ))
+        )
     }
 
     /// Rasterizes an SVG at the given physical pixel size, cached by content
@@ -888,12 +918,15 @@ impl TextureManager {
         box_size: (u32, u32),
         fit: ImageFit,
     ) -> Option<TextureId> {
+        let max_side = allocate::max_texture_side(device);
         let known = self.raster_intrinsics.get(&content_hash).copied();
         if let Some(intrinsic) = known {
-            let step = ladder_step(intrinsic, box_size, fit);
-            let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
+            let needed = demanded_longest_edge(intrinsic, box_size, fit);
+            let step = ladder_step(intrinsic, box_size, fit, max_side);
+            let mipmaps = mip_policy(step, needed);
             if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
                 entry.last_used = self.image_pass;
+                self.shrunk_images += usize::from(needed > max_side as f32);
                 return Some(entry.texture);
             }
         }
@@ -931,8 +964,8 @@ impl TextureManager {
         if let Some(decoder) = self.raster_decoder.as_mut()
             && !decoder.has_failed(content_hash)
         {
-            let step = known.map(|intrinsic| ladder_step(intrinsic, box_size, fit));
-            decoder.request(content_hash, step, data, box_size, fit);
+            let step = known.map(|intrinsic| ladder_step(intrinsic, box_size, fit, max_side));
+            decoder.request(content_hash, step, data, box_size, fit, max_side);
         }
         self.best_decoded(content_hash)
     }
@@ -1002,6 +1035,24 @@ impl TextureManager {
         self.failed_images += 1;
     }
 
+    /// Images held at fewer pixels than asked for since the last call,
+    /// because the device's textures stop short.
+    pub(crate) fn take_shrunk_images(&mut self) -> usize {
+        std::mem::take(&mut self.shrunk_images)
+    }
+
+    /// `image` within the device's longest texture side, counted as shrunk
+    /// if it had to be.
+    fn fit_to_device(
+        &mut self,
+        device: &wgpu::Device,
+        image: image::RgbaImage,
+    ) -> image::RgbaImage {
+        let (fitted, shrunk) = fit_to_side(image, allocate::max_texture_side(device));
+        self.shrunk_images += usize::from(shrunk);
+        fitted
+    }
+
     /// Images that failed to decode or rasterize since the last call, the
     /// background decoder's included.
     pub(crate) fn take_failed_images(&mut self) -> usize {
@@ -1030,7 +1081,7 @@ impl TextureManager {
             self.raster_intrinsics
                 .insert(decoded.hash, decoded.intrinsic);
             let (width, height) = decoded.pixels.dimensions();
-            let id = self.load_rgba_with_options(
+            let uploaded = self.load_rgba_with_options(
                 device,
                 queue,
                 bind_group_layout,
@@ -1042,7 +1093,17 @@ impl TextureManager {
                     mipmaps: decoded.mipmaps,
                 },
             );
-            self.insert_raster_entry(decoded.hash, decoded.step, decoded.mipmaps, id);
+            match uploaded {
+                Ok(id) => {
+                    self.insert_raster_entry(decoded.hash, decoded.step, decoded.mipmaps, id);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "decoded raster image upload failed, view renders without it: {error}"
+                    );
+                    self.failed_images += 1;
+                }
+            }
         }
     }
 
@@ -1106,13 +1167,16 @@ impl TextureManager {
         box_size: (u32, u32),
         fit: ImageFit,
     ) -> Result<TextureId, TextureError> {
+        let max_side = allocate::max_texture_side(device);
         // Intrinsics from an earlier decode name the step before the lookup;
         // without them the step is unknowable and the decode has to happen.
         if let Some(&intrinsic) = self.raster_intrinsics.get(&content_hash) {
-            let step = ladder_step(intrinsic, box_size, fit);
-            let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
+            let needed = demanded_longest_edge(intrinsic, box_size, fit);
+            let step = ladder_step(intrinsic, box_size, fit, max_side);
+            let mipmaps = mip_policy(step, needed);
             if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
                 entry.last_used = self.image_pass;
+                self.shrunk_images += usize::from(needed > max_side as f32);
                 return Ok(entry.texture);
             }
         }
@@ -1120,8 +1184,10 @@ impl TextureManager {
         let decoded = decode_rgba(bytes)?;
         let intrinsic = decoded.dimensions();
         self.raster_intrinsics.insert(content_hash, intrinsic);
-        let step = ladder_step(intrinsic, box_size, fit);
-        let mipmaps = mip_policy(step, demanded_longest_edge(intrinsic, box_size, fit));
+        let needed = demanded_longest_edge(intrinsic, box_size, fit);
+        let step = ladder_step(intrinsic, box_size, fit, max_side);
+        let mipmaps = mip_policy(step, needed);
+        self.shrunk_images += usize::from(needed > max_side as f32);
         let sized = downscale_to_step(decoded, step);
         let (width, height) = sized.dimensions();
 
@@ -1134,7 +1200,7 @@ impl TextureManager {
             &sized,
             Some("Raster image"),
             TextureOptions { mipmaps },
-        );
+        )?;
         self.insert_raster_entry(content_hash, step, mipmaps, id);
         Ok(id)
     }
@@ -1413,7 +1479,7 @@ impl TextureManager {
         }
 
         let bpp = format_bytes_per_pixel(tex.format);
-        let expected = (width * height * bpp) as usize;
+        let expected = width as usize * height as usize * bpp as usize;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -1524,20 +1590,23 @@ impl TextureManager {
         };
 
         // Create new texture with new dimensions (preserving original format)
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Resized Texture"),
-            size: wgpu::Extent3d {
-                width: new_width,
-                height: new_height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("Resized Texture"),
+                size: wgpu::Extent3d {
+                    width: new_width,
+                    height: new_height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: new_mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: new_mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -1815,23 +1884,26 @@ impl StreamingTexture {
         width: u32,
         height: u32,
         label: Option<&str>,
-    ) -> Self {
+    ) -> Result<Self, TextureError> {
         let create_texture = |suffix: &str| {
             let label_str = label.map(|l| format!("{} {}", l, suffix));
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: label_str.as_deref(),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
+            allocate::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: label_str.as_deref(),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
+            )
         };
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1843,8 +1915,8 @@ impl StreamingTexture {
             ..Default::default()
         });
 
-        let tex_a = create_texture("A");
-        let tex_b = create_texture("B");
+        let tex_a = create_texture("A")?;
+        let tex_b = create_texture("B")?;
         let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
         let view_b = tex_b.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -1869,14 +1941,14 @@ impl StreamingTexture {
         let bind_group_a = create_bind_group(&view_a, "A");
         let bind_group_b = create_bind_group(&view_b, "B");
 
-        Self {
+        Ok(Self {
             textures: [tex_a, tex_b],
             views: [view_a, view_b],
             bind_groups: [bind_group_a, bind_group_b],
             current: 0,
             width,
             height,
-        }
+        })
     }
 
     /// Updates the back buffer and swaps it to front.
@@ -1888,7 +1960,7 @@ impl StreamingTexture {
     ///
     /// Returns [`TextureError::SizeMismatch`] if `pixels.len() != width * height * 4`.
     pub fn update(&mut self, queue: &wgpu::Queue, pixels: &[u8]) -> Result<(), TextureError> {
-        let expected = (self.width * self.height * 4) as usize;
+        let expected = self.width as usize * self.height as usize * 4;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -2021,21 +2093,24 @@ impl TextureArray {
         height: u32,
         max_layers: u32,
         label: Option<&str>,
-    ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: max_layers,
+    ) -> Result<Self, TextureError> {
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: max_layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -2067,7 +2142,7 @@ impl TextureArray {
             ],
         });
 
-        Self {
+        Ok(Self {
             texture,
             view,
             bind_group,
@@ -2075,7 +2150,7 @@ impl TextureArray {
             height,
             layer_count: 0,
             max_layers,
-        }
+        })
     }
 
     /// Adds a texture to the array, returning its layer index.
@@ -2091,7 +2166,7 @@ impl TextureArray {
             });
         }
 
-        let expected = (self.width * self.height * 4) as usize;
+        let expected = self.width as usize * self.height as usize * 4;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -2147,7 +2222,7 @@ impl TextureArray {
             });
         }
 
-        let expected = (self.width * self.height * 4) as usize;
+        let expected = self.width as usize * self.height as usize * 4;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -2379,20 +2454,23 @@ impl TextureManager {
         let (block_w, _) = format.block_size();
         let blocks_x = width.div_ceil(block_w);
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: format.wgpu_format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: format.wgpu_format(),
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -2495,20 +2573,33 @@ impl TextureStagingBuffer {
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `label` - Optional debug label
-    pub fn new(device: &wgpu::Device, width: u32, height: u32, label: Option<&str>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`TextureError::TooLarge`] when `width` × `height` RGBA pixels pass
+    /// the device's largest buffer.
+    pub fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        label: Option<&str>,
+    ) -> Result<Self, TextureError> {
         let label_str = label.map(|l| format!("{} Staging", l));
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: label_str.as_deref(),
-            size: (width as u64) * (height as u64) * 4,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = allocate::buffer(
+            device,
+            &wgpu::BufferDescriptor {
+                label: label_str.as_deref(),
+                size: u64::from(width) * u64::from(height) * 4,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        )?;
 
-        Self {
+        Ok(Self {
             buffer,
             width,
             height,
-        }
+        })
     }
 
     /// Writes pixel data to the staging buffer.
@@ -2520,7 +2611,7 @@ impl TextureStagingBuffer {
     ///
     /// Returns [`TextureError::SizeMismatch`] if pixel data size is wrong.
     pub fn write(&self, queue: &wgpu::Queue, pixels: &[u8]) -> Result<(), TextureError> {
-        let expected = (self.width * self.height * 4) as usize;
+        let expected = self.width as usize * self.height as usize * 4;
         if pixels.len() != expected {
             return Err(TextureError::SizeMismatch {
                 expected,
@@ -2708,9 +2799,11 @@ impl TextureManager {
         .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
             .map_err(|e| TextureError::Decode(format!("HDR decode error: {e}")))?;
-        let rgba32f = img.to_rgba32f();
+        let (rgba32f, shrunk) =
+            fit_float_to_side(img.to_rgba32f(), allocate::max_texture_side(device));
+        self.shrunk_images += usize::from(shrunk);
         let (width, height) = rgba32f.dimensions();
-        Ok(self.load_float_image(
+        self.load_float_image(
             device,
             queue,
             bind_group_layout,
@@ -2719,7 +2812,7 @@ impl TextureManager {
             rgba32f.as_raw(),
             label,
             options,
-        ))
+        )
     }
 
     /// Loads an OpenEXR image into a Rgba16Float texture.
@@ -2780,9 +2873,11 @@ impl TextureManager {
         .entered();
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr)
             .map_err(|e| TextureError::Decode(format!("OpenEXR decode error: {e}")))?;
-        let rgba32f = img.to_rgba32f();
+        let (rgba32f, shrunk) =
+            fit_float_to_side(img.to_rgba32f(), allocate::max_texture_side(device));
+        self.shrunk_images += usize::from(shrunk);
         let (width, height) = rgba32f.dimensions();
-        Ok(self.load_float_image(
+        self.load_float_image(
             device,
             queue,
             bind_group_layout,
@@ -2791,7 +2886,7 @@ impl TextureManager {
             rgba32f.as_raw(),
             label,
             options,
-        ))
+        )
     }
 
     /// Internal: creates a Rgba16Float texture from f32 pixel data.
@@ -2809,7 +2904,7 @@ impl TextureManager {
         rgba_f32: &[f32],
         label: Option<&str>,
         options: TextureOptions,
-    ) -> TextureId {
+    ) -> Result<TextureId, TextureError> {
         let _span = tracing::debug_span!("TextureManager::load_float_image", width, height, label)
             .entered();
 
@@ -2822,20 +2917,23 @@ impl TextureManager {
         // Convert f32 to f16 bytes for GPU upload
         let f16_bytes = f32_to_f16_bytes(rgba_f32);
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         // Write base mip level
         queue.write_texture(
@@ -2899,7 +2997,7 @@ impl TextureManager {
         );
         self.bind_groups.insert(id, bind_group);
 
-        TextureId(id)
+        Ok(TextureId(id))
     }
 }
 

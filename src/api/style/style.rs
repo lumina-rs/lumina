@@ -339,7 +339,7 @@ pub struct Style {
     // === Material Reference ===
     /// Material ID for shared effects (border, shadow, gradient, texture, backdrop).
     /// 0 = no material (effects come from Style properties instead).
-    /// Non-zero values reference materials in a MaterialBuffer.
+    /// Non-zero values reference materials in a MaterialCache.
     pub material_id: u32,
 
     /// Inline material for advanced effects (displacement, specular, inset, etc.).
@@ -2187,7 +2187,7 @@ impl Style {
     ///
     /// # Arguments
     ///
-    /// * `id` - Material ID from a MaterialBuffer. 0 = no material.
+    /// * `id` - Material ID from a MaterialCache. 0 = no material.
     #[inline]
     pub const fn material(mut self, id: u32) -> Self {
         self.material_id = id;

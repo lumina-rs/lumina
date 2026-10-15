@@ -349,7 +349,7 @@ fn content_layer_cache_cleared_on_resize() {
     );
 
     // Resize compositor (this should clear the content layer cache)
-    harness.resize(300, 200);
+    harness.resize(300, 200).expect("resize");
 
     // Verify content layer cache was cleared
     assert!(

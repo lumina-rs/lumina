@@ -5,6 +5,7 @@
 //! clean borrowing patterns in the unified render API.
 
 use crate::backend::SyncResult;
+use crate::backend::allocate::{self, OverDeviceLimit};
 use crate::backend::buffers::CompactInstance;
 
 // ============================================================================
@@ -49,43 +50,55 @@ impl std::fmt::Debug for ViewTreeTarget {
 
 impl ViewTreeTarget {
     /// Creates a new single-level render target with the given dimensions.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] when a side is longer than `device` allows.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         Self::with_mip_levels(device, format, width, height, 1)
     }
 
     /// Creates a render target whose texture carries `mip_levels` levels, each
     /// attachable through its own entry in [`level_views`](Self::level_views).
     /// `mip_levels` is clamped to what the dimensions can hold.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] when a side is longer than `device` allows.
     pub fn with_mip_levels(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
         mip_levels: u32,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         let mip_levels = mip_levels.clamp(
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ViewTree RTT Target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("ViewTree RTT Target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let level_views = (0..mip_levels)
@@ -99,14 +112,14 @@ impl ViewTreeTarget {
             })
             .collect();
 
-        Self {
+        Ok(Self {
             texture,
             view,
             width,
             height,
             mip_levels,
             level_views,
-        }
+        })
     }
 
     /// Texels the target holds, every mip level counted: its memory, in
@@ -163,6 +176,17 @@ impl IdleLimit {
             Self::Texels(limit) => texels > limit,
         }
     }
+}
+
+/// Why a pool handed out no target.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AcquireError {
+    /// Every target the pool may lend at once is out.
+    #[error("all {0} of the pool's targets are in use")]
+    Exhausted(usize),
+    /// The size asked for is longer than the device allows.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] OverDeviceLimit),
 }
 
 /// A released target and the frame it was released in.
@@ -222,44 +246,47 @@ impl ViewTreeTargetPool {
     }
 
     /// Acquires a render target of exactly `width` × `height` with
-    /// `mip_levels` levels, and returns its index among the active targets;
-    /// `None` when the pool's cap is reached.
+    /// `mip_levels` levels, and returns its index among the active targets.
     ///
     /// The size is exact so a pass's viewport uniform agrees with its target:
     /// a tree's image, a filter layer's subtree and ping-pongs, a morph sum.
     /// A layer whose chain holds a progressive blur asks for a mip chain;
     /// everything else passes `1`.
+    ///
+    /// # Errors
+    ///
+    /// [`AcquireError::Exhausted`] when the pool's cap is reached, and
+    /// [`AcquireError::OverDeviceLimit`] when a side is longer than `device`
+    /// allows; a caller fits its size to the device first.
     pub fn acquire(
         &mut self,
         device: &wgpu::Device,
         width: u32,
         height: u32,
         mip_levels: u32,
-    ) -> Option<usize> {
+    ) -> Result<usize, AcquireError> {
         if let Some(max_active) = self.max_active
             && self.active.len() >= max_active
         {
-            tracing::warn!(
-                max_active,
-                active = self.active.len(),
-                "ViewTreeTargetPool: max active targets reached, skipping RTT"
-            );
-            return None;
+            return Err(AcquireError::Exhausted(max_active));
         }
 
         let mip_levels = mip_levels.clamp(
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        let target = self
+        let target = match self
             .take_idle(|t| t.width == width && t.height == height && t.mip_levels == mip_levels)
-            .unwrap_or_else(|| {
-                ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)
-            });
+        {
+            Some(target) => target,
+            None => {
+                ViewTreeTarget::with_mip_levels(device, self.format, width, height, mip_levels)?
+            }
+        };
 
         let index = self.active.len();
         self.active.push(target);
-        Some(index)
+        Ok(index)
     }
 
     /// The most recently released idle target that `suits`, taken out of
@@ -365,56 +392,63 @@ impl AlphaMaskTarget {
         rtt_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> Self {
-        let rtt_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Alpha Mask RTT"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+    ) -> Result<Self, OverDeviceLimit> {
+        let rtt_texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("Alpha Mask RTT"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: rtt_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: rtt_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        )?;
         let rtt_view = rtt_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mask_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Alpha Mask R8"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        let mask_texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("Alpha Mask R8"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        )?;
         let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self {
+        Ok(Self {
             rtt_texture,
             rtt_view,
             mask_texture,
             mask_view,
             width,
             height,
-        }
+        })
     }
 }
 
 /// Pool of reusable texture pairs for alpha mask rendering.
 ///
 /// Each alpha-masked group needs two offscreen textures (RGBA + R8). This pool
-/// reuses them across frames and groups to avoid per-frame allocation.
-///
-/// Uses the same power-of-2 sizing strategy as [`ViewTreeTargetPool`].
+/// reuses them across frames and groups to avoid per-frame allocation, sizing
+/// them in power-of-two steps so masks of nearby sizes share a pair.
 pub struct AlphaMaskTargetPool {
     available: Vec<AlphaMaskTarget>,
     active: Vec<AlphaMaskTarget>,
@@ -441,11 +475,14 @@ impl AlphaMaskTargetPool {
     }
 
     /// The texture size [`acquire`](Self::acquire) hands out for a mask of
-    /// `width × height` physical pixels. Callers that address the texture
-    /// before acquiring it — the upfront backdrop uniform prep — round through
-    /// here so they cannot disagree with the pool.
-    pub(crate) fn texture_dims_for(width: u32, height: u32) -> (u32, u32) {
-        (pooled_target_size(width), pooled_target_size(height))
+    /// `width × height` physical pixels on a device whose textures stop at
+    /// `max_side`: the next power of two, held to the device's side. Callers
+    /// that address the texture before acquiring it — the upfront backdrop
+    /// uniform prep — round through here so they cannot disagree with the
+    /// pool.
+    pub(crate) fn texture_dims_for(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+        let side = |n: u32| pooled_target_size(n).min(max_side).max(n);
+        (side(width), side(height))
     }
 
     /// Acquires a target pair for the given dimensions, sized exactly
@@ -458,17 +495,25 @@ impl AlphaMaskTargetPool {
     /// land at the wrong scale. Distinct sizes accumulate one target each,
     /// bounded by the power-of-two buckets up to the viewport.
     ///
-    /// Returns the index into active targets, or `None` if the limit is reached.
-    pub fn acquire(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<usize> {
+    /// Returns the index into active targets.
+    ///
+    /// # Errors
+    ///
+    /// [`AcquireError::Exhausted`] when the pool's cap is reached, and
+    /// [`AcquireError::OverDeviceLimit`] when a side is longer than `device`
+    /// allows; a mask fits its target, which fits the device.
+    pub fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<usize, AcquireError> {
         if self.active.len() >= self.max_active {
-            tracing::warn!(
-                max_active = self.max_active,
-                "AlphaMaskTargetPool: max active targets reached"
-            );
-            return None;
+            return Err(AcquireError::Exhausted(self.max_active));
         }
 
-        let (target_width, target_height) = Self::texture_dims_for(width, height);
+        let (target_width, target_height) =
+            Self::texture_dims_for(width, height, allocate::max_texture_side(device));
 
         let target = if let Some(idx) = self
             .available
@@ -477,12 +522,12 @@ impl AlphaMaskTargetPool {
         {
             self.available.swap_remove(idx)
         } else {
-            AlphaMaskTarget::new(device, self.rtt_format, target_width, target_height)
+            AlphaMaskTarget::new(device, self.rtt_format, target_width, target_height)?
         };
 
         let index = self.active.len();
         self.active.push(target);
-        Some(index)
+        Ok(index)
     }
 
     /// Gets a reference to an active target pair.
@@ -754,15 +799,26 @@ impl TrackedBuffer {
 /// - `background_buffer` — Pass 1a/1b (scene rendering)
 /// - `foreground_buffer` — Pass 4 (overlay rendering)
 ///
+/// # Chunks
+///
+/// One GPU buffer holds as many instances as the device's largest buffer
+/// does (3.9 million 68-byte quads in the 256 MiB lumina asks for); past
+/// that the instances continue in another buffer, and [`draw`](Self::draw)
+/// binds and draws each one a range covers. A scene of any size draws whole.
+///
 /// # Example
 ///
 /// ```rust,ignore
 /// let (count, sync) = buffer.upload(device, queue, &scaled_quads);
-/// render_pass.set_vertex_buffer(1, buffer.slice());
-/// render_pass.draw(0..6, 0..buffer.len() as u32);
+/// buffer.draw(&mut render_pass, 0..buffer.len() as u32);
 /// ```
 pub struct InstanceBuffer<T = CompactInstance> {
-    buffer: TrackedBuffer,
+    /// The instances, `per_chunk` to a buffer: instance `i` is at
+    /// `i % per_chunk` in `chunks[i / per_chunk]`. Every chunk but the last
+    /// is full.
+    chunks: Vec<TrackedBuffer>,
+    /// Instances one chunk holds when full: as many as one device buffer does.
+    per_chunk: usize,
     capacity: usize,
     /// Number of instances currently in the buffer (set after upload)
     len: usize,
@@ -787,20 +843,72 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// * `capacity` - Instances it holds before its first growth
     /// * `label` - Debug label for GPU debugging tools (e.g., RenderDoc)
     pub fn new(device: &wgpu::Device, capacity: usize, label: &'static str) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: (capacity * std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Self {
-            buffer: TrackedBuffer::new(buffer, label),
+        Self::chunked(
+            device,
             capacity,
+            label,
+            allocate::instances_per_buffer::<T>(device),
+        )
+    }
+
+    /// An instance buffer whose chunks hold at most `per_chunk` instances,
+    /// or what one device buffer holds where that is fewer.
+    fn chunked(
+        device: &wgpu::Device,
+        capacity: usize,
+        label: &'static str,
+        per_chunk: usize,
+    ) -> Self {
+        let mut buffer = Self {
+            chunks: Vec::new(),
+            per_chunk: per_chunk.clamp(1, allocate::instances_per_buffer::<T>(device)),
+            capacity: 0,
             len: 0,
             label,
             previous: Vec::new(),
             append_cursor: 0,
+        };
+        buffer.extend_to(device, capacity);
+        buffer
+    }
+
+    /// Makes room for `capacity` instances in all: a last chunk not yet full
+    /// is replaced by a larger one, and full chunks follow it. A replaced
+    /// chunk's instances are gone, as a regrown buffer's always were.
+    fn extend_to(&mut self, device: &wgpu::Device, capacity: usize) {
+        if self.capacity >= capacity.max(1) {
+            return;
+        }
+        let full = self.chunks.len().saturating_sub(1) * self.per_chunk;
+        if self.capacity - full < self.per_chunk && self.chunks.pop().is_some() {
+            self.capacity = full;
+        }
+        while self.capacity < capacity.max(1) {
+            let wanted = (capacity - self.capacity).clamp(1, self.per_chunk);
+            let (buffer, held) = allocate::instance_buffer::<T>(device, self.label, wanted);
+            // A fresh buffer is fresh GPU memory, so its per-frame write log
+            // starts empty — writes to the old one (kept alive by any encoder
+            // that already bound it) can't alias writes to the new one.
+            self.chunks.push(TrackedBuffer::new(buffer, self.label));
+            self.capacity += held;
+        }
+    }
+
+    /// Writes `instances` from instance `start` on, across chunk boundaries.
+    fn write_at(&mut self, queue: &wgpu::Queue, start: usize, instances: &[T]) {
+        let (mut index, mut rest) = (start, instances);
+        while !rest.is_empty() {
+            let local = index % self.per_chunk;
+            let (now, later) = rest.split_at((self.per_chunk - local).min(rest.len()));
+            if let Some(chunk) = self.chunks.get_mut(index / self.per_chunk) {
+                chunk.write(
+                    queue,
+                    (local * std::mem::size_of::<T>()) as u64,
+                    bytemuck::cast_slice(now),
+                );
+            }
+            index += now.len();
+            rest = later;
         }
     }
 
@@ -829,9 +937,7 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
         };
 
         let count = instances.len();
-        if count > 0 {
-            self.buffer.write(queue, 0, bytemuck::cast_slice(instances));
-        }
+        self.write_at(queue, 0, instances);
 
         self.len = count;
         let sync = if reallocated {
@@ -848,27 +954,23 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// that is larger. The old buffer is dropped; any bind groups referencing
     /// it must be rebuilt by the caller.
     fn grow_buffer(&mut self, device: &wgpu::Device, required: usize) {
-        self.capacity = self.capacity.max(required) * 2;
-        // A fresh buffer is fresh GPU memory, so its per-frame write log starts
-        // empty — writes to the old buffer (kept alive by any encoder that
-        // already bound it) can't alias writes to the new one.
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(self.label),
-            size: (self.capacity * std::mem::size_of::<T>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.buffer = TrackedBuffer::new(buffer, self.label);
+        self.extend_to(device, self.capacity.max(required).saturating_mul(2));
     }
 
-    /// Returns the buffer slice for binding to a render pass.
-    ///
-    /// Use this when setting vertex buffers:
-    /// ```rust,ignore
-    /// render_pass.set_vertex_buffer(1, buffer.slice());
-    /// ```
-    pub fn slice(&self) -> wgpu::BufferSlice<'_> {
-        self.buffer.slice(..)
+    /// Draws instances `range` as unit quads, the pass's pipeline and
+    /// slot-0 quad vertices already set: binds each chunk the range covers at
+    /// vertex slot 1 and draws its part of the range there.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        for (chunk, instances) in chunk_ranges(self.per_chunk, range) {
+            let Some(buffer) = self.chunks.get(chunk) else {
+                return;
+            };
+            pass.set_vertex_buffer(1, buffer.slice(..));
+            pass.draw(
+                0..crate::backend::buffers::QuadVertex::UNIT_QUAD.len() as u32,
+                instances,
+            );
+        }
     }
 
     /// Resets per-frame state for a new frame: returns the [`AppendWriter`]
@@ -881,7 +983,9 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// frame's (the log clear is a no-op in release).
     pub fn begin_frame(&mut self) {
         self.append_cursor = 0;
-        self.buffer.reset_frame_tracking();
+        for chunk in &mut self.chunks {
+            chunk.reset_frame_tracking();
+        }
     }
 
     /// Returns the number of instances currently in the buffer.
@@ -917,13 +1021,28 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
             start_index + instances.len(),
             self.capacity,
         );
-        if instances.is_empty() {
-            return;
-        }
-        let byte_offset = (start_index * std::mem::size_of::<T>()) as u64;
-        self.buffer
-            .write(queue, byte_offset, bytemuck::cast_slice(instances));
+        self.write_at(queue, start_index, instances);
     }
+}
+
+/// The parts of instance `range` in each chunk of `per_chunk` instances: the
+/// chunk's index and the range within it.
+fn chunk_ranges(
+    per_chunk: usize,
+    range: std::ops::Range<u32>,
+) -> impl Iterator<Item = (usize, std::ops::Range<u32>)> {
+    let per_chunk = per_chunk.max(1) as u64;
+    let (mut start, end) = (u64::from(range.start), u64::from(range.end));
+    std::iter::from_fn(move || {
+        (start < end).then(|| {
+            let chunk = start / per_chunk;
+            let base = chunk * per_chunk;
+            let stop = end.min(base + per_chunk);
+            let part = (start - base) as u32..(stop - base) as u32;
+            start = stop;
+            (chunk as usize, part)
+        })
+    })
 }
 
 impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
@@ -1094,10 +1213,7 @@ impl<T: bytemuck::Pod> AppendWriter<'_, T> {
         if end > self.buffer.capacity {
             self.buffer.grow_to(self.device, end);
         }
-        let byte_offset = (start * std::mem::size_of::<T>()) as u64;
-        self.buffer
-            .buffer
-            .write(queue, byte_offset, bytemuck::cast_slice(instances));
+        self.buffer.write_at(queue, start, instances);
         self.buffer.append_cursor = end;
         start as u32
     }
@@ -1634,6 +1750,59 @@ impl CompositorResources {
             && self.feedback_texture_a.is_some()
             && self.feedback_texture_b.is_some()
     }
+
+    /// Replaces the feedback textures with a pair at `width` × `height`.
+    pub(crate) fn create_feedback_textures(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), OverDeviceLimit> {
+        let [(texture_a, view_a), (texture_b, view_b)] =
+            feedback_textures(device, width, height, format)?;
+        self.feedback_texture_a = Some(texture_a);
+        self.feedback_texture_b = Some(texture_b);
+        self.feedback_view_a = Some(view_a);
+        self.feedback_view_b = Some(view_b);
+        Ok(())
+    }
+}
+
+/// The feedback effect's ping-pong textures, A then B, each with its view, at
+/// the frame's `width` × `height`.
+pub(crate) fn feedback_textures(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+) -> Result<[(wgpu::Texture, wgpu::TextureView); 2], OverDeviceLimit> {
+    let texture = |label| -> Result<_, OverDeviceLimit> {
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )?;
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Ok((texture, view))
+    };
+    Ok([
+        texture("Lumina Feedback Texture A")?,
+        texture("Lumina Feedback Texture B")?,
+    ])
 }
 
 #[cfg(test)]
@@ -1685,7 +1854,10 @@ mod tests {
         for _ in 0..3 {
             pool.acquire(device, 100, 50, 1).expect("a target");
         }
-        assert!(pool.acquire(device, 100, 50, 1).is_none());
+        assert_eq!(
+            pool.acquire(device, 100, 50, 1),
+            Err(AcquireError::Exhausted(3))
+        );
         pool.release_active();
         assert_eq!(pool.idle_count(), 3);
 
@@ -1820,6 +1992,24 @@ mod tests {
         assert_eq!(pool.available.len(), 0);
     }
 
+    /// The pool rounds a side up to a power of two, but never past the
+    /// device's side; a side already past it is left for the device to refuse.
+    #[test]
+    fn alpha_mask_pool_rounding_stays_within_the_device() {
+        assert_eq!(
+            AlphaMaskTargetPool::texture_dims_for(3000, 100, 4096),
+            (4096, 128)
+        );
+        assert_eq!(
+            AlphaMaskTargetPool::texture_dims_for(3000, 10, 3500),
+            (3500, 64)
+        );
+        assert_eq!(
+            AlphaMaskTargetPool::texture_dims_for(5000, 64, 4096),
+            (5000, 64)
+        );
+    }
+
     /// A pooled target larger than the request must not be reused: the
     /// backdrop uniform prep sizes its transform by `texture_dims_for` before
     /// acquiring, so a bigger leftover would composite at the wrong scale
@@ -1838,7 +2028,7 @@ mod tests {
         let small = pool.acquire(device, 128, 64).expect("small target");
         assert_eq!(
             (pool.get(small).width, pool.get(small).height),
-            AlphaMaskTargetPool::texture_dims_for(128, 64),
+            AlphaMaskTargetPool::texture_dims_for(128, 64, allocate::max_texture_side(device)),
             "a larger pooled target must not stand in for a smaller bucket"
         );
         assert_eq!(pool.available.len(), 1, "the large target stays pooled");
@@ -2238,6 +2428,50 @@ mod tests {
         // Empty write returns the current cursor and leaves it untouched.
         assert_eq!(buffer.append_writer(device).write(queue, &[]), 4);
         assert_eq!(buffer.append_cursor, 4);
+    }
+
+    #[test]
+    fn a_draw_range_splits_at_chunk_boundaries() {
+        let parts = |range| chunk_ranges(5, range).collect::<Vec<_>>();
+        assert_eq!(parts(3..12), [(0, 3..5), (1, 0..5), (2, 0..2)]);
+        assert_eq!(parts(5..10), [(1, 0..5)]);
+        assert_eq!(parts(0..5), [(0, 0..5)]);
+        assert!(parts(7..7).is_empty());
+    }
+
+    /// Instances past what one buffer holds continue in another: growth
+    /// keeps the full chunks and replaces only the partial last one, and
+    /// uploads, delta uploads and appends write across the boundaries.
+    #[test]
+    fn instances_past_one_buffer_continue_in_the_next() {
+        let ctx = test_context();
+        let (device, queue) = (ctx.device(), ctx.queue());
+        let mut buffer = InstanceBuffer::<CompactInstance>::chunked(device, 4, "test_chunks", 5);
+        assert_eq!((buffer.chunks.len(), buffer.capacity), (1, 4));
+
+        let frame: Vec<CompactInstance> =
+            (0..12).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let (_, _, sync) = buffer.upload_delta(device, queue, &frame);
+        assert_eq!(sync, SyncResult::Reallocated);
+        assert_eq!((buffer.chunks.len(), buffer.capacity), (5, 24));
+        let first = buffer.chunks[0].inner.clone();
+
+        let mut moved = frame.clone();
+        moved[4] = make_instance(40.0, 0.0, 0.0);
+        moved[5] = make_instance(50.0, 0.0, 0.0);
+        buffer.begin_frame();
+        let (_, stats, _) = buffer.upload_delta(device, queue, &moved);
+        assert_eq!(stats.dirty_instances, 2);
+
+        buffer.begin_frame();
+        let batch: Vec<CompactInstance> =
+            (0..30).map(|i| make_instance(i as f32, 1.0, 0.0)).collect();
+        let mut writer = buffer.append_writer(device);
+        assert_eq!(writer.write(queue, &batch[..3]), 0);
+        assert_eq!(writer.write(queue, &batch), 3);
+        assert_eq!(buffer.capacity, 66);
+        assert!(buffer.chunks[0].inner == first, "a full chunk is kept");
+        flush(device);
     }
 
     // =========================================================================

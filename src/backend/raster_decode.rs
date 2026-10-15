@@ -21,11 +21,13 @@ use std::thread::JoinHandle;
 use super::textures::{Mipmaps, RedrawWaker, TextureError};
 use crate::api::ImageFit;
 
-/// Longest-edge sizes a raster image decodes to, smallest first. A photograph
-/// in a thumbnail grid has no business occupying its native resolution, and a
-/// box that grows by a pixel has no business re-decoding it — the ladder buys
-/// both, at the cost of at most one step of oversampling.
-const RASTER_DECODE_LADDER: &[u32] = &[256, 512, 1024, 2048];
+/// The smallest longest-edge size a raster image decodes to. The sizes above
+/// it double up to the device's longest texture side ([`ladder_step`]): a
+/// photograph in a thumbnail grid has no business occupying its native
+/// resolution, and a box that grows by a pixel has no business re-decoding
+/// it — the ladder buys both, at the cost of at most one step of
+/// oversampling.
+const RASTER_DECODE_FLOOR: u32 = 256;
 
 /// Downscale ratio at or above which a box average replaces Lanczos3. Below
 /// it the box is one or two pixels wide and aliases; above it Lanczos3 costs
@@ -118,15 +120,58 @@ pub(crate) fn demanded_longest_edge(
     src_w.max(src_h) * factor.min(1.0)
 }
 
-pub(crate) fn ladder_step(intrinsic: (u32, u32), box_size: (u32, u32), fit: ImageFit) -> u32 {
+/// The longest edge an image of `intrinsic` size decodes to for a box of
+/// `box_size` physical pixels drawn with `fit`, on a device whose textures
+/// stop at `max_side`: the first rung at or above what the box needs, the
+/// rungs doubling from [`RASTER_DECODE_FLOOR`] up to `max_side`, and never
+/// past the image itself. A box needing more than `max_side` gets `max_side`.
+pub(crate) fn ladder_step(
+    intrinsic: (u32, u32),
+    box_size: (u32, u32),
+    fit: ImageFit,
+    max_side: u32,
+) -> u32 {
     let needed = demanded_longest_edge(intrinsic, box_size, fit);
     let longest = intrinsic.0.max(intrinsic.1).max(1);
-    let step = RASTER_DECODE_LADDER
-        .iter()
-        .copied()
-        .find(|&step| step as f32 >= needed)
-        .unwrap_or(u32::MAX);
+    let mut step = RASTER_DECODE_FLOOR.min(max_side);
+    while (step as f32) < needed && step < max_side {
+        step = step.saturating_mul(2).min(max_side);
+    }
     step.min(longest)
+}
+
+/// `image` within `max_side` texels on its longest edge, and whether it had
+/// to shrink to get there.
+pub(crate) fn fit_to_side(image: image::RgbaImage, max_side: u32) -> (image::RgbaImage, bool) {
+    let longest = image.width().max(image.height());
+    if longest <= max_side {
+        return (image, false);
+    }
+    (downscale_to_step(image, max_side), true)
+}
+
+/// [`fit_to_side`] for a float image, filtered linearly: its values are
+/// radiance, so averaging them is exact where a gamma-space filter is not.
+#[cfg(feature = "hdr")]
+pub(crate) fn fit_float_to_side(
+    image: image::Rgba32FImage,
+    max_side: u32,
+) -> (image::Rgba32FImage, bool) {
+    let (w, h) = image.dimensions();
+    let longest = w.max(h);
+    if longest <= max_side {
+        return (image, false);
+    }
+    let factor = max_side as f32 / longest as f32;
+    let target_w = ((w as f32 * factor).round() as u32).clamp(1, max_side);
+    let target_h = ((h as f32 * factor).round() as u32).clamp(1, max_side);
+    let fitted = image::imageops::resize(
+        &image,
+        target_w,
+        target_h,
+        image::imageops::FilterType::Triangle,
+    );
+    (fitted, true)
 }
 
 /// How a decode at `step` should sample its mip chain when the draw needs
@@ -185,6 +230,8 @@ struct DecodeJob {
     data: Arc<[u8]>,
     box_size: (u32, u32),
     fit: ImageFit,
+    /// The device's longest texture side, which tops the ladder.
+    max_side: u32,
 }
 
 /// A finished decode, ready to upload.
@@ -278,6 +325,7 @@ impl RasterDecoder {
         data: &Arc<[u8]>,
         box_size: (u32, u32),
         fit: ImageFit,
+        max_side: u32,
     ) -> bool {
         if self.failed.contains(&hash) || !self.in_flight.insert((hash, step)) {
             return false;
@@ -287,6 +335,7 @@ impl RasterDecoder {
             data: Arc::clone(data),
             box_size,
             fit,
+            max_side,
         };
         if self.jobs.send(job).is_err() {
             // Every worker is gone; nothing will ever complete this.
@@ -354,7 +403,7 @@ fn decode_worker(
             Ok(image) => {
                 let intrinsic = image.dimensions();
                 let needed = demanded_longest_edge(intrinsic, job.box_size, job.fit);
-                let step = ladder_step(intrinsic, job.box_size, job.fit);
+                let step = ladder_step(intrinsic, job.box_size, job.fit, job.max_side);
                 DecodeOutcome::Ready(Box::new(DecodedRaster {
                     hash: job.hash,
                     step,
@@ -379,6 +428,9 @@ fn decode_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop GPU's longest texture side, past every rung these tests reach.
+    const DESKTOP: u32 = 16384;
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
@@ -422,7 +474,7 @@ mod tests {
         let data = png_bytes(1024, 768);
 
         assert!(
-            decoder.request(1, None, &data, (180, 180), ImageFit::Cover),
+            decoder.request(1, None, &data, (180, 180), ImageFit::Cover, DESKTOP),
             "an unseen source is queued"
         );
 
@@ -443,9 +495,9 @@ mod tests {
         let (mut decoder, woke) = decoder_with_wake_signal();
         let data = png_bytes(512, 512);
 
-        assert!(decoder.request(2, None, &data, (180, 180), ImageFit::Cover));
+        assert!(decoder.request(2, None, &data, (180, 180), ImageFit::Cover, DESKTOP));
         assert!(
-            !decoder.request(2, None, &data, (180, 180), ImageFit::Cover),
+            !decoder.request(2, None, &data, (180, 180), ImageFit::Cover, DESKTOP),
             "the second view of the same image waits on the first decode"
         );
 
@@ -454,7 +506,7 @@ mod tests {
 
         // Once collected, the same source can be asked for again — at another
         // step, which is what a zoom does.
-        assert!(decoder.request(2, Some(512), &data, (512, 512), ImageFit::Cover));
+        assert!(decoder.request(2, Some(512), &data, (512, 512), ImageFit::Cover, DESKTOP));
     }
 
     /// Bytes that will never decode are attempted once. Retrying them every
@@ -464,12 +516,12 @@ mod tests {
         let (mut decoder, woke) = decoder_with_wake_signal();
         let garbage: Arc<[u8]> = Arc::from(&b"this is not an image"[..]);
 
-        assert!(decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover));
+        assert!(decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover, DESKTOP));
         let ready = wait_for_decode(&mut decoder, &woke);
         assert!(ready.is_empty(), "a failure yields no pixels");
         assert!(decoder.has_failed(3));
         assert!(
-            !decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover),
+            !decoder.request(3, None, &garbage, (180, 180), ImageFit::Cover, DESKTOP),
             "a known-bad source is never queued again"
         );
     }
@@ -482,7 +534,7 @@ mod tests {
         let (mut decoder, woke) = decoder_with_wake_signal();
         let garbage: Arc<[u8]> = Arc::from(&b"still not an image"[..]);
 
-        decoder.request(4, Some(256), &garbage, (180, 180), ImageFit::Cover);
+        decoder.request(4, Some(256), &garbage, (180, 180), ImageFit::Cover, DESKTOP);
         wait_for_decode(&mut decoder, &woke);
         assert!(decoder.in_flight.is_empty(), "nothing is left in flight");
     }
@@ -493,22 +545,25 @@ mod tests {
     /// the whole point of the ladder.
     #[test]
     fn ladder_step_thumbnails_a_photo() {
-        assert_eq!(ladder_step((4032, 3024), (180, 180), ImageFit::Cover), 256);
+        assert_eq!(
+            ladder_step((4032, 3024), (180, 180), ImageFit::Cover, DESKTOP),
+            256
+        );
     }
 
     /// Cover fills the box on the longer factor, Contain on the shorter, so a
     /// square box over a 4:3 image asks Cover for more pixels than Contain.
     #[test]
     fn ladder_step_follows_the_fit_mode() {
-        let cover = ladder_step((4032, 3024), (700, 700), ImageFit::Cover);
-        let contain = ladder_step((4032, 3024), (700, 700), ImageFit::Contain);
+        let cover = ladder_step((4032, 3024), (700, 700), ImageFit::Cover, DESKTOP);
+        let contain = ladder_step((4032, 3024), (700, 700), ImageFit::Contain, DESKTOP);
         assert_eq!(cover, 1024, "cover scales until the short edge fills 700");
         assert_eq!(contain, 1024, "contain scales until the long edge fits 700");
         assert!(cover >= contain);
 
         // Widening the box separates them: cover now needs the width filled.
-        let wide_cover = ladder_step((4032, 3024), (2000, 700), ImageFit::Cover);
-        let wide_contain = ladder_step((4032, 3024), (2000, 700), ImageFit::Contain);
+        let wide_cover = ladder_step((4032, 3024), (2000, 700), ImageFit::Cover, DESKTOP);
+        let wide_contain = ladder_step((4032, 3024), (2000, 700), ImageFit::Contain, DESKTOP);
         assert_eq!(wide_cover, 2048);
         assert_eq!(wide_contain, 1024);
     }
@@ -517,8 +572,14 @@ mod tests {
     /// decode rather than an upscale.
     #[test]
     fn ladder_step_never_upscales() {
-        assert_eq!(ladder_step((96, 64), (4000, 4000), ImageFit::Cover), 96);
-        assert_eq!(ladder_step((300, 200), (4000, 4000), ImageFit::Cover), 300);
+        assert_eq!(
+            ladder_step((96, 64), (4000, 4000), ImageFit::Cover, DESKTOP),
+            96
+        );
+        assert_eq!(
+            ladder_step((300, 200), (4000, 4000), ImageFit::Cover, DESKTOP),
+            300
+        );
     }
 
     /// The regression this policy exists for: a 320x160 source letterboxed into
@@ -530,14 +591,14 @@ mod tests {
         let box_size = (160, 120);
 
         let needed = demanded_longest_edge(src, box_size, ImageFit::Contain);
-        let step = ladder_step(src, box_size, ImageFit::Contain);
+        let step = ladder_step(src, box_size, ImageFit::Contain, DESKTOP);
         assert_eq!(needed, 160.0);
         assert_eq!(step, 256);
         assert_eq!(mip_policy(step, needed), Mipmaps::TopLevelOnly);
 
         // Cover on the same box was never blurred, and must not change.
         let needed = demanded_longest_edge(src, box_size, ImageFit::Cover);
-        let step = ladder_step(src, box_size, ImageFit::Cover);
+        let step = ladder_step(src, box_size, ImageFit::Cover, DESKTOP);
         assert_eq!(needed, 240.0);
         assert_eq!(mip_policy(step, needed), Mipmaps::TopLevelOnly);
     }
@@ -548,7 +609,12 @@ mod tests {
     fn above_the_floor_the_ladder_always_implies_top_level() {
         for needed in [257.0_f32, 400.0, 511.0, 512.0, 1023.0, 2048.0] {
             let src = (4000, 4000);
-            let step = ladder_step(src, (needed as u32, needed as u32), ImageFit::Cover);
+            let step = ladder_step(
+                src,
+                (needed as u32, needed as u32),
+                ImageFit::Cover,
+                DESKTOP,
+            );
             assert_eq!(
                 mip_policy(step, needed),
                 Mipmaps::TopLevelOnly,
@@ -567,7 +633,7 @@ mod tests {
         let src = (4000, 3000);
         for box_edge in [16, 40, 64, 96] {
             let needed = demanded_longest_edge(src, (box_edge, box_edge), ImageFit::Cover);
-            let step = ladder_step(src, (box_edge, box_edge), ImageFit::Cover);
+            let step = ladder_step(src, (box_edge, box_edge), ImageFit::Cover, DESKTOP);
             assert_eq!(step, 256);
             assert_eq!(
                 mip_policy(step, needed),
@@ -591,20 +657,70 @@ mod tests {
         let needed = demanded_longest_edge((800, 600), (0, 0), ImageFit::Cover);
         assert_eq!(needed, 0.0);
         assert_eq!(
-            mip_policy(ladder_step((800, 600), (0, 0), ImageFit::Cover), needed),
+            mip_policy(
+                ladder_step((800, 600), (0, 0), ImageFit::Cover, DESKTOP),
+                needed
+            ),
             Mipmaps::Trilinear
         );
+    }
+
+    /// The rungs double up to the device's side, and a box needing more than
+    /// the device holds decodes at the device's side.
+    #[test]
+    fn the_ladder_tops_out_at_the_devices_side() {
+        let photo = (12_000, 9_000);
+        assert_eq!(
+            ladder_step(photo, (3000, 3000), ImageFit::Contain, 16384),
+            4096
+        );
+        assert_eq!(
+            ladder_step(photo, (6000, 6000), ImageFit::Contain, 16384),
+            8192
+        );
+        assert_eq!(
+            ladder_step(photo, (6000, 6000), ImageFit::Contain, 4096),
+            4096
+        );
+        assert_eq!(ladder_step(photo, (100, 100), ImageFit::Contain, 128), 128);
+    }
+
+    #[test]
+    fn an_image_past_the_devices_side_shrinks_to_it_keeping_its_shape() {
+        let (fitted, shrunk) = fit_to_side(image::RgbaImage::new(600, 300), 512);
+        assert!(shrunk);
+        assert_eq!(fitted.dimensions(), (512, 256));
+        let (kept, shrunk) = fit_to_side(image::RgbaImage::new(512, 300), 512);
+        assert!(!shrunk);
+        assert_eq!(kept.dimensions(), (512, 300));
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn a_float_image_past_the_devices_side_shrinks_to_it_keeping_its_shape() {
+        let (fitted, shrunk) = fit_float_to_side(image::Rgba32FImage::new(300, 900), 512);
+        assert!(shrunk);
+        assert_eq!(fitted.dimensions(), (171, 512));
     }
 
     /// Physical pixels come in already scaled, so a HiDPI box asks for more.
     #[test]
     fn ladder_step_climbs_with_the_box() {
         let intrinsic = (4032, 3024);
-        assert_eq!(ladder_step(intrinsic, (180, 180), ImageFit::Cover), 256);
-        assert_eq!(ladder_step(intrinsic, (360, 360), ImageFit::Cover), 512);
-        assert_eq!(ladder_step(intrinsic, (1600, 1200), ImageFit::Cover), 2048);
         assert_eq!(
-            ladder_step(intrinsic, (5000, 5000), ImageFit::Cover),
+            ladder_step(intrinsic, (180, 180), ImageFit::Cover, DESKTOP),
+            256
+        );
+        assert_eq!(
+            ladder_step(intrinsic, (360, 360), ImageFit::Cover, DESKTOP),
+            512
+        );
+        assert_eq!(
+            ladder_step(intrinsic, (1600, 1200), ImageFit::Cover, DESKTOP),
+            2048
+        );
+        assert_eq!(
+            ladder_step(intrinsic, (5000, 5000), ImageFit::Cover, DESKTOP),
             4032,
             "past the ladder is the image itself"
         );
@@ -613,7 +729,10 @@ mod tests {
     /// A box that has not been laid out yet still resolves, coarsely.
     #[test]
     fn ladder_step_handles_a_zero_box() {
-        assert_eq!(ladder_step((4032, 3024), (0, 0), ImageFit::Cover), 256);
+        assert_eq!(
+            ladder_step((4032, 3024), (0, 0), ImageFit::Cover, DESKTOP),
+            256
+        );
     }
 
     /// Two boxes inside one step share a texture; crossing a step does not.
@@ -623,9 +742,9 @@ mod tests {
     #[test]
     fn ladder_step_is_stable_within_a_step() {
         let intrinsic = (4032, 3024);
-        let a = ladder_step(intrinsic, (180, 180), ImageFit::Cover);
-        let b = ladder_step(intrinsic, (190, 190), ImageFit::Cover);
-        let c = ladder_step(intrinsic, (200, 200), ImageFit::Cover);
+        let a = ladder_step(intrinsic, (180, 180), ImageFit::Cover, DESKTOP);
+        let b = ladder_step(intrinsic, (190, 190), ImageFit::Cover, DESKTOP);
+        let c = ladder_step(intrinsic, (200, 200), ImageFit::Cover, DESKTOP);
         assert_eq!(
             a, b,
             "a grid that grows within a step re-decodes not at all"

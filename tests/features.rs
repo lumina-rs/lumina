@@ -102,3 +102,11 @@ mod glyph_atlas;
 
 #[path = "features/text_caches.rs"]
 mod text_caches;
+
+#[path = "features/material_table.rs"]
+mod material_table;
+#[path = "features/polygon_table.rs"]
+mod polygon_table;
+
+#[path = "features/device_ceilings.rs"]
+mod device_ceilings;

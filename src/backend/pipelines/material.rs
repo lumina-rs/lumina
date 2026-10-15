@@ -20,6 +20,7 @@
 //!   render each region with dynamic buffer offsets. This avoids the uniform
 //!   race condition where all regions would use the last-written values.
 
+use crate::backend::allocate;
 use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -37,6 +38,11 @@ const UNIFORM_ALIGNMENT: u64 = 256;
 
 /// Size of MaterialUniforms padded to alignment boundary.
 const ALIGNED_UNIFORM_SIZE: u64 = UNIFORM_ALIGNMENT; // 240 bytes padded to 256
+
+/// The region uniform buffer: an aligned slot for each region the most any
+/// pipeline composites in a frame, each bound by its dynamic offset.
+type RegionUniformSlots =
+    [[u8; ALIGNED_UNIFORM_SIZE as usize]; crate::compositor::MAX_REGIONS_LIMIT];
 
 /// Uniform data for material composite operations.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -422,14 +428,9 @@ pub struct MaterialPipeline {
     cached_temporal_bind_groups: RefCell<HashMap<(usize, usize), wgpu::BindGroup>>,
 
     // === Multi-region dynamic uniform support ===
-    /// Dynamic uniform buffer for multi-region rendering.
-    /// Sized for `max_regions * ALIGNED_UNIFORM_SIZE` bytes.
+    /// Dynamic uniform buffer for multi-region rendering: a
+    /// [`RegionUniformSlots`] slot per region, whatever `max_regions` is.
     dynamic_uniform_buffer: wgpu::Buffer,
-    /// Dynamic uniform bind group layout (group 0).
-    /// Stored so `set_max_regions` can rebind a resized buffer without
-    /// rebuilding the pipeline (which would drop the polygon binding
-    /// installed by `update_polygon_buffer`).
-    dynamic_uniform_bind_group_layout: wgpu::BindGroupLayout,
     /// Bind group for dynamic uniform buffer (uses dynamic offsets).
     dynamic_uniform_bind_group: wgpu::BindGroup,
     /// Maximum number of regions this pipeline supports.
@@ -616,12 +617,12 @@ impl MaterialPipeline {
         let blue_noise_sampler = blue_noise::create_blue_noise_sampler(device);
 
         // Create default polygon buffer (single PolygonData::DEFAULT for initialization)
-        let default_polygon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Default Polygon Buffer"),
-            size: std::mem::size_of::<crate::backend::polygon_buffer::PolygonData>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let default_polygon_buffer =
+            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonData>(
+                device,
+                "Material Default Polygon Buffer",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
 
         // Create auxiliary bind group with blue noise + default polygon buffer
         let auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -912,17 +913,16 @@ impl MaterialPipeline {
             });
 
         // Create uniform buffer (single-region mode)
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Uniform Buffer"),
-            size: std::mem::size_of::<MaterialUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buffer = allocate::buffer_for::<MaterialUniforms>(
+            device,
+            "Material Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         // Create dynamic uniform buffer for multi-region mode
-        let max_regions = max_regions.max(1);
+        let max_regions = crate::compositor::clamp_max_regions(max_regions);
         let (dynamic_uniform_buffer, dynamic_uniform_bind_group) =
-            Self::create_dynamic_uniforms(device, &dynamic_uniform_bind_group_layout, max_regions);
+            Self::create_dynamic_uniforms(device, &dynamic_uniform_bind_group_layout);
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Uniform Bind Group"),
@@ -944,12 +944,11 @@ impl MaterialPipeline {
         });
 
         // Create adaptive uniform buffer for temporal path
-        let adaptive_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Adaptive Uniform Buffer"),
-            size: std::mem::size_of::<AdaptiveUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let adaptive_uniform_buffer = allocate::buffer_for::<AdaptiveUniforms>(
+            device,
+            "Material Adaptive Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         Self {
             material_pipeline,
@@ -969,7 +968,6 @@ impl MaterialPipeline {
             cached_temporal_bind_groups: RefCell::new(HashMap::new()),
             // Multi-region support
             dynamic_uniform_buffer,
-            dynamic_uniform_bind_group_layout,
             dynamic_uniform_bind_group,
             max_regions,
             dynamic_material_pipeline,
@@ -1528,18 +1526,17 @@ impl MaterialPipeline {
         self.max_regions
     }
 
-    /// Allocates the dynamic uniform buffer for `max_regions` and binds it.
+    /// Allocates the dynamic uniform buffer, a slot for every region the
+    /// pipeline can composite, and binds it.
     fn create_dynamic_uniforms(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        max_regions: usize,
     ) -> (wgpu::Buffer, wgpu::BindGroup) {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Material Dynamic Uniform Buffer"),
-            size: (max_regions as u64) * ALIGNED_UNIFORM_SIZE,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = allocate::buffer_for::<RegionUniformSlots>(
+            device,
+            "Material Dynamic Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Dynamic Uniform Bind Group"),
@@ -1557,30 +1554,18 @@ impl MaterialPipeline {
         (buffer, bind_group)
     }
 
-    /// Resizes the region uniform buffer so the pipeline can composite
-    /// `max_regions` backdrop regions per frame.
+    /// Lets the pipeline composite `max_regions` backdrop regions per frame,
+    /// clamped to `1..=`[`MAX_REGIONS_LIMIT`](crate::compositor::MAX_REGIONS_LIMIT):
+    /// the uniform buffer holds a slot for each of the most, so only the
+    /// index allocator changes.
     ///
-    /// Only the dynamic uniform buffer, its bind group, and the index allocator
-    /// change — the render pipelines and the auxiliary bind group (blue noise +
-    /// polygon storage) are left intact, so a resize cannot silently unbind the
-    /// polygon buffer installed by
-    /// [`update_polygon_buffer`](Self::update_polygon_buffer).
-    ///
-    /// Call between frames: any [`RegionIndex`] from the current frame refers to
-    /// the old buffer.
-    pub fn set_max_regions(&mut self, device: &wgpu::Device, max_regions: usize) {
-        let max_regions = max_regions.max(1);
+    /// Call between frames: any [`RegionIndex`] from the current frame was
+    /// allocated against the old count.
+    pub fn set_max_regions(&mut self, max_regions: usize) {
+        let max_regions = crate::compositor::clamp_max_regions(max_regions);
         if max_regions == self.max_regions {
             return;
         }
-
-        let (buffer, bind_group) = Self::create_dynamic_uniforms(
-            device,
-            &self.dynamic_uniform_bind_group_layout,
-            max_regions,
-        );
-        self.dynamic_uniform_buffer = buffer;
-        self.dynamic_uniform_bind_group = bind_group;
         self.max_regions = max_regions;
         self.region_allocator.borrow_mut().set_capacity(max_regions);
     }
@@ -2081,6 +2066,31 @@ mod tests {
         // + glass_fill_color(4) + tint(4) + rim_fill_color(4) + rim(4) = 60 x f32
         assert_eq!(std::mem::size_of::<MaterialUniforms>(), 240);
         assert!(std::mem::size_of::<MaterialUniforms>() as u64 <= ALIGNED_UNIFORM_SIZE);
+    }
+
+    /// A region count past what any pool holds is clamped, and the uniform
+    /// buffer, made once with a slot for each of the most regions, serves
+    /// every count without being remade.
+    #[test]
+    fn region_counts_clamp_and_share_one_uniform_buffer() {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::compositor::MAX_REGIONS_LIMIT;
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for material pipeline tests");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pipeline = MaterialPipeline::new(ctx.device(), ctx.queue(), format, 1_000_000);
+        assert_eq!(pipeline.max_regions(), MAX_REGIONS_LIMIT);
+        let buffer = pipeline.dynamic_uniform_buffer.clone();
+        assert_eq!(
+            buffer.size(),
+            MAX_REGIONS_LIMIT as u64 * ALIGNED_UNIFORM_SIZE
+        );
+
+        pipeline.set_max_regions(4);
+        assert_eq!(pipeline.max_regions(), 4);
+        pipeline.set_max_regions(0);
+        assert_eq!(pipeline.max_regions(), 1);
+        assert!(pipeline.dynamic_uniform_buffer == buffer);
     }
 
     #[test]

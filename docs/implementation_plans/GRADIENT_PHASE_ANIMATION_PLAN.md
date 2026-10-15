@@ -5,6 +5,18 @@ investigated and `ContinuousAnimation::Drift` was chosen for the near-term
 need (the Vista/Win7 progress sheen). This plan is the other branch: true
 phase animation, where the pattern scrolls inside a fixed box.
 
+**Premise changed (2026-10-14).** Gradient rows now live only while a render
+call draws them or a caller pins them (`GradientBuffer` keeps its rows in
+`TableRows`, like the polygon table), and identical stop lists share one run of
+the stop table. A phase rewritten every frame therefore interns one 64-byte
+`GradientRecord` per animated view per frame and frees the previous frame's,
+and its stops are not copied again. The unbounded growth described under "Why
+it is not a one-line enum arm" and its hazard section is gone, and
+`Gradient::phase_px`'s promise holds. A stable slot would now save only a
+hash and a 64-byte upload per view per frame: weigh that against Parts 1–2's
+blast radius before starting, since the one-line `ContinuousAnimation` arm may
+be enough.
+
 ## What this buys
 
 One property on the element you already have:

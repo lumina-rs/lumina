@@ -316,7 +316,8 @@ fn render_glass_test(name: &str, material: Material) {
         )
         .expect("Render failed");
 
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), W, H);
+    let readback =
+        lumina::backend::readback::TextureReadback::new(ctx.device(), W, H).expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

@@ -15,6 +15,8 @@
 //! The module also provides depth and stencil buffer management for advanced
 //! rendering techniques like stencil-masked blur optimization.
 
+use super::allocate::{self, OverDeviceLimit};
+
 // ============================================================================
 // Depth/Stencil Configuration
 // ============================================================================
@@ -69,10 +71,16 @@ impl DepthStencilMode {
     }
 }
 
-/// Error when creating a depth/stencil buffer with `DepthStencilMode::None`.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("DepthStencilBuffer requires a non-None mode")]
-pub struct DepthStencilModeError;
+/// Why a depth/stencil buffer could not be created.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DepthStencilError {
+    /// `DepthStencilMode::None` has no format to create.
+    #[error("DepthStencilBuffer requires a non-None mode")]
+    NoMode,
+    /// A side is longer than the device allows.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] OverDeviceLimit),
+}
 
 /// A depth/stencil buffer with its associated texture and view.
 pub struct DepthStencilBuffer {
@@ -103,31 +111,34 @@ impl DepthStencilBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`DepthStencilModeError`] if `mode` is `DepthStencilMode::None`.
+    /// [`DepthStencilError::NoMode`] if `mode` is `DepthStencilMode::None`,
+    /// and [`DepthStencilError::OverDeviceLimit`] for a side longer than the
+    /// device allows.
     pub fn new(
         device: &wgpu::Device,
         width: u32,
         height: u32,
         mode: DepthStencilMode,
         label: Option<&str>,
-    ) -> Result<Self, DepthStencilModeError> {
-        let format = mode.format().ok_or(DepthStencilModeError)?;
-
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+    ) -> Result<Self, DepthStencilError> {
+        let format = mode.format().ok_or(DepthStencilError::NoMode)?;
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-
+        )?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Ok(Self {
@@ -206,31 +217,44 @@ impl DepthStencilBuffer {
     /// * `device` - The WGPU device
     /// * `width` - New width in pixels
     /// * `height` - New height in pixels
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] for a side longer than the device allows; the
+    /// buffer is then unchanged.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), OverDeviceLimit> {
         if self.width == width && self.height == height {
-            return;
+            return Ok(());
         }
 
-        self.texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Lumina Depth Buffer"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+        self.texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("Lumina Depth Buffer"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-
+        )?;
         self.view = self
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.width = width;
         self.height = height;
+        Ok(())
     }
 }
 
@@ -241,10 +265,13 @@ impl DepthStencilBuffer {
 /// Bucket size for texture dimension rounding (64 pixels).
 const BUCKET_SIZE: u32 = 64;
 
-/// Rounds a dimension up to the nearest bucket boundary.
+/// Rounds a dimension up to the nearest bucket boundary, never past the
+/// device's longest texture side `max_side`; a dimension already past it is
+/// left for the device to refuse.
 #[inline]
-fn round_to_bucket(size: u32) -> u32 {
-    ((size.saturating_sub(1) / BUCKET_SIZE) + 1) * BUCKET_SIZE
+pub(crate) fn round_to_bucket(size: u32, max_side: u32) -> u32 {
+    let bucket = ((size.saturating_sub(1) / BUCKET_SIZE) + 1) * BUCKET_SIZE;
+    bucket.min(max_side).max(size)
 }
 
 // ============================================================================
@@ -369,34 +396,37 @@ impl RenderTarget {
         height: u32,
         format: wgpu::TextureFormat,
         label: Option<&str>,
-    ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
+    ) -> Result<Self, OverDeviceLimit> {
+        let texture = allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self {
+        Ok(Self {
             texture,
             view,
             format,
             width,
             height,
-        }
+        })
     }
 
     /// Creates a render target at a fraction of the given size (for downsampling).
@@ -407,7 +437,7 @@ impl RenderTarget {
         scale: f32,
         format: wgpu::TextureFormat,
         label: Option<&str>,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
         let scaled_width = ((width as f32 * scale).ceil() as u32).max(1);
         let scaled_height = ((height as f32 * scale).ceil() as u32).max(1);
         Self::new(device, scaled_width, scaled_height, format, label)
@@ -466,23 +496,24 @@ impl RenderTargetManager {
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-    ) -> Self {
+    ) -> Result<Self, OverDeviceLimit> {
+        let max_side = allocate::max_texture_side(device);
         let scene = RenderTarget::new(
             device,
-            round_to_bucket(width),
-            round_to_bucket(height),
+            round_to_bucket(width, max_side),
+            round_to_bucket(height, max_side),
             format,
             Some("Scene Target"),
-        );
+        )?;
 
-        Self {
+        Ok(Self {
             scene,
             width,
             height,
             format,
             depth_stencil: None,
             normal_target: None,
-        }
+        })
     }
 
     /// Resizes all render targets to match new dimensions.
@@ -490,17 +521,33 @@ impl RenderTargetManager {
     /// This should be called whenever the window is resized. If the new size
     /// maps to the same bucket as the current size (within 64 pixels), this is
     /// a no-op; otherwise the targets are replaced and the old ones freed.
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] for a side longer than the device's largest
+    /// texture; the targets are then unchanged.
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), OverDeviceLimit> {
         if width == self.width && height == self.height {
-            return;
+            return Ok(());
         }
-
         if width == 0 || height == 0 {
-            return;
+            return Ok(());
         }
+        // Every target below is a bucket clamped to the device's side, so
+        // once the size fits, they all do.
+        allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
 
         // Check if new size maps to same buckets (optimization: avoid swap if same bucket)
-        let new_scene_bucket = (round_to_bucket(width), round_to_bucket(height));
+        let max_side = allocate::max_texture_side(device);
+        let new_scene_bucket = (
+            round_to_bucket(width, max_side),
+            round_to_bucket(height, max_side),
+        );
         let old_scene_bucket = (self.scene.width, self.scene.height);
 
         self.width = width;
@@ -514,18 +561,15 @@ impl RenderTargetManager {
                 new_scene_bucket.1,
                 self.format,
                 Some("Scene Target"),
-            );
+            )?;
         }
 
-        // Resize depth/stencil buffer if it exists and dimensions changed.
-        // Recreates the texture in place via the buffer's own infallible
-        // `resize` (preserving its mode) rather than rebuilding through the
-        // fallible `new` and swallowing the result — which silently dropped
-        // the buffer, disabling z-ordering, if `new` ever returned an error.
+        // Resize depth/stencil buffer if it exists and dimensions changed,
+        // in place through the buffer's own `resize`, which keeps its mode.
         if let Some(ds) = self.depth_stencil.as_mut()
             && (ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1)
         {
-            ds.resize(device, new_scene_bucket.0, new_scene_bucket.1);
+            ds.resize(device, new_scene_bucket.0, new_scene_bucket.1)?;
         }
 
         if self
@@ -533,8 +577,9 @@ impl RenderTargetManager {
             .as_ref()
             .is_some_and(|normal| (normal.width, normal.height) != new_scene_bucket)
         {
-            self.normal_target = Some(normal_target(device, new_scene_bucket));
+            self.normal_target = Some(normal_target(device, new_scene_bucket)?);
         }
+        Ok(())
     }
 
     /// Returns the current full resolution dimensions.
@@ -569,40 +614,38 @@ impl RenderTargetManager {
     ///     // Use attachment in render pass...
     /// }
     /// ```
-    pub fn ensure_depth_stencil(&mut self, device: &wgpu::Device, mode: DepthStencilMode) {
-        match mode {
-            DepthStencilMode::None => {
-                self.depth_stencil = None;
-            }
-            _ => {
-                // Check if we already have the right buffer
-                if let Some(ref ds) = self.depth_stencil
-                    && ds.mode == mode
-                    && ds.width == self.scene.width
-                    && ds.height == self.scene.height
-                {
-                    return; // Already have the right buffer
-                }
-
-                // Create new buffer at scene dimensions (bucket-rounded). `mode` is
-                // non-None here (the `None` arm returned above), so `new` cannot fail;
-                // surface a broken invariant in tests rather than silently nulling the
-                // buffer, which would disable z-ordering at runtime with no trace.
-                self.depth_stencil = match DepthStencilBuffer::new(
-                    device,
-                    self.scene.width,
-                    self.scene.height,
-                    mode,
-                    Some("Depth/Stencil Buffer"),
-                ) {
-                    Ok(ds) => Some(ds),
-                    Err(_) => {
-                        debug_assert!(false, "non-None depth/stencil mode must build");
-                        None
-                    }
-                };
-            }
+    pub fn ensure_depth_stencil(
+        &mut self,
+        device: &wgpu::Device,
+        mode: DepthStencilMode,
+    ) -> Result<(), OverDeviceLimit> {
+        if mode == DepthStencilMode::None {
+            self.depth_stencil = None;
+            return Ok(());
         }
+        if let Some(ref ds) = self.depth_stencil
+            && ds.mode == mode
+            && ds.width == self.scene.width
+            && ds.height == self.scene.height
+        {
+            return Ok(());
+        }
+
+        // At scene dimensions (bucket-rounded), which the scene target already
+        // holds on this device; `mode` is not `None`, so neither error is
+        // expected, and the first is passed on rather than hidden.
+        self.depth_stencil = match DepthStencilBuffer::new(
+            device,
+            self.scene.width,
+            self.scene.height,
+            mode,
+            Some("Depth/Stencil Buffer"),
+        ) {
+            Ok(ds) => Some(ds),
+            Err(DepthStencilError::OverDeviceLimit(over)) => return Err(over),
+            Err(DepthStencilError::NoMode) => None,
+        };
+        Ok(())
     }
 
     /// Returns a reference to the depth/stencil buffer, if one exists.
@@ -648,12 +691,14 @@ impl RenderTargetManager {
     ///     // Use normal.view as a render target in SDF pipeline
     /// }
     /// ```
-    pub fn ensure_normal_target(&mut self, device: &wgpu::Device) {
-        if self.normal_target.is_some() {
-            return; // Already exists
+    pub fn ensure_normal_target(&mut self, device: &wgpu::Device) -> Result<(), OverDeviceLimit> {
+        if self.normal_target.is_none() {
+            self.normal_target = Some(normal_target(
+                device,
+                (self.scene.width, self.scene.height),
+            )?);
         }
-
-        self.normal_target = Some(normal_target(device, (self.scene.width, self.scene.height)));
+        Ok(())
     }
 
     /// Returns a reference to the normal texture, if one exists.
@@ -678,7 +723,7 @@ impl RenderTargetManager {
 
 /// The displacement normal target at a bucketed scene `size`: `Rgba16Float`
 /// for accurate normals, RGB the normal's XYZ and A the displacement strength.
-fn normal_target(device: &wgpu::Device, size: (u32, u32)) -> RenderTarget {
+fn normal_target(device: &wgpu::Device, size: (u32, u32)) -> Result<RenderTarget, OverDeviceLimit> {
     RenderTarget::new(
         device,
         size.0,
@@ -727,30 +772,44 @@ mod tests {
     // Bucketed Size Tests
     // ========================================================================
 
+    /// A device side no bucket here reaches.
+    const ANY_SIDE: u32 = u32::MAX;
+
     #[test]
     fn round_to_bucket_basic() {
         // Exact multiple stays the same
-        assert_eq!(round_to_bucket(64), 64);
-        assert_eq!(round_to_bucket(128), 128);
-        assert_eq!(round_to_bucket(1024), 1024);
+        assert_eq!(round_to_bucket(64, ANY_SIDE), 64);
+        assert_eq!(round_to_bucket(128, ANY_SIDE), 128);
+        assert_eq!(round_to_bucket(1024, ANY_SIDE), 1024);
     }
 
     #[test]
     fn round_to_bucket_rounds_up() {
         // Values round up to next 64-pixel boundary
-        assert_eq!(round_to_bucket(1), 64);
-        assert_eq!(round_to_bucket(63), 64);
-        assert_eq!(round_to_bucket(65), 128);
-        assert_eq!(round_to_bucket(100), 128);
-        assert_eq!(round_to_bucket(1000), 1024);
-        assert_eq!(round_to_bucket(1920), 1920); // Exact multiple of 64
-        assert_eq!(round_to_bucket(1080), 1088); // 1080 -> 1088 (17*64)
+        assert_eq!(round_to_bucket(1, ANY_SIDE), 64);
+        assert_eq!(round_to_bucket(63, ANY_SIDE), 64);
+        assert_eq!(round_to_bucket(65, ANY_SIDE), 128);
+        assert_eq!(round_to_bucket(100, ANY_SIDE), 128);
+        assert_eq!(round_to_bucket(1000, ANY_SIDE), 1024);
+        assert_eq!(round_to_bucket(1920, ANY_SIDE), 1920); // Exact multiple of 64
+        assert_eq!(round_to_bucket(1080, ANY_SIDE), 1088); // 1080 -> 1088 (17*64)
     }
 
     #[test]
     fn round_to_bucket_zero() {
         // Zero rounds to 64 (minimum bucket size)
-        assert_eq!(round_to_bucket(0), 64);
+        assert_eq!(round_to_bucket(0, ANY_SIDE), 64);
+    }
+
+    /// A device whose side is no multiple of the bucket: a size in the last
+    /// partial bucket rounds to the side, not past it.
+    #[test]
+    fn a_bucket_stops_at_the_device_side() {
+        assert_eq!(round_to_bucket(3990, 4000), 4000);
+        assert_eq!(round_to_bucket(4000, 4000), 4000);
+        assert_eq!(round_to_bucket(3900, 4000), 3904);
+        // Past the side the size is kept, for the device to refuse.
+        assert_eq!(round_to_bucket(4100, 4000), 4100);
     }
 
     fn gpu() -> crate::backend::headless::HeadlessContext {
@@ -764,12 +823,13 @@ mod tests {
         let ctx = gpu();
         let device = ctx.device();
         let mut targets =
-            RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm);
-        targets.ensure_normal_target(device);
+            RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
+                .expect("targets");
+        targets.ensure_normal_target(device).expect("normal target");
         let scene = targets.scene.texture.clone();
         let normal = targets.normal_target().map(|normal| normal.texture.clone());
 
-        targets.resize(device, 120, 90);
+        targets.resize(device, 120, 90).expect("resize");
         assert!(targets.scene.texture == scene);
         assert!(targets.normal_target().map(|normal| normal.texture.clone()) == normal);
         assert_eq!((targets.scene.width, targets.scene.height), (128, 128));
@@ -780,13 +840,47 @@ mod tests {
         let ctx = gpu();
         let device = ctx.device();
         let mut targets =
-            RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm);
-        targets.ensure_normal_target(device);
+            RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
+                .expect("targets");
+        targets.ensure_normal_target(device).expect("normal target");
 
-        targets.resize(device, 130, 75);
+        targets.resize(device, 130, 75).expect("resize");
         assert_eq!((targets.scene.width, targets.scene.height), (192, 128));
         let normal = targets.normal_target().expect("the normal target");
         assert_eq!((normal.width, normal.height), (192, 128));
+    }
+
+    /// On a device of 100-texel sides, a 90-px frame's bucket stops at the
+    /// side, and a frame past the side is refused with every target kept.
+    #[test]
+    fn targets_fit_the_device_side_and_refuse_past_it() {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(16, 16).software().max_texture_side(100),
+        ))
+        .expect("software GPU capped at 100 texels");
+        let device = ctx.device();
+        let mut targets = RenderTargetManager::new(device, 90, 40, wgpu::TextureFormat::Rgba8Unorm)
+            .expect("targets");
+        targets
+            .ensure_depth_stencil(device, DepthStencilMode::StencilOnly)
+            .expect("stencil");
+        targets.ensure_normal_target(device).expect("normal target");
+        assert_eq!((targets.scene.width, targets.scene.height), (100, 64));
+
+        let refused = targets.resize(device, 120, 40).expect_err("past the side");
+        assert_eq!(refused.limit, allocate::DeviceLimit::TextureSide);
+        assert_eq!((refused.requested, refused.allowed), (120, 100));
+        assert_eq!(targets.size(), (90, 40));
+        assert_eq!((targets.scene.width, targets.scene.height), (100, 64));
+
+        assert!(
+            RenderTargetManager::new(device, 40, 101, wgpu::TextureFormat::Rgba8Unorm).is_err()
+        );
+        assert!(
+            DepthStencilBuffer::new(device, 101, 1, DepthStencilMode::StencilOnly, None)
+                .is_err_and(|error| matches!(error, DepthStencilError::OverDeviceLimit(_)))
+        );
     }
 
     // ========================================================================

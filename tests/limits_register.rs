@@ -12,7 +12,9 @@
 //!   value on "typical use";
 //! - the count of underived or untested entries moved off its ceiling;
 //! - a cap is written inline (`for _ in 0..16`, `.min(4096)`, `max_x: 64`)
-//!   rather than as a named constant, and is not in the literal allowlist.
+//!   rather than as a named constant, and is not in the literal allowlist;
+//! - a GPU texture or buffer is created outside `backend::allocate`, which
+//!   holds every size against the device's limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -71,7 +73,14 @@ const UNDERIVED_CEILING: usize = 17;
 
 /// Entries no test drives past their limit. Lowered as tests are written;
 /// never raised.
-const UNTESTED_CEILING: usize = 21;
+const UNTESTED_CEILING: usize = 18;
+
+/// The module that creates every GPU texture and buffer.
+const ALLOCATE: &str = "src/backend/allocate.rs";
+
+/// wgpu's resource-creating `Device` methods. Each takes one descriptor, which
+/// tells them from same-named methods of other types.
+const CREATION_METHODS: &[&str] = &["create_texture", "create_buffer", "create_buffer_init"];
 
 /// A `const` or `static` in the crate, keyed by its scope within its file.
 #[derive(Debug)]
@@ -93,10 +102,20 @@ struct InlineCap {
     line: usize,
 }
 
+/// A GPU texture or buffer created outside [`ALLOCATE`].
+#[derive(Debug)]
+struct Creation {
+    file: String,
+    scope: String,
+    method: String,
+    line: usize,
+}
+
 #[derive(Debug, Default)]
 struct Scan {
     constants: Vec<Constant>,
     inline_caps: Vec<InlineCap>,
+    creations: Vec<Creation>,
     /// Names of every `#[test]` function in `src/` and `tests/`.
     tests: BTreeSet<String>,
 }
@@ -284,6 +303,18 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
+        if CREATION_METHODS.contains(&method.as_str())
+            && call.args.len() == 1
+            && !self.in_test()
+            && self.file != ALLOCATE
+        {
+            self.scan.creations.push(Creation {
+                file: self.file.clone(),
+                scope: self.scope_key(),
+                method: method.clone(),
+                line: call.method.span().start().line,
+            });
+        }
         if CAP_CALLS.contains(&method.as_str()) && call.args.iter().any(is_cap_literal) {
             let shape = format!(
                 ".{method}({})",
@@ -770,7 +801,22 @@ fn problems(
         ));
     }
 
+    problems.extend(creation_problems(&scan.creations));
     problems
+}
+
+/// Every creation outside [`ALLOCATE`].
+fn creation_problems(creations: &[Creation]) -> Vec<String> {
+    creations
+        .iter()
+        .map(|creation| {
+            format!(
+                "{}:{}: `{}` in `{}` creates a GPU resource outside {ALLOCATE}. Create it \
+                 through `backend::allocate`, which holds its size against the device's limits",
+                creation.file, creation.line, creation.method, creation.scope
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -938,5 +984,59 @@ mod scanner {
                 "missing `{expected}` in:\n{found}"
             );
         }
+    }
+
+    /// A one-argument `create_texture`, `create_buffer` or
+    /// `create_buffer_init` is a wgpu creation; same-named methods with other
+    /// arities, test code and the allocate module itself are not.
+    #[test]
+    fn gpu_creations_outside_allocate_are_found_and_refused() {
+        let scan = scan_source(
+            "struct Atlas;
+             impl Atlas {
+                 fn grow(&self, device: &wgpu::Device) {
+                     let _ = device.create_texture(&desc);
+                     let _ = device.create_buffer_init(&init);
+                 }
+             }
+             fn layout(renderer: &mut TextRenderer) {
+                 let _ = renderer.create_buffer(\"text\", 12.0, 16.0);
+             }
+             #[cfg(test)]
+             mod tests { fn probe(device: &wgpu::Device) { device.create_buffer(&desc); } }",
+        );
+        let found: Vec<_> = scan
+            .creations
+            .iter()
+            .map(|c| (c.scope.as_str(), c.method.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Atlas::grow", "create_texture"),
+                ("Atlas::grow", "create_buffer_init")
+            ]
+        );
+
+        let refused = creation_problems(&scan.creations).join("\n");
+        for expected in [
+            "`create_texture` in `Atlas::grow` creates a GPU resource outside",
+            "`create_buffer_init` in `Atlas::grow` creates a GPU resource outside",
+        ] {
+            assert!(
+                refused.contains(expected),
+                "missing `{expected}` in:\n{refused}"
+            );
+        }
+
+        let mut allocate = Scan::default();
+        let ast =
+            syn::parse_file("fn texture(device: &wgpu::Device) { device.create_texture(&desc); }")
+                .expect("fixture parses");
+        Scanner::new(ALLOCATE.to_owned(), false, &mut allocate).visit_file(&ast);
+        assert!(
+            allocate.creations.is_empty(),
+            "the allocate module creates freely"
+        );
     }
 }

@@ -295,11 +295,11 @@ impl Compositor {
         request: RenderRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_request(device, queue, request);
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render`](Self::render), short of ending the glyph atlases' frame.
+    /// [`render`](Self::render), short of ending the render call.
     fn record_request(
         &mut self,
         device: &wgpu::Device,
@@ -396,11 +396,11 @@ impl Compositor {
         request: InstanceRenderRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_instances(device, queue, request);
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_instances`](Self::render_instances), short of ending the glyph atlases' frame.
+    /// [`render_instances`](Self::render_instances), short of ending the render call.
     fn record_instances(
         &mut self,
         device: &wgpu::Device,
@@ -496,11 +496,11 @@ impl Compositor {
         request: AutoBackdropRequest,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_with_auto_backdrop(device, queue, request);
-        self.end_text_frame();
+        self.end_render_call();
         recorded
     }
 
-    /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop), short of ending the glyph atlases' frame.
+    /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop), short of ending the render call.
     fn record_with_auto_backdrop(
         &mut self,
         device: &wgpu::Device,
@@ -1418,7 +1418,7 @@ impl Compositor {
             regions,
             default_capture,
             physical,
-        ) {
+        )? {
             self.state.blur_cache.clear();
         }
         Ok(())

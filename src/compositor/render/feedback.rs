@@ -126,10 +126,10 @@ pub(super) fn render_quad_batch_to_feedback_target(
             render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             render_pass.set_bind_group(2, frame_bind_group, &[]);
             render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, resources.background_buffer.slice());
 
             texture_batching::draw_textured_instances(
                 render_pass,
+                &resources.background_buffer,
                 instances,
                 start,
                 count,
@@ -200,8 +200,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, text_instance_buffer.slice());
-            render_pass.draw(0..6, range.start..range.start + count);
+            text_instance_buffer.draw(render_pass, range.start..range.start + count);
         },
     );
 
@@ -264,8 +263,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            render_pass.set_vertex_buffer(1, styled_buffer.slice());
-            render_pass.draw(0..6, range.start..range.start + count);
+            styled_buffer.draw(render_pass, range.start..range.start + count);
         },
     );
 
@@ -346,8 +344,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
             render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
             render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-            render_pass.set_vertex_buffer(1, vibrant_instance_buffer.slice());
-            render_pass.draw(0..6, range.start..range.start + count);
+            vibrant_instance_buffer.draw(render_pass, range.start..range.start + count);
         },
     );
 

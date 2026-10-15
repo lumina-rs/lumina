@@ -939,7 +939,7 @@ fn sdf_viewport_offset_is_crop_equivalent() {
     let device = ctx.device().clone();
     let queue = ctx.queue().clone();
 
-    let full_readback = TextureReadback::new(&device, WIN_W, WIN_H);
+    let full_readback = TextureReadback::new(&device, WIN_W, WIN_H).expect("readback");
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("crop-equivalence full readback"),
     });
@@ -1007,10 +1007,11 @@ fn sdf_viewport_offset_is_crop_equivalent() {
         pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
         pass.set_bind_group(2, &frame_bind_group, &[]);
         pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-        pass.set_vertex_buffer(1, resources.background_buffer.slice());
-        pass.draw(0..6, 0..resources.background_buffer.len() as u32);
+        resources
+            .background_buffer
+            .draw(&mut pass, 0..resources.background_buffer.len() as u32);
     }
-    let window_readback = TextureReadback::new(&device, VW, VH);
+    let window_readback = TextureReadback::new(&device, VW, VH).expect("readback");
     window_readback.copy_texture_to_buffer(&mut encoder, &window_texture);
     queue.submit(std::iter::once(encoder.finish()));
     let window = window_readback

@@ -48,11 +48,19 @@ pub enum Dropped {
     Image,
     /// Text that reached rendering in a build without the `text` feature.
     TextFeature,
+    /// Content that shows but is longer than the largest texture the device
+    /// holds: a transition screen shrunk so far that what shows of it is past
+    /// the device's texture side. The middle of what shows is drawn.
+    OverDeviceLimit,
+    /// A quad whose appearance or polygon has no row in its GPU table, the
+    /// table being as long as the device binds (a million appearances, half
+    /// a million polygons in the 128 MiB lumina asks for): it is not drawn.
+    TableFull,
 }
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
@@ -64,6 +72,8 @@ impl Dropped {
         Self::OverlayText,
         Self::Image,
         Self::TextFeature,
+        Self::OverDeviceLimit,
+        Self::TableFull,
     ];
 
     /// What one is, what several are, and why it was dropped.
@@ -104,6 +114,16 @@ impl Dropped {
             ),
             Self::Image => ("image", "images", "decode failed"),
             Self::TextFeature => ("text run", "text runs", "built without the `text` feature"),
+            Self::OverDeviceLimit => (
+                "region past the device's texture side",
+                "regions past the device's texture side",
+                "what shows is longer than the largest texture the device holds",
+            ),
+            Self::TableFull => (
+                "quad",
+                "quads",
+                "its row did not fit a GPU table as long as the device binds",
+            ),
         }
     }
 }
@@ -115,16 +135,29 @@ pub enum Degraded {
     /// A backdrop blur whose σ is past the deepest DualFilter chain, drawn at
     /// that chain's σ.
     BlurReach,
-    /// A transformed tree past the frame's image budget, drawn primitive by
-    /// primitive rather than as one image: its opacity applies to each
+    /// A transformed tree past the frame's image budget, or with a side past
+    /// the device's longest texture, drawn primitive by primitive rather than
+    /// as one image: its opacity applies to each
     /// primitive, so translucent content shows through itself, and its text
     /// rasterizes at the scaled size.
     TransformedTree,
+    /// An image held at fewer pixels than its source or its box asks for,
+    /// because the device's largest texture is shorter: drawn softer.
+    Image,
+    /// A frame rendered at fewer pixels than its window, because the window
+    /// is longer than the device's largest texture: the surface presents it
+    /// scaled up, softer.
+    Resolution,
 }
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 2] = [Self::BlurReach, Self::TransformedTree];
+    pub const ALL: [Self; 4] = [
+        Self::BlurReach,
+        Self::TransformedTree,
+        Self::Image,
+        Self::Resolution,
+    ];
 
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -136,7 +169,17 @@ impl Degraded {
             Self::TransformedTree => (
                 "transformed tree",
                 "transformed trees",
-                "drawn primitive by primitive, past the frame's image budget",
+                "drawn primitive by primitive, past the frame's image budget or the device's texture side",
+            ),
+            Self::Image => (
+                "image",
+                "images",
+                "held at the device's largest texture, short of its source or box",
+            ),
+            Self::Resolution => (
+                "frame",
+                "frames",
+                "rendered smaller than its window, which is longer than the device's largest texture",
             ),
         }
     }
@@ -333,8 +376,8 @@ mod tests {
             report.to_string(),
             "1 text instance (text buffer full); 3 glyphs (glyph atlas full); \
              2 backdrop blurs approximated (clamped to the blur chain's reach); \
-             1 transformed tree approximated \
-             (drawn primitive by primitive, past the frame's image budget)"
+             1 transformed tree approximated (drawn primitive by primitive, \
+             past the frame's image budget or the device's texture side)"
         );
     }
 

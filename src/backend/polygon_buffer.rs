@@ -31,6 +31,22 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::{CapStyle, Shape, StrokePattern};
 
+use super::table_rows::{TableRow, TableRows};
+
+/// Identical polygons are identical bytes, interned under their hash.
+impl TableRow for PolygonData {
+    fn key(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = crate::hash::FastHasher::default();
+        hasher.write(bytemuck::bytes_of(self));
+        hasher.finish()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
+    }
+}
+
 /// Error type for polygon buffer operations.
 #[derive(Debug, thiserror::Error)]
 pub enum PolygonError {
@@ -41,6 +57,10 @@ pub enum PolygonError {
     /// Polygon buffer sync failed.
     #[error("Polygon buffer sync failed: {0}")]
     SyncFailed(String),
+
+    /// The table was sized past what the device binds.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] super::OverDeviceLimit),
 }
 
 /// GPU-side polygon data for SDF rendering.
@@ -357,26 +377,21 @@ impl PolygonData {
     }
 }
 
-/// GPU storage buffer for polygon vertex data.
+/// GPU storage buffer for polygon vertex data, indexed by
+/// [`QuadInstance::polygon_id`](crate::backend::buffers::QuadInstance::polygon_id).
 ///
-/// Similar to `MaterialBuffer`, this manages a storage buffer containing
-/// polygon data that can be referenced by ID from `QuadInstance::polygon_id`.
-///
-/// # Performance
-///
-/// - Polygon data is 288 bytes per entry
-/// - Buffer grows dynamically as needed
-/// - Changes are uploaded on `sync()` only if dirty
-///
-/// # Thread Safety
-///
-/// This type is not thread-safe. For multi-threaded access, wrap in
-/// appropriate synchronization primitives.
+/// Identical polygons share a row. A polygon a quad registers through
+/// [`Quad::to_instance`](crate::Quad::to_instance) lives while render calls
+/// draw it; one added here is pinned and lives until
+/// [`unpin_all`](Self::unpin_all). The table therefore holds what one render
+/// call draws plus the pinned rows, however long the compositor runs, and
+/// uploads only the rows that changed.
 pub struct PolygonBuffer {
-    polygons: Vec<PolygonData>,
+    rows: TableRows<PolygonData>,
     gpu_buffer: wgpu::Buffer,
-    dirty: bool,
     capacity: usize,
+    /// The most rows the device binds.
+    max_rows: usize,
 }
 
 impl PolygonBuffer {
@@ -391,38 +406,40 @@ impl PolygonBuffer {
     /// # Errors
     /// Returns `PolygonError::BufferCreation` if GPU buffer allocation fails.
     pub fn new(device: &wgpu::Device) -> Result<Self, PolygonError> {
-        let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size = (capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
-
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Polygon Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Start with default polygon at index 0
-        let polygons = vec![PolygonData::DEFAULT];
-
+        let max_rows = super::allocate::table_rows::<PolygonData>(device);
+        let capacity = Self::INITIAL_CAPACITY.min(max_rows);
         Ok(Self {
-            polygons,
-            gpu_buffer,
-            dirty: true,
+            rows: TableRows::new(PolygonData::DEFAULT, max_rows),
+            gpu_buffer: Self::create_table(device, capacity)?,
             capacity,
+            max_rows,
         })
     }
 
-    /// Adds a polygon and returns its ID.
-    ///
-    /// This operation is infallible - polygons are stored in a Vec.
-    pub fn add(&mut self, polygon: PolygonData) -> u32 {
-        let id = self.polygons.len() as u32;
-        self.polygons.push(polygon);
-        self.dirty = true;
-        id
+    fn create_table(device: &wgpu::Device, rows: usize) -> Result<wgpu::Buffer, PolygonError> {
+        Ok(super::allocate::table_buffer::<PolygonData>(
+            device,
+            "Polygon Storage Buffer",
+            rows,
+        )?)
     }
 
-    /// Adds polygon data from a Shape and returns its ID.
+    /// Adds a polygon, pinned, and returns its ID.
+    ///
+    /// A pinned row stays until [`unpin_all`](Self::unpin_all), whether or not
+    /// render calls draw it, so the ID can live in a hand-built
+    /// `QuadInstance` across frames. Identical polygons share a row: adding
+    /// one twice returns the same ID, and so does a quad of the same shape
+    /// converted with [`Quad::to_instance`](crate::Quad::to_instance).
+    ///
+    /// A new polygon in a table as long as the device binds (half a million
+    /// rows in the 128 MiB lumina asks for) has no row: the ID is
+    /// [`NO_ROW`](super::NO_ROW), and a quad using it is not drawn.
+    pub fn add(&mut self, polygon: PolygonData) -> u32 {
+        self.rows.intern(polygon, true).unwrap_or(super::NO_ROW)
+    }
+
+    /// Adds polygon data from a Shape, pinned, and returns its ID.
     ///
     /// Returns 0 (default) if the shape doesn't need polygon data.
     pub fn add_shape(&mut self, shape: &Shape) -> u32 {
@@ -433,7 +450,7 @@ impl PolygonBuffer {
         }
     }
 
-    /// Adds polygon data from a Shape with stroke pattern and returns its ID.
+    /// Adds polygon data from a Shape with stroke pattern, pinned, and returns its ID.
     ///
     /// Returns 0 (default) if the shape doesn't need polygon data.
     pub fn add_shape_with_stroke(&mut self, shape: &Shape, stroke: &StrokePattern) -> u32 {
@@ -444,21 +461,41 @@ impl PolygonBuffer {
         }
     }
 
-    /// Updates an existing polygon.
+    /// Registers a polygon for the current render call and returns its ID.
     ///
-    /// # Panics
-    /// Panics if `id` is out of bounds.
-    pub fn update(&mut self, id: u32, polygon: PolygonData) {
-        self.polygons[id as usize] = polygon;
-        self.dirty = true;
+    /// The row lives while render calls draw it: an instance converted once
+    /// and drawn every frame keeps it. A render call that neither registers
+    /// nor draws it frees it, and a later row may then take the ID. A new
+    /// polygon in a full table gets [`NO_ROW`](super::NO_ROW), as in
+    /// [`add`](Self::add).
+    pub(crate) fn intern(&mut self, polygon: PolygonData) -> u32 {
+        self.rows.intern(polygon, false).unwrap_or(super::NO_ROW)
     }
 
-    /// Gets a polygon by ID, if it exists.
+    /// Ends a render call once it has recorded its draws: keeps the rows
+    /// `drawn` names, and frees every unpinned row the call neither
+    /// registered nor drew.
+    ///
+    /// Callers submit a render call's encoder before the next compositor entry
+    /// writes rows, so a freed ID taken by a later row is never written ahead
+    /// of draws that read the row it held.
+    pub(crate) fn end_render_call(&mut self, drawn: impl IntoIterator<Item = u32>) {
+        self.rows.mark_drawn(drawn);
+        self.rows.end_call(|_| {});
+    }
+
+    /// Unpins every polygon added with [`add`](Self::add); each is then kept
+    /// only while render calls draw it.
+    pub fn unpin_all(&mut self) {
+        self.rows.unpin_all();
+    }
+
+    /// Gets a live polygon by ID.
     pub fn get(&self, id: u32) -> Option<&PolygonData> {
-        self.polygons.get(id as usize)
+        self.rows.get(id)
     }
 
-    /// Uploads changes to GPU if dirty.
+    /// Uploads the rows written since the last sync.
     ///
     /// # Arguments
     /// * `device` - The wgpu device (needed if buffer needs to grow)
@@ -476,48 +513,29 @@ impl PolygonBuffer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, PolygonError> {
-        if !self.dirty {
+        let Some(written) = self.rows.take_written() else {
             return Ok(super::SyncResult::NoChanges);
-        }
-
-        // Check if we need to grow the buffer
-        let reallocated = if self.polygons.len() > self.capacity {
-            self.grow_buffer(device)?;
-            true
-        } else {
-            false
         };
 
-        // Upload data
-        let data = bytemuck::cast_slice(&self.polygons);
-        queue.write_buffer(&self.gpu_buffer, 0, data);
+        if self.rows.rows().len() > self.capacity {
+            self.grow_buffer(device)?;
+            queue.write_buffer(&self.gpu_buffer, 0, bytemuck::cast_slice(self.rows.rows()));
+            return Ok(super::SyncResult::Reallocated);
+        }
 
-        self.dirty = false;
-
-        Ok(if reallocated {
-            super::SyncResult::Reallocated
-        } else {
-            super::SyncResult::Updated
-        })
+        let offset = (written.start * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
+        if let Some(rows) = self.rows.rows().get(written) {
+            queue.write_buffer(&self.gpu_buffer, offset, bytemuck::cast_slice(rows));
+        }
+        Ok(super::SyncResult::Updated)
     }
 
-    /// Grows the GPU buffer to accommodate more polygons.
+    /// Grows the GPU buffer to accommodate more polygons: twice the rows,
+    /// no more than the device binds, which the rows never pass.
     fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), PolygonError> {
-        // Double capacity
-        self.capacity = self.capacity.max(self.polygons.len()) * 2;
-        let buffer_size =
-            (self.capacity * std::mem::size_of::<PolygonData>()) as wgpu::BufferAddress;
-
-        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Polygon Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Mark dirty to ensure data is re-uploaded to new buffer
-        self.dirty = true;
-
+        let capacity = (self.capacity.max(self.rows.rows().len()) * 2).min(self.max_rows);
+        self.gpu_buffer = Self::create_table(device, capacity)?;
+        self.capacity = capacity;
         Ok(())
     }
 
@@ -528,27 +546,19 @@ impl PolygonBuffer {
         &self.gpu_buffer
     }
 
-    /// Returns the number of polygons (including default at index 0).
+    /// Returns the number of live polygons, the default at index 0 included.
     pub fn len(&self) -> usize {
-        self.polygons.len()
+        self.rows.live()
     }
 
-    /// Returns true if only the default polygon exists.
+    /// Returns true if only the default polygon is live.
     pub fn is_empty(&self) -> bool {
-        self.polygons.len() <= 1
+        self.len() <= 1
     }
 
-    /// Clears all polygons except the default at index 0.
-    ///
-    /// Use this at the start of each frame if polygons are recreated.
-    pub fn clear(&mut self) {
-        self.polygons.truncate(1);
-        self.dirty = true;
-    }
-
-    /// Returns true if changes need to be synced to GPU.
+    /// Returns true if rows were written since the last sync.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.rows.has_written()
     }
 }
 

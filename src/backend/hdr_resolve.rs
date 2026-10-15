@@ -96,14 +96,20 @@ impl HdrResolve {
     /// Bloom runs every frame it is on. It reads the whole scene, so it sits
     /// outside any damage tracking: if damage ever gates the final present,
     /// a bloomed frame must count as fully damaged.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`](crate::OverDeviceLimit) when the bloom chain is
+    /// refused, which a scene the device holds rules out: its mips are no
+    /// larger than half the scene.
     pub fn encode(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         scene: &RenderTarget,
         target: &wgpu::TextureView,
-    ) {
-        let bloom_intensity = self.encode_bloom(encoder, device, scene);
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        let bloom_intensity = self.encode_bloom(encoder, device, scene)?;
         let bloom = bloom_intensity
             .and(self.bloom_chain.as_ref())
             .and_then(BloomChain::output);
@@ -126,6 +132,7 @@ impl HdrResolve {
                 },
             },
         );
+        Ok(())
     }
 
     /// Runs the bloom chain over `scene`, leaving its output in the chain's
@@ -136,21 +143,25 @@ impl HdrResolve {
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         scene: &RenderTarget,
-    ) -> Option<f32> {
-        let config = self.bloom_config?;
+    ) -> Result<Option<f32>, crate::backend::OverDeviceLimit> {
+        let Some(config) = self.bloom_config else {
+            return Ok(None);
+        };
         let depth = chain_depth(scene.width, scene.height, config.max_mip_levels);
         if depth == 0 {
             self.bloom_chain = None;
-            return None;
+            return Ok(None);
         }
         let chain_fits = self
             .bloom_chain
             .as_ref()
             .is_some_and(|chain| chain.fits(scene.width, scene.height, depth));
         if !chain_fits {
-            self.bloom_chain = Some(BloomChain::new(device, scene.width, scene.height, depth));
+            self.bloom_chain = Some(BloomChain::new(device, scene.width, scene.height, depth)?);
         }
-        let chain = self.bloom_chain.as_ref()?;
+        let Some(chain) = self.bloom_chain.as_ref() else {
+            return Ok(None);
+        };
         let pipeline = self
             .bloom_pipeline
             .get_or_insert_with(|| BloomPipeline::new(device));
@@ -167,6 +178,6 @@ impl HdrResolve {
                 exposure_ev: self.config.exposure_ev,
             },
         );
-        Some(config.intensity)
+        Ok(Some(config.intensity))
     }
 }

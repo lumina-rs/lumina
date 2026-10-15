@@ -115,7 +115,8 @@ fn render(compositor: &mut Compositor, ctx: &HeadlessContext) -> Vec<u8> {
         .expect("Render failed");
 
     let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT);
+        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT)
+            .expect("readback");
     let mut copy_encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

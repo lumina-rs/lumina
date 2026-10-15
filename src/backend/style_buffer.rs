@@ -28,7 +28,7 @@
 //! let compact = CompactInstance::from_quad(&quad, id);
 //! ```
 
-use crate::backend::buffers::InstanceStyle;
+use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance};
 
 /// Error type for style buffer operations.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +40,10 @@ pub enum StyleError {
     /// GPU buffer sync failed.
     #[error("Style buffer sync failed: {0}")]
     SyncFailed(String),
+
+    /// The table was sized past what the device binds.
+    #[error(transparent)]
+    OverDeviceLimit(#[from] super::OverDeviceLimit),
 }
 
 /// GPU storage buffer for deduplicated instance styles.
@@ -58,13 +62,25 @@ pub enum StyleError {
 /// # Lifecycle
 ///
 /// Call [`clear()`](Self::clear) at the start of each frame, then
-/// [`add_or_get()`](Self::add_or_get) for each quad's appearance,
-/// then [`sync()`](Self::sync) before rendering.
+/// [`compact()`](Self::compact) for each quad, then [`sync()`](Self::sync)
+/// before rendering.
+///
+/// # Limit
+///
+/// The table holds as many appearances as the device binds, a million in
+/// the 128 MiB lumina asks for. A quad whose appearance is past them, or names
+/// a polygon or material its table had no row for ([`NO_ROW`](super::NO_ROW)),
+/// is not drawn, and is counted for the frame's fidelity report.
 pub struct StyleBuffer {
     styles: Vec<InstanceStyle>,
     dedup_map: crate::hash::FastHashMap<u64, u32>,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
+    /// The most rows the device binds.
+    max_rows: usize,
+    /// Quads compacted without a row since the last
+    /// [`take_dropped`](Self::take_dropped).
+    dropped: usize,
     dirty: bool,
 }
 
@@ -78,49 +94,101 @@ impl StyleBuffer {
     const INITIAL_CAPACITY: usize = 64;
 
     /// Creates a new style buffer.
-    pub fn new(device: &wgpu::Device) -> Self {
-        let capacity = Self::INITIAL_CAPACITY;
-        let buffer_size = (capacity * std::mem::size_of::<InstanceStyle>()) as wgpu::BufferAddress;
-
-        let gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Style Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// [`StyleError::OverDeviceLimit`] only for a table the device cannot
+    /// bind; its rows are cut to what it binds first.
+    pub fn new(device: &wgpu::Device) -> Result<Self, StyleError> {
+        let max_rows = super::allocate::table_rows::<InstanceStyle>(device);
+        let capacity = Self::INITIAL_CAPACITY.min(max_rows);
+        Ok(Self {
             styles: Vec::with_capacity(capacity),
             dedup_map: crate::hash::FastHashMap::with_capacity_and_hasher(
                 capacity,
                 Default::default(),
             ),
-            gpu_buffer,
+            gpu_buffer: Self::create_table(device, capacity)?,
             capacity,
+            max_rows,
+            dropped: 0,
             dirty: true,
+        })
+    }
+
+    fn create_table(device: &wgpu::Device, rows: usize) -> Result<wgpu::Buffer, StyleError> {
+        Ok(super::allocate::table_buffer::<InstanceStyle>(
+            device,
+            "Style Storage Buffer",
+            rows,
+        )?)
+    }
+
+    /// The polygon IDs the table's appearances read: the polygon rows the
+    /// frame draws.
+    pub(crate) fn polygon_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.styles.iter().map(|style| style.polygon_id)
+    }
+
+    /// The material IDs the table's appearances read: the material rows the
+    /// frame draws.
+    pub(crate) fn material_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.styles.iter().map(|style| style.material_id)
+    }
+
+    /// The vertex data that draws `quad`, its appearance interned in the
+    /// table.
+    ///
+    /// A quad with no row, because the table is as long as the device binds or
+    /// its polygon or material has [`NO_ROW`](super::NO_ROW), keeps its place among the
+    /// instances, so the draw ranges counted over them hold, but draws
+    /// nothing: an empty clip rect discards every fragment it covers. It is
+    /// counted for [`take_dropped`](Self::take_dropped).
+    pub fn compact(&mut self, quad: &QuadInstance) -> CompactInstance {
+        let id = (quad.polygon_id != super::NO_ROW && quad.material_id != super::NO_ROW)
+            .then(|| self.add_or_get(InstanceStyle::from_quad(quad)))
+            .flatten();
+        match id {
+            Some(id) => CompactInstance::from_quad(quad, id),
+            None => {
+                self.dropped += 1;
+                CompactInstance {
+                    clip_rect: [0.0; 4],
+                    ..CompactInstance::from_quad(quad, 0)
+                }
+            }
         }
+    }
+
+    /// The quads [`compact`](Self::compact) gave no row since the last call.
+    pub fn take_dropped(&mut self) -> usize {
+        std::mem::take(&mut self.dropped)
     }
 
     /// Adds a style or returns the existing ID if an identical style exists.
     ///
     /// Uses byte-level hashing for exact deduplication. Two styles with
-    /// identical field values will always share the same ID.
-    pub fn add_or_get(&mut self, style: InstanceStyle) -> u32 {
+    /// identical field values will always share the same ID. `None` for a
+    /// new style once the table is as long as the device binds.
+    pub fn add_or_get(&mut self, style: InstanceStyle) -> Option<u32> {
         let hash = style.dedup_hash();
 
         if let Some(&id) = self.dedup_map.get(&hash) {
             // Verify it's a true match (not just a hash collision)
-            if self.styles[id as usize] == style {
-                return id;
+            if self.styles.get(id as usize) == Some(&style) {
+                return Some(id);
             }
             // Hash collision — fall through to add a new entry
+        }
+        if self.styles.len() >= self.max_rows {
+            return None;
         }
 
         let id = self.styles.len() as u32;
         self.styles.push(style);
         self.dedup_map.insert(hash, id);
         self.dirty = true;
-        id
+        Some(id)
     }
 
     /// Uploads changes to GPU if dirty.
@@ -140,7 +208,7 @@ impl StyleBuffer {
         }
 
         let reallocated = if self.styles.len() > self.capacity {
-            self.grow_buffer(device);
+            self.grow_buffer(device)?;
             true
         } else {
             false
@@ -160,18 +228,13 @@ impl StyleBuffer {
         })
     }
 
-    /// Grows the GPU buffer to accommodate more styles.
-    fn grow_buffer(&mut self, device: &wgpu::Device) {
-        self.capacity = self.capacity.max(self.styles.len()) * 2;
-        let buffer_size =
-            (self.capacity * std::mem::size_of::<InstanceStyle>()) as wgpu::BufferAddress;
-
-        self.gpu_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Style Storage Buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+    /// Grows the GPU buffer to accommodate more styles: twice the rows, no
+    /// more than the device binds, which the styles never pass.
+    fn grow_buffer(&mut self, device: &wgpu::Device) -> Result<(), StyleError> {
+        let capacity = (self.capacity.max(self.styles.len()) * 2).min(self.max_rows);
+        self.gpu_buffer = Self::create_table(device, capacity)?;
+        self.capacity = capacity;
+        Ok(())
     }
 
     /// Returns a reference to the underlying GPU buffer.
@@ -572,5 +635,44 @@ mod tests {
             "Worst-case overhead {:.1}% should be <20%",
             (overhead_ratio - 1.0) * 100.0
         );
+    }
+
+    /// On a device whose buffers stop at 64 KiB the table holds 512
+    /// appearances: a 513th has no row, while one the table holds is still
+    /// found, and a quad naming a polygon with no row is dropped too. Dropped
+    /// quads keep their place and draw nothing.
+    #[test]
+    fn a_full_table_drops_new_appearances_and_keeps_their_place() {
+        use crate::backend::buffers::QuadInstance;
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::backend::style_buffer::StyleBuffer;
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(16, 16)
+                .software()
+                .max_buffer_size(64 * 1024),
+        ))
+        .expect("software GPU with 64 KiB buffers");
+        let mut styles = StyleBuffer::new(ctx.device()).expect("style table");
+        let quad = |i: u32| {
+            QuadInstance::DEFAULT
+                .at(i as f32, 0.0)
+                .color(Color::srgb(i as f32 / 1024.0, 0.0, 0.0))
+        };
+
+        let held: Vec<_> = (0..512).map(|i| styles.compact(&quad(i))).collect();
+        assert_eq!(styles.take_dropped(), 0);
+        let past = styles.compact(&quad(512));
+        assert_eq!(past.clip_rect, [0.0; 4], "draws nothing");
+        assert_eq!(past.position, quad(512).position, "keeps its place");
+        assert_eq!(styles.compact(&quad(5)).style_id, held[5].style_id);
+        let mut no_polygon = quad(5);
+        no_polygon.polygon_id = crate::backend::NO_ROW;
+        assert_eq!(styles.compact(&no_polygon).clip_rect, [0.0; 4]);
+        assert_eq!(styles.take_dropped(), 2);
+        assert_eq!(styles.len(), 512);
+
+        styles
+            .sync(ctx.device(), ctx.queue())
+            .expect("a table the device binds");
     }
 }

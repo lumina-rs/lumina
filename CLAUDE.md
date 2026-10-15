@@ -162,7 +162,7 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 **Vertex Attributes:** 16 max (0-15). Locations 0-14 are in use — unit-quad geometry at 0-1, then per-instance attributes at 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-14 (`StyledTextInstance`, `SdfTextInstance`). Only location **15** is free.
 
-**QuadInstance:** 168 bytes on the CPU side; the GPU sees a 68-byte `CompactInstance` plus a 128-byte `InstanceStyle` row per distinct appearance. For additional per-instance data, extend `InstanceStyle` (as `exposure` and `opacity` do); for per-material data, prefer storage buffers (follow `material_id` → `MaterialBuffer` pattern).
+**QuadInstance:** 168 bytes on the CPU side; the GPU sees a 68-byte `CompactInstance` plus a 128-byte `InstanceStyle` row per distinct appearance. For additional per-instance data, extend `InstanceStyle` (as `exposure` and `opacity` do); for per-material data, prefer storage buffers (follow `material_id` → `MaterialCache` pattern).
 
 **Bind Groups:** 4 max. The feedback/material pipeline (`material.wgsl`) already uses all four: `@group(0)` uniforms, `@group(1)` source texture+sampler, `@group(2)` blue-noise+polygons, `@group(3)` previous-frame+adaptive. The primary SDF pipeline (`sdf.wgsl`) uses three: `@group(0)` texture atlas, `@group(1)` materials/gradients/polygons/styles/shadows, `@group(2)` frame uniforms + scene capture. A new **global** bind group is therefore not free — it collides in the material pipeline. Per-frame data (viewport, time, cursor) uses uniform buffers.
 

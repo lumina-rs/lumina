@@ -697,3 +697,97 @@ fn a_rounded_clip_in_a_cached_layer_copies_its_content_1_to_1() {
     assert_rounded_clip_copies_1_to_1(true, 1.0);
     assert_rounded_clip_copies_1_to_1(true, 2.0);
 }
+
+/// A rounded clip hanging off the window's top-left: its mask is the
+/// container's own rounded rect, wherever the window cuts it. The card spans
+/// (-30, -40) to (90, 80), so the window's corner falls inside its straight
+/// sides, and the one corner that shows, bottom-right, is rounded.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_rounded_clip_past_the_windows_edge_keeps_its_own_corners() {
+    let config = HeadlessConfig::new(W, H).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("context");
+    let card = View::new()
+        .with_style(|s| {
+            s.absolute()
+                .left(-30.0)
+                .top(-40.0)
+                .width(120.0)
+                .height(120.0)
+                .corner_radius(Radius::Px(20.0))
+                .overflow(Overflow::Hidden)
+        })
+        .child(View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(Color::RED)
+        }));
+    let root = View::new()
+        .with_style(|s| s.width(W as f32).height(H as f32))
+        .child(card);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
+
+    assert!(
+        red(1, 1),
+        "the window's corner is inside the card's straight sides"
+    );
+    assert!(
+        red(88, 1),
+        "so is the window's top edge, up to the card's right side"
+    );
+    assert!(red(30, 70), "inside the card");
+    assert!(!red(89, 79), "the bottom-right corner is rounded off");
+}
+
+/// The same card in a cached scroller, scrolled so it starts 40 px above the
+/// scroller's top: it renders into the scroller's texture, whose space starts
+/// above the window, and its mask is still its own rounded rect.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_rounded_clip_scrolled_past_a_cached_scrollers_top_keeps_its_own_corners() {
+    let config = HeadlessConfig::new(W, H).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("context");
+    let card = View::new()
+        .with_style(|s| {
+            s.width(120.0)
+                .height(120.0)
+                .flex_shrink(0.0)
+                .corner_radius(Radius::Px(20.0))
+                .overflow(Overflow::Hidden)
+        })
+        .child(View::new().with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(Color::RED)
+        }));
+    let spacer = View::new().with_style(|s| s.width(10.0).height(400.0).flex_shrink(0.0));
+    let scroller = View::new()
+        .key("list")
+        .with_style(|s| {
+            s.width(W as f32)
+                .height(H as f32)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .children(vec![card, spacer]);
+    let mut tree = ViewTree::new(scroller).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    tree.set_scroll_offset_by_key("list", 0.0, -40.0);
+    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
+
+    assert!(
+        red(1, 1),
+        "the scroller's top crosses the card's straight sides"
+    );
+    assert!(red(60, 40), "inside the card");
+    assert!(
+        !red(119, 79),
+        "the bottom-right corner, 80 px down, is rounded off"
+    );
+    assert!(!red(1, 79), "and so is the bottom-left");
+}

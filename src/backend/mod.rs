@@ -66,6 +66,12 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .using_alignment(adapter_limits)
 }
 
+/// The ID a GPU table gives an entry it has no row for, because the table is
+/// already as long as the device binds. A quad whose appearance names it is
+/// not drawn, and the frame reports it as
+/// [`Dropped::TableFull`](crate::compositor::Dropped::TableFull).
+pub const NO_ROW: u32 = u32::MAX;
+
 /// The largest 2D texture dimension every target lumina runs on supports:
 /// V3DV on Raspberry Pi caps it at 4096, below WebGPU's default of 8192.
 /// Textures sized before the device is known (atlas maxima) stay within it.
@@ -76,6 +82,7 @@ pub const PORTABLE_TEXTURE_LIMIT: u32 = 4096;
 /// wgpu's recommended default; each further frame adds a frame of latency.
 pub(crate) const MAX_FRAME_LATENCY: u32 = 2;
 
+pub(crate) mod allocate;
 pub mod blend_space;
 pub mod blue_noise;
 pub mod buffers;
@@ -92,9 +99,11 @@ pub mod polygon_buffer;
 mod raster_decode;
 pub mod readback;
 pub mod render_targets;
+mod runs;
 pub mod screenshot;
 pub mod shaders;
 pub mod style_buffer;
+mod table_rows;
 pub mod textures;
 
 mod renderer;
@@ -107,6 +116,7 @@ pub mod platform_trait;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+pub use allocate::{DeviceLimit, OverDeviceLimit};
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
 pub use gradients::{
@@ -119,14 +129,14 @@ pub use headless::{
     HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
 };
 pub use materials::{
-    DisplacementShape, GlassVariant, LightingMode, Material, MaterialBuffer, MaterialCache,
-    MaterialError, QuadMaterial, Shadow, ShadowBuffer, ShadowInstance, ShadowMode, SurfaceEffect,
+    DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
+    QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 pub use raster_decode::image_dimensions;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{
-    DepthStencilBuffer, DepthStencilMode, DepthStencilModeError, RenderTarget, RenderTargetManager,
+    DepthStencilBuffer, DepthStencilError, DepthStencilMode, RenderTarget, RenderTargetManager,
 };
 pub use renderer::{
     Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,
