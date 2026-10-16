@@ -52,32 +52,24 @@ impl Compositor {
         }
     }
 
-    /// Builds a render plan with feedback effects.
+    /// Builds the render plan for a frame with feedback.
     ///
-    /// Creates a three-step plan that:
-    /// 1. Transforms the previous frame's feedback buffer (zoom, rotate, warp, fade)
-    /// 2. Renders current frame content on top of the transformed feedback
-    /// 3. Blits the result to the output
-    ///
-    /// # Plan Structure
+    /// The frame draws into the feedback buffer that does not hold the
+    /// previous frame, starting from the clear colour, then shows it:
     ///
     /// ```text
-    /// RenderPlan (3 steps):
-    ///   0. Feedback: Transform previous → Feedback(target) [effect: FeedbackTransform]
-    ///   1. Feedback: Render content → Feedback(target) [content: All]
-    ///   2. Feedback: Blit to output → Output [effect: Blit]
+    /// normal:   previous frame, transformed and faded → content over it → output
+    /// additive: content → previous frame, transformed and faded, added → output
     /// ```
     ///
-    /// # Buffer Management
-    ///
-    /// Feedback uses ping-pong buffers (A and B):
-    /// - Current frame reads from buffer at `feedback_buffer_index`
-    /// - Renders to the opposite buffer (target)
-    /// - After execution, caller swaps the index
+    /// Fading is an alpha fade toward the clear colour, so `decay` 0 keeps
+    /// nothing and 1 keeps everything. The first frame after feedback is
+    /// enabled has no previous frame: the buffers hold whatever an earlier
+    /// session left, so it draws the content alone.
     ///
     /// # Arguments
     ///
-    /// * `clear_color` - Background clear color (used for initial clear if needed)
+    /// * `clear_color` - Background the frame starts from
     /// * `sorted_data` - Pre-sorted render data for z-range bounds
     pub(crate) fn plan_feedback(
         &self,
@@ -85,49 +77,48 @@ impl Compositor {
         sorted_data: &SortedRenderData,
     ) -> Option<RenderPlan> {
         let config = self.state.feedback_config?;
-        let current_buffer = self.state.feedback_buffer_index as u8;
-        let target_buffer = 1 - current_buffer;
+        let previous = self.state.feedback_buffer_index as u8;
+        let target = 1 - previous;
 
-        // Determine load operation based on whether feedback needs initial clear
-        let transform_load_op = if self.state.feedback_needs_clear {
-            LoadOp::Clear(clear_color)
+        let transform = (!self.state.feedback_needs_clear).then_some(RenderStep {
+            label: "Feedback: Previous frame",
+            target: RenderTarget::Feedback(target),
+            content: None,
+            effect: Some(Effect::FeedbackTransform {
+                source: RenderTarget::Feedback(previous),
+                config,
+            }),
+            load_op: LoadOp::Load,
+        });
+        let content = Some(RenderStep {
+            label: "Feedback: Content",
+            target: RenderTarget::Feedback(target),
+            content: Some(ContentSelector::All),
+            effect: None,
+            load_op: LoadOp::Load,
+        });
+        let drawn = if config.additive_blend {
+            [content, transform]
         } else {
-            LoadOp::Load
+            [transform, content]
         };
+        let mut steps: Vec<RenderStep> = drawn.into_iter().flatten().collect();
+        if let Some(first) = steps.first_mut() {
+            first.load_op = LoadOp::Clear(clear_color);
+        }
+        steps.push(RenderStep {
+            label: "Feedback: Blit to output",
+            target: RenderTarget::Output,
+            content: None,
+            effect: Some(Effect::Blit {
+                source: RenderTarget::Feedback(target),
+                source_rect: None,
+            }),
+            load_op: LoadOp::Load,
+        });
 
         Some(RenderPlan {
-            steps: vec![
-                // Transform previous frame into target buffer
-                RenderStep {
-                    label: "Feedback: Transform previous",
-                    target: RenderTarget::Feedback(target_buffer),
-                    content: None,
-                    effect: Some(Effect::FeedbackTransform {
-                        source: RenderTarget::Feedback(current_buffer),
-                        config,
-                    }),
-                    load_op: transform_load_op,
-                },
-                // Render new content on top
-                RenderStep {
-                    label: "Feedback: Render content",
-                    target: RenderTarget::Feedback(target_buffer),
-                    content: Some(ContentSelector::All),
-                    effect: None,
-                    load_op: LoadOp::Load,
-                },
-                // Blit to output
-                RenderStep {
-                    label: "Feedback: Blit to output",
-                    target: RenderTarget::Output,
-                    content: None,
-                    effect: Some(Effect::Blit {
-                        source: RenderTarget::Feedback(target_buffer),
-                        source_rect: None, // Full texture
-                    }),
-                    load_op: LoadOp::Load,
-                },
-            ],
+            steps,
             min_z: sorted_data.min_z,
             max_z: sorted_data.max_z,
         })
@@ -526,32 +517,60 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_plan_feedback_clears_when_needed() {
+    fn feedback_plan(config: FeedbackConfig, fresh_start: bool) -> RenderPlan {
         let mut compositor = Compositor::create_empty(800, 600, 1.0);
-        compositor.state.feedback_config = Some(FeedbackConfig::default());
+        compositor.state.feedback_config = Some(config);
         compositor.state.feedback_buffer_index = 0;
-        compositor.state.feedback_needs_clear = true; // First frame needs clear
-        let data = mock_sorted_data();
+        compositor.state.feedback_needs_clear = fresh_start;
+        compositor
+            .plan_feedback(wgpu::Color::BLUE, &mock_sorted_data())
+            .unwrap()
+    }
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLUE, &data).unwrap();
-
-        // Transform step should clear when feedback_needs_clear is true
-        assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
+    fn labels_and_loads(plan: &RenderPlan) -> Vec<(&'static str, bool)> {
+        plan.steps
+            .iter()
+            .map(|step| (step.label, matches!(step.load_op, LoadOp::Clear(_))))
+            .collect()
     }
 
     #[test]
-    fn test_plan_feedback_loads_when_not_first_frame() {
-        let mut compositor = Compositor::create_empty(800, 600, 1.0);
-        compositor.state.feedback_config = Some(FeedbackConfig::default());
-        compositor.state.feedback_buffer_index = 0;
-        compositor.state.feedback_needs_clear = false; // Subsequent frame
-        let data = mock_sorted_data();
+    fn every_feedback_frame_starts_from_the_clear_colour() {
+        assert_eq!(
+            labels_and_loads(&feedback_plan(FeedbackConfig::default(), false)),
+            [
+                ("Feedback: Previous frame", true),
+                ("Feedback: Content", false),
+                ("Feedback: Blit to output", false),
+            ]
+        );
+    }
 
-        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data).unwrap();
+    #[test]
+    fn a_fresh_start_draws_the_content_alone() {
+        assert_eq!(
+            labels_and_loads(&feedback_plan(FeedbackConfig::default(), true)),
+            [
+                ("Feedback: Content", true),
+                ("Feedback: Blit to output", false)
+            ]
+        );
+    }
 
-        // Transform step should load (preserve) when not first frame
-        assert!(matches!(plan.steps[0].load_op, LoadOp::Load));
+    #[test]
+    fn additive_feedback_adds_the_previous_frame_after_the_content() {
+        let additive = FeedbackConfig {
+            additive_blend: true,
+            ..FeedbackConfig::default()
+        };
+        assert_eq!(
+            labels_and_loads(&feedback_plan(additive, false)),
+            [
+                ("Feedback: Content", true),
+                ("Feedback: Previous frame", false),
+                ("Feedback: Blit to output", false),
+            ]
+        );
     }
 
     #[test]

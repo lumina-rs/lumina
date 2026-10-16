@@ -6,9 +6,8 @@
 //! - Kaleidoscope rotations
 //! - Warp distortions (radial, swirl, wave)
 
+use super::view_bind_group::ViewBindGroup;
 use crate::backend::allocate;
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -51,8 +50,11 @@ pub struct FeedbackUniforms {
     pub warp_param3: f32,
     /// Whether to use additive blending (0 = normal, 1 = additive)
     pub additive: u32,
+    /// Width over height of the feedback buffers: rotation turns the frame
+    /// in pixel proportions, not in its stretched 0–1 coordinates.
+    pub aspect: f32,
     /// Padding for 16-byte alignment
-    pub _padding: [f32; 2],
+    pub _padding: f32,
 }
 
 impl Default for FeedbackUniforms {
@@ -68,13 +70,15 @@ impl Default for FeedbackUniforms {
             warp_param2: 0.0,
             warp_param3: 0.0,
             additive: 0,
-            _padding: [0.0; 2],
+            aspect: 1.0,
+            _padding: 0.0,
         }
     }
 }
 
-impl From<&FeedbackConfig> for FeedbackUniforms {
-    fn from(config: &FeedbackConfig) -> Self {
+impl FeedbackUniforms {
+    /// The uniforms for `config` on feedback buffers of `size` pixels.
+    pub fn new(config: &FeedbackConfig, (width, height): (u32, u32)) -> Self {
         let (warp_mode, warp_param1, warp_param2, warp_param3) = match config.warp {
             WarpMode::None => (warp_mode_const::NONE, 0.0, 0.0, 0.0),
             WarpMode::Radial { strength } => (warp_mode_const::RADIAL, strength, 0.0, 0.0),
@@ -99,7 +103,8 @@ impl From<&FeedbackConfig> for FeedbackUniforms {
             warp_param2,
             warp_param3,
             additive: if config.additive_blend { 1 } else { 0 },
-            _padding: [0.0; 2],
+            aspect: width.max(1) as f32 / height.max(1) as f32,
+            _padding: 0.0,
         }
     }
 }
@@ -112,6 +117,8 @@ pub struct FeedbackPassParams<'a> {
     pub target: &'a wgpu::TextureView,
     /// Feedback configuration.
     pub config: &'a FeedbackConfig,
+    /// Size of the source and target in pixels.
+    pub size: (u32, u32),
 }
 
 /// Pipeline for feedback effects.
@@ -136,8 +143,8 @@ pub struct FeedbackPipeline {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Linear sampler for smooth interpolation
     sampler: wgpu::Sampler,
-    /// Cached bind groups keyed by texture view pointer address.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    /// The bind group reading the source view of the latest pass.
+    source_bind_group: ViewBindGroup,
 }
 
 impl FeedbackPipeline {
@@ -313,58 +320,51 @@ impl FeedbackPipeline {
             uniform_bind_group,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
+            source_bind_group: ViewBindGroup::default(),
         }
     }
 
-    /// Updates the uniform buffer with the given configuration.
-    pub fn update_uniforms(&self, queue: &wgpu::Queue, config: &FeedbackConfig) {
-        let uniforms = FeedbackUniforms::from(config);
+    /// Updates the uniform buffer for `config` on buffers of `size` pixels.
+    pub fn update_uniforms(&self, queue: &wgpu::Queue, config: &FeedbackConfig, size: (u32, u32)) {
+        let uniforms = FeedbackUniforms::new(config, size);
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
 
-    /// Gets or creates a cached bind group for the texture view.
-    fn get_or_create_bind_group(
+    /// The bind group reading `texture_view`: the source alternates between
+    /// the two feedback buffers, so it is keyed by the view itself.
+    fn source_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Feedback Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
+    ) -> wgpu::BindGroup {
+        self.source_bind_group.get(texture_view, || {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Feedback Source Bind Group"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        })
     }
 
     /// Clears the bind group cache.
     ///
     /// Call this when feedback textures are resized or recreated.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
+        self.source_bind_group.clear();
     }
 
     /// Returns the number of cached bind groups.
     pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
+        self.source_bind_group.len()
     }
 
     /// Encodes a feedback pass.
@@ -378,11 +378,9 @@ impl FeedbackPipeline {
         device: &wgpu::Device,
         params: &FeedbackPassParams<'_>,
     ) {
-        self.update_uniforms(queue, params.config);
+        self.update_uniforms(queue, params.config, params.size);
 
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        let bind_group = self.source_bind_group(device, params.source);
 
         let pipeline = if params.config.additive_blend {
             &self.additive_pipeline
@@ -410,7 +408,7 @@ impl FeedbackPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 
@@ -425,11 +423,9 @@ impl FeedbackPipeline {
         params: &FeedbackPassParams<'_>,
         clear_color: wgpu::Color,
     ) {
-        self.update_uniforms(queue, params.config);
+        self.update_uniforms(queue, params.config, params.size);
 
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        let bind_group = self.source_bind_group(device, params.source);
 
         let pipeline = if params.config.additive_blend {
             &self.additive_pipeline
@@ -456,7 +452,7 @@ impl FeedbackPipeline {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 }
@@ -479,14 +475,14 @@ mod tests {
         // Verify uniform struct is 48 bytes (12 x f32)
         // decay(1) + zoom(1) + rotation(1) + warp_mode(1) +
         // translation_x(1) + translation_y(1) + warp_param1(1) + warp_param2(1) +
-        // warp_param3(1) + additive(1) + padding(2) = 12 f32 = 48 bytes
+        // warp_param3(1) + additive(1) + aspect(1) + padding(1) = 12 f32 = 48 bytes
         assert_eq!(std::mem::size_of::<FeedbackUniforms>(), 48);
     }
 
     #[test]
     fn feedback_uniforms_from_config_default() {
         let config = FeedbackConfig::default();
-        let uniforms = FeedbackUniforms::from(&config);
+        let uniforms = FeedbackUniforms::new(&config, (1, 1));
         assert!((uniforms.decay - 0.95).abs() < 0.001);
         assert!((uniforms.zoom - 1.0).abs() < 0.001);
     }
@@ -494,7 +490,7 @@ mod tests {
     #[test]
     fn feedback_uniforms_from_config_tunnel() {
         let config = FeedbackConfig::tunnel();
-        let uniforms = FeedbackUniforms::from(&config);
+        let uniforms = FeedbackUniforms::new(&config, (1, 1));
         assert!(uniforms.zoom > 1.0);
         assert!(uniforms.rotation > 0.0);
         assert_eq!(uniforms.warp_mode, warp_mode_const::RADIAL);
@@ -503,7 +499,7 @@ mod tests {
     #[test]
     fn feedback_uniforms_from_config_psychedelic() {
         let config = FeedbackConfig::psychedelic();
-        let uniforms = FeedbackUniforms::from(&config);
+        let uniforms = FeedbackUniforms::new(&config, (1, 1));
         assert_eq!(uniforms.warp_mode, warp_mode_const::SWIRL);
         assert!(uniforms.warp_param1 > 0.0); // strength
         assert!((uniforms.warp_param2 - 0.5).abs() < 0.001); // center.x
@@ -513,7 +509,7 @@ mod tests {
     #[test]
     fn feedback_uniforms_from_config_ripple() {
         let config = FeedbackConfig::ripple(1.5);
-        let uniforms = FeedbackUniforms::from(&config);
+        let uniforms = FeedbackUniforms::new(&config, (1, 1));
         assert_eq!(uniforms.warp_mode, warp_mode_const::WAVE);
         assert!(uniforms.warp_param1 > 0.0); // amplitude
         assert!(uniforms.warp_param2 > 0.0); // frequency
@@ -526,7 +522,7 @@ mod tests {
             additive_blend: true,
             ..Default::default()
         };
-        let uniforms = FeedbackUniforms::from(&config);
+        let uniforms = FeedbackUniforms::new(&config, (1, 1));
         assert_eq!(uniforms.additive, 1);
     }
 

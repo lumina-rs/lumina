@@ -77,18 +77,16 @@ pub(crate) struct ExecutionContext<'a> {
     pub damage: Option<DamageRegion>,
     /// Dynamic blit source rects for backdrop regions.
     ///
-    /// When blitting Scene to RegionBlur targets, the source_rect must be
-    /// calculated from the current region position (which may have moved).
-    /// The cached plan may have stale source_rect values, so we pass fresh
-    /// values here indexed by region index.
+    /// When blitting Scene to RegionBlur targets, the executor reads the
+    /// source rect here, indexed by region, in place of the plan step's copy.
     pub blit_source_rects: Vec<[f32; 4]>,
     /// Per-region destination rect in the blur slot, indexed by region: where
     /// the scene copy lands at 1:1.
     pub blit_dest_rects: Vec<[f32; 4]>,
     /// Dynamic physical rects for material composite (scissor position).
     ///
-    /// The cached plan may have stale physical_rect values if regions moved.
-    /// These are used as scissor rects during composite rendering.
+    /// Read in place of the plan step's copy; used as scissor rects during
+    /// composite rendering.
     pub composite_physical_rects: Vec<[u32; 4]>,
     /// Dynamic scissor rects for material composite (may include displacement padding).
     pub composite_scissor_rects: Vec<[u32; 4]>,
@@ -659,6 +657,12 @@ impl Compositor {
         // If the step wants LoadOp::Load, we should preserve existing content.
         let mut is_first = matches!(load_op, LoadOp::Clear(_));
         let is_feedback_target = matches!(target_type, RenderTarget::Feedback(_));
+        // Feedback passes always load what the buffer holds, so a step that
+        // starts the frame clears the buffer before drawing into it.
+        if is_feedback_target && let LoadOp::Clear(color) = load_op {
+            self.clear_target(encoder, target, color)?;
+            is_first = false;
+        }
 
         for batch_ref in &batches {
             // In text builds each entry is a BatchRef carrying text ranges;
@@ -693,7 +697,6 @@ impl Compositor {
 
                     if is_feedback_target {
                         // Render to feedback target
-                        let current_buffer = self.state.feedback_buffer_index;
                         let resources = self
                             .resources
                             .as_ref()
@@ -703,7 +706,7 @@ impl Compositor {
                         feedback::render_quad_batch_to_feedback_target(
                             resources,
                             encoder,
-                            super::FeedbackTarget { current_buffer },
+                            target,
                             *start,
                             *count,
                             &ctx.frame_bind_group,
@@ -751,7 +754,6 @@ impl Compositor {
                         let (start, count) = *range;
                         if count > 0 {
                             if is_feedback_target {
-                                let current_buffer = self.state.feedback_buffer_index;
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -762,7 +764,7 @@ impl Compositor {
                                     resources,
                                     device,
                                     encoder,
-                                    super::FeedbackTarget { current_buffer },
+                                    target,
                                     super::InstanceRange { start, count },
                                     super::Viewport {
                                         width,
@@ -792,7 +794,6 @@ impl Compositor {
                         let (start, count) = *range;
                         if count > 0 {
                             if is_feedback_target {
-                                let current_buffer = self.state.feedback_buffer_index;
                                 let resources = self
                                     .resources
                                     .as_ref()
@@ -803,7 +804,7 @@ impl Compositor {
                                     resources,
                                     device,
                                     encoder,
-                                    super::FeedbackTarget { current_buffer },
+                                    target,
                                     super::InstanceRange { start, count },
                                     super::Viewport {
                                         width,
@@ -841,15 +842,8 @@ impl Compositor {
 
                             if is_feedback_target {
                                 // Blit current target to scene for backdrop sampling
-                                let current_buffer = self.state.feedback_buffer_index;
-                                let target_view = self.get_feedback_target_view()?;
                                 self.blit_output_to_scene(
-                                    device,
-                                    queue,
-                                    encoder,
-                                    &target_view,
-                                    width,
-                                    height,
+                                    device, queue, encoder, target, width, height,
                                 )?;
 
                                 let resources = self
@@ -862,7 +856,7 @@ impl Compositor {
                                     resources,
                                     device,
                                     encoder,
-                                    super::FeedbackTarget { current_buffer },
+                                    target,
                                     super::InstanceRange { start, count },
                                     &config,
                                     super::Viewport {
@@ -935,22 +929,19 @@ impl Compositor {
                     CompositorError::RenderFailed("Feedback pipeline not initialized".to_string())
                 })?;
 
-                // Clear target first if needed
-                if let LoadOp::Clear(color) = load_op {
-                    self.clear_target(encoder, target, color)?;
+                let params = FeedbackPassParams {
+                    source: &source_view,
+                    target,
+                    config,
+                    size: (width, height),
+                };
+                match load_op {
+                    LoadOp::Clear(color) => feedback_pipeline
+                        .encode_feedback_clear(encoder, queue, device, &params, color),
+                    LoadOp::Load => {
+                        feedback_pipeline.encode_feedback(encoder, queue, device, &params)
+                    }
                 }
-
-                // Apply feedback transform
-                feedback_pipeline.encode_feedback(
-                    encoder,
-                    queue,
-                    device,
-                    &FeedbackPassParams {
-                        source: &source_view,
-                        target,
-                        config,
-                    },
-                );
             }
             Effect::Blit {
                 source,
@@ -974,8 +965,7 @@ impl Compositor {
                     }
                 });
 
-                // Use dynamic source_rect for RegionBlur targets (position may have changed)
-                // The cached plan may have stale source_rect if the region moved.
+                // RegionBlur targets read the context's source rect.
                 let effective_source_rect = match step_target {
                     RenderTarget::RegionBlur { region, .. } => {
                         // Use fresh source_rect from context if available
@@ -1231,25 +1221,6 @@ impl Compositor {
             multiview_mask: None,
         });
         Ok(())
-    }
-
-    /// Gets the current feedback target view (opposite of current buffer).
-    #[cfg(feature = "text")]
-    fn get_feedback_target_view(&self) -> Result<wgpu::TextureView, CompositorError> {
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let current_buffer = self.state.feedback_buffer_index;
-        if current_buffer == 0 {
-            resources.feedback_view_b.as_ref().cloned().ok_or_else(|| {
-                CompositorError::RenderFailed("Feedback B not initialized".to_string())
-            })
-        } else {
-            resources.feedback_view_a.as_ref().cloned().ok_or_else(|| {
-                CompositorError::RenderFailed("Feedback A not initialized".to_string())
-            })
-        }
     }
 
     /// Extracts the backdrop region index from a render step, if applicable.
@@ -2100,26 +2071,5 @@ mod tests {
         assert!(is_cached(&plan.steps[1], &cached)); // Blur region 0: skip
         assert!(!is_cached(&plan.steps[2], &cached)); // Blit region 1: execute
         assert!(!is_cached(&plan.steps[3], &cached)); // Blur region 1: execute
-    }
-
-    #[test]
-    fn test_blur_cache_invalidated_on_plan_dirty() {
-        use crate::compositor::state::CompositorState;
-
-        let mut state = CompositorState::new(800, 600, 1.0);
-        state.blur_cache.insert(
-            0,
-            make_cache_entry(
-                BlurAlgorithm::Kawase,
-                20.0,
-                crate::backend::BlendSpace::Srgb,
-                [0.1, 0.1, 0.8, 0.8],
-            ),
-        );
-        assert_eq!(state.blur_cache.len(), 1);
-
-        // Invalidating the plan should clear the blur cache
-        state.invalidate_plan();
-        assert!(state.blur_cache.is_empty());
     }
 }

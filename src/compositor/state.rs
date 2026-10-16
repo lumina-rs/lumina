@@ -11,7 +11,6 @@ use std::sync::Arc;
 use crate::api::Color;
 use crate::backend::buffers::{CompactInstance, QuadInstance, RenderLayer};
 use crate::compositor::config::BlurAlgorithm;
-use crate::compositor::render::RenderPlan;
 
 /// Error when a text batch has no computed text ranges.
 ///
@@ -43,22 +42,6 @@ impl std::error::Error for TextRangeError {}
 use crate::compositor::render::ContentSelector;
 #[cfg(feature = "text")]
 use crate::compositor::render::{BatchRef, TextBatchRange};
-
-/// Type of cached render plan for cache validation.
-///
-/// When checking if a cached plan can be reused, we compare the requested
-/// plan type to the cached type. If they differ, the cache is invalidated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CachedPlanType {
-    /// Simple path - all content to output.
-    Simple,
-    /// Feedback path - transform + render + blit.
-    Feedback,
-    /// Backdrop path - multi-pass blur with material effects.
-    Backdrop,
-    /// Solid backdrop path - accessibility mode.
-    SolidBackdrop,
-}
 
 /// A render item for the unified render queue.
 ///
@@ -1415,7 +1398,7 @@ pub struct CompositorState {
     /// - Damage overlaps the region's source area
     /// - Blur parameters (algorithm, radius, linear_space) change
     /// - The region moves (source_rect changes)
-    /// - The render plan is rebuilt (plan_dirty)
+    /// - The scale factor changes
     /// - The blur pool is resized
     pub blur_cache: HashMap<usize, BlurCacheEntry>,
 
@@ -1423,28 +1406,6 @@ pub struct CompositorState {
     /// These are used by the executor to call `encode_composite_with_region_index()`.
     /// Cleared and repopulated at the start of each backdrop render.
     pub region_indices: Vec<crate::backend::pipelines::RegionIndex>,
-
-    /// Cached render plan for reuse across frames.
-    ///
-    /// Plans are cached when the render configuration (backdrop regions, feedback,
-    /// reduced transparency) hasn't changed. This saves ~10-50µs per frame for static UIs.
-    /// Set to `None` when `plan_dirty` is true or when the plan needs rebuilding.
-    pub cached_plan: Option<RenderPlan>,
-
-    /// Type of the cached plan, used to validate cache before reuse.
-    ///
-    /// If the requested plan type differs from the cached type, the cache is
-    /// invalidated and a new plan is built.
-    pub cached_plan_type: Option<CachedPlanType>,
-
-    /// Whether the cached plan is dirty and needs rebuilding.
-    ///
-    /// Set to `true` when:
-    /// - Backdrop regions are added/removed/modified
-    /// - Feedback config is enabled/disabled/changed
-    /// - Reduced transparency setting changes
-    /// - Scale factor changes (affects physical rect calculations)
-    pub plan_dirty: bool,
 
     /// Debug overlay mode (shader value). 0 = off, 1-4 = various debug modes.
     /// Written into `SdfFrameUniforms::debug_mode` each frame.
@@ -1524,9 +1485,6 @@ impl CompositorState {
             blur_results_in_a: HashMap::new(),
             blur_cache: HashMap::new(),
             region_indices: Vec::new(),
-            cached_plan: None,
-            cached_plan_type: None,
-            plan_dirty: true, // Start dirty to force initial plan build
             debug_mode: 0,
             cursor_smoothing: None,
             delta_tracker: DeltaUploadTracker::new(),
@@ -1571,51 +1529,6 @@ impl CompositorState {
         }
 
         capacity
-    }
-
-    /// Invalidates the cached render plan, forcing a rebuild on next render.
-    ///
-    /// Call this when render configuration changes:
-    /// - Backdrop regions added/removed/modified
-    /// - Feedback config enabled/disabled/changed
-    /// - Reduced transparency setting changed
-    /// - Scale factor changed
-    #[inline]
-    pub fn invalidate_plan(&mut self) {
-        self.plan_dirty = true;
-        self.cached_plan = None;
-        self.cached_plan_type = None;
-        self.blur_cache.clear();
-    }
-
-    /// Gets the cached plan if it's valid for the requested type.
-    ///
-    /// Returns `Some(&RenderPlan)` if:
-    /// - A cached plan exists
-    /// - The cached plan type matches the requested type
-    /// - The plan is not marked dirty
-    ///
-    /// Otherwise returns `None` and the caller should build a new plan.
-    #[inline]
-    pub fn get_cached_plan(&self, plan_type: CachedPlanType) -> Option<&RenderPlan> {
-        if self.plan_dirty {
-            return None;
-        }
-        if self.cached_plan_type != Some(plan_type) {
-            return None;
-        }
-        self.cached_plan.as_ref()
-    }
-
-    /// Caches a plan for reuse in subsequent frames.
-    ///
-    /// After caching, `get_cached_plan` will return this plan until
-    /// `invalidate_plan` is called or a different plan type is requested.
-    #[inline]
-    pub fn cache_plan(&mut self, plan: RenderPlan, plan_type: CachedPlanType) {
-        self.cached_plan = Some(plan);
-        self.cached_plan_type = Some(plan_type);
-        self.plan_dirty = false;
     }
 
     /// Scales quad instances for HiDPI and uploads to an InstanceBuffer.
@@ -2385,91 +2298,6 @@ mod tests {
             threshold < 50.0,
             "Threshold should be below foreground layer offset"
         );
-    }
-
-    // =========================================================================
-    // Plan caching tests
-    // =========================================================================
-
-    #[test]
-    fn state_plan_dirty_initially() {
-        let state = CompositorState::new(800, 600, 1.0);
-        assert!(state.plan_dirty);
-        assert!(state.cached_plan.is_none());
-        assert!(state.cached_plan_type.is_none());
-    }
-
-    #[test]
-    fn state_invalidate_plan() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-
-        // Simulate caching a plan
-        state.plan_dirty = false;
-        state.cached_plan = Some(RenderPlan::default());
-        state.cached_plan_type = Some(CachedPlanType::Simple);
-
-        // Invalidate
-        state.invalidate_plan();
-
-        assert!(state.plan_dirty);
-        assert!(state.cached_plan.is_none());
-        assert!(state.cached_plan_type.is_none());
-    }
-
-    #[test]
-    fn state_cache_plan() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-
-        let plan = RenderPlan::default();
-        state.cache_plan(plan, CachedPlanType::Feedback);
-
-        assert!(!state.plan_dirty);
-        assert!(state.cached_plan.is_some());
-        assert_eq!(state.cached_plan_type, Some(CachedPlanType::Feedback));
-    }
-
-    #[test]
-    fn state_get_cached_plan_match() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-
-        let plan = RenderPlan::default();
-        state.cache_plan(plan, CachedPlanType::Backdrop);
-
-        // Should return cached plan for matching type
-        assert!(state.get_cached_plan(CachedPlanType::Backdrop).is_some());
-    }
-
-    #[test]
-    fn state_get_cached_plan_mismatch() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-
-        let plan = RenderPlan::default();
-        state.cache_plan(plan, CachedPlanType::Backdrop);
-
-        // Should return None for different type
-        assert!(state.get_cached_plan(CachedPlanType::Simple).is_none());
-        assert!(state.get_cached_plan(CachedPlanType::Feedback).is_none());
-    }
-
-    #[test]
-    fn state_get_cached_plan_dirty() {
-        let mut state = CompositorState::new(800, 600, 1.0);
-
-        let plan = RenderPlan::default();
-        state.cache_plan(plan, CachedPlanType::Simple);
-
-        // Mark dirty
-        state.plan_dirty = true;
-
-        // Should return None when dirty
-        assert!(state.get_cached_plan(CachedPlanType::Simple).is_none());
-    }
-
-    #[test]
-    fn cached_plan_type_equality() {
-        assert_eq!(CachedPlanType::Simple, CachedPlanType::Simple);
-        assert_ne!(CachedPlanType::Simple, CachedPlanType::Feedback);
-        assert_ne!(CachedPlanType::SolidBackdrop, CachedPlanType::Backdrop);
     }
 
     // =========================================================================
