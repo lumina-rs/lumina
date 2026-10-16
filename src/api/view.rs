@@ -47,6 +47,11 @@ pub enum TransitionContent {
     /// is three lines in the card and one in the header should reflow, not
     /// double-expose two frozen copies.
     ///
+    /// Each endpoint reflows inside the same box but keeps its own padding, so
+    /// endpoints whose insets differ can break a line at different words, and
+    /// the cross-fade then shows both wrappings at once. Give the two
+    /// endpoints the same insets where their text should reflow as one.
+    ///
     /// Cost is real — layout plus text shaping for the hero subtree, per opted
     /// endpoint, per frame — so it is never the default. Font size does not
     /// interpolate (that would thrash the raster glyph atlas); reflow buys
