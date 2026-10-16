@@ -163,6 +163,7 @@ impl Compositor {
         clear_color: wgpu::Color,
         sorted_data: &SortedRenderData,
         regions: &[BackdropRegion],
+        fallback_positions: &[usize],
         time: f64,
     ) -> RenderPlan {
         let scale = self.state.scale_factor;
@@ -202,8 +203,33 @@ impl Compositor {
             load_op: LoadOp::Clear(clear_color),
         });
 
+        // Fallbacks are drawn in list order: each after the composites of
+        // the blurring regions before it. A fallback placed past the last
+        // region (or past regions dropped this frame) draws after them all.
+        let mut fallbacks_drawn = 0;
+        let mut draw_fallbacks_before = |region: usize, steps: &mut Vec<RenderStep>| {
+            let first = fallbacks_drawn;
+            fallbacks_drawn += fallback_positions[first..]
+                .iter()
+                .take_while(|&&position| position <= region)
+                .count();
+            if fallbacks_drawn > first {
+                steps.push(RenderStep {
+                    label: "Backdrop: Solid fallbacks",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::SolidRegions {
+                        first: first as u32,
+                        count: (fallbacks_drawn - first) as u32,
+                    }),
+                    effect: None,
+                    load_op: LoadOp::Load,
+                });
+            }
+        };
+
         // Steps 3-N: Per-region blur processing
         for (i, region) in regions.iter().enumerate() {
+            draw_fallbacks_before(i, &mut steps);
             let config = &region.config;
 
             // Calculate expanded rect with padding for clean blur edges.
@@ -329,6 +355,8 @@ impl Compositor {
             });
         }
 
+        draw_fallbacks_before(usize::MAX, &mut steps);
+
         // Final step: Foreground to output
         steps.push(RenderStep {
             label: "Backdrop: Foreground to output",
@@ -393,6 +421,7 @@ impl Compositor {
                     label: "SolidBackdrop: Solid regions",
                     target: RenderTarget::Output,
                     content: Some(ContentSelector::SolidRegions {
+                        first: 0,
                         count: solid_region_count,
                     }),
                     effect: None,
@@ -526,6 +555,59 @@ mod tests {
     }
 
     #[test]
+    fn fallbacks_draw_in_region_order_between_composites() {
+        use crate::compositor::backdrop::{BackdropRegion, ClipShape};
+        use crate::compositor::config::BackdropConfig;
+
+        let compositor = Compositor::create_empty(800, 600, 1.0);
+        let data = mock_sorted_data();
+        let region = BackdropRegion {
+            rect: [100.0, 100.0, 200.0, 150.0],
+            corner_radii: [0.0; 4],
+            config: BackdropConfig::default(),
+            rotation: 0.0,
+            shape: ClipShape::RoundedRect,
+        };
+        // Fallbacks listed before the first region, two between the regions,
+        // and one after both.
+        let plan = compositor.plan_backdrop(
+            wgpu::Color::BLACK,
+            &data,
+            &[region, region],
+            &[0, 1, 1, 2],
+            0.0,
+        );
+
+        let drawn: Vec<(&str, Option<ContentSelector>)> = plan
+            .steps
+            .iter()
+            .filter(|step| step.label.contains("Composite") || step.label.contains("Solid"))
+            .map(|step| (step.label, step.content.clone()))
+            .collect();
+        let fallbacks = |first, count| {
+            (
+                "Backdrop: Solid fallbacks",
+                Some(ContentSelector::SolidRegions { first, count }),
+            )
+        };
+        let composite = ("Backdrop: Composite region", None);
+        assert_eq!(
+            drawn,
+            [
+                fallbacks(0, 1),
+                composite.clone(),
+                fallbacks(1, 2),
+                composite,
+                fallbacks(3, 1),
+            ]
+        );
+        assert_eq!(
+            plan.steps.last().map(|step| step.label),
+            Some("Backdrop: Foreground to output")
+        );
+    }
+
+    #[test]
     fn test_plan_backdrop_structure() {
         use crate::compositor::backdrop::{BackdropRegion, ClipShape};
         use crate::compositor::config::BackdropConfig;
@@ -542,7 +624,7 @@ mod tests {
             shape: ClipShape::RoundedRect,
         }];
 
-        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
+        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, &[], 0.0);
 
         // Should have 6 steps:
         // 1. Background to output
@@ -621,7 +703,7 @@ mod tests {
             },
         ];
 
-        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, 0.0);
+        let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, &[], 0.0);
 
         // Should have 9 steps:
         // 2 (bg to output + scene) + 3 per region * 2 + 1 (fg to output) = 9
@@ -668,7 +750,7 @@ mod tests {
         assert_eq!(plan.steps[1].target, RenderTarget::Output);
         assert_eq!(
             plan.steps[1].content,
-            Some(ContentSelector::SolidRegions { count: 2 })
+            Some(ContentSelector::SolidRegions { first: 0, count: 2 })
         );
         assert!(matches!(plan.steps[1].load_op, LoadOp::Load));
 

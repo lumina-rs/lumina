@@ -568,7 +568,7 @@ impl Compositor {
             _ => &ctx.frame_bind_group,
         };
         // Handle SolidRegions special case - renders from solid_region_buffer
-        if let super::ContentSelector::SolidRegions { count } = selector {
+        if let super::ContentSelector::SolidRegions { first, count } = selector {
             if *count > 0 {
                 let resources = self
                     .resources
@@ -631,7 +631,7 @@ impl Compositor {
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
                 resources
                     .solid_region_buffer
-                    .draw(&mut render_pass, 0..*count);
+                    .draw(&mut render_pass, *first..*first + *count);
                 drop(render_pass);
 
                 #[cfg(feature = "gpu-profiler")]

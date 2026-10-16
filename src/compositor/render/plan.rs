@@ -161,13 +161,12 @@ pub enum ContentSelector {
         /// Last batch index (exclusive).
         end: usize,
     },
-    /// Solid backdrop regions (accessibility path).
-    ///
-    /// Renders solid-colored quads from the pre-uploaded solid region buffer.
-    /// Used when reduced_transparency is enabled on backdrop regions.
-    /// The number of quads to render is specified.
+    /// Solid fallbacks of backdrop regions with reduced transparency: quads
+    /// `first..first + count` of the pre-uploaded solid region buffer.
     SolidRegions {
-        /// Number of solid region quads to render.
+        /// First quad to draw.
+        first: u32,
+        /// Number of quads to draw.
         count: u32,
     },
 }
@@ -515,7 +514,7 @@ mod tests {
             None
         );
         assert_eq!(
-            ContentSelector::SolidRegions { count: 3 }.z_threshold(),
+            ContentSelector::SolidRegions { first: 0, count: 3 }.z_threshold(),
             None
         );
     }
@@ -533,7 +532,7 @@ mod tests {
         assert!(!ContentSelector::ZBelow(50.0).is_dynamic());
         assert!(!ContentSelector::ZAboveOrEqual(50.0).is_dynamic());
         assert!(!ContentSelector::BatchRange { start: 0, end: 5 }.is_dynamic());
-        assert!(!ContentSelector::SolidRegions { count: 3 }.is_dynamic());
+        assert!(!ContentSelector::SolidRegions { first: 0, count: 3 }.is_dynamic());
     }
 
     #[test]

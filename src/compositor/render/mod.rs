@@ -1452,15 +1452,12 @@ impl Compositor {
         // The blur radius is baked into the plan steps, so we must rebuild each frame.
         self.state.invalidate_plan();
 
-        // Accessibility: Check if any region has reduced_transparency enabled.
-        // When enabled, we skip blur effects and use solid colors instead.
-        // This respects platform preferences like macOS "Reduce transparency".
-        let any_reduced_transparency = backdrop
-            .regions
-            .iter()
-            .any(|r| r.config.reduced_transparency);
-
-        if any_reduced_transparency {
+        // A region with reduced transparency (e.g. macOS "Reduce
+        // transparency") draws its solid fallback colour instead of a blur.
+        // The others in the frame still blur; a frame where every region
+        // falls back needs no blur machinery at all.
+        let (blurred, fallbacks) = split_fallback_regions(backdrop.regions);
+        if blurred.is_empty() && !fallbacks.is_empty() {
             return self.render_with_solid_backdrop(
                 device,
                 queue,
@@ -1509,8 +1506,8 @@ impl Compositor {
         };
         let budget = self
             .state
-            .budget_backdrop_regions(backdrop.regions.len(), region_capacity);
-        let mut regions: &[BackdropRegion] = &backdrop.regions[..budget];
+            .budget_backdrop_regions(blurred.len(), region_capacity);
+        let mut regions: &[BackdropRegion] = &blurred[..budget];
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED BACKDROP RENDERING
@@ -1729,6 +1726,20 @@ impl Compositor {
                 &render_data.sorted_quads,
                 Some(render_data.min_z),
                 Some(render_data.max_z),
+            );
+        }
+        if !fallbacks.is_empty() {
+            let quads: Vec<QuadInstance> = fallbacks.iter().map(|(_, quad)| *quad).collect();
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(
+                device,
+                queue,
+                &mut resources.solid_region_buffer,
+                &mut resources.styles,
+                &quads,
             );
         }
 
@@ -1958,7 +1969,15 @@ impl Compositor {
         let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
             cached.clone()
         } else {
-            let new_plan = self.plan_backdrop(request.clear_color, &render_data, regions, time);
+            let fallback_positions: Vec<usize> =
+                fallbacks.iter().map(|(position, _)| *position).collect();
+            let new_plan = self.plan_backdrop(
+                request.clear_color,
+                &render_data,
+                regions,
+                &fallback_positions,
+                time,
+            );
             self.state
                 .cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
             new_plan
@@ -2106,14 +2125,7 @@ impl Compositor {
                 .regions
                 .iter()
                 .filter(|r| r.config.reduced_transparency)
-                .map(|region| {
-                    let (x, y, w, h) = region.bounds();
-                    QuadInstance::new()
-                        .at(x, y)
-                        .size(w, h)
-                        .color(region.config.solid_fallback_color)
-                        .corner_radii(region.corner_radii)
-                })
+                .map(BackdropRegion::solid_fallback_quad)
                 .collect();
 
             {
@@ -2327,14 +2339,7 @@ impl Compositor {
                 .regions
                 .iter()
                 .filter(|r| r.config.reduced_transparency)
-                .map(|region| {
-                    let (x, y, w, h) = region.bounds();
-                    QuadInstance::new()
-                        .at(x, y)
-                        .size(w, h)
-                        .color(region.config.solid_fallback_color)
-                        .corner_radii(region.corner_radii)
-                })
+                .map(BackdropRegion::solid_fallback_quad)
                 .collect();
             self.state.scale_and_upload_to_buffer(
                 device,
@@ -2392,4 +2397,23 @@ impl Compositor {
 
         Ok(())
     }
+}
+
+/// Splits a frame's backdrop regions into those that blur and those that
+/// fall back to a solid colour. Each fallback comes with its plain quad and
+/// how many blurring regions precede it in the list, so it draws in the
+/// list's order: after their composites, before the rest.
+fn split_fallback_regions(
+    regions: &[BackdropRegion],
+) -> (Vec<BackdropRegion>, Vec<(usize, QuadInstance)>) {
+    let mut blurred = Vec::with_capacity(regions.len());
+    let mut fallbacks = Vec::new();
+    for region in regions {
+        if region.config.reduced_transparency {
+            fallbacks.push((blurred.len(), region.solid_fallback_quad()));
+        } else {
+            blurred.push(*region);
+        }
+    }
+    (blurred, fallbacks)
 }
