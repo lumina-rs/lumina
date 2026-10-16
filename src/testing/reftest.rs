@@ -48,7 +48,11 @@ impl RenderDiff {
             max_difference: 0,
             bounds: None,
         };
-        let pixels = reference.chunks_exact(4).zip(test.chunks_exact(4));
+        let pixels = reference
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(test.as_chunks::<4>().0);
         for (index, (a, b)) in pixels.enumerate() {
             let difference = pixel_difference(a, b);
             if difference == 0 {
@@ -254,8 +258,10 @@ fn save_mismatch(
 /// to see even when it differs by a single level.
 fn diff_image(reference: &[u8], test: &[u8]) -> Vec<u8> {
     reference
-        .chunks_exact(4)
-        .zip(test.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(test.as_chunks::<4>().0)
         .flat_map(|(a, b)| match pixel_difference(a, b) {
             0 => {
                 let luma = (u16::from(a[0]) * 2 + u16::from(a[1]) * 5 + u16::from(a[2])) / 8;
