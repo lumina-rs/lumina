@@ -446,6 +446,29 @@ mod proptests {
             prop_assert!(!spring.velocity.is_nan(), "Spring1D velocity is NaN");
         }
 
+        #[test]
+        fn critically_damped_spring1d_never_overshoots(
+            start in -1000.0_f32..1000.0,
+            target in -1000.0_f32..1000.0,
+            stiffness in 10.0_f32..1000.0,
+            fps in prop::sample::select(vec![20.0_f32, 30.0, 60.0, 120.0, 240.0]),
+        ) {
+            // Critical damping is the fastest approach that never passes the
+            // target, and the sub-stepped integrator keeps that at every
+            // frame rate: each step moves toward the target, never past it.
+            let mut spring = Spring1D::new(start).configure(stiffness, 1.0);
+            spring.set_target(target);
+            let toward = (target - start).signum();
+            let mut previous = start;
+            for _ in 0..(5.0 * fps) as usize {
+                spring.update(1.0 / fps);
+                let x = spring.position();
+                prop_assert!((x - previous) * toward >= 0.0, "turned back to {x} from {previous}");
+                prop_assert!((target - x) * toward >= 0.0, "passed {target}, at {x}");
+                previous = x;
+            }
+        }
+
         // --- Spring (2D) property tests ---
 
         #[test]
@@ -746,6 +769,62 @@ mod tests {
             "initial velocity should launch the spring: moving={}, resting={}",
             moving.position(),
             resting.position()
+        );
+    }
+
+    #[test]
+    fn under_damped_spring1d_rings_past_its_target_and_back() {
+        for fps in [20.0, 60.0, 240.0] {
+            let mut spring = Spring1D::new(20.0).configure(200.0, 0.5);
+            spring.set_target(200.0);
+            let positions: Vec<f32> = (0..(2.0 * fps) as usize)
+                .map(|_| {
+                    spring.update(1.0 / fps);
+                    spring.position()
+                })
+                .collect();
+            let (peak, &highest) = positions
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .expect("positions");
+            // Damping 0.5 overshoots by 16% of the 180 px travel in closed
+            // form; the integrator keeps most of it even at 20 fps.
+            assert!(highest > 218.0, "{fps} fps: peaks at {highest}");
+            assert!(
+                positions[peak..].iter().any(|&x| x < 200.0),
+                "{fps} fps: never swings back under the target"
+            );
+        }
+    }
+
+    #[test]
+    fn spring1d_retarget_carries_its_velocity() {
+        let mut moving = Spring1D::new(50.0).configure(180.0, 1.0);
+        moving.set_target(350.0);
+        for _ in 0..5 {
+            moving.update(1.0 / 20.0);
+        }
+        let (position, velocity) = (moving.position(), moving.velocity);
+        assert!(velocity > 0.0, "heading for 350");
+
+        moving.set_target(50.0);
+        assert_eq!(
+            (moving.position(), moving.velocity),
+            (position, velocity),
+            "retargeting moves nothing by itself"
+        );
+        // Turned back, the moving spring's momentum still carries it right,
+        // so after a step it is right of a spring set off from rest there.
+        let mut restarted = Spring1D::new(position).configure(180.0, 1.0);
+        restarted.set_target(50.0);
+        moving.update(1.0 / 20.0);
+        restarted.update(1.0 / 20.0);
+        assert!(
+            moving.position() > restarted.position(),
+            "momentum lost: {} vs {} from rest",
+            moving.position(),
+            restarted.position()
         );
     }
 

@@ -836,6 +836,31 @@ mod tests {
     }
 
     #[test]
+    fn each_segment_eases_over_its_own_span() {
+        let anim = KeyframeAnimation::new(1.0)
+            .keyframe(0.0, 0.0_f32)
+            .keyframe(0.5, 100.0)
+            .keyframe(1.0, 300.0)
+            .timing(TimingFunction::EaseInOut);
+        let at = |elapsed: f32| {
+            let mut anim = anim.clone();
+            anim.update(elapsed);
+            anim.value().expect("keyframes")
+        };
+        // Every keyframe is reached, the middle one and the last included.
+        assert_eq!(at(0.5), 100.0);
+        assert_eq!(at(1.0), 300.0);
+        // The symmetric ease passes each segment's middle at its middle value...
+        assert!((at(0.25) - 50.0).abs() < 1e-3);
+        assert!((at(0.75) - 200.0).abs() < 1e-3);
+        // ...and eases out of and into each keyframe, the second segment too.
+        let eased = TimingFunction::EaseInOut.evaluate(0.2);
+        assert!(eased < 0.2);
+        assert!((at(0.6) - (100.0 + 200.0 * eased)).abs() < 1e-3);
+        assert!((at(0.9) - (300.0 - 200.0 * eased)).abs() < 1e-3);
+    }
+
+    #[test]
     fn progress_during_pingpong() {
         let mut anim = KeyframeAnimation::new(1.0)
             .keyframe(0.0, 0.0_f32)
