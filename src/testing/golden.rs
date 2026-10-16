@@ -417,13 +417,18 @@ impl GoldenTest {
         if let Some(adapter) = &self.adapter {
             adapter.save(&self.root)?;
         }
-        Ok(ComparisonResult {
+        Ok(Self::written(width, height))
+    }
+
+    /// The result of a call that wrote an image rather than comparing one.
+    fn written(width: u32, height: u32) -> ComparisonResult {
+        ComparisonResult {
             matches: true,
             mean_error: 0.0,
             max_error: 0,
             differing_pixels: 0,
             total_pixels: (width * height) as usize,
-        })
+        }
     }
 
     /// Refuses to compare against baselines from another GPU unless
@@ -447,6 +452,11 @@ impl GoldenTest {
 
     /// Compares rendered pixels against the named golden image.
     ///
+    /// With `LUMINA_RENDER_DIR` set, nothing is compared: the render is
+    /// collected for review under the golden's path instead (see
+    /// [`capture`](super::capture)), so a family not yet moved off stored
+    /// images still shows in a review.
+    ///
     /// A mismatch leaves `{name}_actual.png` and `{name}_diff.png` beside the
     /// golden for inspection. Every comparison that runs, and every rewrite of
     /// the golden, first removes the pair an earlier one left, so a pair on
@@ -467,6 +477,12 @@ impl GoldenTest {
     ) -> Result<ComparisonResult, GoldenTestError> {
         let golden_path = self.golden_path(name);
 
+        if super::render_dir().is_some() {
+            let review_name = self.subdir.join(name);
+            super::capture(&review_name.to_string_lossy(), rendered, width, height)
+                .map_err(|error| GoldenTestError::ImageError(error.to_string()))?;
+            return Ok(Self::written(width, height));
+        }
         // UPDATE_GOLDEN mode writes (or creates) the baseline instead of comparing
         if self.create_if_missing {
             return self.write_baseline(name, rendered, width, height);
