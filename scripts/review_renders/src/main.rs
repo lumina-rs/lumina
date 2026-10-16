@@ -195,6 +195,12 @@ fn main() -> ExitCode {
         scenes - changes.len()
     );
 
+    // The run writes which GPU drew it (lumina's `testing::RENDERER_FILE`);
+    // both sides share it, since the script re-renders a base drawn elsewhere.
+    let summary = match std::fs::read_to_string(head.join("RENDERER")) {
+        Ok(renderer) => format!("{summary}. Rendered on {}", renderer.trim()),
+        Err(_) => summary,
+    };
     let mut html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\

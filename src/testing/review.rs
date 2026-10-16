@@ -94,6 +94,36 @@ pub fn capture(
     }
 }
 
+/// The file, beside a run's renders, naming the GPU that drew them.
+pub const RENDERER_FILE: &str = "RENDERER";
+
+/// Records the GPU this run renders on in [`RENDERER_FILE`], beside the
+/// renders [`capture`] collects, and returns its path. With
+/// `LUMINA_RENDER_DIR` unset this does nothing and returns `Ok(None)`.
+///
+/// Two runs' renders agree byte for byte only when one renderer drew both,
+/// so a review that reuses earlier renders compares this record first. A
+/// driver update counts as another renderer.
+pub fn record_renderer(info: &wgpu::AdapterInfo) -> Result<Option<PathBuf>, CaptureError> {
+    match render_dir() {
+        Some(dir) => record_renderer_into(&dir, info).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// [`record_renderer`] into an explicit directory.
+fn record_renderer_into(dir: &Path, info: &wgpu::AdapterInfo) -> Result<PathBuf, CaptureError> {
+    std::fs::create_dir_all(dir).map_err(CaptureError::Io)?;
+    let path = dir.join(RENDERER_FILE);
+    let driver = format!("{} {}", info.driver, info.driver_info);
+    let record = match driver.trim() {
+        "" => format!("{} ({:?})\n", info.name, info.backend),
+        driver => format!("{} ({:?}, {driver})\n", info.name, info.backend),
+    };
+    std::fs::write(&path, record).map_err(CaptureError::Io)?;
+    Ok(path)
+}
+
 /// [`capture`] into an explicit directory.
 fn capture_into(
     dir: &Path,
@@ -181,6 +211,41 @@ mod tests {
                 "{name:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_renderer_record_names_the_gpu_and_its_driver() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let info = wgpu::AdapterInfo {
+            name: "Test GPU".into(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            device_pci_bus_id: String::new(),
+            driver: "testdriver".into(),
+            driver_info: "1.2.3".into(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: Some(false),
+            limit_bucket: None,
+        };
+        let path = record_renderer_into(dir.path(), &info).expect("recorded");
+        assert_eq!(path, dir.path().join(RENDERER_FILE));
+        let record = std::fs::read_to_string(&path).expect("readable");
+        assert_eq!(record, "Test GPU (Vulkan, testdriver 1.2.3)\n");
+
+        // Metal reports no driver; the record leaves the gap out.
+        let metal = wgpu::AdapterInfo {
+            name: "Test GPU".into(),
+            backend: wgpu::Backend::Metal,
+            driver: String::new(),
+            driver_info: String::new(),
+            ..info
+        };
+        record_renderer_into(dir.path(), &metal).expect("recorded");
+        let record = std::fs::read_to_string(&path).expect("readable");
+        assert_eq!(record, "Test GPU (Metal)\n");
     }
 
     #[test]

@@ -214,3 +214,13 @@ mod hdr10;
 
 #[path = "visual/text_snapping.rs"]
 mod text_snapping;
+
+/// Records the GPU this run renders on beside the renders a review collects,
+/// so a review reuses earlier renders only when the same renderer drew them.
+#[test]
+#[ignore = "requires GPU backend"]
+fn review_records_the_renderer() {
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(1, 1))).expect("context");
+    lumina::testing::record_renderer(ctx.adapter_info()).expect("record");
+}

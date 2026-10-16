@@ -69,5 +69,7 @@ pub use harness::{HarnessError, HeadlessTestHarness};
 pub use probe::{Probe, ProbeImage};
 pub use probe_render::{ElementRect, PixelRect, ProbeGeometry, ProbeRenderError, ProbeRenderer};
 pub use reftest::{Fuzz, RenderDiff, RenderMismatch, compare_renders};
-pub use review::{CaptureError, RENDER_DIR_VAR, capture, render_dir};
+pub use review::{
+    CaptureError, RENDER_DIR_VAR, RENDERER_FILE, capture, record_renderer, render_dir,
+};
 pub use scene_builder::TestSceneBuilder;
