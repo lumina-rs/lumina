@@ -1,11 +1,10 @@
-//! Golden tests for scroll timelines: styles driven by scroll position,
-//! evaluated after layout and rendered through the clipped-scene path the
-//! production frame loop uses.
+//! Scroll timelines: styles driven by scroll position, evaluated after
+//! layout and rendered through the clipped-scene path the production frame
+//! loop uses. Each driven frame must equal the same page with the style the
+//! timeline should produce baked in.
 //!
-//! Run with:
 //! ```bash
 //! cargo test --features testing --test visual scroll_timeline -- --ignored
-//! UPDATE_GOLDEN=1 cargo test --features testing --test visual scroll_timeline -- --ignored
 //! ```
 
 use lumina::api::{
@@ -13,8 +12,8 @@ use lumina::api::{
     ViewRange,
 };
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::layout::ViewTree;
-use lumina::testing::GoldenTest;
+use lumina::layout::{InteractionContext, ViewTree};
+use lumina::testing::{Fuzz, capture, compare_renders};
 use lumina::{Radius, Space};
 
 const W: u32 = 240;
@@ -82,19 +81,23 @@ fn render_scrolled(ctx: &mut HeadlessContext, tree: &mut ViewTree, scroll: f32) 
         .expect("Render failed")
 }
 
-fn compare(ctx: &HeadlessContext, name: &str, pixels: &[u8]) {
-    let result = GoldenTest::from_env("tests/golden")
-        .with_subdir("scroll_timeline")
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info())
-        .compare(name, pixels, W, H)
-        .expect("Golden comparison failed");
-    assert!(
-        result.matches,
-        "{name}: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+/// The page with `key`'s base style changed by `bake`, standing in for what
+/// a timeline should have made of it.
+fn baked(key: &'static str, bake: fn(Style) -> Style) -> ViewTree {
+    page(&move |k, view| {
+        if k == key {
+            view.with_style(bake)
+        } else {
+            view
+        }
+    })
+}
+
+/// The driven frame equals the baked one exactly, and goes to review.
+fn assert_matches_baked(name: &str, driven: &[u8], expected: &[u8]) {
+    compare_renders(name, expected, driven, W, H, Fuzz::EXACT)
+        .expect("the driven frame equals its static equivalent");
+    capture(name, driven, W, H).expect("capture");
 }
 
 /// `b3` rises 60px and fades in from 0.2 as it enters the viewport; rendered
@@ -103,7 +106,7 @@ fn compare(ctx: &HeadlessContext, name: &str, pixels: &[u8]) {
 /// the frame for the offset it paints, never a stale one.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_view_entry_midway() {
+fn view_entry_midway() {
     let mut ctx = context();
     let entry = |key: &str, view: View| {
         if key == "b3" {
@@ -133,31 +136,19 @@ fn golden_view_entry_midway() {
         .expect("b3 has progress");
     assert!((progress - 0.5).abs() < 1e-4, "progress {progress}");
 
-    let mut baked = page(&|key, view| {
-        if key == "b3" {
-            view.with_style(|s| s.translation(0.0, 30.0).subtree_opacity(0.6))
-        } else {
-            view
-        }
-    });
-    let expected = render_scrolled(&mut ctx, &mut baked, scroll);
-    let differing = driven.iter().zip(&expected).filter(|(a, b)| a != b).count();
-    assert_eq!(
-        differing, 0,
-        "driven frame differs from its static equivalent in {differing} bytes"
-    );
-
-    compare(&ctx, "view_entry_midway", &driven);
+    let mut expected = baked("b3", |s| s.translation(0.0, 30.0).subtree_opacity(0.6));
+    let expected = render_scrolled(&mut ctx, &mut expected, scroll);
+    assert_matches_baked("scroll_timeline/view_entry_midway", &driven, &expected);
 }
 
-/// `b0` shrinks to half size and fades to 0.3 over the page's whole range;
-/// rendered a quarter of the way down.
+/// `b2` shrinks to half size and fades to 0.3 over the page's whole range;
+/// rendered a quarter of the way down, where it is in full view.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_scroll_root_quarter() {
+fn scroll_root_quarter() {
     let mut ctx = context();
     let mut tree = page(&|key, view| {
-        if key == "b0" {
+        if key == "b2" {
             view.scroll_timeline(ScrollTimeline::scroll().source(ScrollSource::Root))
                 .scroll_style(StyleOverride::new().scale(0.5).subtree_opacity(0.3))
         } else {
@@ -169,17 +160,25 @@ fn golden_scroll_root_quarter() {
     let driven = render_scrolled(&mut ctx, &mut tree, scroll);
     let progress = ctx
         .interaction_state_mut()
-        .scroll_progress("b0")
-        .expect("b0 has progress");
+        .scroll_progress("b2")
+        .expect("b2 has progress");
     assert!((progress - 0.25).abs() < 1e-4, "progress {progress}");
-    compare(&ctx, "scroll_root_quarter", &driven);
+    // b2's top is 16 + 2 × 92 = 200 in content space; the subject must be
+    // in full view for the frame to show what the timeline did to it.
+    let top = 16.0 + 2.0 * (BOX + GAP) - scroll;
+    assert!(top >= 0.0 && top + BOX <= H as f32, "b2 in view at {top}");
+
+    // A quarter of the way from 1 to 0.5 and from 1 to 0.3.
+    let mut expected = baked("b2", |s| s.scale_uniform(0.875).subtree_opacity(0.825));
+    let expected = render_scrolled(&mut ctx, &mut expected, scroll);
+    assert_matches_baked("scroll_timeline/scroll_root_quarter", &driven, &expected);
 }
 
 /// A hovered box keeps its hover translation even while its scroll keyframes
 /// ask for another: interaction states sit above scroll keyframes.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_hover_wins_over_keyframes() {
+fn hover_wins_over_keyframes() {
     let mut ctx = context();
     let mut tree = page(&|key, view| {
         if key == "b1" {
@@ -202,5 +201,14 @@ fn golden_hover_wins_over_keyframes() {
         .scroll_progress("b1")
         .expect("b1 has progress");
     assert!(progress > 0.0 && progress < 1.0, "mid-cover: {progress}");
-    compare(&ctx, "hover_wins_over_keyframes", &driven);
+
+    // The hover translation replaces the keyframes' rather than adding to it.
+    *ctx.interaction_state_mut() = InteractionContext::new();
+    let mut expected = baked("b1", |s| s.translation(-40.0, 0.0));
+    let expected = render_scrolled(&mut ctx, &mut expected, 60.0);
+    assert_matches_baked(
+        "scroll_timeline/hover_wins_over_keyframes",
+        &driven,
+        &expected,
+    );
 }

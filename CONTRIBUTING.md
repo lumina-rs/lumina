@@ -88,11 +88,10 @@ AI-generated code is welcome. The bar is the same as for any contribution: clear
 
 3. **Document public APIs.** `#![warn(missing_docs)]` is enforced. Every public item needs a doc comment that explains what it does and when you'd use it. Not boilerplate — actual useful documentation.
 
-4. **Golden image tests for visual changes.** Lumina's rendering pipeline has visual regression tests. If your change affects rendering output:
-   - Add or update golden image tests
-   - Run `UPDATE_GOLDEN=1 cargo test --features testing` to generate baselines
-   - Visually inspect the output — pixel-perfect correctness matters for a rendering engine
-   - Include baseline images in the PR
+4. **Visual tests for visual changes.** If your change affects rendering output:
+   - Test what the change promises: assert on the rendered pixels, or compare two renders of the same picture made in one run (`lumina::testing::compare_renders`). No test compares against stored images, so they run on any GPU.
+   - Run `scripts/review_renders.sh` and look at every scene it reports as moved — pixel-perfect correctness matters for a rendering engine. Say in the PR which moves you intended.
+   - Older tests are moving off stored reference images. Until a test has moved, its images compare only on the GPU that rendered them; a maintainer re-renders them.
 
 5. **`#![deny(unsafe_code)]` in public API.** The few places where `unsafe` is necessary (GPU buffer mapping, platform FFI) are carefully isolated. Don't add new `unsafe` without a compelling reason and thorough review.
 
@@ -231,11 +230,11 @@ cargo test --lib
 # Run all tests including integration
 cargo test
 
-# Golden image tests
-cargo test --features testing
+# Visual tests (GPU required)
+cargo test --features testing -- --ignored
 
-# Update golden baselines
-UPDATE_GOLDEN=1 cargo test --features testing
+# Every rendered scene your branch changed, side by side
+scripts/review_renders.sh
 
 # Verify minimal builds
 cargo check --no-default-features

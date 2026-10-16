@@ -1284,7 +1284,8 @@ impl Compositor {
     pub fn set_scale_factor(&mut self, scale: f32) {
         let clamped = scale.max(0.001); // Prevent division by zero
         self.state.scale_factor = clamped;
-        self.state.invalidate_plan(); // Physical rect calculations change
+        // Cached blurs were captured at the old density.
+        self.state.blur_cache.clear();
 
         // Propagate to TextRenderer for consistent HiDPI text rendering
         #[cfg(feature = "text")]
@@ -2182,7 +2183,6 @@ impl Compositor {
 
         self.state.feedback_config = Some(config);
         self.state.feedback_needs_clear = true; // Clear on first frame
-        self.state.invalidate_plan(); // Plan structure changed
         Ok(())
     }
 
@@ -2192,7 +2192,6 @@ impl Compositor {
     /// frame will not be fed back to the next frame.
     pub fn disable_feedback(&mut self) {
         self.state.feedback_config = None;
-        self.state.invalidate_plan(); // Plan structure changed
     }
 
     /// Updates the feedback configuration without resetting the feedback buffer.
@@ -2210,14 +2209,9 @@ impl Compositor {
     /// config.rotation = 0.01 * intensity;
     /// compositor.update_feedback(config);
     /// ```
-    ///
-    /// Note: For animated feedback, the cached render plan is invalidated each
-    /// frame the config changes. This is correct but provides no caching benefit.
-    /// For maximum performance with static UIs, avoid calling this every frame.
     pub fn update_feedback(&mut self, config: FeedbackConfig) {
         if self.state.feedback_config.is_some() {
             self.state.feedback_config = Some(config);
-            self.state.invalidate_plan(); // Config values embedded in plan
         }
     }
 

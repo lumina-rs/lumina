@@ -25,7 +25,7 @@ mod simple;
 pub(crate) use executor::ExecutionContext;
 #[cfg(feature = "text")]
 pub(crate) use params::InstanceRange;
-pub(crate) use params::{CompositeGeometry, FeedbackTarget, Viewport};
+pub(crate) use params::{CompositeGeometry, Viewport};
 
 #[cfg(feature = "text")]
 pub(crate) use plan::{BatchRef, TextBatchRange};
@@ -39,7 +39,6 @@ use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
-use crate::compositor::state::CachedPlanType;
 #[cfg(not(feature = "text"))]
 use crate::compositor::state::SortedRenderData;
 
@@ -954,15 +953,7 @@ impl Compositor {
                 occlusion,
             };
 
-            // Build and execute the render plan (with caching)
-            let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Simple) {
-                cached.clone()
-            } else {
-                let new_plan = self.plan_simple(request.clear_color, &render_data);
-                self.state
-                    .cache_plan(new_plan.clone(), CachedPlanType::Simple);
-                new_plan
-            };
+            let plan = self.plan_simple(request.clear_color, &render_data);
             self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
@@ -1042,15 +1033,7 @@ impl Compositor {
                 occlusion,
             };
 
-            // Build and execute the render plan (with caching)
-            let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Simple) {
-                cached.clone()
-            } else {
-                let new_plan = self.plan_simple(request.clear_color, &render_data);
-                self.state
-                    .cache_plan(new_plan.clone(), CachedPlanType::Simple);
-                new_plan
-            };
+            let plan = self.plan_simple(request.clear_color, &render_data);
             self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
         }
 
@@ -1351,14 +1334,7 @@ impl Compositor {
             render_data
         };
 
-        // Build and execute render plan (with caching)
-        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Feedback) {
-            cached.clone()
-        } else if let Some(new_plan) = self.plan_feedback(request.clear_color, &render_data) {
-            self.state
-                .cache_plan(new_plan.clone(), CachedPlanType::Feedback);
-            new_plan
-        } else {
+        let Some(plan) = self.plan_feedback(request.clear_color, &render_data) else {
             return Ok(());
         };
 
@@ -1432,10 +1408,17 @@ impl Compositor {
         instances: &[QuadInstance],
         foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
-        // TODO: Full feedback + backdrop integration
-        // For now, feedback is only supported with simple path.
-        // Users can still use feedback for visualizers, just not combined with backdrop blur.
+        // A feedback frame has no backdrop pass, so its regions are left out
+        // of the frame and reported.
         if self.state.feedback_config.is_some() {
+            if let Some(backdrop) = request.backdrop.as_ref()
+                && !backdrop.regions.is_empty()
+            {
+                self.state.fidelity.note_dropped(
+                    crate::compositor::Dropped::FeedbackBackdrop,
+                    backdrop.regions.len(),
+                );
+            }
             // Combine foreground and background for feedback path
             let mut all_instances = instances.to_vec();
             all_instances.extend_from_slice(foreground_instances);
@@ -1447,20 +1430,12 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
 
-        // Invalidate cached plan — backdrop regions carry per-material blur config
-        // that changes when materials change (e.g., toggling the regular and clear glass presets).
-        // The blur radius is baked into the plan steps, so we must rebuild each frame.
-        self.state.invalidate_plan();
-
-        // Accessibility: Check if any region has reduced_transparency enabled.
-        // When enabled, we skip blur effects and use solid colors instead.
-        // This respects platform preferences like macOS "Reduce transparency".
-        let any_reduced_transparency = backdrop
-            .regions
-            .iter()
-            .any(|r| r.config.reduced_transparency);
-
-        if any_reduced_transparency {
+        // A region with reduced transparency (e.g. macOS "Reduce
+        // transparency") draws its solid fallback colour instead of a blur.
+        // The others in the frame still blur; a frame where every region
+        // falls back needs no blur machinery at all.
+        let (blurred, fallbacks) = split_fallback_regions(backdrop.regions);
+        if blurred.is_empty() && !fallbacks.is_empty() {
             return self.render_with_solid_backdrop(
                 device,
                 queue,
@@ -1509,8 +1484,8 @@ impl Compositor {
         };
         let budget = self
             .state
-            .budget_backdrop_regions(backdrop.regions.len(), region_capacity);
-        let mut regions: &[BackdropRegion] = &backdrop.regions[..budget];
+            .budget_backdrop_regions(blurred.len(), region_capacity);
+        let mut regions: &[BackdropRegion] = &blurred[..budget];
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED BACKDROP RENDERING
@@ -1731,6 +1706,20 @@ impl Compositor {
                 Some(render_data.max_z),
             );
         }
+        if !fallbacks.is_empty() {
+            let quads: Vec<QuadInstance> = fallbacks.iter().map(|(_, quad)| *quad).collect();
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(
+                device,
+                queue,
+                &mut resources.solid_region_buffer,
+                &mut resources.styles,
+                &quads,
+            );
+        }
 
         // Sync styles to GPU after quad upload populated them
         {
@@ -1794,7 +1783,8 @@ impl Compositor {
             .collect();
 
         // Calculate position-dependent data for each region.
-        // These are used both for uniforms AND for the ExecutionContext (to handle cached plans).
+        // Used for the uniforms and for the ExecutionContext, which the executor
+        // reads in place of the plan steps' own copies.
         let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
         let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
         let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(regions.len());
@@ -1949,23 +1939,17 @@ impl Compositor {
             }
         }
 
-        // =========================================================================
-        // Build and execute render plan (with caching)
-        // =========================================================================
-        // Note: The plan uses BelowContentBoundary/AtOrAboveContentBoundary selectors
-        // which compute the z-threshold dynamically from sorted_data at selection time.
-        // This means the cached plan works correctly even if content z-indices change.
-        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::Backdrop) {
-            cached.clone()
-        } else {
-            let new_plan = self.plan_backdrop(request.clear_color, &render_data, regions, time);
-            self.state
-                .cache_plan(new_plan.clone(), CachedPlanType::Backdrop);
-            new_plan
-        };
+        let fallback_positions: Vec<usize> =
+            fallbacks.iter().map(|(position, _)| *position).collect();
+        let plan = self.plan_backdrop(
+            request.clear_color,
+            &render_data,
+            regions,
+            &fallback_positions,
+            time,
+        );
 
-        // Calculate fresh blit source_rects for each region based on current positions.
-        // The cached plan may have stale source_rect values if regions have moved.
+        // Blit source rects for each region at its current position.
         let blit_source_rects: Vec<[f32; 4]> = expanded_rects
             .iter()
             .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
@@ -2106,14 +2090,7 @@ impl Compositor {
                 .regions
                 .iter()
                 .filter(|r| r.config.reduced_transparency)
-                .map(|region| {
-                    let (x, y, w, h) = region.bounds();
-                    QuadInstance::new()
-                        .at(x, y)
-                        .size(w, h)
-                        .color(region.config.solid_fallback_color)
-                        .corner_radii(region.corner_radii)
-                })
+                .map(BackdropRegion::solid_fallback_quad)
                 .collect();
 
             {
@@ -2327,14 +2304,7 @@ impl Compositor {
                 .regions
                 .iter()
                 .filter(|r| r.config.reduced_transparency)
-                .map(|region| {
-                    let (x, y, w, h) = region.bounds();
-                    QuadInstance::new()
-                        .at(x, y)
-                        .size(w, h)
-                        .color(region.config.solid_fallback_color)
-                        .corner_radii(region.corner_radii)
-                })
+                .map(BackdropRegion::solid_fallback_quad)
                 .collect();
             self.state.scale_and_upload_to_buffer(
                 device,
@@ -2356,18 +2326,7 @@ impl Compositor {
             resources.solid_region_buffer.len() as u32
         };
 
-        // Build and execute render plan (with caching)
-        // Note: The plan uses dynamic content boundary selectors, so the cached plan
-        // works correctly even if content z-indices change.
-        let plan = if let Some(cached) = self.state.get_cached_plan(CachedPlanType::SolidBackdrop) {
-            cached.clone()
-        } else {
-            let new_plan =
-                self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
-            self.state
-                .cache_plan(new_plan.clone(), CachedPlanType::SolidBackdrop);
-            new_plan
-        };
+        let plan = self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
 
         let ctx = ExecutionContext {
             sorted_data: &render_data,
@@ -2392,4 +2351,23 @@ impl Compositor {
 
         Ok(())
     }
+}
+
+/// Splits a frame's backdrop regions into those that blur and those that
+/// fall back to a solid colour. Each fallback comes with its plain quad and
+/// how many blurring regions precede it in the list, so it draws in the
+/// list's order: after their composites, before the rest.
+fn split_fallback_regions(
+    regions: &[BackdropRegion],
+) -> (Vec<BackdropRegion>, Vec<(usize, QuadInstance)>) {
+    let mut blurred = Vec::with_capacity(regions.len());
+    let mut fallbacks = Vec::new();
+    for region in regions {
+        if region.config.reduced_transparency {
+            fallbacks.push((blurred.len(), region.solid_fallback_quad()));
+        } else {
+            blurred.push(*region);
+        }
+    }
+    (blurred, fallbacks)
 }

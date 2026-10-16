@@ -8,7 +8,11 @@
 //!
 //! - [`HeadlessTestHarness`]: Low-level harness for basic SDF quad rendering
 //! - [`CompositorTestHarness`]: High-level harness for compositor features
-//! - [`GoldenTest`]: Golden image comparison utility
+//! - [`compare_renders`]: a reftest, two renders of one picture compared in
+//!   the run that made them
+//! - [`capture`]: collects a render for review when `LUMINA_RENDER_DIR` is
+//!   set (`scripts/review_renders.sh` compares two runs)
+//! - [`GoldenTest`]: stored-image comparison, being retired family by family
 //! - [`TestSceneBuilder`]: Factory for creating common test scenes
 //! - [`BlurQualityAnalyzer`]: Blur quality analysis (halo detection, etc.)
 //! - [`Probe`], [`ProbeRenderer`], [`FitReport`]: the glass probe suite, its
@@ -48,6 +52,8 @@ mod harness;
 mod no_text_parity_tests;
 mod probe;
 mod probe_render;
+mod reftest;
+mod review;
 mod scene_builder;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
@@ -62,4 +68,6 @@ pub use golden::{
 pub use harness::{HarnessError, HeadlessTestHarness};
 pub use probe::{Probe, ProbeImage};
 pub use probe_render::{ElementRect, PixelRect, ProbeGeometry, ProbeRenderError, ProbeRenderer};
+pub use reftest::{Fuzz, RenderDiff, RenderMismatch, compare_renders};
+pub use review::{CaptureError, RENDER_DIR_VAR, capture, render_dir};
 pub use scene_builder::TestSceneBuilder;

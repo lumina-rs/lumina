@@ -12,28 +12,8 @@ use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 
-use super::FeedbackTarget;
 #[cfg(feature = "text")]
 use super::{InstanceRange, Viewport};
-
-/// The feedback view to render into this frame: the buffer *opposite* the one
-/// being read, so the ping-pong writes frame N while frame N-1 stays readable.
-fn feedback_target_view(
-    resources: &CompositorResources,
-    feedback: FeedbackTarget,
-) -> Result<&wgpu::TextureView, CompositorError> {
-    if feedback.current_buffer == 0 {
-        resources
-            .feedback_view_b
-            .as_ref()
-            .ok_or_else(|| CompositorError::RenderFailed("Feedback B".to_string()))
-    } else {
-        resources
-            .feedback_view_a
-            .as_ref()
-            .ok_or_else(|| CompositorError::RenderFailed("Feedback A".to_string()))
-    }
-}
 
 /// Records `draws` into a load-preserving render pass targeting a feedback
 /// buffer, wrapping the gpu-profiler timestamp-query lifecycle.
@@ -98,7 +78,7 @@ fn draw_to_feedback_target(
 pub(super) fn render_quad_batch_to_feedback_target(
     resources: &CompositorResources,
     encoder: &mut wgpu::CommandEncoder,
-    feedback: FeedbackTarget,
+    target: &wgpu::TextureView,
     start: u32,
     count: u32,
     frame_bind_group: &wgpu::BindGroup,
@@ -110,8 +90,6 @@ pub(super) fn render_quad_batch_to_feedback_target(
     >,
 ) -> Result<(), CompositorError> {
     use crate::compositor::texture_batching;
-
-    let target = feedback_target_view(resources, feedback)?;
 
     draw_to_feedback_target(
         encoder,
@@ -150,7 +128,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    feedback: FeedbackTarget,
+    target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
@@ -175,8 +153,6 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         .text_instance_buffer
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
-
-    let target = feedback_target_view(resources, feedback)?;
 
     let text_uniforms =
         TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
@@ -213,7 +189,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    feedback: FeedbackTarget,
+    target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
@@ -238,8 +214,6 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         .styled_text_instance_buffer
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
-
-    let target = feedback_target_view(resources, feedback)?;
 
     let text_uniforms =
         TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
@@ -278,7 +252,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    feedback: FeedbackTarget,
+    target: &wgpu::TextureView,
     range: InstanceRange,
     config: &VibrantTextConfig,
     viewport: Viewport,
@@ -305,8 +279,6 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
     let scene_view = &resources.render_targets.scene.view;
-
-    let target = feedback_target_view(resources, feedback)?;
 
     // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
     // viewport content to fill the entire (bucketed) scene texture. The screen_pos

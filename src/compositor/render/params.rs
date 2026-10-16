@@ -51,14 +51,3 @@ pub(crate) struct InstanceRange {
     /// Number of instances to draw.
     pub count: u32,
 }
-
-/// Feedback target selection.
-///
-/// Identifies which ping-pong buffer to render feedback effects into.
-/// Wraps the `current_buffer: usize` index to give it a semantic name
-/// and prevent confusion with other `usize` parameters.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FeedbackTarget {
-    /// Index of the current feedback buffer (ping-pong selection).
-    pub current_buffer: usize,
-}

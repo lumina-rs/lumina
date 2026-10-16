@@ -33,8 +33,10 @@ struct FeedbackUniforms {
     warp_param3: f32,
     // Whether to use additive blending (0 = normal, 1 = additive)
     additive: u32,
+    // Width over height of the buffers
+    aspect: f32,
     // Padding for 16-byte alignment
-    _padding: vec2<f32>,
+    _padding: f32,
 }
 
 @group(0) @binding(0)
@@ -134,12 +136,14 @@ fn apply_transform(uv: vec2<f32>) -> vec2<f32> {
     // Apply zoom (scale around center)
     centered = centered / uniforms.zoom;
 
-    // Apply rotation
+    // Rotate in pixel proportions: x measured in heights, so a square on
+    // a wide frame turns as a square rather than shearing.
     let cos_r = cos(uniforms.rotation);
     let sin_r = sin(uniforms.rotation);
+    let p = vec2<f32>(centered.x * uniforms.aspect, centered.y);
     let rotated = vec2<f32>(
-        centered.x * cos_r - centered.y * sin_r,
-        centered.x * sin_r + centered.y * cos_r
+        (p.x * cos_r - p.y * sin_r) / uniforms.aspect,
+        p.x * sin_r + p.y * cos_r
     );
 
     // Apply translation and recenter
@@ -162,11 +166,9 @@ fn fs_feedback(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample the feedback texture
     var color = textureSample(feedback_texture, feedback_sampler, clamped_uv);
 
-    // Apply decay (alpha reduction)
+    // Decay fades coverage, so the frame fades toward the colour the
+    // target was cleared to: 0 keeps nothing, 1 keeps everything.
     color.a *= uniforms.decay;
-
-    // Also decay RGB to prevent "burning in" of bright spots
-    color = vec4<f32>(color.rgb * uniforms.decay, color.a);
 
     // Fade to transparent at edges
     if is_oob {

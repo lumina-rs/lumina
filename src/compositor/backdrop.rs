@@ -199,6 +199,17 @@ impl BackdropRegion {
         (self.rect[0], self.rect[1], self.rect[2], self.rect[3])
     }
 
+    /// The plain quad a region with reduced transparency draws instead of
+    /// its blur: its bounds and corner radii, filled with its fallback colour.
+    pub(crate) fn solid_fallback_quad(&self) -> QuadInstance {
+        let (x, y, width, height) = self.bounds();
+        QuadInstance::new()
+            .at(x, y)
+            .size(width, height)
+            .color(self.config.solid_fallback_color)
+            .corner_radii(self.corner_radii)
+    }
+
     /// Returns true if any corner has a non-zero radius.
     #[inline]
     pub fn has_rounded_corners(&self) -> bool {

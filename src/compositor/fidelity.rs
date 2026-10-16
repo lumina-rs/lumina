@@ -28,6 +28,9 @@ pub enum Dropped {
     Glyph,
     /// Backdrop regions composited without their blur.
     BackdropBlur,
+    /// Backdrop regions in a frame with feedback enabled: the feedback path
+    /// draws no backdrop, so the regions are not drawn at all.
+    FeedbackBackdrop,
     /// A filtered element inside a filtered ancestor: it renders as its own
     /// layer, which the ancestor's filter never reaches.
     NestedFilter,
@@ -60,11 +63,12 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
         Self::BackdropBlur,
+        Self::FeedbackBackdrop,
         Self::NestedFilter,
         Self::FlatPathFilter,
         Self::LayerTargetFilter,
@@ -87,6 +91,11 @@ impl Dropped {
             Self::TextInstance => ("text instance", "text instances", "text buffer full"),
             Self::Glyph => ("glyph", "glyphs", "glyph atlas full"),
             Self::BackdropBlur => ("backdrop blur", "backdrop blurs", "over the blur budget"),
+            Self::FeedbackBackdrop => (
+                "backdrop region",
+                "backdrop regions",
+                "a feedback frame draws no backdrop",
+            ),
             Self::NestedFilter => (
                 "nested filter",
                 "nested filters",

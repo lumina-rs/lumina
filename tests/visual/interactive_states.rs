@@ -1,144 +1,132 @@
-//! Golden image tests for focus ring rendering.
+//! Focus rings and outlines.
 //!
-//! These tests verify the focus ring (outline) feature which is rendered by Lumina.
-//! Other interactive states (hover, pressed, selected, disabled) just apply user-defined
-//! style overrides and don't need visual regression testing.
+//! The focus ring is the one interactive state Lumina draws itself: hover,
+//! pressed, selected and disabled only apply the app's own style overrides.
+//! The outline that draws it is a band on the element's own SDF, so these
+//! tests pin the band's geometry on rotated, non-rect and glass shapes.
 
 use lumina::Radius;
 use lumina::api::{Color, Style, StyleOverride, Transition, View};
 use lumina::layout::{InteractionContext, ViewTree};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
 
-/// Creates a simple button view with focus ring style for testing.
-fn create_test_button(key: &'static str, base_color: Color, focus_color: Color) -> View {
-    View::new()
-        .key(key)
-        .style(
-            Style::new()
-                .width(120.0)
-                .height(40.0)
-                .background(base_color)
-                .corner_radius(Radius::Px(8.0)),
-        )
-        .focused_style(StyleOverride::new().outline(3.0, focus_color))
-        .transition(Transition::INSTANT) // Use instant for deterministic tests
-}
+const FOCUS_W: u32 = 200;
+const FOCUS_H: u32 = 100;
+const BUTTON: Color = Color::rgb(51, 102, 204);
+const FOCUS_RING_RGB: [u8; 3] = [102, 179, 255];
+const FOCUS_RING: Color = Color::rgb(FOCUS_RING_RGB[0], FOCUS_RING_RGB[1], FOCUS_RING_RGB[2]);
 
-/// Test that a focused view with focus_visible renders a focus ring.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_focus_ring_visible() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
-
-    let button = create_test_button(
-        "test-button",
-        Color::srgb(0.2, 0.4, 0.8), // Blue
-        Color::srgb(0.4, 0.7, 1.0), // Light blue focus ring
-    );
-
+/// A 120×40 button centred in a 200×100 frame, ringed 3 px in its focus
+/// colour while focused. With `ring_in_base_style` the button carries the
+/// same ring in its own style, which draws the focused look with no focus
+/// involved.
+fn focus_scene(ring_in_base_style: bool) -> ViewTree {
+    let style = Style::new()
+        .width(120.0)
+        .height(40.0)
+        .background(BUTTON)
+        .corner_radius(Radius::Px(8.0));
+    let style = if ring_in_base_style {
+        style.outline(3.0, FOCUS_RING)
+    } else {
+        style
+    };
+    let button = View::new()
+        .key("button")
+        .style(style)
+        .focused_style(StyleOverride::new().outline(3.0, FOCUS_RING))
+        .transition(Transition::INSTANT);
     let mut tree = ViewTree::new(
         View::new()
             .style(
                 Style::new()
-                    .width(200.0)
-                    .height(100.0)
+                    .width(FOCUS_W as f32)
+                    .height(FOCUS_H as f32)
                     .background(Color::srgb(0.1, 0.1, 0.15))
                     .center(),
             )
             .child(button),
     )
-    .expect("Failed to create ViewTree");
-
-    tree.compute_layout(200.0, 100.0).expect("Layout failed");
-
-    // Set focus with visible ring (keyboard focus)
-    let mut ctx = InteractionContext::new();
-    ctx.set_focused(Some("test-button"));
-    ctx.set_focus_visible(true);
-
-    for _ in 0..5 {
-        ctx.update_animations(1.0 / 60.0);
-    }
-
-    let quads = tree.generate_animated_quads(&ctx);
-
-    let result = harness
-        .render_quads_and_compare(
-            "interactive/focus_ring_visible",
-            &quads,
-            wgpu::Color {
-                r: 0.1,
-                g: 0.1,
-                b: 0.15,
-                a: 1.0,
-            },
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
+    .expect("tree");
+    tree.compute_layout(FOCUS_W as f32, FOCUS_H as f32)
+        .expect("layout");
+    tree
 }
 
-/// Test that focus ring is NOT rendered when focus_visible is false (mouse focus).
+/// Renders `tree` with the button focused, its ring visible or not, or
+/// unfocused (`None`), through the interaction state the frame loop keeps.
+fn render_focus(
+    harness: &mut CompositorTestHarness,
+    tree: &ViewTree,
+    focus_visible: Option<bool>,
+) -> Vec<u8> {
+    let mut ctx = InteractionContext::new();
+    ctx.init_animations_from_tree(tree, Transition::INSTANT);
+    if let Some(visible) = focus_visible {
+        ctx.set_focused(Some("button"));
+        ctx.set_focus_visible(visible);
+    }
+    ctx.update_animations(1.0 / 60.0);
+    harness
+        .render_quads(&tree.generate_animated_quads(&ctx), CLEAR)
+        .expect("render")
+}
+
+/// Whether the pixel just outside the button's left edge, inside where a
+/// 3 px ring sits, shows the ring colour.
+fn ring_drawn(pixels: &[u8]) -> bool {
+    // The button spans x 40..160; the ring the 3 px outside it.
+    let pixel = rgb_at(pixels, FOCUS_W, 38, FOCUS_H / 2);
+    pixel
+        .iter()
+        .zip(FOCUS_RING_RGB)
+        .all(|(channel, ring)| channel.abs_diff(ring) <= 2)
+}
+
+/// Keyboard focus draws the focused style's ring, and nothing else: the
+/// frame equals the unfocused button carrying the same ring in its own style.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_focus_ring_hidden() {
+fn visible_focus_draws_the_focused_ring() {
     let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
-
-    let button = create_test_button(
-        "test-button",
-        Color::srgb(0.2, 0.4, 0.8),
-        Color::srgb(0.4, 0.7, 1.0),
-    );
-
-    let mut tree = ViewTree::new(
-        View::new()
-            .style(
-                Style::new()
-                    .width(200.0)
-                    .height(100.0)
-                    .background(Color::srgb(0.1, 0.1, 0.15))
-                    .center(),
-            )
-            .child(button),
+        pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
+    let focused = render_focus(&mut harness, &focus_scene(false), Some(true));
+    let reference = render_focus(&mut harness, &focus_scene(true), None);
+    assert!(ring_drawn(&reference), "the reference draws a ring");
+    compare_renders(
+        "interactive/focus_ring_visible",
+        &reference,
+        &focused,
+        FOCUS_W,
+        FOCUS_H,
+        Fuzz::EXACT,
     )
-    .expect("Failed to create ViewTree");
+    .expect("focused = ring in the base style");
+    capture("interactive/focus_ring_visible", &focused, FOCUS_W, FOCUS_H).expect("capture");
+}
 
-    tree.compute_layout(200.0, 100.0).expect("Layout failed");
-
-    // Set focus but WITHOUT visible ring (mouse focus)
-    let mut ctx = InteractionContext::new();
-    ctx.set_focused(Some("test-button"));
-    ctx.set_focus_visible(false);
-
-    for _ in 0..5 {
-        ctx.update_animations(1.0 / 60.0);
-    }
-
-    let quads = tree.generate_animated_quads(&ctx);
-
-    let result = harness
-        .render_quads_and_compare(
-            "interactive/focus_ring_hidden",
-            &quads,
-            wgpu::Color {
-                r: 0.1,
-                g: 0.1,
-                b: 0.15,
-                a: 1.0,
-            },
-        )
-        .expect("Render failed");
-
+/// Pointer focus leaves the ring hidden: the frame equals the unfocused
+/// button, while the same focus made visible does draw the ring.
+#[test]
+#[ignore = "requires GPU backend"]
+fn hidden_focus_draws_no_ring() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
+    let tree = focus_scene(false);
+    let focused = render_focus(&mut harness, &tree, Some(false));
+    let unfocused = render_focus(&mut harness, &tree, None);
+    compare_renders(
+        "interactive/focus_ring_hidden",
+        &unfocused,
+        &focused,
+        FOCUS_W,
+        FOCUS_H,
+        Fuzz::EXACT,
+    )
+    .expect("pointer focus = unfocused");
     assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+        ring_drawn(&render_focus(&mut harness, &tree, Some(true))),
+        "the focus this test hides is focus that draws a ring when visible"
     );
 }
 
@@ -235,7 +223,7 @@ fn outlined(quad: Quad) -> Vec<Quad> {
 /// semi-axes and the gap is the offset on both.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_outline_rotated_ellipse_band_is_uniform() {
+fn outline_rotated_ellipse_band_is_uniform() {
     const W: u32 = 200;
     const H: u32 = 200;
     let mut harness =
@@ -274,21 +262,14 @@ fn golden_outline_rotated_ellipse_band_is_uniform() {
         );
     }
 
-    let result = harness
-        .compare_golden("interactive/outline_rotated_ellipse", &pixels)
-        .expect("Compare failed");
-    assert!(
-        result.matches,
-        "Visual regression: {} pixels differ",
-        result.differing_pixels
-    );
+    capture("interactive/outline_rotated_ellipse", &pixels, W, H).expect("capture");
 }
 
 /// A squircle's corner bulges out past a circular one, so the ring must bulge
 /// with it: the gap along the diagonal is the offset, as on the flat sides.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_outline_squircle_band_follows_the_face() {
+fn outline_squircle_band_follows_the_face() {
     const W: u32 = 200;
     const H: u32 = 200;
     let mut harness =
@@ -333,14 +314,7 @@ fn golden_outline_squircle_band_follows_the_face() {
         "a squircle's diagonal extent exceeds a circle's: {diagonal:?}"
     );
 
-    let result = harness
-        .compare_golden("interactive/outline_squircle", &pixels)
-        .expect("Compare failed");
-    assert!(
-        result.matches,
-        "Visual regression: {} pixels differ",
-        result.differing_pixels
-    );
+    capture("interactive/outline_squircle", &pixels, W, H).expect("capture");
 }
 
 /// A glass lens keeps its own thin border while outlined: the ring is a
@@ -348,7 +322,7 @@ fn golden_outline_squircle_band_follows_the_face() {
 /// unselected and only the band differs.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_outline_over_glass_keeps_the_lens_border() {
+fn outline_over_glass_keeps_the_lens_border() {
     const W: u32 = 200;
     const H: u32 = 200;
     let mut harness =
@@ -449,21 +423,14 @@ fn golden_outline_over_glass_keeps_the_lens_border() {
         "the gap beside the lens shows the scene, not the band"
     );
 
-    let result = harness
-        .compare_golden("interactive/outline_over_glass", &selected)
-        .expect("Compare failed");
-    assert!(
-        result.matches,
-        "Visual regression: {} pixels differ",
-        result.differing_pixels
-    );
+    capture("interactive/outline_over_glass", &selected, W, H).expect("capture");
 }
 
 /// The band paints above a later sibling at the element's own z, the way a
 /// focused list row's ring crosses into the next row.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_outline_paints_over_a_later_sibling() {
+fn outline_paints_over_a_later_sibling() {
     const W: u32 = 240;
     const H: u32 = 120;
     let mut harness =
@@ -505,12 +472,5 @@ fn golden_outline_paints_over_a_later_sibling() {
     );
     assert!(within_px(ring, 4.0), "band should be 4 px wide, got {ring}");
 
-    let result = harness
-        .compare_golden("interactive/outline_over_sibling", &pixels)
-        .expect("Compare failed");
-    assert!(
-        result.matches,
-        "Visual regression: {} pixels differ",
-        result.differing_pixels
-    );
+    capture("interactive/outline_over_sibling", &pixels, W, H).expect("capture");
 }
