@@ -23,9 +23,27 @@ base_tree="$(dirname "$root")/$(basename "$root")-review-base"
 out="$root/target/review"
 features=testing,hdr,text-sdf,svg
 
-if [ -d "$base_tree" ]; then
+common_dir() {
+    git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true
+}
+
+# The base is this repository's own worktree or nothing: a directory that only
+# shares the name is left alone, and so is a worktree with local changes,
+# which would render as the base.
+if [ -e "$base_tree" ]; then
+    if [ "$(common_dir "$base_tree")" != "$(common_dir "$root")" ] ||
+        [ "$(git -C "$base_tree" rev-parse --show-toplevel 2>/dev/null)" != "$base_tree" ]; then
+        echo "$base_tree exists but is not a worktree of this repository; move it aside and run again" >&2
+        exit 1
+    fi
+    if [ -n "$(git -C "$base_tree" status --porcelain --untracked-files=no)" ]; then
+        echo "$base_tree has local changes, which would render as the base; discard them and run again" >&2
+        exit 1
+    fi
     git -C "$base_tree" checkout --quiet --detach "$base"
 else
+    # A worktree whose directory was deleted is still registered until pruned.
+    git -C "$root" worktree prune
     git -C "$root" worktree add --quiet --detach "$base_tree" "$base"
 fi
 # Cargo.lock is not tracked: the base builds with the crates this checkout does.
