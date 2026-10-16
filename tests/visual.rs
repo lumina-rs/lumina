@@ -1,35 +1,23 @@
-//! Golden image tests for visual regression testing.
+//! Visual tests: rendered output checked by pixel assertions and same-run
+//! reftests (`lumina::testing::compare_renders`), with each scene handed to
+//! review (`lumina::testing::capture`).
 //!
-//! This module consolidates all visual/golden image tests into a single test binary
-//! to reduce compilation overhead. Tests are organized into submodules by category.
-//!
-//! ## Running Tests
+//! All visual tests share one binary to keep compilation down; submodules
+//! are by category.
 //!
 //! ```bash
-//! # Run all golden image tests (requires GPU)
+//! # Run them (requires a GPU)
 //! cargo test --features testing --test visual -- --ignored
 //!
-//! # Update golden baselines
-//! UPDATE_GOLDEN=1 cargo test --features testing --test visual -- --ignored
+//! # One category
+//! cargo test --features testing --test visual accessibility -- --ignored
 //!
-//! # Run specific category
-//! cargo test --features testing --test visual simple -- --ignored
-//! cargo test --features testing --test visual backdrop -- --ignored
-//! cargo test --features testing --test visual gradients -- --ignored
+//! # Every scene the branch moved, against its merge-base, side by side
+//! scripts/review_renders.sh
 //! ```
 //!
-//! ## Golden Image Location
-//!
-//! Baseline images are stored in `tests/golden/` subdirectories:
-//! - `tests/golden/simple/` - Basic quad rendering
-//! - `tests/golden/backdrop/` - Blur and backdrop effects
-//! - `tests/golden/gradients/` - Gradient rendering
-//! - `tests/golden/accessibility/` - Accessibility fallbacks
-//! - `tests/golden/edge_cases/` - Edge case handling
-//! - `tests/golden/shapes/` - Shape primitives (ellipse, triangles, polygons, lines)
-//! - `tests/golden/optical/` - Optical material effects (specular, inset, presets)
-//! - `tests/golden/interactive/` - Interactive states (hover, focus, pressed, etc.)
-//! - `tests/golden/vibrant_text/` - Vibrant (backdrop-adaptive) text
+//! Categories not yet moved off stored reference images still compare
+//! against `tests/golden/<category>/` (see `GoldenTest`).
 
 mod common;
 

@@ -78,7 +78,7 @@ Lumina is a **compositor**, not a widget toolkit. It's the shared rendering foun
 | `a11y/` | AccessKit (desktop), ARIA bridge (web) |
 | `web/` | WASM/Browser integration (wasm32 only) |
 | `platform/` | DRM/KMS, evdev, file dialogs, clipboard |
-| `testing/` | Headless harness, golden image comparison |
+| `testing/` | Headless harness, reftests, renders collected for review |
 
 ### Rendering Layers
 
@@ -318,7 +318,7 @@ If the correct solution requires something the engine doesn't have yet, say so i
 
 ### Validate Assumptions With Unit Tests First
 
-Before building on an architectural assumption (e.g., "StyleOverride width_percent will affect layout"), write a unit test that proves the assumption. A test that asserts layout dimensions, quad sizes, or spring values catches architectural mismatches in seconds. Golden image tests are for visual regression — they are not a substitute for behavioral verification.
+Before building on an architectural assumption (e.g., "StyleOverride width_percent will affect layout"), write a unit test that proves the assumption. A test that asserts layout dimensions, quad sizes, or spring values catches architectural mismatches in seconds. Reviewing rendered scenes shows appearance — it is not a substitute for behavioral verification.
 
 When debugging visual issues, write a unit test that checks the data pipeline (spring position → layout dimensions → quad sizes) before inspecting rendered images.
 
@@ -355,12 +355,29 @@ A task is **not complete** until:
 ```bash
 cargo test --features testing --lib          # Unit tests
 cargo test --features testing                # Integration tests
-cargo test --features testing -- --ignored   # Golden tests
-UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Update baselines
+cargo test --features testing -- --ignored   # Visual tests (GPU)
+scripts/review_renders.sh                    # Every scene the branch moved, side by side
 cargo test --test wgsl_web_validation -- --ignored           # WGSL, in a browser
 LUMINA_ADAPTER=RADV cargo test --features testing -- --ignored  # pin the headless GPU by name
 ```
 
+**Visual features need visual tests, and the tests store no reference
+images.** A visual test asserts what it can state about its pixels (colour at
+named points, an edge where the geometry puts it, a region left empty), or
+compares two renders of one picture made in the same run with
+`testing::compare_renders`: the route under test against a simpler route known
+to draw the same thing, byte-exact unless a `Fuzz` says why not. Either runs
+on any GPU. A test also passes its render to `testing::capture`, so a person can
+see it: `scripts/review_renders.sh` renders every scene at the merge-base and on
+the working tree on this machine, and writes `target/review/index.html` with
+each scene that moved. Run it before calling visual work done and look at what
+moved. A replacement for a stored image has to fail when the bug it guards is
+put back.
+
+Stored images are being retired family by family
+(`docs/analyses/GOLDEN_INVENTORY_2026-10-16.md` says what each needs). Until a
+family has moved, its `GoldenTest` comparisons work as follows.
+`UPDATE_GOLDEN=1 cargo test --features testing -- --ignored` rewrites them.
 Headless rendering pins its GPU deterministically (`HeadlessAdapter`: the
 discrete GPU on a primary backend, like the windowed `Renderer`) and prints the
 choice on every golden failure. Override with `LUMINA_ADAPTER=<name substring>`.
@@ -381,7 +398,9 @@ the mean. Build harnesses with `GoldenTest::from_env(root)` plus
 record covers the tree. When you regenerate on a different GPU, the record
 changes too — say so in the commit.
 
-**Golden tests are mandatory for visual features.** A feature without golden tests is incomplete. Visually inspect generated PNGs—don't trust that "it runs."
+**Look at what you render.** A visual feature without visual tests is
+incomplete, and passing assertions are not the same as looking right: open the
+review page and inspect what moved. Don't trust that "it runs."
 
 #### Spring Physics Stability
 

@@ -420,7 +420,7 @@ Advanced capabilities we're working on that others don't have:
 - **Flexbox/Grid layout** via Taffy
 - **Reactive state** — Signal/Effect/Computed with automatic dependency tracking
 - **Spring physics** for natural, interruptible animations
-- **Headless testing** with golden image comparison
+- **Headless testing**: rendered output checked by pixel assertions and same-run reftests, with a side-by-side review of every scene a change moves
 - **Accessibility** via AccessKit (desktop) and ARIA (web)
 - **WASM/Web** with TypeScript definitions and framework guides (React/Vue/Svelte)
 - **DRM/KMS** direct rendering for embedded and kiosk (Linux)
@@ -465,9 +465,9 @@ cargo test --lib                      # Quick: unit tests only
 cargo test --features testing --lib   # Full: includes test harness
 cargo test --features testing         # All: includes integration tests
 
-# Golden image tests (GPU required)
-cargo test --features testing -- --ignored           # Run golden tests
-UPDATE_GOLDEN=1 cargo test --features testing -- --ignored  # Create/update baselines
+# Visual tests (GPU required)
+cargo test --features testing -- --ignored           # Run visual tests
+scripts/review_renders.sh                             # Scenes your branch moved, side by side
 
 # Run examples
 cargo run --example starter          # The screen to copy: views, tokens, no measured value
@@ -495,7 +495,7 @@ Lumina is designed for community ownership. Clear module boundaries and strict f
 Bug reports and feature requests are welcome without a patch — open an [issue](https://github.com/lumina-rs/lumina/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide, including:
 
 - **Feature gating discipline** — every dependency is `optional`, every module has a flag, and minimal builds must keep compiling. Users who don't opt in don't pay — not in binary size, not in compile time.
-- **AI contributions** — welcome, with clear standards for documentation, code clarity, and golden image tests. The tool doesn't matter; the output quality does.
+- **AI contributions** — welcome, with clear standards for documentation, code clarity, and visual tests. The tool doesn't matter; the output quality does.
 - **Platform vendor contributions** — the feature gate architecture lets organizations like Apple, Google, KDE, or System76 contribute platform-specific features (frame pacing, color extraction, display server backends) independently and maintain them on their own timeline, without affecting other users or requiring universal consensus.
 
 ### Quick Reference
@@ -504,7 +504,7 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 - `#![warn(missing_docs)]` for all public items
 - Pure logic in `math/` for GPU-free testing
 - All changes must maintain test coverage
-- Visual changes require golden image tests
+- Visual changes require visual tests
 
 ## Security
 
