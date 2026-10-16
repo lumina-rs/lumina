@@ -212,8 +212,5 @@ mod bloom;
 #[path = "visual/hdr10.rs"]
 mod hdr10;
 
-#[path = "visual/measured_glass.rs"]
-mod measured_glass;
-
 #[path = "visual/text_snapping.rs"]
 mod text_snapping;
