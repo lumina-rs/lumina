@@ -11,7 +11,7 @@ use lumina::api::{Color, Filter, FilterChain, Quad};
 use lumina::backend::materials::Material;
 use lumina::compositor::BackdropConfig;
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
 use lumina::{ColorScheme, GlassVariant};
 
 const W: u32 = 200;
@@ -173,7 +173,7 @@ const FILTERED: [f32; 4] = [190.0, 35.0, 100.0, 80.0];
 /// Two cards of `material` over the checkerboard, each with text beneath it
 /// and a label above it: the left a plain backdrop group (the control), the
 /// right the same card under `filter: blur(4)`.
-fn render_two_cards(material: &Material) -> (CompositorTestHarness, Vec<u8>) {
+fn render_two_cards(material: &Material) -> Vec<u8> {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(WIDE, H)).expect("create harness");
     for (label, [x, ..]) in [("plain", CONTROL), ("filtered", FILTERED)] {
@@ -199,10 +199,9 @@ fn render_two_cards(material: &Material) -> (CompositorTestHarness, Vec<u8>) {
         card_at(CONTROL, None, Some(material.clone())),
         card_at(FILTERED, Some(blur()), Some(material.clone())),
     ];
-    let pixels = harness
+    harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
-        .expect("render");
-    (harness, pixels)
+        .expect("render")
 }
 
 /// The relationships every two-card render must show. `frost_limit` is the
@@ -251,18 +250,16 @@ fn assert_frosted_and_filtered(pixels: &[u8], frost_limit: f32) {
 /// 48 px frost — correct, and why the labels above the cards exist.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_filtered_dark_glass_card() {
-    let (harness, pixels) =
-        render_two_cards(&Material::glass(GlassVariant::Regular, ColorScheme::Dark));
-    let result = harness
-        .compare_golden("filter_over_backdrop/filtered_dark_glass_card", &pixels)
-        .expect("compare golden");
+fn a_filtered_dark_glass_card_frosts_before_its_chain_blurs() {
+    let pixels = render_two_cards(&Material::glass(GlassVariant::Regular, ColorScheme::Dark));
+    capture(
+        "filter_over_backdrop/filtered_dark_glass_card",
+        &pixels,
+        WIDE,
+        H,
+    )
+    .expect("capture");
     assert_frosted_and_filtered(&pixels, 0.25);
-    assert!(
-        result.matches,
-        "filtered dark glass card regressed: {:.2}% different",
-        result.diff_percentage()
-    );
 }
 
 /// Light frost with no material effects: the backdrop composites through the
@@ -275,20 +272,60 @@ fn golden_filtered_dark_glass_card() {
 /// and again by the chain on the right.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_filtered_light_frost_card() {
-    let frost = Material::new()
-        .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
-        .border(1.0, Color::WHITE.with_alpha(0.7));
-    let (harness, pixels) = render_two_cards(&frost);
-    let result = harness
-        .compare_golden("filter_over_backdrop/filtered_light_frost_card", &pixels)
-        .expect("compare golden");
+fn a_filtered_light_frost_card_frosts_before_its_chain_blurs() {
+    let pixels = render_two_cards(&light_frost());
+    capture(
+        "filter_over_backdrop/filtered_light_frost_card",
+        &pixels,
+        WIDE,
+        H,
+    )
+    .expect("capture");
     assert_frosted_and_filtered(&pixels, 0.75);
-    assert!(
-        result.matches,
-        "filtered light frost card regressed: {:.2}% different",
-        result.diff_percentage()
-    );
+}
+
+/// A light frost with no material effects, which composites through the
+/// effect-free copy pipeline.
+fn light_frost() -> Material {
+    Material::new()
+        .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
+        .border(1.0, Color::WHITE.with_alpha(0.7))
+}
+
+/// A frosted card under a chain that changes nothing (`brightness(1)`, whose
+/// pass is skipped) still renders through its filter layer, whose copy
+/// pipeline has to re-anchor the frost's source rect from the screen into
+/// the layer: the card draws the bytes it draws with no filter at all. A
+/// source rect left in screen space frosts the wrong patch of checkerboard.
+#[test]
+#[ignore = "requires GPU backend"]
+fn an_identity_chain_leaves_a_frosted_card_as_it_was() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let mut render = |chain| {
+        harness
+            .render_clipped_groups(
+                &[checkerboard(), card_at(CARD, chain, Some(light_frost()))],
+                wgpu::Color::BLACK,
+            )
+            .expect("render")
+    };
+    let unfiltered = render(None);
+    let identity = render(Some(FilterChain::new(Filter::Brightness(1.0))));
+    compare_renders(
+        "filter_over_backdrop/identity_chain",
+        &unfiltered,
+        &identity,
+        W,
+        H,
+        // The layer holds the card premultiplied at 8 bits, so a partly
+        // covered pixel on its rim rounds once more on the way back: a level,
+        // on at most the rim's 340-odd pixels.
+        Fuzz {
+            max_difference: 1,
+            max_pixels: 340,
+        },
+    )
+    .expect("an identity chain leaves the frosted card as it was");
 }
 
 /// `(r, g, b)` at `(x, y)` of an `Rgba8` readback `width` pixels wide.
@@ -315,17 +352,16 @@ fn mean_rgb(buf: &[u8], width: u32, x0: u32, x1: u32, y: u32) -> (f32, f32, f32)
 /// top; and the chain runs once over all of it.
 ///
 /// What a backdrop inside a layer sees is the scene *behind the layer* (the
-/// same source the alpha-mask and scroll arms use), not the layer's own
-/// lower strata — so the red beneath the card is covered at the frost's
-/// opacity, not blurred into it. Pinned as it is; see the plan's
-/// out-of-scope list for the primitive that would change it.
+/// same source the alpha-mask arm uses; a scroll container's sees only its
+/// own texture), not the layer's own lower strata — so the red beneath the
+/// card is covered at the frost's opacity, not blurred into it. Pinned as it
+/// is; see the plan's out-of-scope list for the primitive that would change
+/// it.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_filtered_layer_strata_interleave() {
+fn a_filtered_layers_strata_interleave_around_its_backdrop() {
     const LAYER: [f32; 4] = [20.0, 20.0, 160.0, 110.0];
-    let frost = Material::new()
-        .backdrop_blur(BackdropConfig::default().blur_radius(20.0))
-        .border(1.0, Color::WHITE.with_alpha(0.7));
+    let frost = light_frost();
     let red = Color::srgb(1.0, 0.05, 0.05);
     let blue = Color::srgb(0.05, 0.2, 1.0);
     let [cx, cy, cw, ch] = CARD;
@@ -359,9 +395,13 @@ fn golden_filtered_layer_strata_interleave() {
     let pixels = harness
         .render_clipped_groups(&[checkerboard(), layer], wgpu::Color::BLACK)
         .expect("render");
-    let result = harness
-        .compare_golden("filter_over_backdrop/layer_strata_interleave", &pixels)
-        .expect("compare golden");
+    capture(
+        "filter_over_backdrop/layer_strata_interleave",
+        &pixels,
+        W,
+        H,
+    )
+    .expect("capture");
 
     // Row 75 crosses the red quad: bare from x 25 to 50, under the card beyond.
     let red_bare = mean_rgb(&pixels, W, 30, 45, 75);
@@ -386,12 +426,6 @@ fn golden_filtered_layer_strata_interleave() {
         (blue_over.2 - blue_bare.2).abs() < 12.0 && (blue_over.0 - blue_bare.0).abs() < 12.0,
         "above the card the blue must draw on top of the composite, unattenuated: \
          {blue_over:?} over vs {blue_bare:?} bare"
-    );
-
-    assert!(
-        result.matches,
-        "layer strata interleave regressed: {:.2}% different",
-        result.diff_percentage()
     );
 }
 

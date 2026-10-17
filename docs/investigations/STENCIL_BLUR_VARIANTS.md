@@ -112,7 +112,7 @@ fights the algorithm.
 **Delete all three blur-stencil variants and their creation tests.** They are a
 superseded optimization whose perf premise is incompatible with multi-pass blur,
 and the correct, integrated solution (stencil-tested *composite*) is shipped and
-covered by goldens (`clipped_backdrop_stencil.rs`).
+covered by `tests/visual/clipped_backdrop_stencil.rs`.
 
 Removal surface:
 

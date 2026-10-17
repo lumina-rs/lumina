@@ -1,134 +1,82 @@
-//! Golden image tests for backdrop blur inside scroll-container groups.
-//!
-//! These tests verify that backdrop blur renders correctly when the group
-//! belongs to a scroll container (has `scroll_container_key` set). The blur
-//! composite targets the scroll RTT via `BackdropCompositeTarget::ScrollRtt`.
-//!
-//! Key architectural detail: the backdrop sub-pass sources from scene_tex
-//! (the main scene rendered in Phase 0a), NOT from the scroll RTT itself.
-//! The background must be in a separate (earlier) group without a scroll key
-//! so it renders to the scene before Phase 0b processes the scroll container.
-//! The scroll RTT is then blitted onto the scene at the container's position
-//! in Phase 0c.
+//! Backdrop blur inside scroll-container groups (`scroll_container_key`
+//! set). A scroll container renders into its own RTT, which the content
+//! layer cache can serve on later frames, and the RTT is blitted onto the
+//! scene at the container's position after the main tree.
 
+use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group, harness, render};
+use crate::common::frame::Frame;
 use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
 use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, GlassVariant};
 
-/// Checkerboard background — displacement bends the grid lines unambiguously.
-fn checkerboard_quads(cols: u32, rows: u32, cell: f32, w: f32, h: f32) -> Vec<Quad> {
-    let mut quads = vec![
-        Quad::new()
-            .at(0.0, 0.0)
-            .z(0.0)
-            .size(w, h)
-            .color(Color::WHITE),
-    ];
-    for r in 0..rows {
-        for c in 0..cols {
-            if (r + c) % 2 == 0 {
-                quads.push(
-                    Quad::new()
-                        .at(c as f32 * cell, r as f32 * cell)
-                        .z(0.0)
-                        .size(cell, cell)
-                        .color(Color::BLACK),
-                );
-            }
-        }
-    }
-    quads
-}
-
-/// Glass panel inside a scroll container over a checkerboard.
+/// A glass panel in a scroll container over a main-tree checkerboard should
+/// frost the checkerboard behind it, as the same panel does in a plain group:
+/// in CSS a scroll container is no backdrop root.
 ///
-/// The checkerboard is in the main tree (no scroll key, renders in Phase 0a).
-/// The glass panel is in a scroll-container group (renders in Phase 0b).
-/// The backdrop sub-pass sources from scene_tex where the checkerboard lives,
-/// and composites into the scroll RTT. Phase 0c blits the scroll RTT onto
-/// the scene.
+/// It does not, and this test expects the mismatch until it does. A scroll
+/// container renders into its own RTT, and a backdrop inside it samples that
+/// RTT (`render_groups_to_layer_target`), which holds the container's own
+/// content drawn so far and never the scene behind the container; over an
+/// empty container the panel frosts transparent black, a flat grey. Sampling
+/// the scene as well makes the container's cached texture depend on what lies
+/// behind it, which the content-layer cache does not track, so the fix is a
+/// decision about that cache.
 #[test]
 #[ignore = "requires GPU backend"]
-fn clipped_backdrop_scroll_single_panel() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
-
-    let w = 400.0_f32;
-    let h = 300.0_f32;
-
-    // Group 0: checkerboard background (main tree, no scroll key)
-    let background_quads = checkerboard_quads(20, 15, 20.0, w, h);
-
-    // Group 1: glass panel in a scroll container group
-    let glass_quads = vec![
-        Quad::new()
-            .at(60.0, 30.0)
-            .z(1.0)
-            .size(280.0, 240.0)
-            .corner_radius(40.0)
-            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
-    ];
-
-    let scroll_key = "test_scroll".to_string();
-
-    let groups = vec![
-        // Background group — no clipping, no scroll key, renders to scene
-        ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: None,
-            quads: background_quads,
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: None,
-        },
-        // Scroll container group — glass panel with backdrop blur
-        ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: None,
-            quads: glass_quads,
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: Some(scroll_key.clone()),
-        },
-    ];
-
-    let scroll_containers = vec![ScrollContainerInfo {
-        key: scroll_key,
-        bounds: [0.0, 0.0, w, h],
-        clip: [0.0, 0.0, w, h],
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-    }];
-
-    let pixels = harness
-        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers, true)
-        .expect("Render failed");
-
-    let result = harness
-        .compare_golden("clipped_backdrop_scroll/single_panel", &pixels)
-        .expect("Compare failed");
-
-    assert!(
-        result.matches,
-        "Scroll-container backdrop regression: {:.2}% different",
-        result.diff_percentage(),
+#[should_panic(expected = "a panel in a scroll container frosts what lies behind the container")]
+fn a_glass_panel_in_a_scroll_container_frosts_the_scene_behind_it() {
+    let mut harness = harness();
+    let key = "scroll".to_string();
+    let viewport = [0.0, 0.0, W as f32, H as f32];
+    let scrolled = harness
+        .render_clipped_groups_cached(
+            &[
+                group(checkerboard()),
+                ClippedQuadGroup {
+                    scroll_container_key: Some(key.clone()),
+                    ..group(vec![glass(PANEL)])
+                },
+            ],
+            wgpu::Color::BLACK,
+            1,
+            &[ScrollContainerInfo {
+                key,
+                bounds: viewport,
+                clip: viewport,
+                offset: (0.0, 0.0),
+                overscan: [0.0; 4],
+                z: 0.0,
+            }],
+            true,
+        )
+        .expect("render");
+    let scrolled = Frame::new(scrolled, W, H);
+    scrolled.capture("clipped_backdrop_scroll/single_panel");
+    let plain = render(
+        &mut harness,
+        &[group(checkerboard()), group(vec![glass(PANEL)])],
     );
+
+    compare_renders(
+        "clipped_backdrop_scroll/single_panel",
+        &plain.pixels,
+        &scrolled.pixels,
+        W,
+        H,
+        // The container's RTT holds the panel premultiplied at 8 bits and its
+        // blit puts it back, so a partly covered pixel on the panel's rim
+        // rounds once more: a level, on at most the rim's 970-odd pixels.
+        Fuzz {
+            max_difference: 1,
+            max_pixels: 1000,
+        },
+    )
+    .expect("a panel in a scroll container frosts what lies behind the container");
 }
 
-/// Text inside a scroll container that also composites a backdrop panel
-/// (sibling of the goldened quad-only test above, so its baseline stays
-/// untouched).
+/// Text inside a scroll container that also composites a backdrop panel.
 ///
 /// The container sits at (260, 160) with size 120x100 — its window-space
 /// coordinates lie entirely past its own texture-local range on both axes,
@@ -157,7 +105,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
     let groups = vec![
         // Checkerboard scene content the backdrop panel samples.
         ClippedQuadGroup {
-            quads: checkerboard_quads(20, 15, 20.0, 400.0, 300.0),
+            quads: checkerboard(),
             ..Default::default()
         },
         // Inside the container: an opaque dark card plus a glass panel, so

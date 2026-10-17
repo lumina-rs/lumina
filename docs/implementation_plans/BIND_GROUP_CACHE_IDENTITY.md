@@ -208,7 +208,7 @@ sampling a freed texture.
 Inline `create_bind_group` at every `blit` / `material` / `feedback` encode
 site; delete their `get_or_create_bind_group` helpers. Fixes the live
 `encode_copy_opaque_isolated` / `encode_positioned` / `encode_copy`
-inconsistency. **Acceptance:** the existing `2fac84d` multi-stratum goldens
+inconsistency. **Acceptance:** the existing `2fac84d` multi-stratum tests
 (`clipped_backdrop_cascade_groups`, `clipped_backdrop_nested`,
 `clipped_backdrop_overlay`) pass, plus a new "two regions, two distinct sources,
 one command encoder" test that fails against a pointer-keyed cache.
@@ -253,7 +253,7 @@ The bug class is retired when *all* of the following hold:
 3. **Identity is structural or absent.** Stable resources own their bindings and
    rebuild them on recreate; transient resources create fresh per use. No cache
    depends on an unwritten "remember to clear it" invariant.
-4. **Coverage.** A multi-region/one-encoder golden test (the `2fac84d` shape)
+4. **Coverage.** A multi-region/one-encoder visual test (the `2fac84d` shape)
    and an atlas-growth regression test, both of which fail against the old
    pointer-keyed code.
 5. **Discoverability.** A contributor who reaches for a bind-group cache finds
