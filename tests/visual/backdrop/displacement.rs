@@ -75,7 +75,7 @@ impl Sampled {
         let mut harness = harness(W, H);
         let region = [PANEL.region(BackdropConfig {
             capture_scale: 1.0,
-            ..config.clone()
+            ..*config
         })];
         let columns = ramp(&mut harness, true);
         let x = render(&mut harness, &columns, &region, &[]);
@@ -94,7 +94,7 @@ impl Sampled {
         let still = Self::raw(&BackdropConfig {
             displacement_shape: 0,
             displacement_strength: 0.0,
-            ..config.clone()
+            ..*config
         });
         let mut sums = [
             vec![(0.0_f32, 0.0_f32); W as usize],
@@ -189,7 +189,10 @@ const MEAN_ALONG: f32 = 0.2;
 /// average the samples move as far as predicted.
 fn assert_samples(sampled: &Sampled, expected: impl Fn([f32; 2]) -> Option<[f32; 2]>, what: &str) {
     let mut checked = 0usize;
-    let mut worst: Option<(f32, [f32; 2], [f32; 2], [f32; 2])> = None;
+    // How far the worst sample landed, the pixel, where it sampled and where
+    // it should have.
+    type Miss = (f32, [f32; 2], [f32; 2], [f32; 2]);
+    let mut worst: Option<Miss> = None;
     let (mut along, mut moving) = (0.0_f32, 0usize);
     for (p, s) in sampled.inside() {
         let Some(e) = expected(p) else { continue };
@@ -274,7 +277,7 @@ fn stripes(a: Color, b: Color, c: Color, d: Color) -> Vec<QuadInstance> {
 /// it leaves everything outside the region as the plain scene draws it.
 fn review(name: &str, scene: &[QuadInstance], config: &BackdropConfig) {
     let mut harness = harness(W, H);
-    let frame = render(&mut harness, scene, &[PANEL.region(config.clone())], &[]);
+    let frame = render(&mut harness, scene, &[PANEL.region(*config)], &[]);
     frame.capture(name);
     let plain = render_plain(&mut harness, scene);
     super::assert_unchanged_outside(&frame, &plain, &[PANEL], name);

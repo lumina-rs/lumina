@@ -720,7 +720,7 @@ fn a_blur_only_material_draws_its_explicit_region() {
     ];
     let mut harness = harness(W, H);
     let material = Material::new()
-        .backdrop_blur(config.clone())
+        .backdrop_blur(config)
         .build()
         .expect("material builds");
     let id = register(&mut harness, material);

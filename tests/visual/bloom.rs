@@ -131,7 +131,7 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
 
     let ring: Vec<u32> = [74, 80, 88, 104, 124]
         .iter()
-        .map(|&x| brightness(&on, x, 64))
+        .map(|&x| brightness(on, x, 64))
         .collect();
     assert!(
         ring[0] > 30,

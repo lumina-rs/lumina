@@ -116,19 +116,20 @@ fn blur_line(line: &[f32], sigma: f32) -> Vec<f32> {
 /// then column by column.
 fn gaussian_blur(image: &[[f32; 3]], width: u32, height: u32, sigma: f32) -> Vec<[f32; 3]> {
     let (width, height) = (width as usize, height as usize);
+    let blur = |line: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        let [r, g, b] =
+            [0, 1, 2].map(|c| blur_line(&line.iter().map(|p| p[c]).collect::<Vec<_>>(), sigma));
+        (0..line.len()).map(|i| [r[i], g[i], b[i]]).collect()
+    };
     let mut out = image.to_vec();
-    for c in 0..3 {
-        for y in 0..height {
-            let row: Vec<f32> = (0..width).map(|x| out[y * width + x][c]).collect();
-            for (x, v) in blur_line(&row, sigma).into_iter().enumerate() {
-                out[y * width + x][c] = v;
-            }
-        }
-        for x in 0..width {
-            let column: Vec<f32> = (0..height).map(|y| out[y * width + x][c]).collect();
-            for (y, v) in blur_line(&column, sigma).into_iter().enumerate() {
-                out[y * width + x][c] = v;
-            }
+    for row in out.chunks_mut(width) {
+        let blurred = blur(row);
+        row.copy_from_slice(&blurred);
+    }
+    for x in 0..width {
+        let column: Vec<[f32; 3]> = (0..height).map(|y| out[y * width + x]).collect();
+        for (y, v) in blur(&column).into_iter().enumerate() {
+            out[y * width + x] = v;
         }
     }
     out
@@ -547,12 +548,7 @@ fn a_region_blurs_the_same_in_any_frame_it_fits() {
         .capture_scale(1.0);
     let draw = |width, height| {
         let mut harness = harness(width, height);
-        render(
-            &mut harness,
-            &quads(&detail),
-            &[PANEL.region(config.clone())],
-            &[],
-        )
+        render(&mut harness, &quads(&detail), &[PANEL.region(config)], &[])
     };
     let exact = draw(256, 256);
     let cropped = draw(240, 200);
@@ -584,7 +580,7 @@ fn regions_in_one_frame_blur_independently() {
     let config = BackdropConfig::frosted_glass();
     let mut harness = harness(W, H);
     let background = quads(&SCENE);
-    let regions = panels.map(|p| p.region(config.clone()));
+    let regions = panels.map(|p| p.region(config));
     let frame = render(&mut harness, &background, &regions, &[]);
     frame.capture("backdrop/multiple_regions");
     let plain = render_plain(&mut harness, &background);
@@ -668,7 +664,7 @@ fn frosted_glass_colours_and_dithers_its_blur() {
     let frosted = BackdropConfig::frosted_glass();
     let quiet = BackdropConfig {
         noise_intensity: 0.0,
-        ..frosted.clone()
+        ..frosted
     };
     let overlay = Color::WHITE.with_alpha(0.1);
 
@@ -678,7 +674,7 @@ fn frosted_glass_colours_and_dithers_its_blur() {
         render(
             &mut harness,
             &background,
-            &[PANEL.region(config.clone())],
+            &[PANEL.region(*config)],
             foreground,
         )
     };
@@ -758,19 +754,13 @@ fn vibrant_dark_darkens_its_blur_through_its_tint() {
     let dark = BackdropConfig::vibrant_dark();
     let quiet = BackdropConfig {
         noise_intensity: 0.0,
-        ..dark.clone()
+        ..dark
     };
 
     let mut harness = harness(W, H);
     let background = quads(&light);
-    let mut draw = |config: &BackdropConfig| {
-        render(
-            &mut harness,
-            &background,
-            &[PANEL.region(config.clone())],
-            &[],
-        )
-    };
+    let mut draw =
+        |config: &BackdropConfig| render(&mut harness, &background, &[PANEL.region(*config)], &[]);
     let blur = draw(&BackdropConfig::default().blur_radius(dark.blur_radius));
     let quiet_frame = draw(&quiet);
     let frame = draw(&dark);
@@ -864,7 +854,7 @@ fn foreground_draws_sharp_over_the_frost() {
     let wrong: Vec<(u32, u32)> = frame
         .coordinates()
         .filter(|&(x, y)| PANEL.inside(x, y) && clear_of_foreground(x, y))
-        .filter(|&(x, y)| !(bar.inside(x, y) && !bar_body.inside(x, y)))
+        .filter(|&(x, y)| !bar.inside(x, y) || bar_body.inside(x, y))
         .filter(|&(x, y)| !stores(frame.at(x, y), expected[(y * W + x) as usize]))
         .collect();
     if let Some(&(x, y)) = wrong.first() {
