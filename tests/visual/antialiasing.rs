@@ -5,7 +5,7 @@
 //! The scenes are white quads on black, read back in linear light, where a
 //! pixel's value is its coverage.
 
-use lumina::api::{Color, srgb_u8_to_linear};
+use lumina::api::{Color, Shape, srgb_u8_to_linear};
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::{CompositorTestHarness, capture};
 
@@ -102,4 +102,38 @@ fn pixel_sized_quads_cover_their_pixel() {
         }
         capture(&format!("antialiasing/pixel_quad_{x}_{y}"), &pixels, W, H).expect("capture");
     }
+}
+
+/// A line's round caps reach half its thickness past its ends, and a line
+/// spanning its quad puts them outside it. The quad's rect cuts them, as an SVG
+/// viewport clips what overflows it: the pixel the cut crosses is covered by
+/// the fraction of it inside the rect, and nothing past it is drawn.
+#[test]
+#[ignore = "requires GPU backend"]
+fn overflowing_strokes_are_cut_at_their_quads_edge() {
+    let mut harness = harness();
+    let line = Shape::line_horizontal().thickness(8.0);
+    let polygon = harness
+        .compositor_mut()
+        .polygons_mut()
+        .expect("polygon buffer")
+        .add_shape(&line);
+    // The quad's left edge is 0.3 into column 20 and its right edge 0.6 into
+    // column 180; the line runs along row 110, 8 px thick.
+    let quad = QuadInstance::new()
+        .at(20.3, 100.0)
+        .size(160.3, 20.0)
+        .color(Color::WHITE)
+        .with_shape_type(3)
+        .with_polygon(polygon)
+        .with_vertex_count(2);
+    let pixels = render(&mut harness, quad);
+    assert_edge(&pixels, [(19, 110), (20, 110), (21, 110)], 0.7, "left cut");
+    assert_edge(
+        &pixels,
+        [(181, 110), (180, 110), (179, 110)],
+        0.6,
+        "right cut",
+    );
+    capture("antialiasing/cut_stroke", &pixels, W, H).expect("capture");
 }

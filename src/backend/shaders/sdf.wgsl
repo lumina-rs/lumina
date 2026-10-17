@@ -809,7 +809,8 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
     return select(-distance, distance, dot(q / ab, q / ab) > 1.0);
 }
 
-// Signed distance function for a 2D box (used by line square caps)
+// Signed distance function for a 2D box (line square caps, and the rect that
+// cuts lines and polygons)
 // p: point relative to box center
 // b: half-size of box
 fn sd_box_2d(p: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -1329,7 +1330,12 @@ fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 24> {
 // Shape SDF Dispatch
 // ============================================================================
 
-// Calculate SDF for any shape type
+// Calculate SDF for any shape type.
+//
+// A line's stroke and caps, and a polygon's points, can reach past the quad. The
+// quad's rect bounds what the element draws, as an SVG viewport clips what
+// overflows it, so those two are cut by the rect here: the cut is an edge like
+// any other, anti-aliased where it lands, and nothing past it is drawn.
 fn calculate_shape_sdf(
     p: vec2<f32>,
     half_size: vec2<f32>,
@@ -1376,13 +1382,13 @@ fn calculate_shape_sdf(
                 }
             }
 
-            return d;
+            return max(d, sd_box_2d(p, half_size));
         }
         case 2u: { // Polygon
             let v = get_polygon_vertices(polygon_id, size, half_size);
             let scale = min(size.x, size.y);
             let r = get_polygon_radii(polygon_id, scale);
-            return sd_polygon_rounded(p, v, r, i32(vertex_count));
+            return max(sd_polygon_rounded(p, v, r, i32(vertex_count)), sd_box_2d(p, half_size));
         }
         case 4u: { // Arc
             let poly = polygons[polygon_id];
