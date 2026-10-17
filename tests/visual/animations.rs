@@ -35,16 +35,6 @@ const FPS: f32 = 20.0;
 /// hundredth of a pixel.
 const EDGE_PRECISION: f32 = 0.02;
 
-/// Whether an edge measured at `edge` lands on a leading (left or top) edge
-/// at `at`. An SDF quad's geometry has no anti-aliasing margin, so a pixel
-/// whose centre lies outside the quad is never shaded: an edge more than half
-/// a pixel past a pixel boundary loses that pixel's coverage and reads at the
-/// next whole pixel.
-fn edge_lands(edge: f32, at: f32) -> bool {
-    let on = |x: f32| (edge - x).abs() < EDGE_PRECISION;
-    on(at) || (at.fract() > 0.5 && on(at.ceil()))
-}
-
 /// The sRGB byte an sRGB target stores for the linear value `linear`.
 fn srgb8(linear: f32) -> u8 {
     (0..=u8::MAX)
@@ -210,7 +200,7 @@ fn quad_follows_spring(
             encode(color),
         );
         assert!(
-            edge_lands(edge, x),
+            (edge - x).abs() < EDGE_PRECISION,
             "{name} frame {frame}: the quad's left edge is at {edge}, the spring at {x}"
         );
         capture(
@@ -441,7 +431,7 @@ fn ping_pong_keyframes_carry_the_circle_down_and_back() {
         // at its top.
         let edge = top_edge(&pixels, 100, 50, (y + 25.0) as u32, [255; 3], encode(color));
         assert!(
-            edge_lands(edge, y),
+            (edge - y).abs() < EDGE_PRECISION,
             "frame {frame}: the circle's top is at {edge}, the animation at {y}"
         );
         capture(

@@ -446,6 +446,131 @@ fn quat_to_mat3(q: vec4<f32>) -> mat3x3<f32> {
     );
 }
 
+// How far the drawn geometry reaches past the shape on screen, in device px.
+// The rasterizer shades a pixel only when its centre lies inside the geometry,
+// and the coverage estimator gives a pixel whose centre sits up to
+// (sqrt(2)(N - 1) + 1) / 2N ~ 0.64 px outside an edge some coverage
+// (N = COVERAGE_CELLS: the farthest cell centre across a 45-degree edge, plus
+// that cell's filter), so one pixel holds every pixel the shape touches. It is
+// measured in world px, which are the target's own px, or larger where a
+// bucket-rounded target draws the frame stretched.
+const AA_MARGIN_PX: f32 = 1.0;
+
+// The quad's plane as the projection sees it. A point p of the plane, relative
+// to the pivot and before scale, lands at X.xy / X.z in world px, where
+// X = plane * vec3(p, 1) and X.z is the projective w (1 without a camera): the
+// projection vs_main applies per vertex, less its clamp on w.
+fn quad_plane(
+    scale: vec2<f32>,
+    rotation: mat3x3<f32>,
+    origin_world: vec2<f32>,
+    origin_z: f32,
+    perspective_distance: f32,
+    vanishing_point: vec2<f32>,
+) -> mat3x3<f32> {
+    let ax = rotation[0] * scale.x;
+    let ay = rotation[1] * scale.y;
+    let a0 = rotation[2] * -origin_z;
+    if perspective_distance <= 0.0 {
+        return mat3x3<f32>(
+            vec3<f32>(ax.xy, 0.0),
+            vec3<f32>(ay.xy, 0.0),
+            vec3<f32>(origin_world + a0.xy, 1.0),
+        );
+    }
+    // w = 1 - z_view / d, with z_view = ax.z p.x + ay.z p.y + a0.z + origin_z,
+    // and the screen point V + (P - V) / w is (P + V (w - 1)) / w.
+    let k = -1.0 / perspective_distance;
+    let w = vec3<f32>(ax.z * k, ay.z * k, 1.0 + (a0.z + origin_z) * k);
+    return mat3x3<f32>(
+        vec3<f32>(ax.xy + vanishing_point * w.x, w.x),
+        vec3<f32>(ay.xy + vanishing_point * w.y, w.y),
+        vec3<f32>(origin_world + a0.xy + vanishing_point * (w.z - 1.0), w.z),
+    );
+}
+
+// Corner `i` of the unit quad, walking (0,0), (1,0), (1,1), (0,1).
+fn quad_corner(i: u32) -> vec2<f32> {
+    return vec2<f32>(f32(((i + 1u) / 2u) % 2u), f32(i / 2u));
+}
+
+// Which of those corners a unit-quad vertex is.
+fn quad_corner_index(position: vec2<f32>) -> u32 {
+    return select(
+        select(0u, 1u, position.x > 0.5),
+        select(3u, 2u, position.x > 0.5),
+        position.y > 0.5,
+    );
+}
+
+// How far corner `corner` of the rect `rect_min`..`rect_min + rect_size` (in the
+// plane's local units) moves so the drawn quad reaches AA_MARGIN_PX past every
+// edge on screen: both projected edges at the corner pushed out along their
+// normals, and the point where they meet mapped back through the plane. Mapping
+// back keeps every fragment's local position where the unmoved quad put it, so
+// the margin adds pixels without moving any.
+//
+// Zero where the projection gives no inverse worth trusting: a corner whose w
+// vs_main clamps (the clamp is not part of the plane, so moving any vertex would
+// change the mapping across the quad), a quad seen edge-on, or a corner so sharp
+// that its pushed point is ill-conditioned. Every vertex of the quad decides
+// from the same four corners, so they agree.
+fn aa_margin_offset(
+    plane: mat3x3<f32>,
+    rect_min: vec2<f32>,
+    rect_size: vec2<f32>,
+    corner: u32,
+) -> vec2<f32> {
+    var screen: array<vec2<f32>, 4>;
+    var ok = true;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let x = plane * vec3<f32>(rect_min + quad_corner(i) * rect_size, 1.0);
+        ok = ok && x.z >= MIN_PERSPECTIVE_W;
+        screen[i] = x.xy / x.z;
+    }
+
+    // Twice the projected area: its sign is the winding, which says which side
+    // of each edge is outside.
+    var area2 = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let a = screen[i];
+        let b = screen[(i + 1u) % 4u];
+        area2 = area2 + a.x * b.y - a.y * b.x;
+    }
+    ok = ok && abs(area2) > 1e-3;
+    let winding = sign(area2);
+
+    // The rows of the inverse are cross products of the other two columns.
+    let inverse = transpose(mat3x3<f32>(
+        cross(plane[1], plane[2]),
+        cross(plane[2], plane[0]),
+        cross(plane[0], plane[1]),
+    )) * (1.0 / determinant(plane));
+
+    var offset = vec2<f32>(0.0);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let at = screen[i];
+        let incoming = at - screen[(i + 3u) % 4u];
+        let outgoing = screen[(i + 1u) % 4u] - at;
+        ok = ok && length(incoming) > 1e-3 && length(outgoing) > 1e-3;
+        let n_in = winding * normalize(vec2<f32>(incoming.y, -incoming.x));
+        let n_out = winding * normalize(vec2<f32>(outgoing.y, -outgoing.x));
+        // 1 - cos of the corner's angle. The pushed point is the one AA_MARGIN_PX
+        // out along both normals, 1 / sin(angle / 2) px from the corner: past
+        // 45 px (under 2.6 degrees, only under steep perspective) it is skipped.
+        let bend = 1.0 + dot(n_in, n_out);
+        ok = ok && bend > 1e-3;
+        let pushed = at + (n_in + n_out) * (AA_MARGIN_PX / bend);
+        // inverse * (S, 1) is (p, 1) / w: the pushed point in the plane, scaled
+        // by the reciprocal of its w, which must clear the clamp too.
+        let h = inverse * vec3<f32>(pushed, 1.0);
+        ok = ok && h.z > 0.0 && h.z * MIN_PERSPECTIVE_W <= 1.0;
+        let moved = h.xy / h.z - (rect_min + quad_corner(i) * rect_size);
+        offset = select(offset, moved, i == corner);
+    }
+    return select(vec2<f32>(0.0), offset, ok);
+}
+
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
@@ -489,9 +614,27 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // grows the geometry around that rect and must not move the pivot.
     let origin_2d = vec2<f32>(style.transform_origin_x, style.transform_origin_y);
     let origin_world = instance.quad_pos.xy + origin_2d * instance.quad_size;
+    let origin_z = style.transform_origin_z;
+    let rot_matrix = quat_to_mat3(instance.rotation);
+
+    // The anti-aliasing margin, on top of the shadow and outline growth.
+    let plane = quad_plane(
+        instance.scale.xy,
+        rot_matrix,
+        origin_world,
+        origin_z,
+        style.perspective_distance,
+        vec2<f32>(style.vanishing_x, style.vanishing_y),
+    );
+    let aa_offset = aa_margin_offset(
+        plane,
+        expanded_pos - origin_world,
+        expanded_size,
+        quad_corner_index(vertex.position),
+    );
 
     // Untransformed vertex on the expanded quad, relative to the pivot
-    let local_vertex = expanded_pos + vertex.position * expanded_size - origin_world;
+    let local_vertex = expanded_pos + vertex.position * expanded_size - origin_world + aa_offset;
 
     // Apply scale
     let scaled_vertex = local_vertex * instance.scale.xy;
@@ -500,8 +643,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // (z = 0); a non-zero transform_origin_z lifts the rotation pivot off
     // that plane (translate to the origin, rotate, translate back — the z
     // legs of the same origin sandwich origin_2d applies in x/y).
-    let origin_z = style.transform_origin_z;
-    let rot_matrix = quat_to_mat3(instance.rotation);
     let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, -origin_z);
     let rotated_vertex = rotated_3d.xy;
     // Signed height above the quad plane; positive is toward the viewer
@@ -535,8 +676,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Pre-transform position centered on the quad (the fragment SDF works in
     // -size/2..size/2); the expanded rect shares the quad's center, so the
-    // shadow margin falls outside that range and the pivot plays no part.
-    out.local_pos = (vertex.position - 0.5) * expanded_size;
+    // shadow and anti-aliasing margins fall outside that range and the pivot
+    // plays no part.
+    out.local_pos = (vertex.position - 0.5) * expanded_size + aa_offset;
     // Pass original size for SDF shape calculation (shadow is outside this)
     out.size = instance.quad_size;
     out.color = vec4<f32>(style.color_r, style.color_g, style.color_b, style.color_a);

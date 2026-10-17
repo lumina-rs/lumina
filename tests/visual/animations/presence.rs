@@ -395,8 +395,15 @@ fn filtered_rows_fade_in_place_over_the_survivors() {
 
     let mut remaining = 1.0;
     for (frame, pixels) in frames.iter().enumerate() {
-        // The top row of the first ghost's slot, above where `b` glides to.
-        let alpha = opacity_at(pixels, 120, 16, row_color("a"));
+        // The first ghost over `b`, which glides up under it: from the first
+        // frame `b`'s top edge is more than 5 px above this pixel, so it is the
+        // ghost at its opacity over `b` alone.
+        let alpha = coverage(
+            rgb(pixels, PRESENCE_W, 120, 50),
+            encode(row_color("b")),
+            encode(row_color("a")),
+        )
+        .clamp(0.0, 1.0);
         assert!(alpha <= remaining, "frame {frame}: the ghosts fade back in");
         if frame == 0 {
             assert!(alpha > 0.25, "the ghosts are mid-exit, not gone: {alpha}");
