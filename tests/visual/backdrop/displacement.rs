@@ -67,10 +67,16 @@ struct Sampled {
 }
 
 impl Sampled {
-    /// The readings as the region leaves them.
+    /// The readings as the region leaves them. The capture runs at full
+    /// density: at half density its texels straddle pairs of the ramp's
+    /// pixels, and which pairs depends on where the capture starts, so a
+    /// reading could step a pixel with the capture's padding alone.
     fn raw(config: &BackdropConfig) -> Self {
         let mut harness = harness(W, H);
-        let region = [PANEL.region(config.clone())];
+        let region = [PANEL.region(BackdropConfig {
+            capture_scale: 1.0,
+            ..config.clone()
+        })];
         let columns = ramp(&mut harness, true);
         let x = render(&mut harness, &columns, &region, &[]);
         let rows = ramp(&mut harness, false);
@@ -459,7 +465,9 @@ fn swirl_turns_samples_about_the_centre() {
 }
 
 /// Heat haze jitters samples by blue noise, never further than its strength
-/// allows: `0.1 · strength` of the region in uv, under 2 px here.
+/// allows (`0.1 · strength` of the region in uv, under 2 px here), and by an
+/// amount that scales with its strength. The jitter is under a pixel, so it
+/// is read off the scatter of many samples, not one.
 #[test]
 #[ignore = "requires GPU backend"]
 fn heat_haze_jitters_within_its_strength() {
@@ -476,27 +484,39 @@ fn heat_haze_jitters_within_its_strength() {
         &config,
     );
 
-    let sampled = Sampled::take(&config);
-    // Noise in −1..1 weighs at most 1 on x and 1.76 on y.
-    let reach = [
-        0.1 * strength * PANEL.width,
-        0.1 * strength * 1.76 * PANEL.height,
-    ];
-    let (mut moved, mut beyond) = (0usize, None);
-    for (p, s) in sampled.inside() {
-        let off = [(s[0] - p[0]).abs(), (s[1] - p[1]).abs()];
-        if off[0] > 1.0 || off[1] > 1.0 {
-            moved += 1;
+    let scatter = |strength: f32| {
+        let sampled = Sampled::take(&shape(4, 4.0, strength, 1.2));
+        // Noise in −1..1 weighs at most 1 on x and 1.76 on y.
+        let reach = [
+            0.1 * strength * PANEL.width,
+            0.1 * strength * 1.76 * PANEL.height,
+        ];
+        let (mut sum, mut n) = ([0.0_f32; 2], 0.0_f32);
+        for (p, s) in sampled.inside() {
+            let off = [s[0] - p[0], s[1] - p[1]];
+            assert!(
+                off[0].abs() <= reach[0] + READING && off[1].abs() <= reach[1] + READING,
+                "heat haze at {strength}: {p:?} sampled {s:?}, past its reach {reach:?}"
+            );
+            sum = [sum[0] + off[0] * off[0], sum[1] + off[1] * off[1]];
+            n += 1.0;
         }
-        if off[0] > reach[0] + 1.0 || off[1] > reach[1] + 1.0 {
-            beyond.get_or_insert((p, s));
-        }
+        sum.map(|v| (v / n).sqrt())
+    };
+    let (once, twice) = (scatter(strength), scatter(2.0 * strength));
+    for axis in 0..2 {
+        assert!(
+            once[axis] > 0.25,
+            "heat haze scatters its samples by only {:.2} px RMS on axis {axis}",
+            once[axis]
+        );
+        // Each reading rounds to a whole pixel, which blurs the ratio a little.
+        let ratio = twice[axis] / once[axis];
+        assert!(
+            (1.6..2.4).contains(&ratio),
+            "doubling heat haze's strength scales its scatter by {ratio:.2} on axis {axis}"
+        );
     }
-    assert!(
-        beyond.is_none(),
-        "heat haze: {beyond:?} sampled past its reach {reach:?}"
-    );
-    assert!(moved > 100, "heat haze moved only {moved} samples");
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
