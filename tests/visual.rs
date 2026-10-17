@@ -215,6 +215,9 @@ mod hdr10;
 #[path = "visual/text_snapping.rs"]
 mod text_snapping;
 
+#[path = "visual/antialiasing.rs"]
+mod antialiasing;
+
 /// Records the GPU this run renders on beside the renders a review collects,
 /// so a review reuses earlier renders only when the same renderer drew them.
 #[test]

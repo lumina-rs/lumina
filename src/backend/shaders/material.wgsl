@@ -1039,11 +1039,22 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
     if ab.x <= 0.0 || ab.y <= 0.0 {
         return length(p);
     }
+    if ab.x == ab.y {
+        return length(p) - ab.x;
+    }
     let q = abs(p);
-    let ab_safe = max(ab, vec2<f32>(0.0001));
-    let ratio = ab_safe.x / ab_safe.y;
-    let scaled = vec2<f32>(q.x, q.y * ratio);
-    return (length(scaled) - ab_safe.x) / max(ratio, 1.0);
+    let start = ab * (q - ab);
+    var cs = normalize(select(vec2<f32>(1.0, 0.01), vec2<f32>(0.01, 1.0), start.x < start.y));
+    for (var i = 0; i < 8; i = i + 1) {
+        let u = ab * cs;
+        let v = ab * vec2<f32>(-cs.y, cs.x);
+        let along = dot(q - u, v);
+        let reach = dot(q - u, u) + dot(v, v);
+        let across = sqrt(max(reach * reach - along * along, 0.0));
+        cs = vec2<f32>(cs.x * across - cs.y * along, cs.y * across + cs.x * along) / reach;
+    }
+    let distance = length(q - ab * cs);
+    return select(-distance, distance, dot(q / ab, q / ab) > 1.0);
 }
 
 // ============================================================================
