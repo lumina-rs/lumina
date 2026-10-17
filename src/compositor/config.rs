@@ -947,12 +947,14 @@ impl BackdropConfig {
     /// its displacement, or `None` when nothing is displaced. Composite
     /// scissors expand by this so the pulled-in pixels are captured.
     pub fn displacement_padding(&self, region_w: f32, region_h: f32) -> Option<f32> {
-        let edge_band = crate::backend::materials::DisplacementShape::EdgeBand as u32;
-        if self.displacement_shape == edge_band {
+        use crate::backend::materials::DisplacementShape;
+        if self.displacement_shape == DisplacementShape::EdgeBand as u32 {
             return (self.displacement_edge_pull > 0.001)
                 .then_some(self.displacement_edge_pull + 8.0);
         }
-        if self.displacement_strength <= 0.001 {
+        if self.displacement_shape == DisplacementShape::None as u32
+            || self.displacement_strength <= 0.001
+        {
             return None;
         }
         let effective_strength = self
@@ -1500,6 +1502,9 @@ mod tests {
         // max(strength, edge) · ior · longest side, ceiled, plus 8.
         assert_eq!(lens.displacement_padding(100.0, 50.0), Some(83.0));
         assert_eq!(lens.displacement_padding(200.0, 50.0), Some(158.0));
+        // A strength with no shape displaces nothing.
+        lens.displacement_shape = 0;
+        assert_eq!(lens.displacement_padding(100.0, 50.0), None);
     }
 
     #[test]

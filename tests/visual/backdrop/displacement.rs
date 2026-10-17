@@ -283,6 +283,15 @@ fn without_displacement_each_pixel_samples_its_own_position() {
     assert_samples(&sampled, Some, "no displacement");
 }
 
+/// A displacement strength with no shape moves nothing: the region samples
+/// where it lies, as it does with no strength at all.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_strength_without_a_shape_moves_nothing() {
+    let sampled = Sampled::raw(&shape(0, 6.0, 0.8, 2.0));
+    assert_samples(&sampled, Some, "no shape at strength 0.8");
+}
+
 /// Depth into the region past which a lens is flat: its edge refraction
 /// comes from a normal that tilts over the outer `min(half size) / 2` px
 /// and points straight out of the screen deeper in.
