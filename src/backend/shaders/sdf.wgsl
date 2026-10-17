@@ -1431,6 +1431,31 @@ struct ShapeProbe {
     corner_smoothing: f32,
 }
 
+// The shortest distance one device pixel spans in the shape's space, in any
+// direction, given the space's derivatives along the screen axes: the smaller
+// singular value of the screen-to-shape map. 1 for an untransformed quad, 1/s
+// for one scaled by s, less where perspective magnifies; foreshortening keeps
+// the axis it does not shorten.
+fn pixel_span(px_dx: vec2<f32>, px_dy: vec2<f32>) -> f32 {
+    let det = abs(determinant(mat2x2<f32>(px_dx, px_dy)));
+    let sum = dot(px_dx, px_dx) + dot(px_dy, px_dy);
+    // The larger singular value comes from the two without cancellation, and the
+    // smaller is the determinant over it.
+    let largest = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * det * det, 0.0))));
+    return det / largest;
+}
+
+// The isotropic (L2) distance step per device pixel, which every coverage
+// estimate divides by. It is the SDF's own gradient, which shrinks where the SDF
+// folds inside one 2x2 quad (a medial axis) or is not an exact distance, and a
+// footprint near zero makes the edge a hard step; so it never falls below half a
+// pixel's shortest span, which no edge's footprint is below. Half a pixel, not
+// half a unit of the shape's space: a floor in those units outgrows the pixel on
+// anything scaled past 2x and softens its edge to s/2 pixels.
+fn coverage_footprint(dist_dx: f32, dist_dy: f32, px_dx: vec2<f32>, px_dy: vec2<f32>) -> f32 {
+    return max(length(vec2<f32>(dist_dx, dist_dy)), 0.5 * pixel_span(px_dx, px_dy));
+}
+
 // Fraction of this pixel covered by the shape shrunk inward by `inset` — the
 // silhouette at `inset = 0`, the fill inside a stroke at `inset = border_width`.
 // The estimator itself lives in the prelude; this walks the cells with the
@@ -2089,18 +2114,20 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // axis-aligned edge but ~sqrt(2) on a 45-degree one — coverage divides by the
     // footprint, and the middle of every rounded corner runs at 45 degrees, so an
     // L1 footprint renders an annulus there ~0.71x as opaque as the straight
-    // sides. The floor keeps anti-aliasing stable under sub-pixel movement, which
-    // prevents edge flickering at high refresh rates (120Hz+).
-    let aa_iso = max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5);
-
+    // sides.
+    //
     // skewed_pos is the space the SDF is evaluated in, so offsets built from
     // these axes land at the right sub-pixel positions.
+    let px_dx = dpdx(skewed_pos);
+    let px_dy = dpdy(skewed_pos);
+    let aa_iso = coverage_footprint(dpdx(dist), dpdy(dist), px_dx, px_dy);
+
     let probe = ShapeProbe(
         skewed_pos,
         half_size,
         radii,
-        dpdx(skewed_pos),
-        dpdy(skewed_pos),
+        px_dx,
+        px_dy,
         dist,
         aa_iso,
         in.shape_type,
@@ -2664,15 +2691,17 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     // edge reconstruction — so it keeps its inward-only ramp, which stays within
     // the mask's render-target bounds. The two meet where the feather reaches the
     // AA floor.
-    let aa = max(fwidth(dist), 0.5);
+    let px_dx = dpdx(skewed_pos);
+    let px_dy = dpdy(skewed_pos);
+    let aa = max(fwidth(dist), 0.5 * pixel_span(px_dx, px_dy));
     let probe = ShapeProbe(
         skewed_pos,
         half_size,
         radii,
-        dpdx(skewed_pos),
-        dpdy(skewed_pos),
+        px_dx,
+        px_dy,
         dist,
-        max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5),
+        coverage_footprint(dpdx(dist), dpdy(dist), px_dx, px_dy),
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
