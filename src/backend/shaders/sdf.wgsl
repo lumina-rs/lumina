@@ -2050,40 +2050,6 @@ fn compute_ripple(uv: vec2<f32>, ripple_data: vec4<f32>) -> f32 {
     return edge * opacity;
 }
 
-// Calculate animated surface effect distortion based on mode
-// Returns a distortion offset used for the color overlay pattern
-fn calculate_surface_effect_animation(
-    local_pos: vec2<f32>,
-    size: vec2<f32>,
-    mode: u32,
-    speed: f32,
-    intensity: f32
-) -> vec2<f32> {
-    let time = frame.time * speed;
-    let norm_pos = local_pos / size; // Normalize to [-0.5, 0.5]
-
-    if mode == SURFACE_EFFECT_STATIC {
-        // Static refraction - subtle constant distortion based on position
-        return vec2<f32>(norm_pos.y, norm_pos.x) * intensity * 0.5;
-    } else if mode == SURFACE_EFFECT_SHIMMER {
-        // Vertical wave pattern (heat shimmer, rising air)
-        let wave = sin(norm_pos.y * 10.0 + time * 2.0) * cos(norm_pos.x * 5.0 + time * 0.5);
-        return vec2<f32>(wave * intensity, 0.0);
-    } else if mode == SURFACE_EFFECT_PULSE {
-        // Radial pulse from center (force fields, shields)
-        let dist_from_center = length(norm_pos) * 2.0; // 0 at center, 1 at edges
-        let pulse = sin(dist_from_center * 8.0 - time * 1.5) * 0.5 + 0.5;
-        let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
-        return radial_dir * pulse * intensity;
-    } else {
-        // SURFACE_EFFECT_RIPPLE: Concentric ripples (water, impact waves)
-        let dist_from_center = length(norm_pos) * 2.0;
-        let ripple = sin(dist_from_center * 12.0 - time * 1.0);
-        let radial_dir = normalize(norm_pos + vec2<f32>(0.001));
-        return radial_dir * ripple * intensity;
-    }
-}
-
 // Calculate surface effect color overlay
 // Creates animated procedural patterns for visual interest
 fn calculate_surface_effect(
@@ -2100,9 +2066,6 @@ fn calculate_surface_effect(
 
     let time = frame.time * speed;
     let norm_pos = local_pos / size + vec2<f32>(0.5); // Normalize to [0, 1]
-
-    // Calculate the animation distortion (for internal use)
-    let _anim = calculate_surface_effect_animation(local_pos, size, mode, speed, intensity);
 
     // Chromatic aberration: higher values = more color separation
     let chromatic = (chromatic_amount - 1.0) * 0.5; // 0 at 1.0, 0.5 at 2.0
