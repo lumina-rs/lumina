@@ -1376,6 +1376,13 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub rtt_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
+    /// Instance buffer for styled text rendered into transformed-tree RTTs,
+    /// written through its [`AppendWriter`]: the styled twin of
+    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
+    #[cfg(feature = "text")]
+    pub rtt_styled_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
+
     // === SDF text resources (feature: text-sdf) ===
     // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
     /// SDF text rendering pipeline for resolution-independent text
@@ -1578,7 +1585,13 @@ impl CompositorResources {
             buffer.begin_frame();
         }
         #[cfg(feature = "text")]
-        if let Some(buffer) = self.styled_text_instance_buffer.as_mut() {
+        for buffer in [
+            self.styled_text_instance_buffer.as_mut(),
+            self.rtt_styled_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             buffer.begin_frame();
         }
         #[cfg(feature = "text-sdf")]

@@ -751,6 +751,57 @@ fn vibrant_text_fades_with_its_trees_image() {
     );
 }
 
+/// A text's shadow and outline in a tree drawn as one image fade with the rest
+/// of the tree, as they draw without the image.
+#[test]
+#[ignore = "requires GPU backend"]
+fn styled_text_fades_with_its_trees_image() {
+    let mut ctx = text_context();
+    let card = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .background(Color::rgb(77, 128, 204))
+                .corner_radius(Radius::Px(8.0))
+                .center(),
+        )
+        .text("Styled")
+        .text_color(Color::WHITE)
+        .text_shadow(Color::rgb(102, 0, 0), [3.0, 3.0])
+        .text_outline(Color::rgb(0, 51, 0), 2.0)
+        .font_size(28.0);
+    let mut tree = laid_out(&mut ctx, centring(card), TEST_WIDTH as f32);
+    let layer = Layer::read(&mut ctx, &tree);
+
+    // The frame's own styled glyphs, drawn last, are another label's, so an
+    // image that read them instead of its own would show it.
+    let other = View::new()
+        .style(Style::new().width(200.0).height(100.0).center())
+        .text("Elsewhere")
+        .text_color(Color::WHITE)
+        .text_shadow(Color::rgb(102, 0, 0), [3.0, 3.0])
+        .font_size(28.0);
+    let other = laid_out(&mut ctx, centring(other), TEST_WIDTH as f32);
+    ctx.render_view_tree(&other, CLEAR).expect("render");
+
+    let transform = RenderTransform::new().opacity(0.5);
+    tree.set_transform(transform);
+    let frame = Frame::new(
+        ctx.render_view_tree(&tree, CLEAR).expect("render"),
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
+    frame.capture("rtt/styled_text");
+
+    let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
+    frame.assert_stores(
+        IMAGE_TOLERANCE,
+        "the styled label faded with its card",
+        |x, y| layer.composite(transform, ground, (x, y)),
+    );
+}
+
 // =============================================================================
 // An image of the tree is the tree
 // =============================================================================
@@ -764,7 +815,9 @@ const IMAGE_WIDTH: f32 = 200.0;
 const IMAGE_HEIGHT: f32 = 100.0;
 
 /// Four solid quadrants, a rounded half-transparent white bar across them,
-/// and a label: opaque fills, translucent antialiased edges, and glyphs.
+/// and labels: opaque fills, translucent antialiased edges, and glyphs plain,
+/// styled (shadow, outline, letter spacing) and vibrant, each over a quadrant
+/// so what lies behind it is the tree's own.
 fn image_fixture() -> ViewTree {
     let cell = |color: Color| {
         View::new().style(
@@ -810,6 +863,21 @@ fn image_fixture() -> ViewTree {
                     .top(66.0)
                     .text_color(Color::BLACK),
             ),
+        )
+        .child(
+            View::new()
+                .text("Styled")
+                .text_color(Color::WHITE)
+                .text_shadow(Color::rgb(0, 0, 102), [2.0, 2.0])
+                .text_outline(Color::BLACK, 1.0)
+                .letter_spacing(1.5)
+                .style(Style::new().absolute().left(10.0).top(6.0)),
+        )
+        .child(
+            View::new()
+                .text("Vibrant")
+                .text_vibrant_auto()
+                .style(Style::new().absolute().left(10.0).top(66.0)),
         );
     let mut tree = ViewTree::new(root).expect("fixture tree");
     tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)

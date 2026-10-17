@@ -123,13 +123,24 @@ const CACHED_LAYER_SCREENS: u64 = 4;
 /// the limit, so one screen is enough.
 const IDLE_SCRATCH_SCREENS: u64 = 1;
 
-/// The instance buffer a vibrant draw reads its glyphs from.
+/// A transformed tree's text's z in its image, normalised over `0..=max_z` as
+/// the image's quads' are, so it stays inside the depth range.
+#[cfg(feature = "text")]
+fn rtt_glyph_z(z: f32, max_z: f32) -> f32 {
+    if max_z > 0.0 {
+        (z / max_z) * 0.999 + 0.0005
+    } else {
+        0.5
+    }
+}
+
+/// The instance buffers a text draw reads its glyphs from.
 #[cfg(feature = "text")]
 #[derive(Debug, Clone, Copy)]
-pub(super) enum VibrantGlyphs {
-    /// The frame's vibrant text, uploaded once a frame.
+pub(super) enum GlyphSource {
+    /// The frame's text, uploaded once a frame.
     Frame,
-    /// A transformed tree's, appended to the RTT text buffer.
+    /// A transformed tree's, appended to the RTT text buffers.
     TransformedTree,
 }
 
@@ -496,6 +507,7 @@ impl Compositor {
                 vibrant_text_instance_buffer,
                 extra_text_instance_buffer,
                 rtt_text_instance_buffer,
+                rtt_styled_text_instance_buffer,
             ) = if enable_text {
                 let mut tr = TextRenderer::new_with_locale(text_locale);
                 tr.set_scale_factor(scale_factor);
@@ -529,6 +541,11 @@ impl Compositor {
                     buffer_capacity,
                     "Lumina RTT Text Instance Buffer",
                 );
+                let rtt_styled_buffer = InstanceBuffer::<StyledTextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina RTT Styled Text Instance Buffer",
+                );
 
                 (
                     Some(tr),
@@ -538,9 +555,10 @@ impl Compositor {
                     Some(vibrant_buffer),
                     Some(extra_buffer),
                     Some(rtt_buffer),
+                    Some(rtt_styled_buffer),
                 )
             } else {
-                (None, None, None, None, None, None, None)
+                (None, None, None, None, None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
@@ -685,6 +703,8 @@ impl Compositor {
                 extra_text_instance_buffer,
                 #[cfg(feature = "text")]
                 rtt_text_instance_buffer,
+                #[cfg(feature = "text")]
+                rtt_styled_text_instance_buffer,
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline,
                 #[cfg(feature = "text-sdf")]
@@ -875,6 +895,8 @@ impl Compositor {
                 extra_text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 rtt_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                rtt_styled_text_instance_buffer: None,
                 // SDF text not enabled via prewarm_pipelines
                 #[cfg(feature = "text-sdf")]
                 sdf_text_pipeline: None,
@@ -1185,6 +1207,8 @@ impl Compositor {
             extra_text_instance_buffer: None,
             #[cfg(feature = "text")]
             rtt_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_styled_text_instance_buffer: None,
             // SDF text not enabled via from_device
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -1819,6 +1843,8 @@ impl Compositor {
             extra_text_instance_buffer: None,
             #[cfg(feature = "text")]
             rtt_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_styled_text_instance_buffer: None,
             // SDF text not enabled via initialize
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
@@ -3020,6 +3046,7 @@ impl Compositor {
                                         target,
                                         styled_start,
                                         styled_count,
+                                        GlyphSource::Frame,
                                         wgpu_clear_color,
                                         first_batch,
                                         width,
@@ -3045,7 +3072,7 @@ impl Compositor {
                                     target,
                                     start,
                                     count,
-                                    VibrantGlyphs::Frame,
+                                    GlyphSource::Frame,
                                     &config,
                                     first_batch,
                                     width,
@@ -3354,17 +3381,19 @@ impl Compositor {
 
     /// Renders a range of pre-uploaded styled text instances.
     ///
-    /// Similar to `render_text_instance_range` but for styled text (with shadow/outline effects).
-    /// Uses the StyledTextPipeline and styled_text_instance_buffer.
+    /// Similar to `render_text_instance_range` but for styled text (with
+    /// shadow/outline effects), through the StyledTextPipeline, reading the
+    /// instances from the styled buffer `glyphs` names.
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_styled_text_instance_range(
+    pub(super) fn render_styled_text_instance_range(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         start: u32,
         count: u32,
+        glyphs: GlyphSource,
         clear_color: wgpu::Color,
         is_first: bool,
         width: u32,
@@ -3391,10 +3420,11 @@ impl Compositor {
             .glyph_atlas
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let styled_instance_buffer = resources
-            .styled_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
+        let styled_instance_buffer = match glyphs {
+            GlyphSource::Frame => resources.styled_text_instance_buffer.as_ref(),
+            GlyphSource::TransformedTree => resources.rtt_styled_text_instance_buffer.as_ref(),
+        }
+        .ok_or(CompositorError::TextNotEnabled)?;
 
         // Update uniforms
         let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
@@ -3560,7 +3590,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         start: u32,
         count: u32,
-        glyphs: VibrantGlyphs,
+        glyphs: GlyphSource,
         config: &crate::api::text_content::VibrantTextConfig,
         is_first: bool,
         width: u32,
@@ -3588,8 +3618,8 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
         let vibrant_instance_buffer = match glyphs {
-            VibrantGlyphs::Frame => resources.vibrant_text_instance_buffer.as_ref(),
-            VibrantGlyphs::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
+            GlyphSource::Frame => resources.vibrant_text_instance_buffer.as_ref(),
+            GlyphSource::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
         }
         .ok_or(CompositorError::TextNotEnabled)?;
         let backdrop_view = &resources
@@ -5325,7 +5355,7 @@ impl Compositor {
                             &target.view,
                             start,
                             count,
-                            VibrantGlyphs::Frame,
+                            GlyphSource::Frame,
                             config,
                             false,
                             target.width,
@@ -5724,7 +5754,7 @@ impl Compositor {
                             &target.view,
                             start,
                             count,
-                            VibrantGlyphs::Frame,
+                            GlyphSource::Frame,
                             config,
                             false,
                             tex_w,
@@ -9119,7 +9149,7 @@ impl Compositor {
                 target,
                 start,
                 count,
-                VibrantGlyphs::Frame,
+                GlyphSource::Frame,
                 config,
                 false,
                 width,
@@ -10377,11 +10407,7 @@ impl Compositor {
                     i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
-                i.z_index[0] = if max_z > 0.0 {
-                    (text.z_index / max_z) * 0.999 + 0.0005
-                } else {
-                    0.5
-                };
+                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
                 i
             }));
         }
@@ -10389,15 +10415,79 @@ impl Compositor {
         Ok(text_instances)
     }
 
-    /// Appends a transformed tree's `glyphs` to the RTT text buffer after any
-    /// earlier RTT text pass this frame (one per transformed tree): an
-    /// offset-0 write would clobber the earlier pass's glyphs before the GPU
-    /// reads them. Returns where they landed.
+    /// The styled glyph quads of a transformed tree's styled `texts` (each
+    /// run's layers in paint order: shadows, rings, fills), in its image's
+    /// device pixels, their z normalised as [`rtt_plain_glyphs`]'s are.
+    ///
+    /// [`rtt_plain_glyphs`]: Self::rtt_plain_glyphs
     #[cfg(feature = "text")]
-    fn append_rtt_glyphs(
+    fn rtt_styled_glyphs(
         &mut self,
-        glyphs: &[crate::backend::buffers::TextInstance],
+        texts: &[&crate::compositor::state::QueuedText],
+        max_z: f32,
+    ) -> Result<Vec<crate::backend::buffers::StyledTextInstance>, CompositorError> {
+        let queue = self
+            .state
+            .stored_queue
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let scale = self.state.scale_factor;
+        let mut glyphs = Vec::new();
+        for text in texts {
+            let Some(mut style) = text.style else {
+                continue;
+            };
+            style.letter_spacing = text.letter_spacing;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let text_renderer = resources
+                .text_renderer
+                .as_mut()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_atlas = resources
+                .glyph_atlas
+                .as_mut()
+                .ok_or(CompositorError::TextNotEnabled)?;
+
+            let buffer =
+                crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
+            let instances = text_renderer.prepare_buffer_styled(
+                &buffer,
+                glyph_atlas,
+                queue,
+                text.position,
+                style,
+            );
+
+            let ts = text.text_scale;
+            let has_ts = (ts - 1.0).abs() >= 0.001;
+            let origin = text.position;
+            glyphs.extend(instances.into_iter().map(|mut i| {
+                if has_ts {
+                    i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin);
+                }
+                i = i.scaled(scale);
+                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i
+            }));
+        }
+        Ok(glyphs)
+    }
+
+    /// Appends a transformed tree's `glyphs` to the RTT text buffer `buffer`
+    /// picks, after any earlier RTT text pass this frame (one per transformed
+    /// tree): an offset-0 write would clobber the earlier pass's glyphs before
+    /// the GPU reads them. Returns where they landed.
+    #[cfg(feature = "text")]
+    fn append_rtt_glyphs<T: bytemuck::Pod>(
+        &mut self,
+        glyphs: &[T],
         pass: &'static str,
+        buffer: impl FnOnce(
+            &mut crate::compositor::resources::CompositorResources,
+        ) -> Option<&mut crate::compositor::resources::InstanceBuffer<T>>,
     ) -> Result<std::ops::Range<u32>, CompositorError> {
         let device = self
             .state
@@ -10410,15 +10500,14 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         trace_text_upload(glyphs.len() as u32, pass);
-        let base = self
-            .resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?
-            .rtt_text_instance_buffer
-            .as_mut()
-            .ok_or(CompositorError::TextNotEnabled)?
-            .append_writer(&device)
-            .write(queue, glyphs);
+        let base = buffer(
+            self.resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?,
+        )
+        .ok_or(CompositorError::TextNotEnabled)?
+        .append_writer(&device)
+        .write(queue, glyphs);
         Ok(base..base + glyphs.len() as u32)
     }
 
@@ -10443,7 +10532,9 @@ impl Compositor {
         if glyphs.is_empty() {
             return Ok(());
         }
-        let range = self.append_rtt_glyphs(&glyphs, "rtt-vibrant")?;
+        let range = self.append_rtt_glyphs(&glyphs, "rtt-vibrant", |resources| {
+            resources.rtt_text_instance_buffer.as_mut()
+        })?;
         let device = self
             .state
             .stored_device
@@ -10475,7 +10566,7 @@ impl Compositor {
             &target,
             range.start,
             range.end - range.start,
-            VibrantGlyphs::TransformedTree,
+            GlyphSource::TransformedTree,
             config,
             false,
             width,
@@ -10484,10 +10575,95 @@ impl Compositor {
         )
     }
 
-    /// Raster lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch).
+    /// Raster lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch):
+    /// its plain runs, then its styled runs, as the main passes draw a batch.
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     fn render_rtt_raster_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        let (styled, plain): (Vec<_>, Vec<_>) = texts.iter().partition(|t| t.style.is_some());
+        self.render_rtt_plain_text_batch(
+            encoder,
+            target_index,
+            &plain,
+            width,
+            height,
+            is_first,
+            max_z,
+        )?;
+        self.render_rtt_styled_text_batch(
+            encoder,
+            target_index,
+            &styled,
+            width,
+            height,
+            is_first && plain.is_empty(),
+            max_z,
+        )
+    }
+
+    /// Styled runs (shadows and outlines) of the raster lane.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_styled_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+        let glyphs = self.rtt_styled_glyphs(texts, max_z)?;
+        if glyphs.is_empty() {
+            return Ok(());
+        }
+        let range = self.append_rtt_glyphs(&glyphs, "rtt-styled", |resources| {
+            resources.rtt_styled_text_instance_buffer.as_mut()
+        })?;
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let target = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .view_tree_targets
+            .get(target_index)
+            .view
+            .clone();
+        self.render_styled_text_instance_range(
+            &device,
+            encoder,
+            &target,
+            range.start,
+            range.end - range.start,
+            GlyphSource::TransformedTree,
+            wgpu::Color::TRANSPARENT,
+            is_first,
+            width,
+            height,
+        )
+    }
+
+    /// Plain runs of the raster lane.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_plain_text_batch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target_index: usize,
@@ -10504,7 +10680,9 @@ impl Compositor {
         if text_instances.is_empty() {
             return Ok(());
         }
-        let rtt_instances = self.append_rtt_glyphs(&text_instances, "rtt-plain")?;
+        let rtt_instances = self.append_rtt_glyphs(&text_instances, "rtt-plain", |resources| {
+            resources.rtt_text_instance_buffer.as_mut()
+        })?;
         let device = self
             .state
             .stored_device
