@@ -437,11 +437,8 @@ pub(crate) fn build_material_uniforms(
     // The AABB of the rotated rect: the blit covers the full rotated shape and
     // the physical/scissor rects contain every fragment to composite.
     let aabb = region.aabb();
-    let expanded = ExpandedRect::new(
-        [aabb.0, aabb.1, aabb.2, aabb.3],
-        config.blur_radius,
-        logical_size,
-    );
+    let expanded =
+        ExpandedRect::for_backdrop([aabb.0, aabb.1, aabb.2, aabb.3], config, logical_size);
     let placed = placement.place(&expanded, config.capture_scale);
     let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &placed);
 
@@ -674,13 +671,13 @@ fn encode_one_region(
     let (source_w_phys, source_h_phys) = source_dims_physical;
 
     // Expanded rect in *logical* pixels: the AABB of the (possibly rotated)
-    // region plus blur padding, clamped to the logical viewport. Using AABB
+    // region plus its capture padding, clamped to the logical viewport. Using AABB
     // ensures the blit captures the full rotated shape. Drives both the source
     // UV (what sub-rect of the scene we copy into the blur target) and the
     // composite UV (where in the blurred texture the original region lives).
     let aabb = region.aabb();
     let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
-    let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, logical_size);
+    let expanded = ExpandedRect::for_backdrop(aabb_rect, config, logical_size);
     let placed = placement.place(&expanded, config.capture_scale);
 
     // Source UV rect in [0, 1] of the source texture (the scene), which is

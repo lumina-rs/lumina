@@ -1770,9 +1770,9 @@ impl Compositor {
                 // Use the AABB of the rotated rect so the blit covers the full rotated shape
                 let aabb = region.aabb();
                 let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
-                ExpandedRect::new(
+                ExpandedRect::for_backdrop(
                     aabb_rect,
-                    region.config.blur_radius,
+                    &region.config,
                     (logical_width, logical_height),
                 )
             })

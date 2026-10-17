@@ -360,7 +360,9 @@ fn convex_lens_magnifies_about_its_centre() {
 }
 
 /// The concave lens minifies about the centre, by `1 + (ior − 1) · strength ·
-/// (1 − r²) · 0.3`.
+/// (1 − r²) · 0.3`, and its edge refraction only ever pushes samples out,
+/// alike on every side: past the blur's reach too, the capture holds the
+/// scene the lens pulls in.
 #[test]
 #[ignore = "requires GPU backend"]
 fn concave_lens_minifies_about_its_centre() {
@@ -390,6 +392,14 @@ fn concave_lens_minifies_about_its_centre() {
             })
         },
         "concave lens interior",
+    );
+    assert_mirror_symmetric(&sampled, 2.0 * READING, "concave lens");
+    let inward = sampled
+        .inside()
+        .find(|&(p, s)| distance(s, CENTRE) < distance(p, CENTRE) - 1.0);
+    assert!(
+        inward.is_none(),
+        "concave lens: {inward:?} sampled nearer the centre than the pixel lies"
     );
 }
 

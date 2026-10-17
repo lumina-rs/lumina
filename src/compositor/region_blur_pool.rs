@@ -632,10 +632,19 @@ impl ExpandedRect {
         Self::new_with_extra_padding(rect, blur_radius, 0.0, viewport_size)
     }
 
+    /// The rect a backdrop region's capture covers: its blur's padding, plus
+    /// as far as its displacement can pull the scene in from beyond it. A
+    /// sample past the capture would read the blur slot outside it.
+    pub fn for_backdrop(
+        rect: [f32; 4],
+        config: &crate::compositor::BackdropConfig,
+        viewport_size: (f32, f32),
+    ) -> Self {
+        let pull = config.displacement_padding(rect[2], rect[3]).unwrap_or(0.0);
+        Self::new_with_extra_padding(rect, config.blur_radius, pull, viewport_size)
+    }
+
     /// Creates an expanded rect with blur padding plus additional extra padding.
-    ///
-    /// This is used for displacement effects where the lens may pull in pixels
-    /// from beyond the standard blur padding region.
     ///
     /// # Arguments
     /// * `rect` - Original region rect in logical pixels: (x, y, width, height)

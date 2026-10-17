@@ -227,11 +227,8 @@ impl Compositor {
             // Use the AABB of the rotated rect so the blit covers the full rotated shape.
             let aabb = region.aabb();
             let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
-            let expanded = ExpandedRect::new(
-                aabb_rect,
-                config.blur_radius,
-                (logical_width, logical_height),
-            );
+            let expanded =
+                ExpandedRect::for_backdrop(aabb_rect, config, (logical_width, logical_height));
 
             // Source UV rect for blitting from scene
             let source_uv = expanded.source_uv_rect((logical_width, logical_height));
