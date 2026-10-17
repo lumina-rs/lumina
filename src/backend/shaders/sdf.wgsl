@@ -1431,29 +1431,33 @@ struct ShapeProbe {
     corner_smoothing: f32,
 }
 
-// The shortest distance one device pixel spans in the shape's space, in any
-// direction, given the space's derivatives along the screen axes: the smaller
-// singular value of the screen-to-shape map. 1 for an untransformed quad, 1/s
-// for one scaled by s, less where perspective magnifies; foreshortening keeps
-// the axis it does not shorten.
-fn pixel_span(px_dx: vec2<f32>, px_dy: vec2<f32>) -> f32 {
+// The shortest and longest distances one device pixel spans in the shape's
+// space, given the space's derivatives along the screen axes: the singular values
+// of the screen-to-shape map. Both are 1 for an untransformed quad and 1/s for
+// one scaled by s; foreshortening stretches the longest alone.
+fn pixel_spans(px_dx: vec2<f32>, px_dy: vec2<f32>) -> vec2<f32> {
     let det = abs(determinant(mat2x2<f32>(px_dx, px_dy)));
     let sum = dot(px_dx, px_dx) + dot(px_dy, px_dy);
-    // The larger singular value comes from the two without cancellation, and the
-    // smaller is the determinant over it.
-    let largest = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * det * det, 0.0))));
-    return det / largest;
+    // The longest comes from the two without cancellation, and the shortest is
+    // the determinant over it.
+    let longest = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * det * det, 0.0))));
+    return vec2<f32>(det / longest, longest);
 }
 
 // The isotropic (L2) distance step per device pixel, which every coverage
-// estimate divides by. It is the SDF's own gradient, which shrinks where the SDF
-// folds inside one 2x2 quad (a medial axis) or is not an exact distance, and a
-// footprint near zero makes the edge a hard step; so it never falls below half a
-// pixel's shortest span, which no edge's footprint is below. Half a pixel, not
-// half a unit of the shape's space: a floor in those units outgrows the pixel on
-// anything scaled past 2x and softens its edge to s/2 pixels.
+// estimate divides by. It is the SDF's gradient differenced across the 2x2 quad,
+// right only where the SDF is planar there. Across a sharp corner, both sides of
+// a thin shape or the end of a sweep, the differences add parts of two gradients
+// and overstate the step: a pixel-aligned 1x1 quad read 0.87 covered, and a shape
+// touching an edge of its quad reached into the pixel past it. Across a medial
+// axis they cancel, and a step near zero makes the edge a hard step. A unit
+// gradient's step lies between the pixel's shortest and longest spans, so the
+// estimate is held below the longest and above half the shortest. Half a pixel,
+// not half a unit of the shape's space: a floor in those units outgrows the
+// pixel on anything scaled past 2x and softens its edge to s/2 pixels.
 fn coverage_footprint(dist_dx: f32, dist_dy: f32, px_dx: vec2<f32>, px_dy: vec2<f32>) -> f32 {
-    return max(length(vec2<f32>(dist_dx, dist_dy)), 0.5 * pixel_span(px_dx, px_dy));
+    let spans = pixel_spans(px_dx, px_dy);
+    return clamp(length(vec2<f32>(dist_dx, dist_dy)), 0.5 * spans.x, spans.y);
 }
 
 // Fraction of this pixel covered by the shape shrunk inward by `inset` — the
@@ -2693,7 +2697,7 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     // AA floor.
     let px_dx = dpdx(skewed_pos);
     let px_dy = dpdy(skewed_pos);
-    let aa = max(fwidth(dist), 0.5 * pixel_span(px_dx, px_dy));
+    let aa = max(fwidth(dist), 0.5 * pixel_spans(px_dx, px_dy).x);
     let probe = ShapeProbe(
         skewed_pos,
         half_size,

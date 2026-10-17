@@ -74,3 +74,32 @@ fn scaled_up_quads_keep_one_pixel_edges() {
         .expect("capture");
     }
 }
+
+/// A quad the size of a pixel, on that pixel, covers it fully and nothing
+/// round it. So small a shape puts both its sides inside every 2x2 quad near
+/// it, where differencing the distance overstates the coverage footprint; at
+/// each of the four places a pixel can sit in its 2x2 quad.
+#[test]
+#[ignore = "requires GPU backend"]
+fn pixel_sized_quads_cover_their_pixel() {
+    let mut harness = harness();
+    for (x, y) in [(100, 100), (101, 100), (100, 101), (101, 101)] {
+        let quad = QuadInstance::new()
+            .at(x as f32, y as f32)
+            .size(1.0, 1.0)
+            .color(Color::WHITE);
+        let pixels = render(&mut harness, quad);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (px, py) = ((x + dx) as u32, (y + dy) as u32);
+                let want = if (dx, dy) == (0, 0) { 1.0 } else { 0.0 };
+                let got = coverage(&pixels, px, py);
+                assert!(
+                    (got - want).abs() < READBACK,
+                    "a 1x1 quad at ({x}, {y}): pixel ({px}, {py}) is {got} covered, not {want}"
+                );
+            }
+        }
+        capture(&format!("antialiasing/pixel_quad_{x}_{y}"), &pixels, W, H).expect("capture");
+    }
+}
