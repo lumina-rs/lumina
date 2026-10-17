@@ -164,6 +164,44 @@ fn text_alone_in_a_frame_draws() {
     frame.assert_stores(2, "the text-only frame", |x, y| scene.at(x, y));
 }
 
+/// `render_to_view` with no clear colour draws over what its target holds,
+/// as its quads do: text alone over a kept target lays its coverage over the
+/// kept colour.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_drawn_over_a_kept_target_keeps_it() {
+    let mut ctx = text_context();
+    let kept = wgpu::Color {
+        r: 0.1,
+        g: 0.15,
+        b: 0.2,
+        a: 1.0,
+    };
+    ctx.render(&[], kept)
+        .expect("the target holds the kept colour");
+    let text = label("Kept", [50.0, 80.0, 300.0, 50.0], 32.0, 0.0, [1.0; 4]);
+    ctx.compositor_mut()
+        .queue_positioned_text(vec![text.clone()]);
+    let view = ctx.render_target().view.clone();
+    let mut encoder = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    ctx.compositor_mut()
+        .render_to_view(&mut encoder, &view, &[], None, 0.0, None)
+        .expect("frame renders");
+    ctx.queue().submit([encoder.finish()]);
+    let frame = Frame::new(
+        ctx.read_pixels().expect("read pixels"),
+        TEST_WIDTH,
+        TEST_HEIGHT,
+    );
+    frame.capture("frame_api/text_over_a_kept_target");
+
+    let mask = mask(&mut ctx, &text);
+    let scene = Scene::new(linear(kept), vec![Layer::text(&mask, 0.0, text.color)]);
+    frame.assert_stores(2, "text over a kept target", |x, y| scene.at(x, y));
+}
+
 /// Text over text follows z: the white z 100 "Foreground" draws over the
 /// half-transparent grey z 0 "Background" where the two overlap.
 #[test]

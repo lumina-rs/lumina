@@ -2991,8 +2991,10 @@ impl Compositor {
             // =========================================================================
             // RENDER PASS: Interleave quad, text, and vibrant text batches in z-order
             // =========================================================================
-            // Track if we've rendered anything yet (first batch clears, rest load)
+            // The first written pass clears, and only when the caller asked for
+            // a clear color at all: `None` draws over what the target holds.
             let mut first_batch = true;
+            let first_clear = clear_color.is_some();
             let mut text_range_idx = 0;
             let mut vibrant_range_idx = 0;
 
@@ -3007,7 +3009,7 @@ impl Compositor {
                             wgpu_clear_color,
                             &frame_bind_group,
                             [width as f32, height as f32],
-                            first_batch,
+                            first_batch && first_clear,
                             textures,
                         )?;
                         first_batch = false;
@@ -3032,7 +3034,7 @@ impl Compositor {
                                         plain_start,
                                         plain_count,
                                         wgpu_clear_color,
-                                        first_batch,
+                                        first_batch && first_clear,
                                         width,
                                         height,
                                     )?;
@@ -3048,7 +3050,7 @@ impl Compositor {
                                         styled_count,
                                         GlyphSource::Frame,
                                         wgpu_clear_color,
-                                        first_batch,
+                                        first_batch && first_clear,
                                         width,
                                         height,
                                     )?;
@@ -3074,7 +3076,7 @@ impl Compositor {
                                     count,
                                     GlyphSource::Frame,
                                     &config,
-                                    first_batch.then_some(wgpu_clear_color),
+                                    (first_batch && first_clear).then_some(wgpu_clear_color),
                                     width,
                                     height,
                                     [0.0, 0.0],
@@ -3088,7 +3090,7 @@ impl Compositor {
             }
 
             // If no batches were rendered, clear the screen
-            if first_batch {
+            if first_batch && first_clear {
                 Self::clear_view_background(encoder, target, wgpu_clear_color);
             }
         }
