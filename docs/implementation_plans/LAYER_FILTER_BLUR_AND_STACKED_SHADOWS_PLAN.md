@@ -584,9 +584,10 @@ proven before integration:
   4-channel average; only the *data* (premultiplied, by construction) and the composite are
   new (§5.8, corrected). No new shader / `LayerBlurPipeline`.
 - `tests/visual/premultiplied_blur.rs`: pixel-sampling proofs (no fringe across a transparent
-  edge, symmetric/monotonic Gaussian ramp, uniform-field unchanged) + a viewable 3-panel PNG,
-  `tests/golden/premultiplied_blur/premult_vs_straight.png` (source | premult glow | straight
-  fringe). Run: `cargo test --features testing --test visual -- --ignored premult`.
+  edge, symmetric/monotonic Gaussian ramp, uniform-field unchanged), and a blurred disc equal
+  texel for texel to the same Gaussian on the CPU, composited into a 3-panel image for review
+  (source | premult glow | straight fringe). Run:
+  `cargo test --features testing --test visual -- --ignored premult`.
 
 **Premult composite primitive (`8f1ab33`).** The one genuinely new shader-side piece — done and
 proven in isolation. `fs_premult_composite` (`blit.wgsl`) scales all four premultiplied channels
@@ -649,10 +650,9 @@ multi-region backdrop-blur bug.
 
 Integration proof (`tests/visual/layer_filter.rs`, through the real compositor): a behavioral test
 (filtered measurably blurred vs unfiltered baseline), a premult test (white halo only brightens its
-background, radial fade monotonic — no dark fringe), and a **stored golden** of the gel gloss
-(`tests/golden/layer_filter/gel_gloss_blur.png` — a blurred translucent vertical-gradient lozenge),
-graduating the synthetic-disc proof to actual UI. (The "stored goldens are GPU-env sensitive here"
-caveat was debunked on `main` — `compare()` is reliable; goldens are the primary regression gate.)
+background, radial fade monotonic — no dark fringe), and the gel gloss — a blurred translucent
+vertical-gradient lozenge — predicted pixel for pixel from its own coverage blurred on the CPU,
+graduating the synthetic-disc proof to actual UI.
 
 **Caching — DONE (`f46646f`).** A static filtered element is now rendered + blurred once, then
 composited from a cached texture until its content changes.
@@ -706,7 +706,7 @@ boundary above. Two halves:
   affordance.
 - **Tests** (`tests/visual/layer_filter.rs`, real compositor → readback): blurred glyph edges
   measurably softer than a sharp baseline; a text edit misses the cache while an unchanged label hits
-  byte-identically; a viewable golden (`tests/golden/layer_filter/blur_text.png` — a soft "Frost").
+  byte-identically; a soft "Frost" predicted pixel for pixel from the sharp label's coverage.
   Plus three lib unit tests for the identity + tag (matching, cache-replay, distinctness).
 
 **Surfaced follow-up (tracked, deferred): alpha-mask-arm text.** This work exposed a *parallel*
@@ -756,8 +756,8 @@ no new maths.
   saturated layer (R≈G≈B); invert swaps red→cyan; a `blur(σ) grayscale(1)` chain is both softened and
   neutral (both segments ran); blur and a colour op commute in premultiplied-linear space (a premult
   round-trip bug would diverge the orders); a colour-param change misses the cache while an unchanged
-  chain hits (also regression-guards the bind-group fix); a viewable golden of a grayscale lozenge scoped
-  over an untouched blue surface (`tests/golden/layer_filter/grayscale_layer.png`). CSS order is honoured
+  chain hits (also regression-guards the bind-group fix); a grayscale lozenge over a blue surface,
+  greyed through the matrix inside and the surface untouched outside. CSS order is honoured
   structurally — `segments()` unit tests fix the order; the named colour ops genuinely commute with blur,
   so no pixel-distinguishable order-swap exists for that pair.
 
@@ -797,8 +797,8 @@ premultiplied-linear.
   before `grayscale(1)` grades neutral, after it stays red) — the meaningful ordering probe, since
   blur/colour genuinely commute; two *consecutive misses* with different params each render their
   own shadow (regression guard for the stale bind-group aliasing class) then an unchanged chain
-  hits byte-identically; and a stored golden of a coral card with a soft down-right shadow
-  (`tests/golden/layer_filter/drop_shadow_layer.png`), visually inspected.
+  hits byte-identically; and a coral card whose soft down-right shadow is predicted pixel for pixel
+  from the card's coverage, blurred and offset on the CPU.
 
 **Remaining under §5:** none — the chain executor runs Blur, Color, and DropShadow segments.
 Everything still open lives in §7.3, the single ledger.

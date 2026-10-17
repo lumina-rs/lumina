@@ -13,6 +13,7 @@
 //! from the transfer functions rather than hard-coded, with the browser
 //! triple double-checked explicitly.
 
+use crate::common::frame::Frame;
 use crate::common::pixel_at;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -156,23 +157,23 @@ fn shine_stack_selects_blend_space() {
     );
 }
 
-/// Golden pair: one mixed-content fixture — translucent stack, simple
-/// gradient, text, and a blurred layer composite — rendered in each blend
-/// space. The srgb golden is the browser look (darker translucency, tinted
-/// shine); the linear golden pins today's default against regression.
-fn render_blend_space_golden(
-    format: wgpu::TextureFormat,
-    golden_name: &str,
-    pixel_checks: &[(&str, (u32, u32), [u8; 3])],
-) {
+const FIXTURE_WIDTH: u32 = 320;
+const FIXTURE_HEIGHT: u32 = 220;
+
+/// The fixture's background, `(228, 228, 234)`, encoded.
+const FIXTURE_BACKGROUND: [f64; 3] = [228.0 / 255.0, 228.0 / 255.0, 234.0 / 255.0];
+
+/// One mixed-content fixture — translucent stack, simple gradient, text, and a
+/// blurred layer composite — rendered on a target of `format`, which selects
+/// the blend space. Laid out in a column centred in the frame: the card on rows
+/// 18–106, the gradient strip on 118–146, the blurred strip on 158–202, each
+/// 280 px wide from x = 20.
+fn render_blend_space_fixture(format: wgpu::TextureFormat) -> Frame {
     use lumina::api::{Filter, TextAlign, TextValign, View};
     use lumina::layout::{InteractionContext, ViewTree};
     use lumina::{BlendSpace, FilterChain};
 
-    const GW: u32 = 320;
-    const GH: u32 = 220;
-
-    let config = HeadlessConfig::new(GW, GH).format(format);
+    let config = HeadlessConfig::new(FIXTURE_WIDTH, FIXTURE_HEIGHT).format(format);
     let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(
         config,
         "tests/golden",
@@ -239,8 +240,8 @@ fn render_blend_space_golden(
 
     let root = View::new()
         .with_style(|s| {
-            s.width(GW as f32)
-                .height(GH as f32)
+            s.width(FIXTURE_WIDTH as f32)
+                .height(FIXTURE_HEIGHT as f32)
                 .background(Color::rgb(228, 228, 234))
                 .column()
                 .center()
@@ -256,7 +257,7 @@ fn render_blend_space_golden(
             .compositor_mut()
             .text_renderer_mut()
             .expect("text renderer");
-        tree.compute_layout_with_text(GW as f32, GH as f32, text_renderer)
+        tree.compute_layout_with_text(FIXTURE_WIDTH as f32, FIXTURE_HEIGHT as f32, text_renderer)
             .expect("layout");
     }
     let interaction = InteractionContext::new();
@@ -265,62 +266,100 @@ fn render_blend_space_golden(
     harness
         .compositor_mut()
         .queue_positioned_text(scene.text.to_vec());
-    let result = harness
-        .render_clipped_groups_and_compare(golden_name, &scene.quad_groups, wgpu::Color::WHITE)
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::WHITE)
         .expect("render blend-space fixture");
+    Frame::new(pixels, FIXTURE_WIDTH, FIXTURE_HEIGHT)
+}
 
-    assert!(
-        result.matches,
-        "{golden_name} regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
-
-    // Pixel invariants, independent of the stored golden.
-    let pixels = harness.read_pixels();
-    for (what, (x, y), expected) in pixel_checks {
-        let actual = pixel_at(&pixels, *x, *y, GW).expect("check in bounds");
-        for i in 0..3 {
-            assert!(
-                (actual[i] as i32 - expected[i] as i32).abs() <= 1,
-                "{golden_name} / {what}: channel {i} expected ~{}, got {} \
-                 (full pixel {actual:?})",
-                expected[i],
-                actual[i]
-            );
-        }
+/// Asserts the fixture's computed pixels: each `(what, (x, y), expected)`
+/// stores the encoded colour `expected` to within a level.
+fn assert_fixture_pixels(frame: &Frame, checks: &[(&str, (u32, u32), [f64; 3])]) {
+    for &(what, (x, y), expected) in checks {
+        assert_rgb(frame.at(x, y), expected, 1, what);
     }
 }
 
+/// Under the default linear compositing the fixture's translucent stack
+/// blends decoded light — the card over the background and the shine over the
+/// card read `linear_over`'s values — while opaque content and the gradient
+/// authored in linear light come out as they do under gamma compositing.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_blend_space_linear() {
-    render_blend_space_golden(
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        "blend_space/fixture_linear",
-        // Opaque content is blend-space-independent by construction.
-        &[("background", (10, 10), [228, 228, 234])],
+fn blend_space_fixture_in_linear_light() {
+    let frame = render_blend_space_fixture(wgpu::TextureFormat::Rgba8UnormSrgb);
+    frame.capture("blend_space/fixture_linear");
+    let card = linear_over(GEL_SRC, FIXTURE_BACKGROUND);
+    assert_fixture_pixels(
+        &frame,
+        &[
+            ("background", (10, 10), FIXTURE_BACKGROUND),
+            ("card over background", (160, 80), card),
+            ("shine over card", (160, 52), linear_over(SHINE_SRC, card)),
+        ],
+    );
+
+    let gamma = render_blend_space_fixture(wgpu::TextureFormat::Rgba8Unorm);
+    let differing = (120..145)
+        .flat_map(|y| (28..292).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let (a, b) = (frame.at(x, y), gamma.at(x, y));
+            (0..3).any(|c| a[c].abs_diff(b[c]) > 1)
+        })
+        .count();
+    assert_eq!(
+        differing, 0,
+        "a gradient authored in linear light should not move with the blend space"
     );
 }
 
+/// Under gamma (browser) compositing the translucent stack blends encoded
+/// bytes, with browser integer arithmetic exact, opaque content keeps its
+/// colour, and the blurred white card's halo climbs from the background to
+/// white without dipping below it.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_blend_space_srgb() {
-    render_blend_space_golden(
-        wgpu::TextureFormat::Rgba8Unorm,
-        "blend_space/fixture_srgb",
+fn blend_space_fixture_in_gamma() {
+    let frame = render_blend_space_fixture(wgpu::TextureFormat::Rgba8Unorm);
+    frame.capture("blend_space/fixture_srgb");
+    let bytes = |rgb: [u8; 3]| rgb.map(|c| f64::from(c) / 255.0);
+    assert_fixture_pixels(
+        &frame,
         &[
             // Opaque content must not shift with the blend space — this
             // catches any writer pipeline missing its output encode (the
             // symptom is raw linear bytes, e.g. background reading 198).
-            ("background", (10, 10), [228, 228, 234]),
-            ("gradient interior", (160, 134), [187, 0, 188]),
+            ("background", (10, 10), FIXTURE_BACKGROUND),
+            ("gradient interior", (160, 134), bytes([187, 0, 188])),
             // Browser integer arithmetic, exact:
             // .625·(0,65,184) + .375·(228,228,234) = (86,126,203)
-            ("card over background", (160, 80), [86, 126, 203]),
+            ("card over background", (160, 80), bytes([86, 126, 203])),
             // .3·255 + .7·(86,126,203) = (137,165,219) — the tinted shine
-            ("shine over card", (160, 52), [137, 165, 219]),
+            ("shine over card", (160, 52), bytes([137, 165, 219])),
         ],
     );
+
+    // The blurred card spans x 90–230, y 164–196; its halo reaches 6 px out.
+    for (what, profile) in [
+        (
+            "down through the top edge",
+            (156..172).map(|y| frame.at(160, y)).collect::<Vec<_>>(),
+        ),
+        (
+            "across the left edge",
+            (82..98).map(|x| frame.at(x, 180)).collect(),
+        ),
+    ] {
+        let background = to_byte(FIXTURE_BACKGROUND[0]) as u8;
+        assert!(
+            profile.windows(2).all(|pair| pair[1][0] >= pair[0][0])
+                && profile.iter().all(|pixel| pixel[0] >= background)
+                && profile.first().is_some_and(|pixel| pixel[0] == background)
+                && profile.last().is_some_and(|pixel| pixel[0] == 255),
+            "the halo {what} should climb from the background to white: {:?}",
+            profile.iter().map(|pixel| pixel[0]).collect::<Vec<_>>()
+        );
+    }
 }
 
 /// A linear-light clear must display the same under both blend spaces: the

@@ -7,6 +7,7 @@
 // by some binaries but not others will appear unused in the latter.
 #![allow(dead_code)]
 
+pub mod blur;
 pub mod frame;
 
 use lumina::api::Color;

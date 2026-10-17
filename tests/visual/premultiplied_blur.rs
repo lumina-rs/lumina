@@ -9,22 +9,22 @@
 //! **no dark/light fringe** (the failure mode of straight-alpha blur, where
 //! transparent texels' colour bleeds into the soft edge).
 //!
-//! Two kinds of artifact here:
+//! Two kinds of check here:
 //!   1. Pixel-sampling assertions (GPU-environment independent, like
 //!      `output_filter.rs`) — the regression gate.
-//!   2. A viewable side-by-side golden at
-//!      `tests/golden/premultiplied_blur/premult_vs_straight.png` — so the effect
-//!      can be inspected by eye: a crisp disc, then the premult blur (clean glow),
-//!      then the naive straight composite (dirty dark fringe). Compared like any
-//!      other golden; regenerate with `UPDATE_GOLDEN=1`.
+//!   2. A blurred disc compared texel by texel with the same Gaussian run on the
+//!      CPU (`common::blur`), then composited into a side-by-side image for
+//!      review: a crisp disc, the premult blur (clean glow), and the naive
+//!      straight composite (dirty dark fringe).
 //!
 //! `BlurPipeline` is format-agnostic, so the blur runs at **linear `Rgba8Unorm`**
 //! (premult maths needs no 16-bit precision for these cases, and linear means no
 //! sRGB gamma shift; production uses `Rgba16Float` for faint low-α content/HDR).
 
+use crate::common::blur::gaussian_blur;
 use lumina::backend::pipelines::{BlurPassParams, BlurPipeline};
 use lumina::backend::readback::TextureReadback;
-use lumina::testing::{CompositorTestHarness, GoldenTest};
+use lumina::testing::{CompositorTestHarness, capture};
 
 /// Opaque mid-grey, premultiplied: straight (0.5, 0.5, 0.5, 1.0) → bytes
 /// (128, 128, 128, 255). Unpremultiplying any blurred fraction must recover the
@@ -401,7 +401,7 @@ fn two_blurs_in_one_encoder_keep_their_own_sigma() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Viewable comparison image (the actual "golden" you can look at).
+// 2. The blur against the CPU's, and a comparison image for review.
 // ---------------------------------------------------------------------------
 
 const DW: u32 = 160;
@@ -446,14 +446,14 @@ fn composited_luma(premult: [f32; 4], straight: bool) -> f32 {
     0.2126 * lin(0) + 0.7152 * lin(1) + 0.0722 * lin(2)
 }
 
-/// Renders an opaque-white disc on transparent, blurs it through the real GPU
-/// pipeline, and builds a three-panel image: crisp source ▸ premult blur (clean
-/// glow) ▸ naive straight composite (dark fringe). Assertions guard that the
-/// image actually shows the effect; the image itself is a golden, checked
-/// against the stored baseline (regenerate with `UPDATE_GOLDEN=1`).
+/// Renders an opaque-white disc on transparent and blurs it through the real GPU
+/// pipeline: every texel holds the CPU's Gaussian of the disc. The result goes
+/// to review as a three-panel image — crisp source ▸ premult blur (clean glow) ▸
+/// naive straight composite (dark fringe) — and assertions guard that the image
+/// shows the effect.
 #[test]
 #[ignore = "requires GPU backend"]
-fn premult_vs_straight_comparison_image() {
+fn premult_blur_of_a_disc_is_the_cpu_gaussian() {
     // Premultiplied white disc: opaque (255,255,255,255) inside, transparent
     // (0,0,0,0) outside.
     let mut src = vec![0u8; (DW * DH * 4) as usize];
@@ -469,6 +469,38 @@ fn premult_vs_straight_comparison_image() {
     }
 
     let blurred = blur(DW, DH, DSIGMA, &src);
+
+    // The disc is premultiplied white, so all four channels carry its coverage.
+    // The horizontal pass rounds to the 8-bit target before the vertical pass
+    // reads it, so a texel may sit a level off the CPU's unrounded result.
+    let coverage: Vec<f32> = src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|texel| f32::from(texel[3]) / 255.0)
+        .collect();
+    let expected = gaussian_blur(&coverage, DW, DH, DSIGMA);
+    let off: Vec<(usize, u8, u8)> = blurred
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(&expected)
+        .enumerate()
+        .filter_map(|(i, (texel, &want))| {
+            let want = (want * 255.0).round() as u8;
+            let got = texel.iter().copied().max_by_key(|got| got.abs_diff(want))?;
+            (got.abs_diff(want) > 1).then_some((i, got, want))
+        })
+        .collect();
+    if let Some(&(i, got, want)) = off.first() {
+        panic!(
+            "{} texels differ from the CPU Gaussian by more than a level; first ({}, {}) \
+             holds {got} where {want} belongs",
+            off.len(),
+            i as u32 % DW,
+            i as u32 / DW
+        );
+    }
 
     let premult_at = |buf: &[u8], x: u32, y: u32| {
         let (r, g, b, a) = texel(buf, DW, x, y);
@@ -534,16 +566,5 @@ fn premult_vs_straight_comparison_image() {
         "opaque core must be identical under both composites"
     );
 
-    // Content verified — now pin the pixels as a regular golden. On mismatch
-    // this writes `_actual`/`_diff` images beside the baseline for inspection.
-    // Composited on the CPU: no rasterizer to record.
-    let golden = GoldenTest::from_env("tests/golden").with_tolerance(2);
-    let result = golden
-        .compare("premultiplied_blur/premult_vs_straight", &img, total_w, DH)
-        .expect("golden comparison should run");
-    assert!(
-        result.matches,
-        "premult_vs_straight differs from baseline: {} of {} pixels (max error {})",
-        result.differing_pixels, result.total_pixels, result.max_error
-    );
+    capture("premultiplied_blur/premult_vs_straight", &img, total_w, DH).expect("capture");
 }

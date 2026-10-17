@@ -31,6 +31,8 @@
 //! through the textures' non-sRGB views — which is how gamma compositing
 //! already blurs: its textures hold encoded bytes, and every path is exact.
 
+use crate::common::blur::gaussian_blur;
+use crate::common::frame::{Frame, linear_rgb};
 use crate::common::pixel_at;
 use lumina::api::{Color, Filter, View};
 use lumina::backend::buffers::QuadInstance;
@@ -209,28 +211,36 @@ fn report_stripe_mixes() {
     }
 }
 
-/// Golden: the same white-card-plus-label content blurred by two sibling
-/// layer filters — `in linear light` above, `in gamma sRGB` below. The gamma
-/// copy shows the browser's characteristic dark fringe where the blur
-/// crosses the card's bright-dark boundary; that fringe *is* the documented
-/// trade-off of `BlendSpace::Srgb`, pinned here on purpose.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_layer_blur_fringe() {
+const FRINGE_WIDTH: u32 = 320;
+const FRINGE_HEIGHT: u32 = 240;
+const FRINGE_SIGMA: f32 = 3.0;
+const FRINGE_BACKGROUND: Color = Color::rgb(40, 40, 48);
+
+/// The first strip lies above this row and the second below it, each with its
+/// card's blur well clear of it.
+const STRIP_SPLIT: u32 = 120;
+
+/// Renders the fringe fixture: two strips, each a white card with a black
+/// label, blurred `in linear light` above and `in gamma sRGB` below — or
+/// unblurred, when `filtered` is false — over `background`, or over the bare
+/// `clear` when it is `None`.
+fn render_fringe(
+    harness: &mut CompositorTestHarness,
+    background: Option<Color>,
+    clear: wgpu::Color,
+    filtered: bool,
+) -> Frame {
     use lumina::api::{TextAlign, TextValign};
-
-    const GW: u32 = 320;
-    const GH: u32 = 240;
-
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(GW, GH)).expect("create harness");
 
     let strip = |space: BlendSpace, label: &'static str| {
         View::new()
             .with_style(move |s| {
-                s.width(280.0)
-                    .height(96.0)
-                    .filter(FilterChain::new(Filter::Blur(3.0)).filter_space(space))
+                let s = s.width(280.0).height(96.0);
+                if filtered {
+                    s.filter(FilterChain::new(Filter::Blur(FRINGE_SIGMA)).filter_space(space))
+                } else {
+                    s
+                }
             })
             .child(
                 View::new()
@@ -249,15 +259,18 @@ fn golden_layer_blur_fringe() {
                     .text_valign(TextValign::Center),
             )
     };
-
     let root = View::new()
-        .with_style(|s| {
-            s.width(GW as f32)
-                .height(GH as f32)
-                .background(Color::rgb(40, 40, 48))
+        .with_style(move |s| {
+            let s = s
+                .width(FRINGE_WIDTH as f32)
+                .height(FRINGE_HEIGHT as f32)
                 .column()
                 .center()
-                .gap(Space::Px(16.0))
+                .gap(Space::Px(16.0));
+            match background {
+                Some(color) => s.background(color),
+                None => s,
+            }
         })
         .child(strip(BlendSpace::Linear, "linear"))
         .child(strip(BlendSpace::Srgb, "srgb"));
@@ -268,26 +281,132 @@ fn golden_layer_blur_fringe() {
             .compositor_mut()
             .text_renderer_mut()
             .expect("text renderer");
-        tree.compute_layout_with_text(GW as f32, GH as f32, text_renderer)
+        tree.compute_layout_with_text(FRINGE_WIDTH as f32, FRINGE_HEIGHT as f32, text_renderer)
             .expect("layout");
     }
-    let interaction = InteractionContext::new();
-    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
-
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
     harness
         .compositor_mut()
         .queue_positioned_text(scene.text.to_vec());
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "filter_space/layer_blur_fringe",
-            &scene.quad_groups,
-            wgpu::Color::BLACK,
-        )
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, clear)
         .expect("render fringe fixture");
+    Frame::new(pixels, FRINGE_WIDTH, FRINGE_HEIGHT)
+}
 
+/// One plane per channel of a frame, plus its coverage: what the unfiltered
+/// strips hold as a layer, read off them drawn over black and over white.
+/// Over black a pixel stores its premultiplied colour; over white, that plus
+/// `1 − α`.
+struct Layer {
+    premultiplied: [Vec<f32>; 3],
+    alpha: Vec<f32>,
+}
+
+impl Layer {
+    fn read(over_black: &Frame, over_white: &Frame) -> Self {
+        let pixels: Vec<(u32, u32)> = over_black.coordinates().collect();
+        let premultiplied = [0, 1, 2].map(|c| {
+            pixels
+                .iter()
+                .map(|&(x, y)| over_black.linear(x, y)[c])
+                .collect()
+        });
+        let alpha = pixels
+            .iter()
+            .map(|&(x, y)| {
+                let (black, white) = (over_black.linear(x, y), over_white.linear(x, y));
+                1.0 - (0..3).map(|c| white[c] - black[c]).sum::<f32>() / 3.0
+            })
+            .collect();
+        Self {
+            premultiplied,
+            alpha,
+        }
+    }
+}
+
+/// The 8-bit sRGB encoding's continuous curve, and its inverse.
+fn encode(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.max(0.0).powf(1.0 / 2.4) - 0.055
+    }
+}
+fn decode(encoded: f32) -> f32 {
+    if encoded <= 0.040_45 {
+        encoded / 12.92
+    } else {
+        ((encoded + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The same white card with a black label, blurred by σ 3 in each space over
+/// a dark background. Every pixel of the linear strip is the layer's
+/// premultiplied colour and coverage blurred in linear light and laid over
+/// the background. In the sRGB strip, wherever the blur reads only opaque
+/// layer — around the label — it averages encoded values, which darkens the
+/// label's halo against linear light: the browser's fringe.
+#[test]
+#[ignore = "requires GPU backend"]
+fn layer_blur_fringe_follows_its_filter_space() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(
+        FRINGE_WIDTH,
+        FRINGE_HEIGHT,
+    ))
+    .expect("create harness");
+
+    let layer = Layer::read(
+        &render_fringe(&mut harness, None, wgpu::Color::BLACK, false),
+        &render_fringe(&mut harness, None, wgpu::Color::WHITE, false),
+    );
+    let frame = render_fringe(
+        &mut harness,
+        Some(FRINGE_BACKGROUND),
+        wgpu::Color::BLACK,
+        true,
+    );
+    frame.capture("filter_space/layer_blur_fringe");
+
+    let blur = |plane: &[f32]| gaussian_blur(plane, FRINGE_WIDTH, FRINGE_HEIGHT, FRINGE_SIGMA);
+    let alpha = blur(&layer.alpha);
+    let linear = layer.premultiplied.clone().map(|plane| blur(&plane));
+    let gamma = layer
+        .premultiplied
+        .clone()
+        .map(|plane| blur(&plane.iter().map(|&v| encode(v)).collect::<Vec<_>>()));
+    let background = linear_rgb(FRINGE_BACKGROUND);
+    let index = |x: u32, y: u32| (y * FRINGE_WIDTH + x) as usize;
+
+    // The layer's targets are the 8-bit render format, so the content and each
+    // blur pass round to a byte on the way.
+    frame.assert_stores(2, "the strip blurred in linear light", |x, y| {
+        let i = index(x, y);
+        (y < STRIP_SPLIT)
+            .then(|| [0, 1, 2].map(|c| linear[c][i] + (1.0 - alpha[i]) * background[c]))
+    });
+    frame.assert_stores(2, "the label blurred in gamma sRGB", |x, y| {
+        let i = index(x, y);
+        (y >= STRIP_SPLIT && alpha[i] > 0.999).then(|| [0, 1, 2].map(|c| decode(gamma[c][i])))
+    });
+    frame.assert_stores(
+        0,
+        "the background clear of the sRGB strip's card",
+        |x, y| (y >= STRIP_SPLIT && alpha[index(x, y)] == 0.0).then_some(background),
+    );
+
+    // The fringe itself: around the label, gamma averaging reads darker than
+    // linear light would.
+    let (darker, label_halo) = frame
+        .coordinates()
+        .filter(|&(x, y)| y >= STRIP_SPLIT && alpha[index(x, y)] > 0.999)
+        .map(|(x, y)| linear[0][index(x, y)] - frame.linear(x, y)[0])
+        .filter(|&gap| gap > 0.01)
+        .fold((0usize, 0.0_f32), |(n, worst), gap| (n + 1, worst.max(gap)));
     assert!(
-        result.matches,
-        "layer blur fringe golden regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
+        darker > 100 && label_halo > 0.05,
+        "gamma averaging should darken the label's halo against linear light: {darker} \
+         pixels darker, by up to {label_halo:.3}"
     );
 }

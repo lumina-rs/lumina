@@ -54,6 +54,41 @@ impl Frame {
     pub fn capture(&self, name: &str) {
         capture(name, &self.pixels, self.width, self.height).expect("capture");
     }
+
+    /// Asserts that every pixel `expected` predicts a linear colour for stores
+    /// it, to within `tolerance` levels per channel; pixels it returns `None`
+    /// for go unchecked. The panic names how many disagree and the worst.
+    pub fn assert_stores(
+        &self,
+        tolerance: u8,
+        what: &str,
+        expected: impl Fn(u32, u32) -> Option<[f32; 3]>,
+    ) {
+        let (mut checked, mut wrong, mut worst) = (0usize, 0usize, None);
+        for (x, y) in self.coordinates() {
+            let Some(want) = expected(x, y) else {
+                continue;
+            };
+            checked += 1;
+            let got = self.at(x, y);
+            let want = want.map(srgb_byte);
+            let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
+            if off > tolerance {
+                wrong += 1;
+                if worst.is_none_or(|(_, _, _, _, worst_off)| off > worst_off) {
+                    worst = Some((x, y, got, want, off));
+                }
+            }
+        }
+        assert!(checked > 0, "{what}: the prediction covers no pixel");
+        if let Some((x, y, got, want, off)) = worst {
+            panic!(
+                "{what}: {wrong} of {checked} pixels differ from the prediction by more than \
+                 {tolerance} levels; worst ({x}, {y}) stores {got:?} where {want:?} belongs \
+                 ({off} levels off)"
+            );
+        }
+    }
 }
 
 /// The 8-bit sRGB encoding of a linear-light value, as an sRGB target stores it.

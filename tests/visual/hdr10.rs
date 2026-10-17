@@ -5,13 +5,14 @@
 //!
 //! The signal is absolute luminance, so the assertions check code values
 //! against the standard's curve: SDR white lands at PQ(203 nits), black at
-//! zero, and a 4x emitter under passthrough at PQ(812 nits). The golden pins
-//! what the surface carries.
+//! zero, and a 4x emitter under passthrough at PQ(812 nits); under passthrough
+//! every pixel of the frame is predicted from the standard. The frame goes to
+//! review (`lumina::testing::capture`).
 
 use lumina::api::{Color, DisplayEncoding, HdrConfig, Quad, ToneMapOperator};
 use lumina::backend::headless::HeadlessConfig;
-use lumina::math::hdr_transfer::{HDR10_REFERENCE_WHITE_NITS, pq_encode};
-use lumina::testing::CompositorTestHarness;
+use lumina::math::hdr_transfer::{HDR10_REFERENCE_WHITE_NITS, encode_hdr10, pq_encode};
+use lumina::testing::{CompositorTestHarness, capture};
 
 const W: u32 = 128;
 const H: u32 = 64;
@@ -61,16 +62,35 @@ fn assert_grey(pixels: &[u8], x: u32, y: u32, byte: i32, what: &str) {
     }
 }
 
-/// Four swatches on black: a quarter of SDR white, SDR white, a 4x emitter,
-/// and pure red.
+/// The swatches' left edges and linear BT.709 colours: a quarter of SDR white,
+/// SDR white, a 4x emitter, and pure red. Each is 24 × 32 px at y = 16.
+const SWATCHES: [(u32, [f32; 3]); 4] = [
+    (8, [0.25, 0.25, 0.25]),
+    (40, [1.0, 1.0, 1.0]),
+    (72, [4.0, 4.0, 4.0]),
+    (104, [1.0, 0.0, 0.0]),
+];
+
+/// The four [`SWATCHES`] on black.
 fn swatches() -> Vec<Quad> {
-    let swatch = |x: f32, color: Color| Quad::new().at(x, 16.0).size(24.0, 32.0).color(color);
-    vec![
-        swatch(8.0, Color::linear(0.25, 0.25, 0.25, 1.0)),
-        swatch(40.0, Color::linear(1.0, 1.0, 1.0, 1.0)),
-        swatch(72.0, Color::linear(4.0, 4.0, 4.0, 1.0)),
-        swatch(104.0, Color::linear(1.0, 0.0, 0.0, 1.0)),
-    ]
+    SWATCHES
+        .iter()
+        .map(|&(x, [r, g, b])| {
+            Quad::new()
+                .at(x as f32, 16.0)
+                .size(24.0, 32.0)
+                .color(Color::linear(r, g, b, 1.0))
+        })
+        .collect()
+}
+
+/// The linear BT.709 colour drawn at pixel `(x, y)`: a swatch's, or black.
+/// The swatches sit on whole pixels, so every pixel is all one or the other.
+fn drawn_at(x: u32, y: u32) -> [f32; 3] {
+    SWATCHES
+        .iter()
+        .find(|&&(left, _)| (left..left + 24).contains(&x) && (16..48).contains(&y))
+        .map_or([0.0; 3], |&(_, color)| color)
 }
 
 /// The resolve stage reports the display it encodes for.
@@ -142,13 +162,26 @@ fn hdr10_signal_follows_the_pq_curve() {
         "red's R channel is dimmer than white's: {red:?} vs {white}"
     );
 
-    let golden = harness
-        .compare_golden("hdr10/pq_signal", &pass)
-        .expect("golden");
-    assert!(
-        golden.matches,
-        "hdr10/pq_signal: {} differing pixels ({:.2}%)",
-        golden.differing_pixels,
-        golden.diff_percentage()
-    );
+    // Under passthrough the whole frame is the standard's: each pixel carries
+    // its colour through the BT.709 → BT.2020 matrix and the PQ curve, with
+    // SDR white at 203 nits, and the swatches end on their quads' bounds.
+    capture("hdr10/pq_signal", &pass, W, H).expect("capture");
+    let wrong: Vec<(u32, u32, [u8; 3], [i32; 3])> = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter_map(|(x, y)| {
+            let want = encode_hdr10(drawn_at(x, y), HDR10_REFERENCE_WHITE_NITS)
+                .map(|code| (code * 255.0).round() as i32);
+            let got = rgb(&pass, x, y);
+            (0..3)
+                .any(|c| (i32::from(got[c]) - want[c]).abs() > 1)
+                .then_some((x, y, got, want))
+        })
+        .collect();
+    if let Some((x, y, got, want)) = wrong.first() {
+        panic!(
+            "{} pixels are off the HDR10 signal by more than a level; first ({x}, {y}) \
+             carries {got:?} where {want:?} belongs",
+            wrong.len()
+        );
+    }
 }

@@ -6,21 +6,26 @@
 //! RTT, blurs it (premultiplied by construction — see `LAYER_FILTER..._PLAN.md` §5.8),
 //! and composites the result back over the scene with `PREMULTIPLIED_ALPHA_BLENDING`.
 //!
-//! Coverage is twofold, following the project's house style: relationship-based
-//! pixel assertions that state *what the filter must do* (an edge that softened, a
-//! halo that only ever brightens its background, a fade with no dark ring) — robust
-//! and self-documenting — plus a stored golden that pins the exact composited bytes
-//! against regression. The unit-level premultiplied-blur and premult-composite proofs
-//! (`premultiplied_blur.rs`, `premult_composite.rs`) gate the pieces; this gates them
-//! wired together through the compositor.
+//! The assertions state *what the filter must do*: an edge that softened, a halo
+//! that only ever brightens its background, a fade with no dark ring. Where the
+//! whole frame can be predicted, it is: a blur's result is the element's coverage,
+//! read off the element drawn alone, blurred on the CPU with the shader's kernel
+//! (`common::blur`) and laid over the surface; a colour filter's is the unfiltered
+//! render through the same matrix. Every such scene goes to review
+//! (`lumina::testing::capture`). The unit-level premultiplied-blur and
+//! premult-composite proofs (`premultiplied_blur.rs`, `premult_composite.rs`) gate
+//! the pieces; this gates them wired together through the compositor.
 //!
 //! Scope: a quad/gradient subtree, and — in the "Text inside a layer filter" block
 //! below — a filtered subtree's text, which renders into the layer RTT and blurs
 //! *with* it (plain + styled), is cache-folded, and stays correct across multiple
 //! filtered layers in one frame.
 
-use lumina::api::{BlurRamp, Color, Filter, FilterChain, Quad};
+use crate::common::blur::gaussian_blur;
+use crate::common::frame::{Frame, linear_rgb, over};
+use lumina::api::{BlurRamp, Color, ColorMatrix, Filter, FilterChain, Quad};
 use lumina::layout::{ClippedQuadGroup, FilterRegion};
+use lumina::math::sdf::sd_rounded_box;
 use lumina::testing::CompositorTestHarness;
 
 #[cfg(feature = "text")]
@@ -45,10 +50,42 @@ fn bg() -> Color {
     Color::srgb(0.0, 0.30, 0.40)
 }
 
+/// How far a pixel centre must sit from an edge for its coverage to be all or
+/// nothing: the coverage estimator is exact past 0.64 px, and the rest is room
+/// for the GPU's distance to differ from the CPU's.
+const CLEAR_OF_EDGE: f32 = 0.75;
+
 /// `(r, g, b, a)` bytes at `(x, y)` of an `Rgba8` readback row buffer.
 fn px(buf: &[u8], x: u32, y: u32) -> (u8, u8, u8, u8) {
     let i = ((y * W + x) * 4) as usize;
     (buf[i], buf[i + 1], buf[i + 2], buf[i + 3])
+}
+
+/// Renders `groups` over the black clear into a `W × H` frame.
+fn render(harness: &mut CompositorTestHarness, groups: &[ClippedQuadGroup]) -> Frame {
+    let pixels = harness
+        .render_clipped_groups(groups, CLEAR)
+        .expect("render");
+    Frame::new(pixels, W, H)
+}
+
+/// The coverage of white content drawn alone over black, pixel by pixel: white
+/// laid over black at alpha `a` stores `a` in linear light.
+fn coverage(alone: &Frame) -> Vec<f32> {
+    alone
+        .coordinates()
+        .map(|(x, y)| alone.linear(x, y)[0])
+        .collect()
+}
+
+/// `plane`'s value at pixel `(x, y)` of a `width`-wide plane, and nothing
+/// outside it.
+fn sample(plane: &[f32], width: u32, x: i64, y: i64) -> f32 {
+    if !(0..i64::from(width)).contains(&x) || y < 0 {
+        return 0.0;
+    }
+    let index = (y * i64::from(width) + x) as usize;
+    plane.get(index).copied().unwrap_or(0.0)
 }
 
 fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
@@ -261,28 +298,22 @@ fn filter_blur_is_cut_by_a_clipping_ancestor() {
     );
 }
 
-/// Stored golden + viewable artifact: a gel-style gloss — a semi-transparent
-/// white→faint gradient lozenge with `filter: blur` — composited over a deep-blue
-/// surface through the real compositor. Graduates the synthetic-disc
-/// `premult_vs_straight.png` proof to actual UI: the soft, premultiplied gloss the gel
-/// button needs. Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+/// A gel-style gloss — a translucent white lozenge fading from 90 % to 25 %
+/// down its height, with `filter: blur(3)` — blurs as a Gaussian of its
+/// premultiplied coverage: every pixel stores white over the surface at the
+/// gloss's own coverage blurred by σ 3. A straight-alpha blur would dim the halo
+/// below that (the dark fringe), another σ would spread it differently, and
+/// nothing may land past the kernel's reach.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_gel_gloss_blur() {
+fn filter_blur_spreads_a_translucent_gloss_as_a_gaussian() {
+    const SURFACE: Color = Color::rgb(10, 26, 61);
+    const SIGMA: f32 = 3.0;
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
 
-    // Deep-blue surface.
-    let surface = Quad::new()
-        .at(0.0, 0.0)
-        .size(W as f32, H as f32)
-        .color(Color::srgb(0.04, 0.10, 0.24));
-
-    // The gloss: a rounded gradient lozenge, bright translucent white at the top
-    // fading downward — the gel's `:before` shine (CSS `linear-gradient` defaults to
-    // "to bottom"; Lumina's 90° is top→bottom). Bounds padded by the chain so the
-    // blur halo is not clipped.
-    let gloss_bounds = [16.0, 22.0, 48.0, 22.0];
-    let [gx, gy, gw, gh] = gloss_bounds;
+    // CSS `linear-gradient` defaults to "to bottom"; Lumina's 90° is top→bottom.
+    let bounds = [16.0, 22.0, 48.0, 22.0];
+    let [gx, gy, gw, gh] = bounds;
     let gloss = Quad::new()
         .at(gx, gy)
         .size(gw, gh)
@@ -293,25 +324,29 @@ fn golden_gel_gloss_blur() {
         )
         .gradient_angle_degrees(90.0);
 
+    let blurred = gaussian_blur(
+        &coverage(&render(&mut harness, &[plain(vec![gloss.clone()])])),
+        W,
+        H,
+        SIGMA,
+    );
+
     let mut gloss_group = plain(vec![gloss]);
     gloss_group.filter = Some(FilterRegion::new(
-        FilterChain::new(Filter::Blur(3.0)),
-        gloss_bounds,
+        FilterChain::new(Filter::Blur(SIGMA)),
+        bounds,
     ));
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(SURFACE);
+    let frame = render(&mut harness, &[plain(vec![surface]), gloss_group]);
+    frame.capture("layer_filter/gel_gloss_blur");
 
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/gel_gloss_blur",
-            &[plain(vec![surface]), gloss_group],
-            CLEAR,
-        )
-        .expect("render gloss");
-
-    assert!(
-        result.matches,
-        "gel gloss blur regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let surface = linear_rgb(SURFACE);
+    frame.assert_stores(2, "the blurred gloss", |x, y| {
+        Some(over(surface, [1.0; 3], blurred[(y * W + x) as usize]))
+    });
 }
 
 /// A 32×32 filtered square at `origin` filled with `color`, as one filtered group.
@@ -691,52 +726,60 @@ fn filter_colour_param_change_invalidates_cache() {
     );
 }
 
-/// Stored golden + viewable artifact: a colourful gradient lozenge with
-/// `filter: grayscale(1)`, composited over a blue surface through the real compositor.
-/// The lozenge reads as a neutral gradient while the surface stays blue — the layer
-/// filter is scoped to its own subtree, the parity property that matters. Pins the
-/// exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+/// `filter: grayscale(1)` over a red→yellow gradient lozenge greys its own
+/// layer and nothing else: every pixel clear of the lozenge stores the blue
+/// surface untouched, and every pixel inside it stores the unfiltered pixel
+/// through the grayscale matrix — equal channels at its luminance.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_grayscale_layer() {
+fn filter_grayscale_greys_its_own_layer_only() {
+    const SURFACE: Color = Color::rgb(26, 51, 140);
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
 
-    // Saturated blue surface, so a correctly-scoped grey lozenge is unmistakable.
-    let surface = Quad::new()
-        .at(0.0, 0.0)
-        .size(W as f32, H as f32)
-        .color(Color::srgb(0.10, 0.20, 0.55));
-
-    // A rounded red→yellow gradient lozenge — vivid hues so grayscale visibly flattens
-    // them — tagged `grayscale(1)` over its own bounds.
+    let surface = || {
+        plain(vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(W as f32, H as f32)
+                .color(SURFACE),
+        ])
+    };
     let bounds = [16.0, 24.0, 48.0, 32.0];
     let [lx, ly, lw, lh] = bounds;
     let lozenge = Quad::new()
         .at(lx, ly)
         .size(lw, lh)
         .corner_radii([16.0; 4])
-        .gradient(Color::srgb(0.90, 0.10, 0.10), Color::srgb(0.95, 0.85, 0.10))
+        .gradient(Color::rgb(230, 26, 26), Color::rgb(242, 217, 26))
         .gradient_angle_degrees(90.0);
 
+    let unfiltered = render(&mut harness, &[surface(), plain(vec![lozenge.clone()])]);
     let mut lozenge_group = plain(vec![lozenge]);
     lozenge_group.filter = Some(FilterRegion::new(
         FilterChain::new(Filter::Grayscale(1.0)),
         bounds,
     ));
+    let frame = render(&mut harness, &[surface(), lozenge_group]);
+    frame.capture("layer_filter/grayscale_layer");
 
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/grayscale_layer",
-            &[plain(vec![surface]), lozenge_group],
-            CLEAR,
-        )
-        .expect("render grayscale layer");
-
-    assert!(
-        result.matches,
-        "grayscale layer golden regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let distance = |x: u32, y: u32| {
+        let p = [
+            x as f32 + 0.5 - (lx + lw / 2.0),
+            y as f32 + 0.5 - (ly + lh / 2.0),
+        ];
+        sd_rounded_box(p, [lw / 2.0, lh / 2.0], [16.0; 4])
+    };
+    frame.assert_stores(0, "the surface around the lozenge", |x, y| {
+        (distance(x, y) > CLEAR_OF_EDGE).then(|| linear_rgb(SURFACE))
+    });
+    let grayscale = ColorMatrix::grayscale(1.0);
+    frame.assert_stores(1, "the greyed lozenge", |x, y| {
+        (distance(x, y) < -CLEAR_OF_EDGE).then(|| {
+            let [r, g, b] = unfiltered.linear(x, y);
+            let [r, g, b, _] = grayscale.apply([r, g, b, 1.0]);
+            [r, g, b]
+        })
+    });
 }
 
 // === Drop-shadow segments on a layer ===
@@ -979,52 +1022,61 @@ fn filter_drop_shadow_param_change_misses_and_rerenders() {
     assert_eq!(left, again, "a hit reproduces the cached shadow exactly");
 }
 
-/// Stored golden + viewable artifact: a rounded coral lozenge floating on a soft
-/// off-white surface with `drop-shadow(4px 6px 8px 55%-black)` — the material
-/// "card" look the parity bar needs. Pins the exact composited bytes
-/// (regenerate with `UPDATE_GOLDEN=1`).
+/// `drop-shadow(4px 6px 8px rgba(0, 0, 0, .55))` under an opaque coral card lays
+/// the card's coverage, blurred by σ 4 (half the CSS blur) and moved by the
+/// offset, under the card at 55 % black: every pixel stores the card over the
+/// surface darkened by that shadow, so the card stays coral, the shadow falls
+/// down and to the right, and nothing reaches up and to the left.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_drop_shadow_layer() {
+fn filter_drop_shadow_lays_the_blurred_coverage_under_the_card() {
+    const SURFACE: Color = Color::rgb(237, 240, 245);
+    const CORAL: Color = Color::rgb(240, 107, 92);
+    const OFFSET: [i64; 2] = [4, 6];
+    const SHADOW_ALPHA: f32 = 0.55;
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
-    // Light surface, so the soft dark shadow reads like a floating card.
-    let surface = Quad::new()
-        .at(0.0, 0.0)
-        .size(W as f32, H as f32)
-        .color(Color::srgb(0.93, 0.94, 0.96));
 
     let bounds = [18.0, 16.0, 44.0, 30.0];
     let [lx, ly, lw, lh] = bounds;
-    let lozenge = Quad::new()
-        .at(lx, ly)
-        .size(lw, lh)
-        .corner_radii([10.0; 4])
-        .color(Color::srgb(0.94, 0.42, 0.36));
+    let card = |color: Color| {
+        Quad::new()
+            .at(lx, ly)
+            .size(lw, lh)
+            .corner_radii([10.0; 4])
+            .color(color)
+    };
 
-    let mut card = plain(vec![lozenge]);
-    card.filter = Some(FilterRegion::new(
+    let card_coverage = coverage(&render(&mut harness, &[plain(vec![card(Color::WHITE)])]));
+    let shadow = gaussian_blur(&card_coverage, W, H, 4.0);
+
+    let mut filtered = plain(vec![card(CORAL)]);
+    filtered.filter = Some(FilterRegion::new(
         FilterChain::new(Filter::DropShadow {
-            offset: [4.0, 6.0],
+            offset: OFFSET.map(|o| o as f32),
             blur: 8.0,
-            color: Color::srgba(0.0, 0.0, 0.0, 0.55),
+            color: Color::srgba(0.0, 0.0, 0.0, SHADOW_ALPHA),
         }),
         bounds,
     ));
+    let surface = Quad::new()
+        .at(0.0, 0.0)
+        .size(W as f32, H as f32)
+        .color(SURFACE);
+    let frame = render(&mut harness, &[plain(vec![surface]), filtered]);
+    frame.capture("layer_filter/drop_shadow_layer");
 
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/drop_shadow_layer",
-            &[plain(vec![surface]), card],
-            CLEAR,
-        )
-        .expect("render drop-shadow layer");
-
-    assert!(
-        result.matches,
-        "drop-shadow layer golden regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let (surface, coral) = (linear_rgb(SURFACE), linear_rgb(CORAL));
+    frame.assert_stores(2, "the card over its shadow", |x, y| {
+        let a = card_coverage[(y * W + x) as usize];
+        let cast = sample(
+            &shadow,
+            W,
+            i64::from(x) - OFFSET[0],
+            i64::from(y) - OFFSET[1],
+        );
+        let shaded = surface.map(|s| s * (1.0 - SHADOW_ALPHA * cast));
+        Some(over(shaded, coral, a))
+    });
 }
 
 // === Text inside a layer filter ===
@@ -1034,7 +1086,7 @@ fn golden_drop_shadow_layer() {
 // top. These drive the real compositor: queue tagged `PositionedText`, render the
 // matching filtered group, read back. Coverage mirrors the quad cases: a
 // relationship pixel assertion (edges that softened), the cache (a text edit
-// re-blurs), and a viewable golden.
+// re-blurs), and the whole frame predicted from the label's own coverage.
 
 /// Canvas for the text cases — roomy enough that a blurred glyph's halo and the
 /// padded RTT both stay inside it.
@@ -1107,14 +1159,18 @@ fn band_count(buf: &[u8], lo: u16, hi: u16) -> usize {
         .count()
 }
 
-/// A dark surface covering the whole canvas (so white glyphs read as bright ink).
+/// The dark surface under the text cases, so white glyphs read as bright ink.
+#[cfg(feature = "text")]
+const TEXT_SURFACE: Color = Color::rgb(8, 13, 26);
+
+/// [`TEXT_SURFACE`] covering the whole canvas.
 #[cfg(feature = "text")]
 fn text_surface() -> ClippedQuadGroup {
     plain(vec![
         Quad::new()
             .at(0.0, 0.0)
             .size(TW as f32, TH as f32)
-            .color(Color::srgb(0.03, 0.05, 0.10)),
+            .color(TEXT_SURFACE),
     ])
 }
 
@@ -1232,35 +1288,41 @@ fn filter_text_change_invalidates_cache() {
     assert_ne!(f2, f3, "changed text must re-blur to a different result");
 }
 
-/// Stored golden + viewable artifact: a blurred label composited over a deep
-/// surface through the real compositor — the frosted-text the parity bar needs.
-/// Pins the exact composited bytes (regenerate with `UPDATE_GOLDEN=1`).
+/// A white label inside `filter: blur(2)` blurs as a Gaussian of its glyphs'
+/// coverage: every pixel stores white over the surface at the label's own
+/// coverage — read off the label drawn alone, sharp — blurred by σ 2. Text
+/// drawn sharp over the layer, or blurred in another place or by another σ,
+/// lands elsewhere.
 #[cfg(feature = "text")]
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_filter_blur_text() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(TW, TH))
-        .expect("harness")
-        .with_blur_criterion();
+fn filter_blur_spreads_text_as_a_gaussian() {
+    const SIGMA: f32 = 2.0;
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
     let bounds = [12.0, 12.0, 116.0, 48.0];
-    let chain = FilterChain::new(Filter::Blur(2.0));
+    let chain = FilterChain::new(Filter::Blur(SIGMA));
     let region = FilterRegion::new(chain.clone(), bounds);
 
     harness
         .compositor_mut()
+        .queue_positioned_text(vec![label("Frost", 22.0, 16.0, None)]);
+    let alone = harness.render_clipped_groups(&[], CLEAR).expect("render");
+    let blurred = gaussian_blur(&coverage(&Frame::new(alone, TW, TH)), TW, TH, SIGMA);
+
+    harness
+        .compositor_mut()
         .queue_positioned_text(vec![label("Frost", 22.0, 16.0, Some(&region))]);
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/blur_text",
-            &[text_surface(), filtered_text_layer(bounds, chain)],
-            CLEAR,
-        )
+    let pixels = harness
+        .render_clipped_groups(&[text_surface(), filtered_text_layer(bounds, chain)], CLEAR)
         .expect("render");
-    assert!(
-        result.matches,
-        "filtered text golden regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let frame = Frame::new(pixels, TW, TH);
+    frame.capture("layer_filter/blur_text");
+
+    let surface = linear_rgb(TEXT_SURFACE);
+    frame.assert_stores(2, "the blurred label", |x, y| {
+        Some(over(surface, [1.0; 3], blurred[(y * TW + x) as usize]))
+    });
 }
 
 /// Styled text (outline) inside a filter takes the styled-pipeline RTT path, not
@@ -1509,55 +1571,102 @@ fn progressive_blur_softens_only_the_ramped_edge() {
     assert!(ir < 235, "the row inside the blurred edge should dim: {ir}");
 }
 
+/// Per row of `frame`, how many pixels of the left edge's ramp lie between
+/// 10 % and 90 % of the way from the background to the element's interior,
+/// read at `x = 40` on the channel where the two differ most: the width of the
+/// edge, which a blur widens.
+fn left_edge_width(frame: &Frame, y: u32) -> usize {
+    let (outside, inside) = (frame.at(4, y), frame.at(40, y));
+    let channel = (0..3)
+        .max_by_key(|&c| outside[c].abs_diff(inside[c]))
+        .unwrap_or(0);
+    let (from, to) = (f32::from(outside[channel]), f32::from(inside[channel]));
+    (4..40)
+        .filter(|&x| {
+            let t = (f32::from(frame.at(x, y)[channel]) - from) / (to - from);
+            t > 0.1 && t < 0.9
+        })
+        .count()
+}
+
+/// A vertical `BlurRamp` over a yellow→blue gradient square blurs nothing at
+/// its bottom edge and more with every row toward the top: below the square
+/// and beyond its padding the background is untouched, the last rows inside
+/// and the interior of the lower half keep the sharp render's colour, and the
+/// left edge widens row by row from bottom to top.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_progressive_blur_vertical() {
+fn progressive_blur_widens_a_gradient_edge_toward_the_blurred_end() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
     let [x, y, w, h] = SQ;
     let square = Quad::new()
         .at(x, y)
         .size(w, h)
         .corner_radii([6.0; 4])
-        .gradient(Color::srgb(1.0, 0.85, 0.3), Color::srgb(0.2, 0.5, 1.0))
+        .gradient(Color::rgb(255, 217, 77), Color::rgb(51, 128, 255))
         .gradient_angle_degrees(90.0);
+    let sharp = render(
+        &mut harness,
+        &[background_group(), plain(vec![square.clone()])],
+    );
     let mut group = plain(vec![square]);
     group.filter = Some(FilterRegion::new(
         FilterChain::new(Filter::progressive_blur(SIGMA, BlurRamp::vertical())),
         SQ,
     ));
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/progressive_blur_vertical",
-            &[background_group(), group],
-            CLEAR,
-        )
-        .expect("render progressive blur");
+    let frame = render(&mut harness, &[background_group(), group]);
+    frame.capture("layer_filter/progressive_blur_vertical");
+
+    // The layer is the square padded by 3σ = 12 px; below the square the ramp
+    // clamps to sharp, so nothing spreads there either.
+    let background = linear_rgb(bg());
+    frame.assert_stores(0, "the background below and around the square", |x, y| {
+        let padded = (12..68).contains(&x) && (12..68).contains(&y);
+        (!padded || y >= 56).then_some(background)
+    });
+    frame.assert_stores(2, "the sharp end and the lower interior", |x, y| {
+        let sharp_end = (54..56).contains(&y) && (30..50).contains(&x);
+        let interior = (36..54).contains(&y) && (36..44).contains(&x);
+        (sharp_end || interior).then(|| sharp.linear(x, y))
+    });
+
+    let widths: Vec<usize> = (28..=52)
+        .rev()
+        .step_by(4)
+        .map(|y| left_edge_width(&frame, y))
+        .collect();
     assert!(
-        result.matches,
-        "progressive blur (vertical) regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
+        widths.windows(2).all(|pair| pair[1] >= pair[0]) && widths[6] >= widths[0] + 6,
+        "the left edge should widen from the bottom (y 52) to the top (y 28): {widths:?}"
     );
 }
 
+/// A radial `BlurRamp` over a 4 × 4 checker dissolves it from the centre out:
+/// within the inner radius the checker is untouched, every cell drifts further
+/// from its own colour the farther it sits from the centre, and the frame
+/// keeps the scene's symmetry under a half turn and a transpose.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_progressive_blur_radial() {
+fn radial_progressive_blur_dissolves_a_checker_outward() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    // A 4×4 checker of small squares, sharp in the middle and dissolving outward.
-    let mut quads = Vec::new();
-    for row in 0..4 {
-        for col in 0..4 {
-            if (row + col) % 2 == 0 {
-                quads.push(
-                    Quad::new()
-                        .at(SQ[0] + col as f32 * 8.0, SQ[1] + row as f32 * 8.0)
-                        .size(8.0, 8.0)
-                        .color(Color::WHITE),
-                );
+    let cells = || {
+        let mut quads = Vec::new();
+        for row in 0..4 {
+            for col in 0..4 {
+                if (row + col) % 2 == 0 {
+                    quads.push(
+                        Quad::new()
+                            .at(SQ[0] + col as f32 * 8.0, SQ[1] + row as f32 * 8.0)
+                            .size(8.0, 8.0)
+                            .color(Color::WHITE),
+                    );
+                }
             }
         }
-    }
-    let mut group = plain(quads);
+        quads
+    };
+    let sharp = render(&mut harness, &[background_group(), plain(cells())]);
+    let mut group = plain(cells());
     group.filter = Some(FilterRegion::new(
         FilterChain::new(Filter::progressive_blur(
             SIGMA,
@@ -1565,18 +1674,67 @@ fn golden_progressive_blur_radial() {
         )),
         SQ,
     ));
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "layer_filter/progressive_blur_radial",
-            &[background_group(), group],
-            CLEAR,
-        )
-        .expect("render progressive blur");
-    assert!(
-        result.matches,
-        "progressive blur (radial) regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let frame = render(&mut harness, &[background_group(), group]);
+    frame.capture("layer_filter/progressive_blur_radial");
+
+    // Radii are fractions of the element's longer side: sharp within 0.15 × 32.
+    let inner = 0.15 * SQ[2];
+    let centre = [SQ[0] + SQ[2] / 2.0, SQ[1] + SQ[3] / 2.0];
+    frame.assert_stores(1, "the sharp centre", |x, y| {
+        let d = (x as f32 + 0.5 - centre[0]).hypot(y as f32 + 0.5 - centre[1]);
+        (d < inner).then(|| sharp.linear(x, y))
+    });
+
+    // The checker and the ramp are both symmetric; a level of rounding may
+    // differ between sums taken over mirrored taps.
+    for (name, image_of) in [
+        (
+            "a half turn",
+            (|x, y| (W - 1 - x, H - 1 - y)) as fn(u32, u32) -> (u32, u32),
+        ),
+        ("a transpose", |x, y| (y, x)),
+    ] {
+        frame.assert_stores(1, &format!("the frame under {name}"), |x, y| {
+            let (mx, my) = image_of(x, y);
+            Some(frame.linear(mx, my))
+        });
+    }
+
+    // How far a cell's centre has moved from its own colour, by cell: the four
+    // inner cells sit 5.7 px from the centre, the eight edge cells 12.6 px and
+    // the four corners 17 px, so each class is blurred more than the last.
+    let drift = |row: u32, col: u32| {
+        let (x, y) = (28 + 8 * col, 28 + 8 * row);
+        let (got, want) = (frame.linear(x, y), sharp.linear(x, y));
+        (0..3).map(|c| (got[c] - want[c]).abs()).fold(0.0, f32::max)
+    };
+    for white in [true, false] {
+        let class = |cells: &[(u32, u32)]| {
+            cells
+                .iter()
+                .filter(|&&(r, c)| ((r + c) % 2 == 0) == white)
+                .map(|&(r, c)| drift(r, c))
+                .fold(0.0, f32::max)
+        };
+        let inner = class(&[(1, 1), (1, 2), (2, 1), (2, 2)]);
+        let edge = class(&[
+            (0, 1),
+            (0, 2),
+            (1, 0),
+            (2, 0),
+            (1, 3),
+            (2, 3),
+            (3, 1),
+            (3, 2),
+        ]);
+        let corner = class(&[(0, 0), (0, 3), (3, 0), (3, 3)]);
+        assert!(
+            inner + 0.02 < edge && edge + 0.02 < corner,
+            "{} cells should drift more toward the corners: inner {inner:.3}, edge {edge:.3}, \
+             corner {corner:.3} (linear)",
+            if white { "white" } else { "background" }
+        );
+    }
 }
 
 /// A static progressive blur hits the cross-frame cache like any other layer
