@@ -40,8 +40,8 @@ fn row_color(key: &str) -> Color {
     match key {
         "a" => Color::srgb(0.85, 0.25, 0.25),
         "b" => Color::srgb(0.25, 0.45, 0.85),
-        "c" => Color::srgb(0.25, 0.70, 0.40),
-        _ => Color::srgb(0.90, 0.65, 0.20),
+        "c" => Color::rgb(64, 179, 102),
+        _ => Color::rgb(230, 166, 51),
     }
 }
 

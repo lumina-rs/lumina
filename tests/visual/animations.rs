@@ -253,7 +253,7 @@ fn quad_follows_a_retargeted_spring() {
         "spring_interrupt",
         spring,
         Some((5, 50.0)),
-        Color::srgb(0.3, 0.8, 0.4),
+        Color::rgb(77, 204, 102),
         8.0,
     );
 }
@@ -351,7 +351,7 @@ fn keyframes_colour_the_quad() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(200, 200)).expect("harness");
     let (red, green, blue) = (
         Color::srgb(1.0, 0.2, 0.2),
-        Color::srgb(0.2, 0.9, 0.3),
+        Color::rgb(51, 230, 77),
         Color::srgb(0.2, 0.4, 1.0),
     );
     // Ten frames at 20 fps cover the whole half second, both segments.
@@ -404,7 +404,7 @@ fn keyframes_colour_the_quad() {
 #[ignore = "requires GPU backend"]
 fn ping_pong_keyframes_carry_the_circle_down_and_back() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(100, 300)).expect("harness");
-    let color = Color::srgb(0.8, 0.3, 0.7);
+    let color = Color::rgb(204, 77, 179);
     let mut anim = KeyframeAnimation::new(0.25)
         .keyframe(0.0, 20.0_f32)
         .keyframe(1.0, 220.0)
@@ -524,7 +524,7 @@ fn square(corners: [f32; 4]) -> View {
     View::new().style(
         Style::new()
             .size(80.0, 80.0)
-            .background(Color::srgb(0.2, 0.5, 1.0))
+            .background(Color::rgb(51, 128, 255))
             .corner_radii(corners.map(Radius::Px)),
     )
 }
@@ -597,7 +597,7 @@ fn pulsing_dot() -> View {
     View::new().style(
         Style::new()
             .size(40.0, 40.0)
-            .background(Color::srgb(0.2, 0.8, 0.3))
+            .background(Color::rgb(51, 204, 77))
             .corner_radius(Radius::Px(20.0)),
     )
 }
@@ -640,7 +640,7 @@ fn continuous_pulse_fades_with_the_clock() {
             .expect("the animation fades the dot to the clock's opacity");
 
         let centre = rgb(&pulsed, 100, 50, 50);
-        let expected = over(Color::srgb(0.2, 0.8, 0.3), opacity, stage_grey());
+        let expected = over(Color::rgb(51, 204, 77), opacity, stage_grey());
         assert!(
             near(centre, expected, 1),
             "frame {frame}: the dot is {centre:?} at opacity {opacity}, expected {expected:?}"
@@ -673,7 +673,7 @@ fn size_transition_track(width: Style, animated: bool) -> View {
             Style::new()
                 .width(260.0)
                 .height(12.0)
-                .background(Color::srgb(0.9, 0.9, 0.9))
+                .background(Color::rgb(230, 230, 230))
                 .corner_radius(Radius::Px(4.0)),
         )
         .child(fill);

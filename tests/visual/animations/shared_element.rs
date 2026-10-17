@@ -38,7 +38,7 @@ fn card_page() -> Color {
 }
 
 fn detail_page() -> Color {
-    Color::srgb(0.10, 0.16, 0.15)
+    Color::rgb(26, 41, 38)
 }
 
 /// The old route: a small red rounded card with a label, top-left.
@@ -674,7 +674,7 @@ fn hero_card_route_shadowed() -> View {
                         .background(Color::srgb(0.99, 0.98, 0.97))
                         .corner_radius(Radius::Px(14.0))
                         .padding(Space::Px(10.0))
-                        .shadow(10.0, Color::srgba(0.1, 0.08, 0.06, 0.45), [0.0, 5.0])
+                        .shadow(10.0, Color::rgb(26, 20, 15).with_alpha(0.45), [0.0, 5.0])
                 })
                 .child(
                     View::new()
@@ -686,7 +686,7 @@ fn hero_card_route_shadowed() -> View {
 }
 
 fn shadowed_detail_page() -> Color {
-    Color::srgb(0.88, 0.90, 0.92)
+    Color::rgb(224, 230, 235)
 }
 
 /// The shadowed new route: a wide floating header with a larger, cooler
@@ -715,7 +715,7 @@ fn hero_detail_route_shadowed() -> View {
                     View::new()
                         .text("Detail")
                         .font_size(24.0)
-                        .text_color(Color::srgb(0.1, 0.12, 0.2)),
+                        .text_color(Color::rgb(26, 31, 51)),
                 ),
         )
 }
