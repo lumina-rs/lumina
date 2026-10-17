@@ -782,6 +782,61 @@ fn shared_element_casts_one_interpolated_shadow() {
     }
 }
 
+/// An isolated sum whose layers hold one content and weigh 1 between them is
+/// that content, byte for byte: a label both ends of a cross-fade share holds
+/// still through it. The ramp spans every level of each channel, and the
+/// weights include an uneven split a flight passes through.
+#[test]
+#[ignore = "requires GPU backend"]
+fn an_isolated_sum_of_one_content_is_that_content() {
+    use lumina::layout::{ClippedQuadGroup, IsolatedLayer};
+
+    const W: u32 = 256;
+    const H: u32 = 16;
+    let ramp = || {
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(W as f32, H as f32)
+            .gradient(Color::BLACK, Color::rgb(255, 200, 120))
+            .gradient_angle_degrees(0.0)
+    };
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+    let plain = harness
+        .render_clipped_groups(
+            &[ClippedQuadGroup {
+                quads: vec![ramp()],
+                ..Default::default()
+            }],
+            wgpu::Color::BLACK,
+        )
+        .expect("render");
+
+    let layer = |id: u64, weight: f32, last: bool| ClippedQuadGroup {
+        quads: vec![ramp()],
+        isolated_layer: Some(IsolatedLayer {
+            sum: 1,
+            id,
+            bounds: [0.0, 0.0, W as f32, H as f32],
+            corner_radii: [0.0; 4],
+            weight,
+            last,
+        }),
+        ..Default::default()
+    };
+    for weight in [0.1, 0.25, 0.381_203_1, 0.5, 0.75] {
+        let summed = harness
+            .render_clipped_groups(
+                &[layer(1, weight, false), layer(2, 1.0 - weight, true)],
+                wgpu::Color::BLACK,
+            )
+            .expect("render");
+        let name = format!("animations/isolated_sum_of_one_content_{weight}");
+        capture(&name, &summed, W, H).expect("capture");
+        compare_renders(&name, &plain, &summed, W, H, Fuzz::EXACT)
+            .expect("a sum of one content is that content");
+    }
+}
+
 /// Navigating back mid-flight turns the hero around where it is. Three ticks
 /// into the card → detail flight, the back navigation's first frame, drawn
 /// before any scene is regenerated, shows the container and both contents
@@ -816,13 +871,22 @@ fn reversed_hero_turns_back_where_it_is() {
         before.sample().rect,
         "the reversed flight starts from the box where it was"
     );
+    // The reversal adds the flight's two layers in the opposite order, and a
+    // half-float sum agrees with itself across orders to a twentieth of a
+    // level: one only where a value lies on a rounding tie, here a few of the
+    // labels' anti-aliased edge pixels. A snap or a hole moves thousands of
+    // pixels by many levels.
+    let reordered = Fuzz {
+        max_difference: 1,
+        max_pixels: 100,
+    };
     compare_renders(
         "animations/shared_element_reversal_01",
         &within_container(&before),
         &within_container(&turned),
         HERO_W,
         HERO_H,
-        Fuzz::EXACT,
+        reordered,
     )
     .expect("the reversal shows the flight as it was");
     assert_hero_frame(&turned, &|_| Some(card_page()), "reversal frame 1");

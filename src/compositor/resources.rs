@@ -1322,18 +1322,22 @@ pub struct CompositorResources {
     /// Built by the `MipPyramid` pre-warm or on first ramped region.
     pub backdrop_pyramid: Option<MipPyramidPipeline>,
 
-    /// Pool of render-format targets for the isolation arm. An
-    /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum needs two exact-size
-    /// targets: one scratch the layers flatten into one at a time, and one
-    /// accumulation the weighted results add up in. Sized with `acquire`
-    /// for the same reason the filter pool is — each target *is* a viewport.
-    pub isolation_pool: Option<ViewTreeTargetPool>,
+    /// Pool of render-format targets an
+    /// [`IsolatedLayer`](crate::layout::IsolatedLayer) sum's layers flatten
+    /// into, one at a time. Sized with `acquire` for the same reason the
+    /// filter pool is — each target *is* a viewport.
+    pub isolation_scratch: Option<ViewTreeTargetPool>,
+
+    /// Pool of the accumulations an isolation sum's weighted layers add up
+    /// in, at the compositor's `ISOLATION_SUM_FORMAT`: wider than the 8-bit
+    /// render format, which would round the sum after each layer.
+    pub isolation_sums: Option<ViewTreeTargetPool>,
 
     /// Weighted **addition** of a premultiplied layer into the isolation
     /// accumulation — `plus-lighter`. The sibling of
     /// [`layer_filter_composite`](Self::layer_filter_composite), differing only
     /// in blend state; the sum then composites into the scene through that
-    /// source-over one. Lazily built at the compositor render format.
+    /// source-over one. Lazily built at the accumulation's format.
     pub isolation_add: Option<PremultCompositePipeline>,
 
     // === High-level text API resources ===

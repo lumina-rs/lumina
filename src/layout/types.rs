@@ -364,7 +364,10 @@ impl ClippedQuadGroup {
 /// `isolation: isolate` group, and the isolation is what makes the addition
 /// correct: two layers whose weights sum to `1` reproduce identical content
 /// *exactly*, and nothing beneath the group is double-counted, because the
-/// sum accumulates over transparent black rather than over the scene.
+/// sum accumulates over transparent black rather than over the scene. The
+/// accumulation is half floats, not the render format: an 8-bit sum would
+/// round after each layer it adds, returning identical content a level off
+/// and a result that depends on the order the layers add in.
 /// Flattening per layer is equally load-bearing — the weight applies to each
 /// layer's finished image, not to its individual primitives, so content
 /// inside one layer never blends with itself.

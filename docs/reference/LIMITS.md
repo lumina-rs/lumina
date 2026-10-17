@@ -130,8 +130,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `1`
 - **Unit:** screens of texels (physical window width × height)
-- **Bounds:** texels of idle scratch a frame did not use that the layer-filter, isolation and
-  alpha-mask pools each keep for reuse (`IdleLimit::Texels`)
+- **Bounds:** texels of idle scratch a frame did not use that the layer-filter, isolation scratch,
+  isolation sum and alpha-mask pools each keep for reuse (`IdleLimit::Texels`)
 - **Derived from:** idle scratch saves only an allocation, and `end_frame` never drops a target the
   frame used, so a layer, morph sum or mask drawn every frame keeps its own targets however many
   there are (audit: reasoned)
@@ -146,14 +146,19 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/compositor/compositor.rs`
 
-- **Value:** `2`
-- **Unit:** count (isolation targets one morph sum holds at once)
-- **Bounds:** targets the isolation pool hands out between two `release_active` calls: one sum
-- **Derived from:** a sum's add samples a layer's flattened scratch while writing the accumulation,
-  and a pass cannot sample its own target; each sum releases the previous one's before acquiring
-- **Past it:** unreachable: a sum asks for one target (a single layer) or two; a refusal would fail
-  the frame (`RenderFailed`), and a frame holds any number of morphs
-- **Tested by:** `every_morph_fragment_draws_however_many_morphs`
+- **Value:** `1`
+- **Unit:** count (targets one morph sum holds at once from each isolation pool)
+- **Bounds:** targets each isolation pool (the render-format scratch, the half-float sums) hands
+  out between two `release_active` calls: one sum
+- **Derived from:** a sum flattens each layer into its scratch and adds it into its accumulation,
+  sampling the one while writing the other, so a sum needs one of each; they come from separate
+  pools because the accumulation is half floats; each sum releases the previous one's before
+  acquiring
+- **Past it:** unreachable: a sum asks each pool for one target at most (a single layer takes no
+  accumulation); a refusal would fail the frame (`RenderFailed`), and a frame holds any number of
+  morphs
+- **Tested by:** `every_morph_fragment_draws_however_many_morphs`,
+  `an_isolated_sum_of_one_content_is_that_content`
 
 ### `TRANSFORMED_TREE_SCREENS`
 

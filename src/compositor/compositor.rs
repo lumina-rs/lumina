@@ -95,12 +95,20 @@ fn apply_load_op(
 /// layer draws into the same targets and a frame holds any number of layers.
 const TARGETS_PER_FILTER: usize = 3;
 
-/// Targets a shared-element morph's sum takes: a scratch each layer flattens
-/// into, and the accumulation the add writes while sampling it. A sum of one
-/// layer takes the scratch alone. Like a filter layer's, they are scratch:
-/// once the sum's composite is recorded the next sum draws into them, so a
-/// frame holds any number of morphs.
-const TARGETS_PER_SUM: usize = 2;
+/// Targets a shared-element morph's sum takes from each isolation pool: the
+/// scratch each layer flattens into, and the accumulation the add writes
+/// while sampling it. A sum of one layer takes the scratch alone. Like a
+/// filter layer's, they are scratch: once the sum's composite is recorded the
+/// next sum draws into them, so a frame holds any number of morphs.
+const TARGETS_PER_SUM: usize = 1;
+
+/// The format an isolation sum accumulates in. Its layers flatten at the
+/// render format, but an 8-bit sum rounds after each layer it adds: the
+/// result then depends on the order the layers add in, and a content both
+/// layers hold comes back a level off. Half floats carry the sum to well
+/// under a level, and are renderable and blendable on every WebGPU, Vulkan,
+/// Metal and DX12 device.
+const ISOLATION_SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// Screens of texels the layer cache holds. Layers are mostly what shows, so
 /// together they rarely pass a screen or two however many there are; four
@@ -635,7 +643,8 @@ impl Compositor {
                 masked_blit: None,
                 alpha_mask_targets: AlphaMaskTargets::new(surface_format),
                 layer_filter_pool: None,
-                isolation_pool: None,
+                isolation_scratch: None,
+                isolation_sums: None,
                 isolation_add: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
@@ -821,7 +830,8 @@ impl Compositor {
                 masked_blit: None,
                 alpha_mask_targets: AlphaMaskTargets::new(format),
                 layer_filter_pool: None,
-                isolation_pool: None,
+                isolation_scratch: None,
+                isolation_sums: None,
                 isolation_add: None,
                 layer_filter_composite: None,
                 layer_filter_color: None,
@@ -1127,7 +1137,8 @@ impl Compositor {
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(format),
             layer_filter_pool: None,
-            isolation_pool: None,
+            isolation_scratch: None,
+            isolation_sums: None,
             isolation_add: None,
             layer_filter_composite: None,
             layer_filter_color: None,
@@ -1753,7 +1764,8 @@ impl Compositor {
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(surface_format),
             layer_filter_pool: None,
-            isolation_pool: None,
+            isolation_scratch: None,
+            isolation_sums: None,
             isolation_add: None,
             layer_filter_composite: None,
             layer_filter_color: None,
@@ -5835,7 +5847,8 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             for pool in [
                 resources.layer_filter_pool.as_mut(),
-                resources.isolation_pool.as_mut(),
+                resources.isolation_scratch.as_mut(),
+                resources.isolation_sums.as_mut(),
             ]
             .into_iter()
             .flatten()
@@ -6916,20 +6929,23 @@ impl Compositor {
                         .resources
                         .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    resources
-                        .isolation_pool
-                        .get_or_insert_with(|| {
+                    for (pool, pool_format) in [
+                        (&mut resources.isolation_scratch, format),
+                        (&mut resources.isolation_sums, ISOLATION_SUM_FORMAT),
+                    ] {
+                        pool.get_or_insert_with(|| {
                             crate::compositor::resources::ViewTreeTargetPool::with_capacity(
-                                format,
+                                pool_format,
                                 TARGETS_PER_SUM,
                             )
                         })
                         .set_idle_limit(idle_scratch);
+                    }
                     if resources.isolation_add.is_none() {
                         resources.isolation_add = Some(
                             resources
                                 .blit_pipeline
-                                .create_premult_add_variant(&device, format),
+                                .create_premult_add_variant(&device, ISOLATION_SUM_FORMAT),
                         );
                     }
                     if resources.layer_filter_composite.is_none() {
@@ -6952,17 +6968,30 @@ impl Compositor {
                             .resources
                             .as_mut()
                             .ok_or(CompositorError::NotInitialized)?;
-                        let pool = resources.isolation_pool.as_mut().ok_or_else(|| {
-                            CompositorError::RenderFailed("isolation pool not available".into())
-                        })?;
-                        pool.release_active();
-                        let mut acquire = || {
-                            pool.acquire(&device, layer_w, layer_h, 1).map_err(|e| {
-                                CompositorError::RenderFailed(format!("a morph sum's target: {e}"))
-                            })
+                        let unavailable = || {
+                            CompositorError::RenderFailed("isolation pools not available".into())
                         };
-                        let scratch = acquire()?;
-                        let accumulation = if layer.last { None } else { Some(acquire()?) };
+                        let scratch_pool = resources
+                            .isolation_scratch
+                            .as_mut()
+                            .ok_or_else(unavailable)?;
+                        let sum_pool = resources.isolation_sums.as_mut().ok_or_else(unavailable)?;
+                        let acquire =
+                            |pool: &mut crate::compositor::resources::ViewTreeTargetPool| {
+                                pool.release_active();
+                                pool.acquire(&device, layer_w, layer_h, 1).map_err(|e| {
+                                    CompositorError::RenderFailed(format!(
+                                        "a morph sum's target: {e}"
+                                    ))
+                                })
+                            };
+                        let scratch = acquire(scratch_pool)?;
+                        let accumulation = if layer.last {
+                            sum_pool.release_active();
+                            None
+                        } else {
+                            Some(acquire(sum_pool)?)
+                        };
                         let open = OpenSum {
                             sum: layer.sum,
                             scratch,
@@ -6976,12 +7005,17 @@ impl Compositor {
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let pool = resources.isolation_pool.as_ref().ok_or_else(|| {
-                        CompositorError::RenderFailed("isolation pool not available".into())
-                    })?;
+                    let unavailable =
+                        || CompositorError::RenderFailed("isolation pools not available".into());
+                    let scratch_pool = resources
+                        .isolation_scratch
+                        .as_ref()
+                        .ok_or_else(unavailable)?;
+                    let sum_pool = resources.isolation_sums.as_ref().ok_or_else(unavailable)?;
                     (
-                        pool.get(sum.scratch).view.clone(),
-                        sum.accumulation.map(|index| pool.get(index).view.clone()),
+                        scratch_pool.get(sum.scratch).view.clone(),
+                        sum.accumulation
+                            .map(|index| sum_pool.get(index).view.clone()),
                     )
                 };
 
