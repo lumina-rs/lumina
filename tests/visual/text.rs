@@ -463,17 +463,10 @@ fn a_shadow_lies_under_the_outline() {
 }
 
 /// Hollow text: a transparent fill with an outline leaves the glyph open, the
-/// ring alone in the outline's colour.
-///
-/// It fills instead. styled_text.wgsl (and sdf_text.wgsl) put stroke paint
-/// under the whole fill fraction of a pixel, so a fill with no alpha shows
-/// stroke paint across the glyph. TextStyle::outline documents an outline
-/// that grows outward only; under a translucent fill the glyph shows what
-/// lies behind it, as with CSS's `-webkit-text-stroke` over a transparent
-/// `-webkit-text-fill-color`.
+/// ring alone in the outline's colour, as with CSS's `-webkit-text-stroke`
+/// over a transparent `-webkit-text-fill-color`.
 #[test]
 #[ignore = "requires GPU backend"]
-#[should_panic(expected = "hollow text shows the frame through its glyphs")]
 fn hollow_text_draws_only_its_ring() {
     let mut ctx = context();
     let label = Label::at("Hollow Text", 50.0, 60.0, 36.0);
@@ -492,13 +485,29 @@ fn hollow_text_draws_only_its_ring() {
     let dilated = inked(&mut ctx, label, &|text, ink| {
         text.color(ink).outline(ink.into(), 2.0)
     });
+    // Inside the glyphs the frame shows through, and clear of them the ring is
+    // the dilation. Each glyph's ring is its own, as CSS strokes each glyph,
+    // so where one glyph's ring reaches into the next one's anti-aliased edge
+    // it lies there whole: between the two, a pixel stores a stroke between
+    // the dilation less the glyphs and the dilation, read off its red channel,
+    // where the stroke lies farthest from the white beneath.
+    let stroke = linear_rgb(stroke);
+    let edge = 0.5 / 255.0;
     frame.assert_stores(
         ROUNDING,
         "hollow text shows the frame through its glyphs",
         |x, y| {
-            let (x, y) = (i64::from(x), i64::from(y));
-            let ring = dilated.at(x, y) - c.at(x, y);
-            Some(over(linear_rgb(background), linear_rgb(stroke), ring))
+            let (d, g) = (
+                dilated.at(i64::from(x), i64::from(y)),
+                c.at(i64::from(x), i64::from(y)),
+            );
+            let stored = (1.0 - frame.linear(x, y)[0]) / (1.0 - stroke[0]);
+            let ring = if g >= 1.0 - edge {
+                0.0
+            } else {
+                stored.clamp(d - g, d)
+            };
+            Some(over(linear_rgb(background), stroke, ring))
         },
     );
 }

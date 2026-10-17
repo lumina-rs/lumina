@@ -70,10 +70,12 @@ impl TextStyle {
 
     /// Sets the outline/stroke color and width.
     ///
-    /// The outline grows **outward only** and renders **under the fill** —
-    /// the fill's edge never moves. CSS `-webkit-text-stroke` centers its
-    /// stroke on the glyph edge instead (half of it eats into the fill), so
-    /// to match a CSS stroke use half its width: `width ≈ css_width / 2`.
+    /// The outline is a ring that grows **outward only** and renders
+    /// **under the fill** — the fill's edge never moves, and no stroke lies
+    /// under the glyph, so a translucent fill shows what is behind it and a
+    /// transparent fill draws hollow text. CSS `-webkit-text-stroke` centers
+    /// its stroke on the glyph edge instead (half of it eats into the fill),
+    /// so to match a CSS stroke use half its width: `width ≈ css_width / 2`.
     ///
     /// # Arguments
     /// * `color` - Outline color [r, g, b, a]

@@ -358,10 +358,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // alpha_over yields 0.75). At stroke widths >= a few px only a thin sliver
     // of the ring is fractional, but at sub-pixel widths the ENTIRE stroke is,
     // which renders as a translucent halo instead of a crisp fattening.
-    // Partition the pixel instead: fraction `fill_alpha` is fill paint over
-    // stroke paint, fraction `dilated - fill_alpha` is stroke paint alone, and
-    // the rest is uncovered. Accumulate premultiplied, then divide back to
-    // straight alpha for alpha_over.
+    // Partition the pixel instead: fraction `fill_alpha` is fill paint,
+    // fraction `dilated - fill_alpha` is stroke paint, and the rest is
+    // uncovered. The ring grows outward only, so no stroke lies under the
+    // fill: a translucent fill shows what is behind the glyph, and a
+    // transparent one leaves it hollow. Accumulate premultiplied, then divide
+    // back to straight alpha for alpha_over.
     // Note: outline_alpha() calls textureSample, which requires uniform control flow.
     // Compute unconditionally and mask with outline_width to satisfy WebGPU validation.
     let outline_a = outline_alpha(in.uv, max(in.outline_width, 0.001), in.uv_scale, in.uv_bounds);
@@ -373,8 +375,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let fill_a = in.color.a;
         let stroke_a = in.outline_color.a;
         let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
-            + (in.color.rgb * fill_a + in.outline_color.rgb * stroke_a * (1.0 - fill_a)) * fill_alpha;
-        let glyph_a = stroke_a * ring_cov + (fill_a + stroke_a * (1.0 - fill_a)) * fill_alpha;
+            + in.color.rgb * fill_a * fill_alpha;
+        let glyph_a = stroke_a * ring_cov + fill_a * fill_alpha;
         let glyph_rgb = glyph_premult / max(glyph_a, 0.001);
 
         // The shadow stays an independent layer: it is offset/blurred content,

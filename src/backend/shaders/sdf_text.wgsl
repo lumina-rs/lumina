@@ -236,8 +236,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // Blending them as separate layers under-covers wherever both are
         // fractional, which at sub-pixel widths turns the whole stroke into a
         // translucent halo. Partition the pixel instead: fraction `fill_alpha`
-        // is fill paint over stroke paint, `dilated - fill_alpha` is stroke
-        // paint alone. Accumulate premultiplied, divide back to straight.
+        // is fill paint, `dilated - fill_alpha` is stroke paint. The ring grows
+        // outward only, so no stroke lies under the fill: a transparent fill
+        // leaves the glyph hollow. Accumulate premultiplied, divide back to
+        // straight.
         // The MSDF fill and true-SDF dilation can disagree by a fraction of a
         // texel near corners; max() enforces the fill ⊆ dilated nesting.
         let dilated = max(outline_alpha, fill_alpha);
@@ -245,8 +247,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let fill_a = in.color.a;
         let stroke_a = in.outline_color.a;
         let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
-            + (in.color.rgb * fill_a + in.outline_color.rgb * stroke_a * (1.0 - fill_a)) * fill_alpha;
-        final_alpha = stroke_a * ring_cov + (fill_a + stroke_a * (1.0 - fill_a)) * fill_alpha;
+            + in.color.rgb * fill_a * fill_alpha;
+        final_alpha = stroke_a * ring_cov + fill_a * fill_alpha;
         final_color = glyph_premult / max(final_alpha, 0.001);
     }
 
