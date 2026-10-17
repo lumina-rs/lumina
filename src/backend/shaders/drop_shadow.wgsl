@@ -78,6 +78,25 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(srgb_high, srgb_low, c <= cutoff);
 }
 
+// Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
+// blow up. The multiply back by alpha suppresses any error at tiny alpha, so the
+// exact value is not load-bearing.
+const EPSILON: f32 = 1e-5;
+
+// Premultiplied linear colour to what a browser's layer holds: the straight
+// colour encoded, then scaled by alpha. Encoding the premultiplied value
+// instead would read a translucent white as an opaque grey.
+fn encode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(linear_to_srgb(straight) * c.a, c.a);
+}
+
+// The inverse of `encode_premultiplied`.
+fn decode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(srgb_to_linear(straight) * c.a, c.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var content = textureSample(content_texture, source_sampler, in.uv);
@@ -89,19 +108,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         * step(0.0, shadow_uv.y) * step(shadow_uv.y, 1.0);
     let coverage = blurred.a * in_bounds;
 
-    // In gamma mode the tint premultiplies and the OVER runs on encoded rgb
-    // (how a browser composites a drop-shadow); alpha is untouched.
+    // In gamma mode the OVER runs on encoded colour, premultiplied after
+    // encoding (how a browser composites a drop-shadow); alpha is untouched.
     var tint_rgb = shadow.color.rgb;
     let gamma = shadow.gamma_space == 1u;
     if gamma {
-        content = vec4<f32>(linear_to_srgb(content.rgb), content.a);
+        content = encode_premultiplied(content);
         tint_rgb = linear_to_srgb(tint_rgb);
     }
 
     let tinted = vec4<f32>(tint_rgb * shadow.color.a, shadow.color.a) * coverage;
     var out = content + tinted * (1.0 - content.a);
     if gamma {
-        out = vec4<f32>(srgb_to_linear(out.rgb), out.a);
+        out = decode_premultiplied(out);
     }
     return out;
 }

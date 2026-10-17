@@ -38,7 +38,7 @@ use lumina::api::{Color, Filter, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
 use lumina::layout::{InteractionContext, ViewTree};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{BlendSpace, FilterChain, Radius, Space};
 
 const W: u32 = 256;
@@ -345,9 +345,11 @@ fn decode(encoded: f32) -> f32 {
 /// The same white card with a black label, blurred by σ 3 in each space over
 /// a dark background. Every pixel of the linear strip is the layer's
 /// premultiplied colour and coverage blurred in linear light and laid over
-/// the background. In the sRGB strip, wherever the blur reads only opaque
-/// layer — around the label — it averages encoded values, which darkens the
-/// label's halo against linear light: the browser's fringe.
+/// the background. The sRGB strip averages what a browser's layer holds —
+/// each pixel's colour encoded, then premultiplied — so around the label,
+/// where colours meet, its halo reads darker than linear light: the
+/// browser's fringe. Where the white card meets nothing, there is only one
+/// colour to average, and the card's edge reads as it does in linear light.
 #[test]
 #[ignore = "requires GPU backend"]
 fn layer_blur_fringe_follows_its_filter_space() {
@@ -372,10 +374,14 @@ fn layer_blur_fringe_follows_its_filter_space() {
     let blur = |plane: &[f32]| gaussian_blur(plane, FRINGE_WIDTH, FRINGE_HEIGHT, FRINGE_SIGMA);
     let alpha = blur(&layer.alpha);
     let linear = layer.premultiplied.clone().map(|plane| blur(&plane));
-    let gamma = layer
-        .premultiplied
-        .clone()
-        .map(|plane| blur(&plane.iter().map(|&v| encode(v)).collect::<Vec<_>>()));
+    let gamma = layer.premultiplied.clone().map(|plane| {
+        let encoded: Vec<f32> = plane
+            .iter()
+            .zip(&layer.alpha)
+            .map(|(&v, &a)| if a > 0.0 { a * encode(v / a) } else { 0.0 })
+            .collect();
+        blur(&encoded)
+    });
     let background = linear_rgb(FRINGE_BACKGROUND);
     let index = |x: u32, y: u32| (y * FRINGE_WIDTH + x) as usize;
 
@@ -386,15 +392,19 @@ fn layer_blur_fringe_follows_its_filter_space() {
         (y < STRIP_SPLIT)
             .then(|| [0, 1, 2].map(|c| linear[c][i] + (1.0 - alpha[i]) * background[c]))
     });
-    frame.assert_stores(2, "the label blurred in gamma sRGB", |x, y| {
+    frame.assert_stores(2, "the strip blurred in gamma sRGB", |x, y| {
         let i = index(x, y);
-        (y >= STRIP_SPLIT && alpha[i] > 0.999).then(|| [0, 1, 2].map(|c| decode(gamma[c][i])))
+        (y >= STRIP_SPLIT).then(|| {
+            [0, 1, 2].map(|c| {
+                let colour = if alpha[i] > 0.0 {
+                    alpha[i] * decode(gamma[c][i] / alpha[i])
+                } else {
+                    0.0
+                };
+                colour + (1.0 - alpha[i]) * background[c]
+            })
+        })
     });
-    frame.assert_stores(
-        0,
-        "the background clear of the sRGB strip's card",
-        |x, y| (y >= STRIP_SPLIT && alpha[index(x, y)] == 0.0).then_some(background),
-    );
 
     // The fringe itself: around the label, gamma averaging reads darker than
     // linear light would.
@@ -409,4 +419,169 @@ fn layer_blur_fringe_follows_its_filter_space() {
         "gamma averaging should darken the label's halo against linear light: {darker} \
          pixels darker, by up to {label_halo:.3}"
     );
+}
+
+/// A layer of one colour gives a filter nothing to mix differently: blurred,
+/// progressively blurred or drop-shadowed in gamma sRGB, it renders as it does
+/// in linear light. Each pixel's colour is encoded before alpha scales it, as a
+/// browser's layer holds it, and decoded the same way, so only where colours
+/// meet do the spaces part.
+#[test]
+#[ignore = "requires GPU backend"]
+fn one_colour_filters_the_same_in_either_space() {
+    const SIZE: u32 = 96;
+    const CARD: Color = Color::rgb(64, 160, 224);
+    let filters = [
+        ("blur", Filter::Blur(3.0)),
+        (
+            "progressive blur",
+            Filter::progressive_blur(4.0, lumina::api::BlurRamp::vertical()),
+        ),
+        (
+            "drop shadow",
+            Filter::DropShadow {
+                offset: [4.0, 6.0],
+                blur: 8.0,
+                color: Color::srgba(1.0, 0.0, 0.0, 0.55),
+            },
+        ),
+    ];
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(SIZE, SIZE)).expect("create harness");
+    for (name, filter) in filters {
+        // Square on whole pixels: no pixel is part card, so a drop-shadow's
+        // OVER never mixes card and shadow within a pixel.
+        let mut render = |space: BlendSpace| {
+            let root = View::new()
+                .with_style(|s| {
+                    s.width(SIZE as f32)
+                        .height(SIZE as f32)
+                        .background(FRINGE_BACKGROUND)
+                })
+                .child(
+                    View::new()
+                        .with_style(move |s| {
+                            s.absolute()
+                                .left(24.0)
+                                .top(24.0)
+                                .width(40.0)
+                                .height(40.0)
+                                .filter(FilterChain::new(filter).filter_space(space))
+                        })
+                        .child(
+                            View::new().with_style(|s| s.width(40.0).height(40.0).background(CARD)),
+                        ),
+                );
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(SIZE as f32, SIZE as f32)
+                .expect("layout");
+            let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+            harness
+                .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+                .expect("render")
+        };
+        let (linear, gamma) = (render(BlendSpace::Linear), render(BlendSpace::Srgb));
+        Frame::new(gamma.clone(), SIZE, SIZE).capture(&format!(
+            "filter_space/one_colour_{}",
+            name.replace(' ', "_")
+        ));
+        // The layer's intermediates are 8-bit sRGB: a gamma pass's encode and
+        // decode round on the way through them, a level at most.
+        compare_renders(
+            &format!("filter_space/one_colour_{}", name.replace(' ', "_")),
+            &linear,
+            &gamma,
+            SIZE,
+            SIZE,
+            Fuzz {
+                max_difference: 1,
+                max_pixels: (SIZE * SIZE) as usize,
+            },
+        )
+        .expect("a layer of one colour filters the same in either space");
+    }
+}
+
+/// A drop-shadow in gamma sRGB lays its shadow under translucent content the
+/// way a browser's layer does: the content's colour and the tint each encoded,
+/// premultiplied, and laid one over the other, then decoded back to linear
+/// light. Where the half-transparent blue card overlaps its red shadow, the
+/// two mix as encoded values.
+#[test]
+#[ignore = "requires GPU backend"]
+fn drop_shadow_in_gamma_mixes_encoded_colour() {
+    const SIZE: u32 = 96;
+    const CARD: Color = Color::rgba(64, 160, 224, 128);
+    const SHADOW_ALPHA: f32 = 0.55;
+    const OFFSET: [u32; 2] = [4, 6];
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(SIZE, SIZE)).expect("create harness");
+    let root = View::new()
+        .with_style(|s| {
+            s.width(SIZE as f32)
+                .height(SIZE as f32)
+                .background(FRINGE_BACKGROUND)
+        })
+        .child(
+            View::new()
+                .with_style(|s| {
+                    s.absolute()
+                        .left(24.0)
+                        .top(24.0)
+                        .width(40.0)
+                        .height(40.0)
+                        .filter(
+                            FilterChain::new(Filter::DropShadow {
+                                offset: OFFSET.map(|o| o as f32),
+                                blur: 8.0,
+                                color: Color::srgba(1.0, 0.0, 0.0, SHADOW_ALPHA),
+                            })
+                            .filter_space(BlendSpace::Srgb),
+                        )
+                })
+                .child(View::new().with_style(|s| s.width(40.0).height(40.0).background(CARD))),
+        );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(SIZE as f32, SIZE as f32)
+        .expect("layout");
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+    let frame = Frame::new(
+        harness
+            .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+            .expect("render"),
+        SIZE,
+        SIZE,
+    );
+    frame.capture("filter_space/drop_shadow_in_gamma");
+
+    // The card sits on whole pixels, so its alpha is all or nothing; the
+    // shadow is that alpha blurred by half the CSS blur and offset.
+    let inside = |x: u32, y: u32| (24..64).contains(&x) && (24..64).contains(&y);
+    let card_alpha: Vec<f32> = frame
+        .coordinates()
+        .map(|(x, y)| if inside(x, y) { CARD.a } else { 0.0 })
+        .collect();
+    let shadow = gaussian_blur(&card_alpha, SIZE, SIZE, 4.0);
+    let (card, tint, background) = (
+        linear_rgb(CARD).map(encode),
+        [encode(1.0), 0.0, 0.0],
+        linear_rgb(FRINGE_BACKGROUND),
+    );
+    frame.assert_stores(2, "the card over its shadow, mixed encoded", |x, y| {
+        let a = card_alpha[(y * SIZE + x) as usize];
+        let cast = match (x.checked_sub(OFFSET[0]), y.checked_sub(OFFSET[1])) {
+            (Some(sx), Some(sy)) => SHADOW_ALPHA * shadow[(sy * SIZE + sx) as usize],
+            _ => 0.0,
+        };
+        let alpha = a + cast * (1.0 - a);
+        Some([0, 1, 2].map(|c| {
+            let encoded = card[c] * a + tint[c] * cast * (1.0 - a);
+            let layer = if alpha > 0.0 {
+                alpha * decode(encoded / alpha)
+            } else {
+                0.0
+            };
+            layer + (1.0 - alpha) * background[c]
+        }))
+    });
 }

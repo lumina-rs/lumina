@@ -80,18 +80,37 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(srgb_high, srgb_low, c <= cutoff);
 }
 
-// In gamma mode, re-encodes a tap's rgb so the weighted average runs on
-// encoded values. Alpha stays linear — it is coverage.
+// Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
+// blow up. The multiply back by alpha suppresses any error at tiny alpha, so the
+// exact value is not load-bearing.
+const EPSILON: f32 = 1e-5;
+
+// Premultiplied linear colour to what a browser's layer holds: the straight
+// colour encoded, then scaled by alpha. Encoding the premultiplied value
+// instead would read a translucent white as an opaque grey.
+fn encode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(linear_to_srgb(straight) * c.a, c.a);
+}
+
+// The inverse of `encode_premultiplied`.
+fn decode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(srgb_to_linear(straight) * c.a, c.a);
+}
+
+// In gamma mode, re-encodes a tap so the weighted average runs on encoded
+// values. Alpha stays linear — it is coverage.
 fn encode_tap(c: vec4<f32>, gamma: bool) -> vec4<f32> {
     if gamma {
-        return vec4(linear_to_srgb(c.rgb), c.a);
+        return encode_premultiplied(c);
     }
     return c;
 }
 
 fn decode_result(c: vec4<f32>, gamma: bool) -> vec4<f32> {
     if gamma {
-        return vec4(srgb_to_linear(c.rgb), c.a);
+        return decode_premultiplied(c);
     }
     return c;
 }

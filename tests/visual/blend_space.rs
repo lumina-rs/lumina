@@ -272,6 +272,33 @@ fn render_blend_space_fixture(format: wgpu::TextureFormat) -> Frame {
     Frame::new(pixels, FIXTURE_WIDTH, FIXTURE_HEIGHT)
 }
 
+/// Asserts that the blurred white card's halo climbs from the background to
+/// white without dipping below the background: white laid over anything at any
+/// alpha only brightens it. The card spans x 90–230, y 164–196; its halo
+/// reaches 6 px out.
+fn assert_halo_climbs_to_white(frame: &Frame) {
+    let background = to_byte(FIXTURE_BACKGROUND[0]) as u8;
+    for (what, profile) in [
+        (
+            "down through the top edge",
+            (156..172).map(|y| frame.at(160, y)).collect::<Vec<_>>(),
+        ),
+        (
+            "across the left edge",
+            (82..98).map(|x| frame.at(x, 180)).collect(),
+        ),
+    ] {
+        assert!(
+            profile.windows(2).all(|pair| pair[1][0] >= pair[0][0])
+                && profile.iter().all(|pixel| pixel[0] >= background)
+                && profile.first().is_some_and(|pixel| pixel[0] == background)
+                && profile.last().is_some_and(|pixel| pixel[0] == 255),
+            "the halo {what} should climb from the background to white: {:?}",
+            profile.iter().map(|pixel| pixel[0]).collect::<Vec<_>>()
+        );
+    }
+}
+
 /// Asserts the fixture's computed pixels: each `(what, (x, y), expected)`
 /// stores the encoded colour `expected` to within a level.
 fn assert_fixture_pixels(frame: &Frame, checks: &[(&str, (u32, u32), [f64; 3])]) {
@@ -283,7 +310,8 @@ fn assert_fixture_pixels(frame: &Frame, checks: &[(&str, (u32, u32), [f64; 3])])
 /// Under the default linear compositing the fixture's translucent stack
 /// blends decoded light — the card over the background and the shine over the
 /// card read `linear_over`'s values — while opaque content and the gradient
-/// authored in linear light come out as they do under gamma compositing.
+/// authored in linear light come out as they do under gamma compositing, and
+/// the blurred white card's halo only brightens the background.
 #[test]
 #[ignore = "requires GPU backend"]
 fn blend_space_fixture_in_linear_light() {
@@ -311,6 +339,7 @@ fn blend_space_fixture_in_linear_light() {
         differing, 0,
         "a gradient authored in linear light should not move with the blend space"
     );
+    assert_halo_climbs_to_white(&frame);
 }
 
 /// Under gamma (browser) compositing the translucent stack blends encoded
@@ -339,27 +368,7 @@ fn blend_space_fixture_in_gamma() {
         ],
     );
 
-    // The blurred card spans x 90–230, y 164–196; its halo reaches 6 px out.
-    for (what, profile) in [
-        (
-            "down through the top edge",
-            (156..172).map(|y| frame.at(160, y)).collect::<Vec<_>>(),
-        ),
-        (
-            "across the left edge",
-            (82..98).map(|x| frame.at(x, 180)).collect(),
-        ),
-    ] {
-        let background = to_byte(FIXTURE_BACKGROUND[0]) as u8;
-        assert!(
-            profile.windows(2).all(|pair| pair[1][0] >= pair[0][0])
-                && profile.iter().all(|pixel| pixel[0] >= background)
-                && profile.first().is_some_and(|pixel| pixel[0] == background)
-                && profile.last().is_some_and(|pixel| pixel[0] == 255),
-            "the halo {what} should climb from the background to white: {:?}",
-            profile.iter().map(|pixel| pixel[0]).collect::<Vec<_>>()
-        );
-    }
+    assert_halo_climbs_to_white(&frame);
 }
 
 /// A linear-light clear must display the same under both blend spaces: the

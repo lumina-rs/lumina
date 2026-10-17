@@ -15,7 +15,8 @@ struct BlurUniforms {
     sigma: f32,
     // 1 = average gamma-encoded values (browser-parity), 0 = linear light.
     // The textures are sRGB-format, so samples arrive linear; gamma mode
-    // encodes each tap, averages, and decodes the result for the sRGB write.
+    // encodes each premultiplied tap, averages, and decodes the result for
+    // the sRGB write.
     gamma_space: u32,
 }
 
@@ -72,12 +73,31 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(srgb_high, srgb_low, c <= cutoff);
 }
 
-// In gamma mode, re-encodes a tap's rgb so the weighted average runs on
-// encoded values (browser-parity). Alpha stays linear — it is coverage.
+// Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
+// blow up. The multiply back by alpha suppresses any error at tiny alpha, so the
+// exact value is not load-bearing.
+const EPSILON: f32 = 1e-5;
+
+// Premultiplied linear colour to what a browser's layer holds: the straight
+// colour encoded, then scaled by alpha. Encoding the premultiplied value
+// instead would read a translucent white as an opaque grey.
+fn encode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(linear_to_srgb(straight) * c.a, c.a);
+}
+
+// The inverse of `encode_premultiplied`.
+fn decode_premultiplied(c: vec4<f32>) -> vec4<f32> {
+    let straight = c.rgb / max(c.a, EPSILON);
+    return vec4<f32>(srgb_to_linear(straight) * c.a, c.a);
+}
+
+// In gamma mode, re-encodes a tap so the weighted average runs on encoded
+// values (browser-parity). Alpha stays linear — it is coverage.
 fn tap(uv: vec2<f32>, gamma: bool) -> vec4<f32> {
     let c = textureSample(input_texture, input_sampler, uv);
     if gamma {
-        return vec4(linear_to_srgb(c.rgb), c.a);
+        return encode_premultiplied(c);
     }
     return c;
 }
@@ -115,7 +135,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Normalize to preserve energy
     var result = color / weight_sum;
     if gamma {
-        result = vec4(srgb_to_linear(result.rgb), result.a);
+        result = decode_premultiplied(result);
     }
     return result;
 }

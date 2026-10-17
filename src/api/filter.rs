@@ -372,7 +372,10 @@ pub struct FilterChain {
     /// Color space every op in the chain runs in — the analogue of SVG
     /// `color-interpolation-filters: linearRGB | sRGB`. `Linear` (the
     /// default, matching the SVG spec default) averages light; `Srgb`
-    /// convolves gamma-encoded values for browser-parity output.
+    /// convolves gamma-encoded values for browser-parity output. Colour is
+    /// encoded before alpha premultiplies it, as a browser's layer holds it,
+    /// so a layer of one colour filters the same in either space: the two
+    /// differ only where colours meet.
     pub filter_space: crate::backend::BlendSpace,
 }
 
