@@ -9,6 +9,7 @@
 
 pub mod blur;
 pub mod frame;
+pub mod zorder;
 
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
