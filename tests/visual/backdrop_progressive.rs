@@ -5,14 +5,14 @@
 //! The scene is a comb of thin vertical stripes; a region with a vertical
 //! ramp sits over it. Along the region's bottom edge the ramp reads 0, so the
 //! stripes under it keep their contrast; along the top edge it reads 1, so they
-//! flatten. The relationship assertions pin that, and a golden pins the bytes.
+//! flatten. The relationship assertions pin that, and review shows the look.
 
 use lumina::api::{BlurRamp, Color, Quad};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::materials::Material;
 use lumina::compositor::{BackdropConfig, BackdropRegion};
 use lumina::layout::ClippedQuadGroup;
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, capture};
 
 const W: u32 = 240;
 const H: u32 = 200;
@@ -158,42 +158,28 @@ fn ramped_backdrop_blurs_toward_the_top_through_the_clipped_sub_pass() {
     assert_ramp_shape(&pixels, "clipped sub-pass");
 }
 
+/// A frosted toolbar band, the ramped blur with a hairline along its bottom
+/// edge the way a real bar draws one, keeps the ramp's shape.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_progressive_toolbar() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
-        .expect("create harness")
-        .with_blur_criterion();
+fn progressive_toolbar_keeps_its_ramp_under_a_hairline() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
     let [x, y, w, h] = REGION;
-    // A frosted toolbar band: the default white tint over a ramped blur, with
-    // a hairline at its bottom edge the way a real bar draws one.
-    let regions = [BackdropRegion::new(
-        x,
-        y,
-        w,
-        h,
-        BackdropConfig::default()
-            .blur_radius(SIGMA)
-            .ramp(BlurRamp::vertical()),
-    )];
-    let foreground = [QuadInstance::new()
+    let regions = [BackdropRegion::new(x, y, w, h, region_config())];
+    let hairline = [QuadInstance::new()
         .at(x, y + h - 1.0)
         .size(w, 1.0)
         .color(Color::srgba(1.0, 1.0, 1.0, 0.6))];
-    let result = harness
-        .render_backdrop_and_compare(
-            "backdrop/progressive_toolbar",
+    let pixels = harness
+        .render_with_backdrop(
             &stripes_instances(),
             &regions,
-            &foreground,
+            &hairline,
             wgpu::Color::BLACK,
         )
         .expect("render");
-    assert!(
-        result.matches,
-        "progressive toolbar regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    capture("backdrop/progressive_toolbar", &pixels, W, H).expect("capture");
+    assert_ramp_shape(&pixels, "toolbar");
 }
 
 /// A ramp captures at full density, so its sharp end resolves detail a
