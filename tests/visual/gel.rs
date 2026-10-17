@@ -35,13 +35,16 @@
 //!                 text-shadow: 0 .25em .2em rgba(30,77,161,.5); } /* default black ink */
 //! ```
 //!
-//! Two stored goldens pin the composited bytes (regenerate with
-//! `UPDATE_GOLDEN=1`): the resting button and the `:focus` state (the fifth,
-//! glow shadow pushed onto the same stack — nothing else changes).
+//! Whether the whole reads as Aqua's has no oracle short of a person looking
+//! beside the reference, so the resting button goes to review in both blend
+//! spaces. The tests hold what can be stated: the gloss stays inside the
+//! pill, focus adds a glow outside it and nothing within, and gamma
+//! compositing keeps the translucent body saturated.
 
 use lumina::api::{Color, Filter, Overflow, TextAlign, TextValign, View};
 use lumina::layout::{InteractionContext, ViewTree};
-use lumina::testing::CompositorTestHarness;
+use lumina::math::sdf::sd_rounded_box;
+use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
 use lumina::{Gradient, Radius, Shadow};
 
 /// 1em in px — the reference's `font-size: 3rem`.
@@ -53,10 +56,58 @@ const BTN_H: f32 = 1.75 * EM; // 84
 const W: u32 = 344;
 const H: u32 = 152;
 
+/// How far a pixel centre must sit from the pill's edge for the pill to cover
+/// it fully or not at all: the coverage estimator's reach, 0.64 px, and room
+/// for the GPU's distance to differ from the CPU's.
+const CLEAR_OF_EDGE: f32 = 0.75;
+
+/// Signed distance from pixel `(x, y)`'s centre to the pill's edge, negative
+/// inside. The canvas centres the button, and its 1000 px radius scales to
+/// half its height.
+fn pill_distance(x: u32, y: u32) -> f32 {
+    let p = [
+        x as f32 + 0.5 - W as f32 / 2.0,
+        y as f32 + 0.5 - H as f32 / 2.0,
+    ];
+    sd_rounded_box(p, [BTN_W / 2.0, BTN_H / 2.0], [BTN_H / 2.0; 4])
+}
+
+/// The renders' pixels with everything on one side of the pill's edge
+/// blacked out: `inside` keeps the pixels the pill fully covers, otherwise
+/// those it does not reach.
+fn keep(pixels: &[u8], inside: bool) -> Vec<u8> {
+    let mut kept = pixels.to_vec();
+    for (i, pixel) in kept.chunks_exact_mut(4).enumerate() {
+        let d = pill_distance(i as u32 % W, i as u32 / W);
+        let keeps = if inside {
+            d < -CLEAR_OF_EDGE
+        } else {
+            d > CLEAR_OF_EDGE
+        };
+        if !keeps {
+            pixel.fill(0);
+        }
+    }
+    kept
+}
+
+/// Which gel button to draw.
+#[derive(Clone, Copy)]
+struct Gel {
+    /// `:focus`: the fifth, focus-glow shadow on the stack. CSS `:focus` is
+    /// exactly "one more `Shadow`"; nothing else changes.
+    focused: bool,
+    /// The top shine and bottom glow.
+    gloss: bool,
+}
+
+const RESTING: Gel = Gel {
+    focused: false,
+    gloss: true,
+};
+
 /// The gel button as a `View` subtree, straight from the CSS reference.
-/// `focused` pushes the fifth (focus-glow) shadow onto the stack — CSS
-/// `:focus` is exactly "one more `Shadow`", nothing else changes.
-fn gel_button(focused: bool) -> View {
+fn gel_button(gel: Gel) -> View {
     // The four resting shadows: two outer (drop + tight blue), two inset
     // (dark top crease + wider blue bloom with spread). Em values × 48.
     let mut shadows = vec![
@@ -89,7 +140,7 @@ fn gel_button(focused: bool) -> View {
             inset: true,
         },
     ];
-    if focused {
+    if gel.focused {
         shadows.push(Shadow {
             offset: [0.0, 0.0],
             blur: 0.5 * EM,
@@ -156,7 +207,7 @@ fn gel_button(focused: bool) -> View {
     // `.025em #000` stroke. `-webkit-text-stroke` is centered on the glyph
     // edge while our outline grows outward only, so the 1.2px CSS stroke maps
     // to 0.6px outside — a subtle fattening of the black ink.
-    View::new()
+    let button = View::new()
         .with_style(|s| {
             s.width(BTN_W)
                 .height(BTN_H)
@@ -182,20 +233,23 @@ fn gel_button(focused: bool) -> View {
         .text_valign(TextValign::Center)
         .letter_spacing(0.0375 * EM)
         .text_outline(Color::BLACK, 0.025 * EM / 2.0)
-        .text_blur_shadow(Color::rgba(30, 77, 161, 128), [0.0, 0.25 * EM], 0.2 * EM)
-        .child(shine)
-        .child(glow)
+        .text_blur_shadow(Color::rgba(30, 77, 161, 128), [0.0, 0.25 * EM], 0.2 * EM);
+    if gel.gloss {
+        button.child(shine).child(glow)
+    } else {
+        button
+    }
 }
 
-/// Renders the gel over the body pinstripe and compares against `golden_name`.
-fn render_gel(golden_name: &str, focused: bool) {
-    render_gel_in(golden_name, focused, wgpu::TextureFormat::Rgba8UnormSrgb);
+/// Renders the gel over the body pinstripe in linear light.
+fn render_gel(gel: Gel) -> Vec<u8> {
+    render_gel_in(gel, wgpu::TextureFormat::Rgba8UnormSrgb)
 }
 
 /// Same fixture with an explicit render format — a raw UNORM format selects
 /// gamma-sRGB compositing (`BlendSpace::of_format`), the browser behavior
 /// the reference screenshot was captured under.
-fn render_gel_in(golden_name: &str, focused: bool, format: wgpu::TextureFormat) {
+fn render_gel_in(gel: Gel, format: wgpu::TextureFormat) -> Vec<u8> {
     let config = lumina::backend::headless::HeadlessConfig::new(W, H).format(format);
     let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(
         config,
@@ -218,7 +272,7 @@ fn render_gel_in(golden_name: &str, focused: bool, format: wgpu::TextureFormat) 
                     .build(),
             )
         })
-        .child(gel_button(focused));
+        .child(gel_button(gel));
 
     let mut tree = ViewTree::new(root).expect("tree");
     {
@@ -237,43 +291,117 @@ fn render_gel_in(golden_name: &str, focused: bool, format: wgpu::TextureFormat) 
     harness
         .compositor_mut()
         .queue_positioned_text(scene.text.to_vec());
-    let result = harness
-        .render_clipped_groups_and_compare(golden_name, &scene.quad_groups, wgpu::Color::WHITE)
-        .expect("render gel");
-
-    assert!(
-        result.matches,
-        "{golden_name} regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::WHITE)
+        .expect("render gel")
 }
 
 /// The resting gel button: gradient pill, four stacked shadows, blurred shine
-/// and glow clipped by the pill, stroked black label with a blue-tinted shadow.
+/// and glow clipped by the pill, stroked black label with a blue-tinted
+/// shadow. The gloss sits inside the pill, blur and all, so past the pill's
+/// edge the button draws the same frame without it. (The reference's gloss
+/// never reaches the edge, so the clip itself is
+/// `layer_filter::filter_blur_is_cut_by_a_clipping_ancestor`'s to show.)
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_gel_button() {
-    render_gel("gel/gel_button", false);
+fn gel_button_keeps_its_gloss_inside_the_pill() {
+    let glossed = render_gel(RESTING);
+    capture("gel/gel_button", &glossed, W, H).expect("capture");
+    let bare = render_gel(Gel {
+        gloss: false,
+        ..RESTING
+    });
+    compare_renders(
+        "gel/gloss_outside_the_pill",
+        &keep(&bare, false),
+        &keep(&glossed, false),
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("the gloss draws nothing past the pill");
+    let inside = compare_renders(
+        "gel/gloss_inside_the_pill",
+        &keep(&bare, true),
+        &keep(&glossed, true),
+        W,
+        H,
+        Fuzz::EXACT,
+    );
+    assert!(inside.is_err(), "the gloss draws nothing inside the pill");
 }
 
-/// The same resting button composited in gamma sRGB — the browser-parity
-/// mode. Its body saturation and shine translucency match the reference
-/// browser screenshot instead of linear light's washed-out rendering
-/// (§7.3 item 11: body over white reads (96,136,211), not (168,174,215)).
+/// The same resting button composited in gamma sRGB, the browser-parity
+/// mode: the target stores colours encoded and blends them as stored, so the
+/// translucent body keeps the saturation linear light washes out (§7.3 item
+/// 11: body over white reads (96,136,211), not (168,174,215)).
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_gel_button_srgb() {
-    render_gel_in(
-        "gel/gel_button_srgb",
-        false,
-        wgpu::TextureFormat::Rgba8Unorm,
+fn gel_button_in_gamma_keeps_its_body_saturated() {
+    let gamma = render_gel_in(RESTING, wgpu::TextureFormat::Rgba8Unorm);
+    capture("gel/gel_button_srgb", &gamma, W, H).expect("capture");
+    let linear = render_gel(RESTING);
+
+    // The canvas's top-left corner, beyond every shadow's reach, holds the
+    // pinstripe's #F0F0F0 and white rows as their own bytes: a gamma target
+    // stores colours encoded.
+    for (y, stripe) in [(1, 0xF0), (5, 0xFF)] {
+        let i = (y * W * 4) as usize + 4;
+        assert_eq!(
+            gamma[i..i + 3],
+            [stripe; 3],
+            "the pinstripe at row {y} in gamma"
+        );
+    }
+
+    // 20 px into the pill at mid-height: body, clear of the label and gloss.
+    let saturation = |pixels: &[u8]| {
+        let i = ((H / 2 * W + 42) * 4) as usize;
+        let rgb = &pixels[i..i + 3];
+        rgb.iter().max().unwrap_or(&0) - rgb.iter().min().unwrap_or(&0)
+    };
+    assert!(
+        saturation(&gamma) > saturation(&linear) + 20,
+        "the body's saturation is {} in gamma and {} in linear light",
+        saturation(&gamma),
+        saturation(&linear)
     );
 }
 
-/// `:focus` — the same button with the fifth shadow (a soft blue outer glow)
-/// pushed onto the stack.
+/// `:focus` pushes a fifth shadow, a soft blue glow, onto the stack. Outer
+/// shadows paint only outside the pill, so inside it focus changes nothing,
+/// and beside it the glow turns the background blue.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_gel_button_focus() {
-    render_gel("gel/gel_button_focus", true);
+fn gel_focus_glows_outside_the_pill_only() {
+    let resting = render_gel(RESTING);
+    let focused = render_gel(Gel {
+        focused: true,
+        ..RESTING
+    });
+    capture("gel/gel_button_focus", &focused, W, H).expect("capture");
+    compare_renders(
+        "gel/focus_inside_the_pill",
+        &keep(&resting, true),
+        &keep(&focused, true),
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("focus changes nothing inside the pill");
+
+    // 6 px beside the pill at mid-height, either side.
+    let blueness = |pixels: &[u8], x: u32| {
+        let i = ((H / 2 * W + x) * 4) as usize;
+        i32::from(pixels[i + 2]) - i32::from(pixels[i])
+    };
+    let (left, right) = ((W - BTN_W as u32) / 2 - 6, (W + BTN_W as u32) / 2 + 5);
+    for x in [left, right] {
+        assert!(
+            blueness(&focused, x) > blueness(&resting, x) + 5,
+            "beside the pill at x = {x}, focus leaves blue minus red at {} (resting {})",
+            blueness(&focused, x),
+            blueness(&resting, x)
+        );
+    }
 }

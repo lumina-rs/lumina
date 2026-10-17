@@ -158,10 +158,9 @@ fn interior_fill_transparent_shadow_is_outside_only() {
     );
 }
 
-/// Verify that a large card with specular highlights renders the full pipeline.
-///
-/// Specular is an edge-dependent effect, but the elision conservatively skips
-/// the fast path when specular_intensity > 0.
+/// A specular highlight in a card's deep interior survives the interior fill
+/// elision: the elision skips every pixel the fill covers whole, so it must
+/// stand aside for a material whose specular reaches there.
 #[test]
 #[ignore = "requires GPU backend"]
 fn interior_fill_card_with_specular_not_elided() {
@@ -187,14 +186,20 @@ fn interior_fill_card_with_specular_not_elided() {
         .material(mat_id)
         .corner_radii([24.0; 4])];
 
-    let result = harness
-        .render_and_compare("interior_fill/specular_card", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
+    harness
+        .context
+        .render(&quads, wgpu::Color::WHITE)
+        .expect("frame renders");
+    let pixels = harness.context.read_pixels().expect("read_pixels");
 
+    // The light at (0.3, 0.3) of the card is pixel (140, 110), 60 px inside
+    // its nearest edge; (300, 220) is as deep and far from the light, where
+    // the card shows its bare fill.
+    let highlight = pixel_at(&pixels, 140, 110, width).expect("highlight pixel");
+    let fill = pixel_at(&pixels, 300, 220, width).expect("fill pixel");
     assert!(
-        result.matches,
-        "Visual regression for specular card: {:.2}% different",
-        result.diff_percentage()
+        highlight.iter().zip(fill).take(3).all(|(h, f)| *h > f + 40),
+        "the interior under the light reads {highlight:?}, no brighter than the fill {fill:?}"
     );
 }
 

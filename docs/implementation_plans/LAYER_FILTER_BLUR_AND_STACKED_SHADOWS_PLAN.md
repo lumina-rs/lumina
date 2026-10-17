@@ -452,9 +452,10 @@ The reassembled gel exists: `tests/visual/gel.rs` builds the whole button from t
 through the real scene generation (`compute_layout_with_text` for shaped-width label
 centring), and renders it through the compositor — pinstripe body, four stacked shadows,
 blurred shine/glow bands clipped by the pill, black tracked label with the blue text-shadow.
-Two stored goldens pin it — `tests/golden/gel/gel_button.png` (resting) and
-`gel_button_focus.png` (`:focus` = the same stack plus the fifth shadow, nothing else) —
-both visually inspected against the reference screenshot.
+Its tests hold what can be stated: the gloss stays inside the pill, `:focus` (the same stack
+plus the fifth shadow) changes nothing inside it and turns the background beside it blue, and
+gamma compositing keeps the body saturated. The resting and focus renders, visually inspected
+against the reference screenshot, go to review rather than to stored images.
 
 **Named deviations from the browser render** (mechanisms identified, ledgered — not
 mysteries): the gel reads lighter/less saturated because Lumina composites and interpolates
@@ -865,7 +866,7 @@ voice; no as-built code or test backs them — treat each as unknown until verif
     follow the blend space. Acceptance: `rgba(0,65,184,.625)` over white reads the
     browser `(96,136,211)` under gamma vs. linear's `(168,174,215)` —
     `tests/visual/blend_space.rs` computes both from the transfer functions;
-    `gel/gel_button_srgb.png` is the browser-parity capstone golden. See
+    the gamma-space gel button is the browser-parity capstone, in review. See
     `PER_OPERATION_COLOR_SPACE_PLAN.md` for the full as-built (including the blur
     inversion fix this uncovered).
 12. **Corner arcs taller than half the box — ✅ DONE (2026-07-05, `corner-radius` branch).**
