@@ -778,24 +778,35 @@ fn sd_rounded_box_smooth(
 // Signed distance function for an ellipse
 // p: point relative to ellipse center
 // ab: half-axes [a, b] where a is horizontal, b is vertical
-// Based on Inigo Quilez's ellipse SDF approximation
 fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
-    // Handle degenerate cases
     if ab.x <= 0.0 || ab.y <= 0.0 {
         return length(p);
     }
+    if ab.x == ab.y {
+        return length(p) - ab.x;
+    }
 
-    // Use the simpler approximation that works well for UI
-    // Scale space so ellipse becomes a circle, then scale back
+    // Exact, so an outline ring or shadow spread grown from it keeps its width
+    // all the way round. The nearest boundary point is found by Newton steps on
+    // its angle, kept as a unit vector `cs` that each step rotates (Inigo
+    // Quilez's iterative ellipse distance), starting at the end of the axis the
+    // point is nearer.
     let q = abs(p);
-    let ab_safe = max(ab, vec2<f32>(0.0001));
-
-    // Aspect ratio correction
-    let ratio = ab_safe.x / ab_safe.y;
-    let scaled = vec2<f32>(q.x, q.y * ratio);
-
-    // Distance to unit circle scaled by smaller axis
-    return (length(scaled) - ab_safe.x) / max(ratio, 1.0);
+    let start = ab * (q - ab);
+    var cs = normalize(select(vec2<f32>(1.0, 0.01), vec2<f32>(0.01, 1.0), start.x < start.y));
+    // Eight steps hold the error under 1e-4 px from aspect 1 to 300 (the
+    // `ellipse_distance_is_exact` test of math::sdf); six still leave 0.03 px
+    // at 40:1.
+    for (var i = 0; i < 8; i = i + 1) {
+        let u = ab * cs;
+        let v = ab * vec2<f32>(-cs.y, cs.x);
+        let along = dot(q - u, v);
+        let reach = dot(q - u, u) + dot(v, v);
+        let across = sqrt(max(reach * reach - along * along, 0.0));
+        cs = vec2<f32>(cs.x * across - cs.y * along, cs.y * across + cs.x * along) / reach;
+    }
+    let distance = length(q - ab * cs);
+    return select(-distance, distance, dot(q / ab, q / ab) > 1.0);
 }
 
 // Signed distance function for a 2D box (used by line square caps)

@@ -22,6 +22,7 @@ src/backend/textures.rs | rasterize_svg_to_straight_alpha | .min(255.0)  # the u
 src/compositor/state.rs | CompositorState::with_capacity | .min(4096)  # a with_capacity hint; the buffers grow past it
 src/layout/view_tree_events.rs | ViewTree::update_click_count | .min(3)  # single, double and triple click; no platform defines a fourth
 src/math/sdf.rs | rounded_box_shadow | for _ in 0..4  # the sample count of a four-point quadrature over ±3σ
+src/math/sdf.rs | sd_ellipse | for _ in 0..8  # Newton steps to the nearest boundary point: under 1e-4 px from aspect 1 to 300
 src/math/sdf.rs | sdf_corner_cubic | for _ in 0..12  # bisection halvings: the corner parameter to 2⁻¹², then distance to the chord
 src/math/timing.rs | CubicBezier::solve_for_x | for _ in 0..8  # Newton steps before the bisection fallback finishes the solve
 src/math/timing.rs | CubicBezier::subdivide_for_x | for _ in 0..20  # 20 bisection halvings: 2⁻²⁰ in t, under the 1e-6 tolerance
