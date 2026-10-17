@@ -1338,16 +1338,6 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub text_instance_cache: crate::text::instance_cache::TextInstanceCache,
 
-    /// Whether any text instance buffer was modified this frame.
-    /// When false after accumulation, GPU upload can be skipped entirely.
-    #[cfg(feature = "text")]
-    pub text_upload_needed: bool,
-
-    /// Previous frame's text buffer lengths for upload-skip detection.
-    /// If buffer lengths match and no text was modified, upload can be skipped.
-    #[cfg(feature = "text")]
-    pub prev_text_buffer_lens: (usize, usize, usize),
-
     /// Maximum number of backdrop regions for lazy pool initialization.
     /// This stores the configured value so lazy init uses the right capacity.
     pub max_backdrop_regions: usize,
@@ -1471,10 +1461,6 @@ impl CompositorState {
             ime_caret_rect: None,
             #[cfg(feature = "text")]
             text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
-            #[cfg(feature = "text")]
-            text_upload_needed: true,
-            #[cfg(feature = "text")]
-            prev_text_buffer_lens: (0, 0, 0),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
             backdrop_budget_warned: None,
             current_min_z: None,

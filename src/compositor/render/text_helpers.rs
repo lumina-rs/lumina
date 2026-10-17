@@ -95,9 +95,6 @@ pub(crate) fn accumulate_text_instances(
             }
         }
 
-        if has_delta {
-            state.text_upload_needed = true;
-        }
         return Ok(());
     }
 
@@ -108,7 +105,6 @@ pub(crate) fn accumulate_text_instances(
         hash = content_hash,
         "text cache miss"
     );
-    state.text_upload_needed = true;
 
     let buffer = create_text_buffer(text_renderer, text);
 
@@ -246,14 +242,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
             append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
         }
 
-        if has_delta {
-            state.text_upload_needed = true;
-        }
         return Ok(());
     }
 
     // Cache miss
-    state.text_upload_needed = true;
 
     let buffer = create_text_buffer(text_renderer, text);
 
@@ -288,6 +280,68 @@ pub(crate) fn accumulate_vibrant_text_instances(
     append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
 
     Ok(())
+}
+
+/// Puts the frame's accumulated glyph instances on the GPU, their z
+/// normalised over `min_z..=max_z`, and returns the bytes written. A buffer
+/// whose bytes match what it last uploaded writes nothing, so a frame of
+/// unchanged text costs no upload.
+#[cfg(feature = "text")]
+pub(crate) fn upload_text_instances(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    min_z: f32,
+    max_z: f32,
+) -> Result<u64, CompositorError> {
+    use crate::compositor::state::normalize_z;
+
+    for inst in state
+        .scaled_text_buffer
+        .iter_mut()
+        .chain(state.scaled_vibrant_text_buffer.iter_mut())
+    {
+        inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+    }
+    for inst in &mut state.scaled_styled_text_buffer {
+        inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+    }
+
+    Ok(upload_glyphs(
+        resources.text_instance_buffer.as_mut(),
+        device,
+        queue,
+        &state.scaled_text_buffer,
+    )? + upload_glyphs(
+        resources.styled_text_instance_buffer.as_mut(),
+        device,
+        queue,
+        &state.scaled_styled_text_buffer,
+    )? + upload_glyphs(
+        resources.vibrant_text_instance_buffer.as_mut(),
+        device,
+        queue,
+        &state.scaled_vibrant_text_buffer,
+    )?)
+}
+
+/// Writes `instances` into `buffer` as far as they differ from what it holds,
+/// returning the bytes written. A frame without such glyphs needs no buffer:
+/// a compositor made without text has none.
+#[cfg(feature = "text")]
+fn upload_glyphs<T: bytemuck::Pod>(
+    buffer: Option<&mut crate::compositor::resources::InstanceBuffer<T>>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    instances: &[T],
+) -> Result<u64, CompositorError> {
+    if instances.is_empty() {
+        return Ok(0);
+    }
+    let buffer = buffer.ok_or(CompositorError::TextNotEnabled)?;
+    let (_, stats, _) = buffer.upload_delta(device, queue, instances);
+    Ok(stats.bytes_uploaded)
 }
 
 /// A run's cached instances and the position they were made at, their glyphs

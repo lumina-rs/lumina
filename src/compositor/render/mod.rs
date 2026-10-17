@@ -777,7 +777,6 @@ impl Compositor {
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
             self.state.text_instance_cache.advance_frame();
-            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(
@@ -843,66 +842,16 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload text instances.
-            // Skip upload entirely when all text instances are cache hits with zero delta
-            // and buffer lengths are unchanged from the previous frame.
-            let min_z = render_data.min_z;
-            let max_z = render_data.max_z;
-            let current_text_lens = (
-                self.state.scaled_text_buffer.len(),
-                self.state.scaled_styled_text_buffer.len(),
-                self.state.scaled_vibrant_text_buffer.len(),
-            );
-            let text_upload_needed = self.state.text_upload_needed
-                || current_text_lens != self.state.prev_text_buffer_lens;
-            self.state.prev_text_buffer_lens = current_text_lens;
-
-            if text_upload_needed {
-                if !self.state.scaled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_text_buffer);
-                }
-
-                if !self.state.scaled_styled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .styled_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_styled_text_buffer);
-                }
-
-                if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .vibrant_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_vibrant_text_buffer);
-                }
-            }
+            let text_bytes_uploaded = text_helpers::upload_text_instances(
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                device,
+                queue,
+                render_data.min_z,
+                render_data.max_z,
+            )?;
 
             // =========================================================================
             // EXECUTE PLAN: Use unified executor for rendering
@@ -917,7 +866,7 @@ impl Compositor {
                     stale = cache_stats.stale_misses,
                     new = cache_stats.misses - cache_stats.stale_misses,
                     entries = cache_stats.entries,
-                    upload_skipped = !text_upload_needed,
+                    bytes_uploaded = text_bytes_uploaded,
                     "text cache"
                 );
             }
@@ -1174,7 +1123,6 @@ impl Compositor {
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
             self.state.text_instance_cache.advance_frame();
-            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(
@@ -1240,61 +1188,16 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload text instances (skip if unchanged)
-            let min_z = render_data.min_z;
-            let max_z = render_data.max_z;
-            let current_text_lens = (
-                self.state.scaled_text_buffer.len(),
-                self.state.scaled_styled_text_buffer.len(),
-                self.state.scaled_vibrant_text_buffer.len(),
-            );
-            let text_upload_needed = self.state.text_upload_needed
-                || current_text_lens != self.state.prev_text_buffer_lens;
-            self.state.prev_text_buffer_lens = current_text_lens;
-
-            if text_upload_needed {
-                if !self.state.scaled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_text_buffer);
-                }
-
-                if !self.state.scaled_styled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .styled_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_styled_text_buffer);
-                }
-
-                if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .vibrant_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_vibrant_text_buffer);
-                }
-            }
+            let text_bytes_uploaded = text_helpers::upload_text_instances(
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                device,
+                queue,
+                render_data.min_z,
+                render_data.max_z,
+            )?;
 
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
@@ -1304,7 +1207,7 @@ impl Compositor {
                     stale = cache_stats.stale_misses,
                     new = cache_stats.misses - cache_stats.stale_misses,
                     entries = cache_stats.entries,
-                    upload_skipped = !text_upload_needed,
+                    bytes_uploaded = text_bytes_uploaded,
                     "text cache"
                 );
             }
@@ -1554,7 +1457,6 @@ impl Compositor {
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
             self.state.text_instance_cache.advance_frame();
-            self.state.text_upload_needed = false;
 
             let scale = self.state.scale_factor;
             let resources = self
@@ -1617,61 +1519,16 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload text instances (skip if unchanged)
-            let min_z = render_data.min_z;
-            let max_z = render_data.max_z;
-            let current_text_lens = (
-                self.state.scaled_text_buffer.len(),
-                self.state.scaled_styled_text_buffer.len(),
-                self.state.scaled_vibrant_text_buffer.len(),
-            );
-            let text_upload_needed = self.state.text_upload_needed
-                || current_text_lens != self.state.prev_text_buffer_lens;
-            self.state.prev_text_buffer_lens = current_text_lens;
-
-            if text_upload_needed {
-                if !self.state.scaled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_text_buffer);
-                }
-
-                if !self.state.scaled_styled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .styled_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_styled_text_buffer);
-                }
-
-                if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .vibrant_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_vibrant_text_buffer);
-                }
-            }
+            let text_bytes_uploaded = text_helpers::upload_text_instances(
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                device,
+                queue,
+                render_data.min_z,
+                render_data.max_z,
+            )?;
 
             // Convert to executor text_ranges format
             {
@@ -1682,7 +1539,7 @@ impl Compositor {
                     stale = cache_stats.stale_misses,
                     new = cache_stats.misses - cache_stats.stale_misses,
                     entries = cache_stats.entries,
-                    upload_skipped = !text_upload_needed,
+                    bytes_uploaded = text_bytes_uploaded,
                     "text cache"
                 );
             }
@@ -2147,7 +2004,6 @@ impl Compositor {
             self.state.scaled_styled_text_buffer.clear();
             self.state.scaled_vibrant_text_buffer.clear();
             self.state.text_instance_cache.advance_frame();
-            self.state.text_upload_needed = false;
 
             let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
             let mut vibrant_batch_ranges: Vec<(
@@ -2213,61 +2069,16 @@ impl Compositor {
                 }
             }
 
-            // Normalize z_index values and upload text instances (skip if unchanged)
-            let min_z = render_data.min_z;
-            let max_z = render_data.max_z;
-            let current_text_lens = (
-                self.state.scaled_text_buffer.len(),
-                self.state.scaled_styled_text_buffer.len(),
-                self.state.scaled_vibrant_text_buffer.len(),
-            );
-            let text_upload_needed = self.state.text_upload_needed
-                || current_text_lens != self.state.prev_text_buffer_lens;
-            self.state.prev_text_buffer_lens = current_text_lens;
-
-            if text_upload_needed {
-                if !self.state.scaled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_text_buffer);
-                }
-
-                if !self.state.scaled_styled_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_styled_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .styled_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_styled_text_buffer);
-                }
-
-                if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                    for inst in &mut self.state.scaled_vibrant_text_buffer {
-                        inst.z_index[0] =
-                            crate::compositor::state::normalize_z(inst.z_index[0], min_z, max_z);
-                    }
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .vibrant_text_instance_buffer
-                        .as_mut()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .upload(device, queue, &self.state.scaled_vibrant_text_buffer);
-                }
-            }
+            let text_bytes_uploaded = text_helpers::upload_text_instances(
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                device,
+                queue,
+                render_data.min_z,
+                render_data.max_z,
+            )?;
 
             {
                 let cache_stats = self.state.text_instance_cache.frame_stats();
@@ -2277,7 +2088,7 @@ impl Compositor {
                     stale = cache_stats.stale_misses,
                     new = cache_stats.misses - cache_stats.stale_misses,
                     entries = cache_stats.entries,
-                    upload_skipped = !text_upload_needed,
+                    bytes_uploaded = text_bytes_uploaded,
                     "text cache"
                 );
             }

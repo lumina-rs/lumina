@@ -221,14 +221,10 @@ fn needs_rtt_threshold_edge_cases() {
 // an image of a tree is the tree's content, resampled where the transform puts
 // it and faded by its opacity, over whatever lies beneath.
 
-/// `tree` drawn directly over `clear`, in a context of its own: a context that
-/// has drawn other text can draw that text again in place of the tree's
-/// (`text_caches::a_frame_of_cached_runs_draws_its_own_text`).
-fn drawn_alone(tree: &ViewTree, clear: wgpu::Color) -> Frame {
+/// `tree` drawn directly over `clear`.
+fn drawn_alone(ctx: &mut HeadlessContext, tree: &ViewTree, clear: wgpu::Color) -> Frame {
     assert!(!tree.needs_rtt(), "a reference draws its tree directly");
-    let pixels = text_context()
-        .render_view_tree(tree, clear)
-        .expect("render");
+    let pixels = ctx.render_view_tree(tree, clear).expect("render");
     Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT)
 }
 
@@ -243,15 +239,15 @@ struct Layer {
 }
 
 impl Layer {
-    fn read(tree: &ViewTree) -> Self {
+    fn read(ctx: &mut HeadlessContext, tree: &ViewTree) -> Self {
         let bounds = tree.cached_bounds().expect("a laid-out tree");
         assert_eq!(
             bounds,
             Rect::new(0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32),
             "the trees here fill the frame, so a layer is a frame"
         );
-        let black = drawn_alone(tree, wgpu::Color::BLACK);
-        let white = drawn_alone(tree, wgpu::Color::WHITE);
+        let black = drawn_alone(ctx, tree, wgpu::Color::BLACK);
+        let white = drawn_alone(ctx, tree, wgpu::Color::WHITE);
         Self {
             alpha: black
                 .coordinates()
@@ -406,7 +402,7 @@ fn a_scaled_trees_image_is_its_content_resampled_and_faded() {
         .text_color(Color::WHITE)
         .font_size(18.0);
     let mut tree = laid_out(&mut ctx, centring(button), TEST_WIDTH as f32);
-    let layer = Layer::read(&tree);
+    let layer = Layer::read(&mut ctx, &tree);
     assert!(white_ink(&layer.drawn) > 20, "the button shows its label");
 
     let transform = RenderTransform::new().scale(0.98).opacity(0.95);
@@ -463,8 +459,8 @@ fn a_trees_image_composites_at_the_trees_z() {
         TEST_WIDTH as f32,
     );
 
-    let main = drawn_alone(&main_tree, wgpu::Color::BLACK);
-    let layer = Layer::read(&modal_tree);
+    let main = drawn_alone(&mut ctx, &main_tree, wgpu::Color::BLACK);
+    let layer = Layer::read(&mut ctx, &modal_tree);
     assert!(white_ink(&main) > 20, "the main UI shows its text");
     assert!(white_ink(&layer.drawn) > 20, "the modal shows its text");
     let transform = RenderTransform::new().scale(0.95);
@@ -532,8 +528,8 @@ fn trees_with_and_without_a_transform_share_a_frame() {
         .child(labelled_box(Color::rgb(51, 153, 51), "RTT"));
     let mut imaged = laid_out(&mut ctx, imaged_root, TEST_WIDTH as f32);
 
-    let under = drawn_alone(&direct, wgpu::Color::BLACK);
-    let layer = Layer::read(&imaged);
+    let under = drawn_alone(&mut ctx, &direct, wgpu::Color::BLACK);
+    let layer = Layer::read(&mut ctx, &imaged);
     assert!(white_ink(&under) > 20, "the direct box shows its label");
     assert!(
         white_ink(&layer.drawn) > 20,
@@ -684,7 +680,7 @@ fn an_opacity_only_transform_fades_the_tree_as_one_image() {
         .text_color(Color::WHITE)
         .font_size(20.0);
     let mut tree = laid_out(&mut ctx, centring(card), TEST_WIDTH as f32);
-    let layer = Layer::read(&tree);
+    let layer = Layer::read(&mut ctx, &tree);
     assert!(white_ink(&layer.drawn) > 20, "the card shows its label");
 
     let transform = RenderTransform::new().opacity(0.5);

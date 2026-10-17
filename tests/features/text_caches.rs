@@ -142,13 +142,8 @@ fn a_run_the_last_frame_did_not_use_is_held_to_the_budget() {
 /// A frame whose runs all hit the instance cache in place still draws its
 /// own text. Two labels of one glyph count at one spot, drawn in turn, draw
 /// themselves, and the first drawn again draws as it did.
-///
-/// It draws the second instead: the upload of the frame's glyph instances is
-/// skipped when every run hit the cache without moving and the counts match
-/// the last frame's, so the GPU keeps the last frame's glyphs.
 #[test]
 #[ignore = "requires GPU backend"]
-#[should_panic(expected = "draws the last frame's text")]
 fn a_frame_of_cached_runs_draws_its_own_text() {
     let mut ctx = context();
     let main = laid_out(&mut ctx, window(vec![label("Main Content", 10.0, 10.0)]));

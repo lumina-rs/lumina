@@ -530,21 +530,25 @@ pub struct DeltaUploadStats {
 
 /// Compares two equal-length instance slices and returns contiguous dirty ranges.
 ///
-/// Each range is `(start_index, count)` where `start_index` is the first changed
-/// instance and `count` is the number of consecutive changed instances. Adjacent
-/// dirty ranges separated by a gap of [`COALESCE_GAP_THRESHOLD`] or fewer clean
-/// instances are merged into a single range to reduce `write_buffer` call overhead.
-fn compute_dirty_ranges<T: PartialEq>(prev: &[T], curr: &[T]) -> Vec<(usize, usize)> {
+/// An instance is dirty when its bytes differ, since the bytes are what the GPU
+/// holds: float equality would keep a `-0.0` where `0.0` belongs and rewrite
+/// every NaN. Each range is `(start_index, count)` where `start_index` is the
+/// first changed instance and `count` is the number of consecutive changed
+/// instances. Adjacent dirty ranges separated by a gap of
+/// [`COALESCE_GAP_THRESHOLD`] or fewer clean instances are merged into a single
+/// range to reduce `write_buffer` call overhead.
+fn compute_dirty_ranges<T: bytemuck::Pod>(prev: &[T], curr: &[T]) -> Vec<(usize, usize)> {
     debug_assert_eq!(prev.len(), curr.len());
     let len = prev.len();
+    let dirty = |i: usize| bytemuck::bytes_of(&prev[i]) != bytemuck::bytes_of(&curr[i]);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
 
     while i < len {
-        if prev[i] != curr[i] {
+        if dirty(i) {
             let start = i;
             i += 1;
-            while i < len && prev[i] != curr[i] {
+            while i < len && dirty(i) {
                 i += 1;
             }
             ranges.push((start, i - start));
@@ -744,8 +748,9 @@ pub struct InstanceBuffer<T = CompactInstance> {
     /// Number of instances currently in the buffer (set after upload)
     len: usize,
     label: &'static str,
-    /// Previous frame's compact instances for delta comparison.
-    /// When the current frame's data matches, GPU upload is skipped entirely.
+    /// What the last [`upload_delta`](Self::upload_delta) wrote, for the next
+    /// one to compare against, as long as it is what the buffer holds: every
+    /// other write empties it, so the next `upload_delta` writes in full.
     previous: Vec<T>,
     /// Running offset (in instances) for append-only writing sessions.
     ///
@@ -859,6 +864,7 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
 
         let count = instances.len();
         self.write_at(queue, 0, instances);
+        self.previous.clear();
 
         self.len = count;
         let sync = if reallocated {
@@ -923,27 +929,6 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
             self.previous.clear();
         }
     }
-
-    /// Uploads a contiguous range of instances at a specific buffer offset.
-    ///
-    /// Used for delta uploads — writes only changed instances instead of the
-    /// full buffer. The instance count (`len`) is not modified; the caller is
-    /// responsible for ensuring the buffer was previously populated via
-    /// [`upload()`](Self::upload).
-    ///
-    /// # Panics
-    ///
-    /// Panics in debug builds if `start_index + quads.len() > capacity`.
-    pub fn upload_range(&mut self, queue: &wgpu::Queue, start_index: usize, instances: &[T]) {
-        debug_assert!(
-            start_index + instances.len() <= self.capacity,
-            "upload_range out of bounds: {}..{} exceeds capacity {}",
-            start_index,
-            start_index + instances.len(),
-            self.capacity,
-        );
-        self.write_at(queue, start_index, instances);
-    }
 }
 
 /// The parts of instance `range` in each chunk of `per_chunk` instances: the
@@ -966,13 +951,16 @@ fn chunk_ranges(
     })
 }
 
-impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
+impl<T: bytemuck::Pod> InstanceBuffer<T> {
     /// Uploads instances using delta comparison against the previous frame.
     ///
-    /// Compares `instances` against the data from the last `upload_delta` call:
+    /// Compares `instances` against what the last `upload_delta` call wrote,
+    /// unless another write ([`upload`](Self::upload), an [`AppendWriter`])
+    /// has landed since:
     /// - **No changes:** Skips GPU upload entirely. Returns 0 bytes uploaded.
-    /// - **Localized changes:** Writes only the changed byte ranges via `upload_range`.
-    /// - **Structural change (count differs, or overflow triggers grow):** Falls back to full `upload`.
+    /// - **Localized changes:** Writes only the changed instances.
+    /// - **Structural change (count differs, overflow triggers grow, or another
+    ///   write landed):** Falls back to full `upload`.
     ///
     /// If `instances.len()` exceeds capacity the buffer is reallocated; the
     /// previous-frame cache is cleared because the GPU contents are now
@@ -1001,12 +989,12 @@ impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
         let instance_size = std::mem::size_of::<T>() as u64;
 
         if instances.len() > self.capacity {
-            // Overflow — grow, discard the previous-frame cache (its indices point
-            // into uninitialized GPU memory after reallocation), and force a full
-            // upload via `upload` so the logic stays in one place.
-            self.previous.clear();
-            self.previous.extend_from_slice(instances);
+            // Overflow — grow and force a full upload via `upload` (which
+            // discards the previous-frame cache, whose indices would point into
+            // uninitialized GPU memory after reallocation), so the logic stays
+            // in one place.
             let (count, sync) = self.upload(device, queue, instances);
+            self.previous.extend_from_slice(instances);
             debug_assert_eq!(sync, SyncResult::Reallocated);
             return (
                 count,
@@ -1044,7 +1032,7 @@ impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
             let mut dirty_count = 0u32;
             let mut bytes = 0u64;
             for &(start, range_count) in &dirty_ranges {
-                self.upload_range(queue, start, &instances[start..start + range_count]);
+                self.write_at(queue, start, &instances[start..start + range_count]);
                 dirty_count += range_count as u32;
                 bytes += range_count as u64 * instance_size;
             }
@@ -1064,9 +1052,8 @@ impl<T: bytemuck::Pod + PartialEq> InstanceBuffer<T> {
             )
         } else {
             // Structural change — full re-upload (no capacity overflow, so no realloc).
-            self.previous.clear();
-            self.previous.extend_from_slice(instances);
             let (count, sync) = self.upload(device, queue, instances);
+            self.previous.extend_from_slice(instances);
             debug_assert_eq!(sync, SyncResult::Updated);
 
             (
@@ -1135,6 +1122,7 @@ impl<T: bytemuck::Pod> AppendWriter<'_, T> {
             self.buffer.grow_to(self.device, end);
         }
         self.buffer.write_at(queue, start, instances);
+        self.buffer.previous.clear();
         self.buffer.append_cursor = end;
         start as u32
     }
@@ -2257,6 +2245,39 @@ mod tests {
         assert_eq!(s3, SyncResult::NoChanges);
         assert_eq!(stats.bytes_uploaded, 0);
         assert_eq!(stats.dirty_instances, 0);
+    }
+
+    #[test]
+    fn upload_delta_after_another_write_writes_in_full() {
+        // Once `upload` or an append has written over what `upload_delta`
+        // last wrote, the same data again is not what the buffer holds.
+        let ctx = test_context();
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let mut buffer = InstanceBuffer::new(device, 16, "test_delta_after_write");
+        let a: Vec<CompactInstance> = (0..4).map(|i| make_instance(i as f32, 0.0, 0.0)).collect();
+        let b: Vec<CompactInstance> = (0..4).map(|i| make_instance(i as f32, 9.0, 0.0)).collect();
+
+        buffer.upload_delta(device, queue, &a);
+        buffer.begin_frame();
+        buffer.upload(device, queue, &b);
+        buffer.begin_frame();
+        let (_, stats, sync) = buffer.upload_delta(device, queue, &a);
+        assert_eq!(sync, SyncResult::Updated);
+        assert!(stats.full_upload, "after an upload: {stats:?}");
+
+        buffer.begin_frame();
+        buffer.append_writer(device).write(queue, &b);
+        buffer.begin_frame();
+        let (_, stats, _) = buffer.upload_delta(device, queue, &a);
+        assert!(stats.full_upload, "after an append: {stats:?}");
+    }
+
+    #[test]
+    fn an_instance_is_dirty_when_its_bytes_change() {
+        let zero = [make_instance(0.0, 0.0, 0.0)];
+        let negative_zero = [make_instance(-0.0, 0.0, 0.0)];
+        assert_eq!(compute_dirty_ranges(&zero, &negative_zero), vec![(0, 1)]);
     }
 
     #[test]
