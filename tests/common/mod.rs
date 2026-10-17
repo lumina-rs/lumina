@@ -7,6 +7,8 @@
 // by some binaries but not others will appear unused in the latter.
 #![allow(dead_code)]
 
+pub mod frame;
+
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};

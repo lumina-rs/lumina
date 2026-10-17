@@ -9,13 +9,12 @@
 //! goes to review (`lumina::testing::capture`), which is where a change to how
 //! an effect looks shows up.
 
-use lumina::api::{Color, Quad, srgb_u8_to_linear};
+use crate::common::frame::{Frame, linear_rgb, over, stores};
+use lumina::api::{Color, Quad};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use lumina::math::sdf::sd_rounded_box_smooth;
-use lumina::testing::{
-    CompositorHarnessError, CompositorTestHarness, Fuzz, capture, compare_renders,
-};
+use lumina::testing::{CompositorHarnessError, CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, Dropped, GlassVariant, LightingMode, Material, SurfaceEffect};
 
 /// How far a pixel centre must sit from an edge for its coverage to be all or
@@ -51,74 +50,8 @@ impl Scene {
             .render_at_time(quads, wgpu::Color { r, g, b, a: 1.0 }, time)
             .expect("frame renders");
         let (width, height) = self.ctx.dimensions();
-        Frame {
-            pixels: self.ctx.read_pixels().expect("read pixels"),
-            width,
-            height,
-        }
+        Frame::new(self.ctx.read_pixels().expect("read pixels"), width, height)
     }
-}
-
-/// A frame read back from an sRGB target.
-struct Frame {
-    pixels: Vec<u8>,
-    width: u32,
-    height: u32,
-}
-
-impl Frame {
-    fn at(&self, x: u32, y: u32) -> [u8; 4] {
-        let i = ((y * self.width + x) * 4) as usize;
-        [
-            self.pixels[i],
-            self.pixels[i + 1],
-            self.pixels[i + 2],
-            self.pixels[i + 3],
-        ]
-    }
-
-    fn linear(&self, x: u32, y: u32) -> [f32; 3] {
-        let [r, g, b, _] = self.at(x, y);
-        [r, g, b].map(srgb_u8_to_linear)
-    }
-
-    fn coordinates(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
-        let (width, height) = (self.width, self.height);
-        (0..height).flat_map(move |y| (0..width).map(move |x| (x, y)))
-    }
-
-    fn capture(&self, name: &str) {
-        capture(name, &self.pixels, self.width, self.height).expect("capture");
-    }
-}
-
-/// The 8-bit sRGB encoding of a linear-light value, as an sRGB target stores it.
-fn srgb_byte(linear: f32) -> u8 {
-    let c = linear.clamp(0.0, 1.0);
-    let encoded = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (encoded * 255.0).round() as u8
-}
-
-/// Whether `pixel` stores the linear colour `expected`, to within a level of
-/// rounding per channel.
-fn stores(pixel: [u8; 4], expected: [f32; 3]) -> bool {
-    pixel
-        .iter()
-        .zip(expected)
-        .all(|(&got, want)| got.abs_diff(srgb_byte(want)) <= 1)
-}
-
-fn linear_rgb(color: Color) -> [f32; 3] {
-    [color.r, color.g, color.b]
-}
-
-/// `top` laid over `bottom` at alpha `alpha`, in linear light.
-fn over(bottom: [f32; 3], top: [f32; 3], alpha: f32) -> [f32; 3] {
-    [0, 1, 2].map(|i| bottom[i] + (top[i] - bottom[i]) * alpha)
 }
 
 /// The alpha, per channel, at which `overlay` laid over `base` gives `pixel`.
