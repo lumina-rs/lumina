@@ -838,8 +838,7 @@ impl Compositor {
                         let (start, count) = *range;
                         if count > 0 {
                             if is_feedback_target {
-                                // Blit current target to scene for backdrop sampling
-                                self.blit_output_to_scene(
+                                let backdrop_scale = self.copy_vibrant_backdrop(
                                     device, queue, encoder, target, width, height,
                                 )?;
 
@@ -861,17 +860,14 @@ impl Compositor {
                                         height,
                                         scale,
                                     },
+                                    backdrop_scale,
                                     #[cfg(feature = "gpu-profiler")]
                                     ts,
                                 )?;
                             } else {
-                                // Blit output to scene for backdrop sampling
-                                self.blit_output_to_scene(
-                                    device, queue, encoder, target, width, height,
-                                )?;
-
                                 self.render_vibrant_text_instance_range(
                                     device,
+                                    queue,
                                     encoder,
                                     target,
                                     start,

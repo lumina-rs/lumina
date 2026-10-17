@@ -1287,9 +1287,9 @@ fn vibrant_text_renders_inside_cached_container() {
 }
 
 /// Cached-vs-uncached equivalence for vibrant text in a scroll container
-/// (slice B.3). Uncached, the vibrant pass samples the blitted scene;
-/// cached, it samples a copy of the container's own content. Over an
-/// opaque in-container fill both see the same pixels, so the adapted
+/// (slice B.3). Uncached, the vibrant pass samples a copy of the frame;
+/// cached, a copy of the container's own content, a texture of another size.
+/// Over an opaque in-container fill both see the same pixels, so the adapted
 /// glyphs must match.
 #[test]
 #[ignore = "requires GPU backend"]
@@ -1337,9 +1337,9 @@ fn vibrant_text_matches_uncached_render() {
 
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
-    let render = |cache: bool| -> Vec<u8> {
-        let mut harness =
-            pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    let mut render = |cache: bool| -> Vec<u8> {
         let mut tree = tree_with(cache);
         tree.set_scroll_offset_by_key("scroller", 0.0, -20.0);
         let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
@@ -1357,8 +1357,10 @@ fn vibrant_text_matches_uncached_render() {
             .expect("render")
     };
 
-    let cached = render(true);
+    // The frame's copy comes first, so the container's, smaller, lands in
+    // the corner of a backdrop the frame's size.
     let uncached = render(false);
+    let cached = render(true);
     // The reference must actually adapt: light glyph pixels over the dark
     // band (window rows 0..40 after the scroll) and dark ones over the light
     // band (rows 40..100), inside the label's box. "Dark" is the default
@@ -1385,43 +1387,17 @@ fn vibrant_text_matches_uncached_render() {
          ({light_on_dark} light-over-dark, {dark_on_light} dark-over-light pixels)"
     );
 
-    // Beyond the ±1 fringe quantization, the only divergence sits on the
-    // band boundary row: the vibrant shader's backdrop sample is bilinear,
-    // and the container copy and the blitted scene copy place that edge at
-    // slightly different sub-texel positions, so glyph pixels straddling it
-    // adapt a few levels apart. Bounded in magnitude and confined to that
-    // row — a real defect (a missing pipeline, a wrong source) moves whole
-    // glyphs by far more.
-    let mut max_diff = 0;
-    let mut bbox = [usize::MAX, usize::MAX, 0, 0];
-    let edge_flips = cached
-        .iter()
-        .zip(uncached.iter())
-        .enumerate()
-        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
-        .map(|(i, (a, b))| {
-            max_diff = max_diff.max((*a as i32 - *b as i32).unsigned_abs());
-            let (x, y) = ((i / 4) % W as usize, (i / 4) / W as usize);
-            bbox = [
-                bbox[0].min(x),
-                bbox[1].min(y),
-                bbox[2].max(x),
-                bbox[3].max(y),
-            ];
-            i / 4
-        })
-        .collect::<std::collections::HashSet<_>>();
-    assert!(
-        edge_flips.len() <= 48 && max_diff <= 4,
-        "vibrant text inside a cached container diverges from the uncached render \
-         beyond fringe quantization: {} pixels differ by more than 1 (max {max_diff}, \
-         within x {}..={} y {}..={})",
-        edge_flips.len(),
-        bbox[0],
-        bbox[2],
-        bbox[1],
-        bbox[3]
-    );
+    // Both copies of the backdrop land texel for texel, so the adapted glyphs
+    // are the same bytes.
+    lumina::testing::compare_renders(
+        "vibrant_text_in_a_cached_container",
+        &uncached,
+        &cached,
+        W,
+        H,
+        lumina::testing::Fuzz::EXACT,
+    )
+    .expect("vibrant text in a cached container draws as it does uncached");
 }
 
 /// Text inside a cached scroll container must render into the RTT and

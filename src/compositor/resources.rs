@@ -1224,11 +1224,20 @@ pub struct CompositorResources {
     /// exact physical pixels.
     ///
     /// The clipped path renders the frame here and then blits the result
-    /// verbatim to the caller's target. It cannot render into
-    /// `render_targets.scene`: vibrant text copies the frame there as its
-    /// backdrop. Lazily created when `render_clipped_quads` is first called;
-    /// recreated on physical-size changes.
+    /// verbatim to the caller's target, whose size and format it takes, where
+    /// `render_targets.scene` follows `Compositor::resize`. Lazily created
+    /// when `render_clipped_quads` is first called; recreated when the
+    /// destination's size or format changes.
     pub clipped_scene_target: Option<crate::backend::render_targets::RenderTarget>,
+
+    /// What vibrant text adapts to: a copy of the target it is about to draw
+    /// into, since a texture can't be sampled while it is drawn into. Each
+    /// copy lands texel for texel at the top-left, and the texture grows to
+    /// the largest target copied and never shrinks, so a frame's targets of
+    /// different sizes (the frame, a scroll container's, a screen's) share it
+    /// without reallocating. Lazily created by the first vibrant draw.
+    #[cfg(feature = "text")]
+    pub vibrant_backdrop: Option<crate::backend::render_targets::RenderTarget>,
 
     /// Mask write variant of the SDF pipeline for alpha mask rendering.
     /// Renders SDF shapes to R8Unorm textures with smooth alpha falloff.

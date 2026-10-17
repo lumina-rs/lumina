@@ -246,8 +246,11 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
 
 /// Renders vibrant text instances to feedback target buffer.
 ///
-/// Vibrant text samples from the scene texture (must be populated before calling).
+/// Vibrant text samples the vibrant backdrop, which
+/// `Compositor::copy_vibrant_backdrop` fills from `target` first and whose
+/// share it covers is `backdrop_scale`.
 #[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
@@ -256,6 +259,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     range: InstanceRange,
     config: &VibrantTextConfig,
     viewport: Viewport,
+    backdrop_scale: [f32; 2],
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
@@ -278,12 +282,11 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         .vibrant_text_instance_buffer
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let scene_view = &resources.render_targets.scene.view;
-
-    // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
-    // viewport content to fill the entire (bucketed) scene texture. The screen_pos
-    // UV from the vertex shader maps directly to the scene texture UV.
-    let backdrop_scale = [1.0_f32, 1.0_f32];
+    let backdrop_view = &resources
+        .vibrant_backdrop
+        .as_ref()
+        .ok_or(CompositorError::NotInitialized)?
+        .view;
 
     // Update uniforms
     let uniforms = VibrantTextUniforms {
@@ -300,7 +303,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     // Create bind groups
     let atlas_bind_group = vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-    let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, scene_view);
+    let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, backdrop_view);
 
     draw_to_feedback_target(
         encoder,

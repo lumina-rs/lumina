@@ -639,6 +639,8 @@ impl Compositor {
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
                 clipped_scene_target: None,
+                #[cfg(feature = "text")]
+                vibrant_backdrop: None,
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_targets: AlphaMaskTargets::new(surface_format),
@@ -826,6 +828,8 @@ impl Compositor {
                 sdf_stencil_test: None,
                 clip_stencil_buffer: None,
                 clipped_scene_target: None,
+                #[cfg(feature = "text")]
+                vibrant_backdrop: None,
                 sdf_mask_write: None,
                 masked_blit: None,
                 alpha_mask_targets: AlphaMaskTargets::new(format),
@@ -1133,6 +1137,8 @@ impl Compositor {
             sdf_stencil_test: None,
             clip_stencil_buffer: None,
             clipped_scene_target: None,
+            #[cfg(feature = "text")]
+            vibrant_backdrop: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(format),
@@ -1760,6 +1766,8 @@ impl Compositor {
             sdf_stencil_test: None,
             clip_stencil_buffer: None,
             clipped_scene_target: None,
+            #[cfg(feature = "text")]
+            vibrant_backdrop: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(surface_format),
@@ -3019,14 +3027,10 @@ impl Compositor {
                             let (range_batch_idx, start, count, config) =
                                 vibrant_batch_ranges[vibrant_range_idx];
                             if range_batch_idx == batch_idx && count > 0 {
-                                // Blit current output to scene texture for backdrop sampling
-                                self.blit_output_to_scene(
-                                    &device, &queue, encoder, target, width, height,
-                                )?;
-
                                 // Render vibrant text instances from pre-accumulated buffer
                                 self.render_vibrant_text_instance_range(
                                     &device,
+                                    &queue,
                                     encoder,
                                     target,
                                     start,
@@ -3448,57 +3452,84 @@ impl Compositor {
         Ok(())
     }
 
-    /// Blits the current output to the scene texture for vibrant text backdrop sampling.
-    ///
-    /// This must be called before each VibrantText batch so the shader can sample
-    /// the correct backdrop (all content rendered so far at lower z-indices).
+    /// Copies `output`, `width × height`, into the vibrant backdrop for the
+    /// vibrant text about to draw into it: texel for texel at the backdrop's
+    /// top-left, the backdrop grown to hold it first. Returns the share of the
+    /// backdrop the copy covers, which the vibrant shader scales its screen
+    /// UVs by.
     #[cfg(feature = "text")]
-    pub(super) fn blit_output_to_scene(
-        &self,
+    pub(super) fn copy_vibrant_backdrop(
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
         width: u32,
         height: u32,
-    ) -> Result<(), CompositorError> {
+    ) -> Result<[f32; 2], CompositorError> {
         use crate::backend::pipelines::BlitCopyParams;
+        use crate::backend::render_targets::RenderTarget;
 
         let resources = self
             .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
+        // The blit pipeline draws in the scene target's format.
+        let format = resources.render_targets.scene.format;
+        let (held_width, held_height, held_format) = resources
+            .vibrant_backdrop
+            .as_ref()
+            .map_or((0, 0, format), |held| {
+                (held.width, held.height, held.format)
+            });
+        if width > held_width || height > held_height || held_format != format {
+            resources.vibrant_backdrop = Some(RenderTarget::new(
+                device,
+                width.max(held_width),
+                height.max(held_height),
+                format,
+                Some("Vibrant Text Backdrop"),
+            )?);
+        }
+        let backdrop = resources
+            .vibrant_backdrop
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let scene_view = &resources.render_targets.scene.view;
 
-        // Blit output → scene texture using isolated method (avoids uniform buffer conflicts)
+        // Blit through the isolated method (avoids uniform buffer conflicts).
         resources.blit_pipeline.encode_copy_isolated(
             encoder,
             queue,
             device,
             &BlitCopyParams {
                 source: output,
-                target: scene_view,
-                source_rect: None, // Full texture
+                target: &backdrop.view,
+                source_rect: None,
                 tint: [1.0, 1.0, 1.0, 1.0],
                 scissor_rect: None,
                 corner_radii: [0.0; 4],
-                dest_rect: None,
-                clear: false, // Load existing scene content
-                viewport_width: width,
-                viewport_height: height,
+                dest_rect: Some([0.0, 0.0, width as f32, height as f32]),
+                clear: false,
+                viewport_width: backdrop.width,
+                viewport_height: backdrop.height,
             },
         );
 
-        Ok(())
+        Ok([
+            width as f32 / backdrop.width as f32,
+            height as f32 / backdrop.height as f32,
+        ])
     }
 
     /// Renders a range of pre-uploaded vibrant text instances.
     ///
-    /// Vibrant text automatically adapts color based on backdrop luminance.
-    /// The scene texture must be populated with current content before calling this.
+    /// Vibrant text automatically adapts color based on backdrop luminance:
+    /// what `target` holds beneath it, copied into the vibrant backdrop first
+    /// ([`copy_vibrant_backdrop`](Self::copy_vibrant_backdrop)).
     ///
     /// # Arguments
     /// * `device` - GPU device for bind group creation
+    /// * `queue` - Queue for the backdrop copy's uniforms
     /// * `encoder` - Command encoder for render commands
     /// * `target` - Output texture view
     /// * `start` - Start index in vibrant instance buffer
@@ -3509,10 +3540,10 @@ impl Compositor {
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_vibrant_text_instance_range(
-        &self,
+        &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         start: u32,
@@ -3528,6 +3559,8 @@ impl Compositor {
         if count == 0 {
             return Ok(());
         }
+        let backdrop_scale =
+            self.copy_vibrant_backdrop(device, queue, encoder, target, width, height)?;
 
         let resources = self
             .resources
@@ -3545,12 +3578,11 @@ impl Compositor {
             .vibrant_text_instance_buffer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let scene_view = &resources.render_targets.scene.view;
-
-        // Backdrop scale is [1.0, 1.0]: blit_output_to_scene copies the frame
-        // into a scene texture of its own size, so the screen_pos UV from the
-        // vertex shader maps directly to the scene texture UV.
-        let backdrop_scale = [1.0_f32, 1.0_f32];
+        let backdrop_view = &resources
+            .vibrant_backdrop
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .view;
 
         // Update uniforms with this config
         let uniforms = VibrantTextUniforms {
@@ -3574,7 +3606,7 @@ impl Compositor {
         let atlas_bind_group =
             vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
 
-        let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, scene_view);
+        let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, backdrop_view);
 
         // Create render pass
         let load_op = if is_first {
@@ -4155,7 +4187,7 @@ impl Compositor {
                     }
 
                     // Ensure stencil buffer exists at exact physical size
-                    // (can't use render_targets.ensure_depth_stencil which uses bucket-rounded dimensions)
+                    // (render_targets.ensure_depth_stencil sizes it to the scene target)
                     let (phys_w, phys_h) = self.state.physical_size;
                     let needs_recreate = match &resources.clip_stencil_buffer {
                         Some(ds) => ds.width != phys_w || ds.height != phys_h,
@@ -4209,11 +4241,10 @@ impl Compositor {
         // instead of the caller's `target` parameter, then blit scene → target
         // as the final step (see the end of this function).
         //
-        // Why a separate target instead of `render_targets.scene`: vibrant
-        // text copies the frame into that one as its backdrop
-        // (`blit_output_to_scene`). This target matches the destination's
-        // dimensions exactly, so the final scene→target copy is a verbatim
-        // pixel-for-pixel write.
+        // Why a separate target instead of `render_targets.scene`: this one
+        // takes the destination's size and format, where `render_targets`
+        // follows `Compositor::resize`, so the final scene→target copy is a
+        // verbatim pixel-for-pixel write.
         //
         // The clipped scene target is allocated lazily (first call) and
         // recreated when the physical size changes. Same lifecycle as
@@ -5273,16 +5304,9 @@ impl Compositor {
                         if count == 0 {
                             continue;
                         }
-                        self.blit_output_to_scene(
-                            &device,
-                            queue,
-                            encoder,
-                            &target.view,
-                            target.width,
-                            target.height,
-                        )?;
                         self.render_vibrant_text_instance_range(
                             &device,
+                            queue,
                             encoder,
                             &target.view,
                             start,
@@ -5678,16 +5702,9 @@ impl Compositor {
                         if count == 0 {
                             continue;
                         }
-                        self.blit_output_to_scene(
-                            &device,
-                            queue,
-                            encoder,
-                            &target.view,
-                            tex_w,
-                            tex_h,
-                        )?;
                         self.render_vibrant_text_instance_range(
                             &device,
+                            queue,
                             encoder,
                             &target.view,
                             start,
@@ -5805,12 +5822,7 @@ impl Compositor {
         // read the in-progress framebuffer. The caller's `target` (swapchain or
         // HDR intermediate) only has `RENDER_ATTACHMENT` usage and cannot be
         // sampled. Copy the finished scene into it now.
-        //
-        // This blit also retroactively fixes a latent bug in the vibrant-text
-        // path (`blit_output_to_scene` previously assumed `target` was sampleable;
-        // it isn't, in non-HDR mode). Now that vibrant text is rendered against
-        // `scene_view` directly, the `blit_output_to_scene` call inside
-        // `draw_clipped_text_phase` becomes a scene-to-scene no-op.
+
         // Finalize the composed scene to the real output. The clipped path holds
         // the finished frame in `scene_view` (the swapchain / HDR intermediate is
         // not sampleable). When a whole-frame output filter is active this applies
@@ -9083,12 +9095,10 @@ impl Compositor {
                 continue;
             }
 
-            // Blit current output to scene texture so the vibrant shader can sample the backdrop
-            self.blit_output_to_scene(device, &queue, encoder, target, width, height)?;
-
             // Render vibrant text instances
             self.render_vibrant_text_instance_range(
                 device,
+                &queue,
                 encoder,
                 target,
                 start,
