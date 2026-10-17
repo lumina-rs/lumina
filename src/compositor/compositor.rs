@@ -123,6 +123,16 @@ const CACHED_LAYER_SCREENS: u64 = 4;
 /// the limit, so one screen is enough.
 const IDLE_SCRATCH_SCREENS: u64 = 1;
 
+/// The instance buffer a vibrant draw reads its glyphs from.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum VibrantGlyphs {
+    /// The frame's vibrant text, uploaded once a frame.
+    Frame,
+    /// A transformed tree's, appended to the RTT text buffer.
+    TransformedTree,
+}
+
 /// The compositor orchestrates rendering passes.
 ///
 /// It manages the multi-pass rendering pipeline:
@@ -3035,6 +3045,7 @@ impl Compositor {
                                     target,
                                     start,
                                     count,
+                                    VibrantGlyphs::Frame,
                                     &config,
                                     first_batch,
                                     width,
@@ -3534,6 +3545,7 @@ impl Compositor {
     /// * `target` - Output texture view
     /// * `start` - Start index in vibrant instance buffer
     /// * `count` - Number of instances to render
+    /// * `glyphs` - Which buffer holds those instances
     /// * `config` - Vibrant text configuration (colors, thresholds)
     /// * `is_first` - Whether this is the first render pass
     /// * `width` - Target width in pixels
@@ -3548,6 +3560,7 @@ impl Compositor {
         target: &wgpu::TextureView,
         start: u32,
         count: u32,
+        glyphs: VibrantGlyphs,
         config: &crate::api::text_content::VibrantTextConfig,
         is_first: bool,
         width: u32,
@@ -3574,10 +3587,11 @@ impl Compositor {
             .glyph_atlas
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let vibrant_instance_buffer = resources
-            .vibrant_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
+        let vibrant_instance_buffer = match glyphs {
+            VibrantGlyphs::Frame => resources.vibrant_text_instance_buffer.as_ref(),
+            VibrantGlyphs::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
+        }
+        .ok_or(CompositorError::TextNotEnabled)?;
         let backdrop_view = &resources
             .vibrant_backdrop
             .as_ref()
@@ -5311,6 +5325,7 @@ impl Compositor {
                             &target.view,
                             start,
                             count,
+                            VibrantGlyphs::Frame,
                             config,
                             false,
                             target.width,
@@ -5709,6 +5724,7 @@ impl Compositor {
                             &target.view,
                             start,
                             count,
+                            VibrantGlyphs::Frame,
                             config,
                             false,
                             tex_w,
@@ -9103,6 +9119,7 @@ impl Compositor {
                 target,
                 start,
                 count,
+                VibrantGlyphs::Frame,
                 config,
                 false,
                 width,
@@ -10223,8 +10240,18 @@ impl Compositor {
                     is_first = false;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::VibrantText { .. } => {
-                    // Skip vibrant text in RTT
+                RenderBatch::VibrantText { config, texts } => {
+                    self.render_rtt_vibrant_text_batch(
+                        encoder,
+                        target_index,
+                        texts,
+                        config,
+                        width,
+                        height,
+                        is_first,
+                        render_data.max_z,
+                    )?;
+                    is_first = false;
                 }
             }
         }
@@ -10295,23 +10322,15 @@ impl Compositor {
         }
     }
 
-    /// Raster lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch).
+    /// The plain glyph quads of a transformed tree's `texts`, in its image's
+    /// device pixels, their z normalised over `0..=max_z` as the image's
+    /// quads' are.
     #[cfg(feature = "text")]
-    #[allow(clippy::too_many_arguments)]
-    fn render_rtt_raster_text_batch(
+    fn rtt_plain_glyphs(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        target_index: usize,
         texts: &[&crate::compositor::state::QueuedText],
-        width: u32,
-        height: u32,
-        is_first: bool,
         max_z: f32,
-    ) -> Result<(), CompositorError> {
-        if texts.is_empty() {
-            return Ok(());
-        }
-
+    ) -> Result<Vec<crate::backend::buffers::TextInstance>, CompositorError> {
         let queue = self
             .state
             .stored_queue
@@ -10367,20 +10386,31 @@ impl Compositor {
             }));
         }
 
-        if text_instances.is_empty() {
-            return Ok(());
-        }
+        Ok(text_instances)
+    }
 
+    /// Appends a transformed tree's `glyphs` to the RTT text buffer after any
+    /// earlier RTT text pass this frame (one per transformed tree): an
+    /// offset-0 write would clobber the earlier pass's glyphs before the GPU
+    /// reads them. Returns where they landed.
+    #[cfg(feature = "text")]
+    fn append_rtt_glyphs(
+        &mut self,
+        glyphs: &[crate::backend::buffers::TextInstance],
+        pass: &'static str,
+    ) -> Result<std::ops::Range<u32>, CompositorError> {
         let device = self
             .state
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-        // Append after any earlier RTT text pass this frame (one per
-        // transformed tree): an offset-0 write here would clobber the earlier
-        // pass's glyphs before the GPU reads them.
-        trace_text_upload(text_instances.len() as u32, "rtt-plain");
-        let rtt_base = self
+        let queue = self
+            .state
+            .stored_queue
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        trace_text_upload(glyphs.len() as u32, pass);
+        let base = self
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?
@@ -10388,8 +10418,98 @@ impl Compositor {
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?
             .append_writer(&device)
-            .write(queue, &text_instances);
-        let rtt_instances = rtt_base..rtt_base + text_instances.len() as u32;
+            .write(queue, glyphs);
+        Ok(base..base + glyphs.len() as u32)
+    }
+
+    /// Draws a transformed tree's vibrant `texts` into its image, adapting to
+    /// what the image holds beneath them, as a scroll container's vibrant text
+    /// adapts to the container's own content.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_vibrant_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[crate::compositor::state::QueuedText],
+        config: &crate::api::text_content::VibrantTextConfig,
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        let texts: Vec<_> = texts.iter().collect();
+        let glyphs = self.rtt_plain_glyphs(&texts, max_z)?;
+        if glyphs.is_empty() {
+            return Ok(());
+        }
+        let range = self.append_rtt_glyphs(&glyphs, "rtt-vibrant")?;
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = Arc::clone(
+            self.state
+                .stored_queue
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?,
+        );
+        let target = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?
+            .view_tree_targets
+            .get(target_index)
+            .view
+            .clone();
+        // The backdrop copy reads the image as drawn so far, so a fresh image
+        // is cleared first.
+        if is_first {
+            self.clear_target(encoder, &target, wgpu::Color::TRANSPARENT)?;
+        }
+        self.render_vibrant_text_instance_range(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            range.start,
+            range.end - range.start,
+            VibrantGlyphs::TransformedTree,
+            config,
+            false,
+            width,
+            height,
+            [0.0, 0.0],
+        )
+    }
+
+    /// Raster lane of [`render_rtt_text_batch`](Self::render_rtt_text_batch).
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn render_rtt_raster_text_batch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_index: usize,
+        texts: &[&crate::compositor::state::QueuedText],
+        width: u32,
+        height: u32,
+        is_first: bool,
+        max_z: f32,
+    ) -> Result<(), CompositorError> {
+        if texts.is_empty() {
+            return Ok(());
+        }
+        let text_instances = self.rtt_plain_glyphs(texts, max_z)?;
+        if text_instances.is_empty() {
+            return Ok(());
+        }
+        let rtt_instances = self.append_rtt_glyphs(&text_instances, "rtt-plain")?;
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
         let resources = self
             .resources
             .as_ref()

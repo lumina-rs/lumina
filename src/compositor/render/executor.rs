@@ -872,6 +872,7 @@ impl Compositor {
                                     target,
                                     start,
                                     count,
+                                    crate::compositor::compositor::VibrantGlyphs::Frame,
                                     config,
                                     is_first,
                                     width,
@@ -1191,7 +1192,7 @@ impl Compositor {
     }
 
     /// Clears a render target with the specified color.
-    fn clear_target(
+    pub(in crate::compositor) fn clear_target(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
