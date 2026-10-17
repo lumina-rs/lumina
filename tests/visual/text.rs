@@ -214,16 +214,9 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     )
     .capture("styled_text/blurred_shadow");
 
+    // The glyph is the first in its context, on the atlas's first shelf: a
+    // sample at its top edge blends in the gutter above it, as on any shelf.
     let mut ctx = context();
-    // A smaller glyph takes the atlas's first shelf, so the glyph measured
-    // lands below it: nothing lies above the first shelf, and the sampler's
-    // clamp to the texture's edge reads a glyph there its own top row again
-    // above it, where on any other shelf the padding reads blank.
-    draw(
-        &mut ctx,
-        Color::BLACK,
-        &[(Label::at("x", 0.0, 0.0, 8.0), &|text| text)],
-    );
     // One glyph: each glyph draws its shadow and then its fill, so a shadow
     // reaching back over the glyph before it would darken that glyph's fill
     // (`a_text_s_shadows_lie_under_all_its_glyphs`).

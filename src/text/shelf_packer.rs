@@ -16,9 +16,12 @@
 //! So a glyph is refused only when the frame's own glyphs fill the largest
 //! square.
 //!
-//! Texels nothing occupies are blank — a new texture is zeroed, and the rows of
-//! an evicted shelf are [handed back](ShelfPacker::take_freed_rows) for the
-//! atlas to clear — so a glyph's padding samples as nothing, wherever it lands.
+//! Every glyph has `padding` blank texels on all four sides, the square's edges
+//! included: a sampler clamps to the texture's edge, so a glyph touching it
+//! would read its own edge texels again past them. Texels nothing occupies are
+//! blank — a new texture is zeroed, and the rows of an evicted shelf are
+//! [handed back](ShelfPacker::take_freed_rows) for the atlas to clear — so a
+//! glyph's padding samples as nothing, wherever it lands.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -78,7 +81,11 @@ impl AtlasRows {
 pub(crate) struct ShelfPacker<K, V> {
     side: u32,
     max_side: u32,
-    /// Texels between neighbouring glyphs, so sampling one never reads the next.
+    /// Texels between neighbouring glyphs, and between a glyph and the
+    /// square's edges, so sampling one never reads the next or, through the
+    /// sampler's clamp to the edge, itself again. Each glyph's padding lies
+    /// to its right and below it; a band of it runs along the top and left
+    /// edges for the first shelf and the first column.
     padding: u32,
     /// Ordered by `y`: shelves are added at the bottom, and splits and merges
     /// keep the order.
@@ -96,7 +103,7 @@ pub(crate) struct ShelfPacker<K, V> {
 
 impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     /// An empty square `side` texels wide that may grow to `max_side`, with
-    /// `padding` texels between glyphs.
+    /// `padding` texels around every glyph.
     pub(crate) fn new(side: u32, max_side: u32, padding: u32) -> Self {
         Self {
             side,
@@ -190,7 +197,9 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             width.saturating_add(self.padding),
             height.saturating_add(self.padding),
         );
-        if padded.0 > self.max_side || padded.1 > self.max_side {
+        if self.padding.saturating_add(padded.0) > self.max_side
+            || self.padding.saturating_add(padded.1) > self.max_side
+        {
             return Err(Full);
         }
         let location = loop {
@@ -263,6 +272,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         (padded_width, padded_height): (u32, u32),
     ) -> Option<GlyphLocation> {
         let side = self.side;
+        let padding = self.padding;
         let frame = self.frame;
         let can_grow = side < self.max_side;
         let fit = self
@@ -271,7 +281,10 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             .enumerate()
             .filter(|(_, shelf)| {
                 shelf.height >= padded_height
-                    && shelf.x_cursor.saturating_add(padded_width) <= side
+                    && padding
+                        .saturating_add(shelf.x_cursor)
+                        .saturating_add(padded_width)
+                        <= side
                     && (can_grow || shelf.is_empty() || shelf.last_used == frame)
             })
             .min_by_key(|(index, shelf)| (shelf.height - padded_height, *index))
@@ -286,8 +299,10 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                 let y = self
                     .shelves
                     .last()
-                    .map_or(0, |shelf| shelf.y.saturating_add(shelf.height));
-                if y.saturating_add(padded_height) > side || padded_width > side {
+                    .map_or(padding, |shelf| shelf.y.saturating_add(shelf.height));
+                if y.saturating_add(padded_height) > side
+                    || padding.saturating_add(padded_width) > side
+                {
                     return None;
                 }
                 self.shelves.push(Shelf {
@@ -301,7 +316,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         };
         let shelf = self.shelves.get_mut(index)?;
         let location = GlyphLocation {
-            x: shelf.x_cursor,
+            x: padding + shelf.x_cursor,
             y: shelf.y,
             width,
             height,
@@ -410,7 +425,8 @@ fn pin(shelves: &mut [Shelf], location: GlyphLocation, frame: u64) {
 mod tests {
     use super::*;
 
-    /// A square of `side` texels that cannot grow, glyphs one texel apart.
+    /// A square of `side` texels that cannot grow, glyphs one texel apart and
+    /// one from its edges.
     fn packer(side: u32) -> ShelfPacker<u32, ()> {
         ShelfPacker::new(side, side, 1)
     }
@@ -428,26 +444,26 @@ mod tests {
     #[test]
     fn glyphs_fill_a_shelf_left_to_right() {
         let mut packer = packer(64);
-        assert_eq!(at(place(&mut packer, 1, (10, 10))), (0, 0));
-        assert_eq!(at(place(&mut packer, 2, (10, 8))), (11, 0));
-        assert_eq!(at(place(&mut packer, 3, (10, 10))), (22, 0));
+        assert_eq!(at(place(&mut packer, 1, (10, 10))), (1, 1));
+        assert_eq!(at(place(&mut packer, 2, (10, 8))), (12, 1));
+        assert_eq!(at(place(&mut packer, 3, (10, 10))), (23, 1));
     }
 
     #[test]
     fn a_taller_glyph_opens_a_shelf_below() {
         let mut packer = packer(64);
         place(&mut packer, 1, (10, 10));
-        assert_eq!(at(place(&mut packer, 2, (10, 20))), (0, 11));
+        assert_eq!(at(place(&mut packer, 2, (10, 20))), (1, 12));
     }
 
     #[test]
     fn a_glyph_takes_the_shelf_it_wastes_least_height_on() {
         let mut packer = packer(64);
-        place(&mut packer, 1, (60, 30));
+        place(&mut packer, 1, (59, 30));
         place(&mut packer, 2, (10, 10));
         // Both shelves have room for it; the 11-texel one wastes one row, the
         // 31-texel one twenty-one.
-        assert_eq!(at(place(&mut packer, 3, (2, 9))), (11, 31));
+        assert_eq!(at(place(&mut packer, 3, (2, 9))), (12, 32));
     }
 
     #[test]
@@ -464,24 +480,34 @@ mod tests {
         let space = place(&mut packer, 1, (0, 12));
         assert!(space.is_empty());
         assert_eq!(packer.texels_used(), 0);
-        assert_eq!(at(place(&mut packer, 2, (15, 15))), (0, 0));
+        assert_eq!(at(place(&mut packer, 2, (14, 14))), (1, 1));
+    }
+
+    #[test]
+    fn a_glyph_keeps_its_gutter_at_the_squares_edges() {
+        // The sampler clamps to the texture's edge: a glyph touching it would
+        // read its own edge texels again past them.
+        let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(16, 16, 2);
+        assert_eq!(at(place(&mut packer, 1, (12, 12))), (2, 2));
+        assert_eq!(packer.insert(2, 13, 1, ()), Err(Full));
+        assert_eq!(packer.insert(3, 1, 13, ()), Err(Full));
     }
 
     #[test]
     fn a_full_square_doubles_and_keeps_every_placement() {
         let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(16, 64, 1);
-        let first = place(&mut packer, 1, (15, 15));
-        let second = place(&mut packer, 2, (15, 15));
+        let first = place(&mut packer, 1, (14, 14));
+        let second = place(&mut packer, 2, (14, 14));
         assert_eq!(packer.side(), 32);
         assert_eq!(packer.get(&1).map(|(location, _)| location), Some(first));
-        assert_eq!(at(second), (16, 0));
+        assert_eq!(at(second), (16, 1));
         assert_eq!(packer.generation(), 0, "growth frees no glyph");
     }
 
     #[test]
     fn a_glyph_wider_than_the_square_grows_it() {
         let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(32, 128, 1);
-        assert_eq!(at(place(&mut packer, 1, (33, 1))), (0, 0));
+        assert_eq!(at(place(&mut packer, 1, (33, 1))), (1, 1));
         assert_eq!(packer.side(), 64);
     }
 
@@ -498,10 +524,10 @@ mod tests {
     #[test]
     fn a_full_square_evicts_a_shelf_only_last_frame_used() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 15));
-        place(&mut packer, 2, (31, 15));
+        place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
         packer.end_frame();
-        assert_eq!(at(place(&mut packer, 3, (31, 15))), (0, 0));
+        assert_eq!(at(place(&mut packer, 3, (30, 14))), (1, 1));
         assert!(
             packer.get(&1).is_none(),
             "the evicted shelf's glyph is gone"
@@ -513,24 +539,24 @@ mod tests {
     #[test]
     fn an_evicted_shelf_hands_back_its_rows_once() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 15));
-        place(&mut packer, 2, (31, 15));
+        place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
         packer.end_frame();
         packer.get(&1);
-        place(&mut packer, 3, (31, 15));
-        assert_eq!(packer.take_freed_rows(), vec![16..32]);
+        place(&mut packer, 3, (30, 14));
+        assert_eq!(packer.take_freed_rows(), vec![16..31]);
         assert!(packer.take_freed_rows().is_empty());
     }
 
     #[test]
     fn the_least_recently_used_shelf_goes_first() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 15));
-        place(&mut packer, 2, (31, 15));
+        place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
         packer.end_frame();
         packer.get(&1);
         packer.end_frame();
-        place(&mut packer, 3, (31, 15));
+        place(&mut packer, 3, (30, 14));
         assert!(packer.get(&1).is_some());
         assert!(packer.get(&2).is_none());
     }
@@ -538,12 +564,13 @@ mod tests {
     #[test]
     fn at_the_maximum_a_glyph_leaves_gaps_in_old_shelves_alone() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (15, 15));
-        place(&mut packer, 2, (31, 15));
+        place(&mut packer, 1, (14, 14));
+        place(&mut packer, 2, (30, 14));
         packer.end_frame();
-        // The first shelf has room for it, but taking that room would pin the
-        // first glyph too: the second shelf is evicted instead.
-        assert_eq!(at(place(&mut packer, 3, (15, 15))), (0, 0));
+        // The first shelf has room beside the first glyph, but a gap in an old
+        // shelf is left alone: the shelf is evicted whole, first glyph and all,
+        // and the new glyph starts it again.
+        assert_eq!(at(place(&mut packer, 3, (14, 14))), (1, 1));
         assert!(packer.get(&1).is_none());
         assert!(packer.get(&2).is_some());
     }
@@ -551,20 +578,20 @@ mod tests {
     #[test]
     fn below_the_maximum_a_glyph_fills_gaps_in_old_shelves() {
         let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(32, 64, 1);
-        place(&mut packer, 1, (15, 15));
+        place(&mut packer, 1, (14, 14));
         packer.end_frame();
-        assert_eq!(at(place(&mut packer, 2, (15, 15))), (16, 0));
+        assert_eq!(at(place(&mut packer, 2, (14, 14))), (16, 1));
     }
 
     #[test]
     fn a_shelf_the_frame_uses_is_never_evicted() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 15));
-        place(&mut packer, 2, (31, 15));
+        place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
         packer.end_frame();
         packer.get(&1);
         packer.get(&2);
-        assert_eq!(packer.insert(3, 31, 15, ()), Err(Full));
+        assert_eq!(packer.insert(3, 30, 14, ()), Err(Full));
         assert_eq!(packer.generation(), 0);
         assert_eq!(packer.len(), 2);
     }
@@ -572,12 +599,12 @@ mod tests {
     #[test]
     fn kept_rows_pin_their_shelves() {
         let mut packer = packer(32);
-        let kept = place(&mut packer, 1, (31, 15));
-        place(&mut packer, 2, (31, 15));
-        let rows = AtlasRows::of([[0.0, kept.y as f32, 31.0, 15.0]]);
+        let kept = place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
+        let rows = AtlasRows::of([[1.0, kept.y as f32, 31.0, 15.0]]);
         packer.end_frame();
         packer.keep(&rows);
-        place(&mut packer, 3, (31, 15));
+        place(&mut packer, 3, (30, 14));
         assert!(packer.get(&1).is_some(), "the kept shelf survives");
         assert!(packer.get(&2).is_none());
     }
@@ -585,38 +612,38 @@ mod tests {
     #[test]
     fn neighbouring_freed_shelves_merge_to_fit_a_taller_glyph() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 9));
-        place(&mut packer, 2, (31, 9));
-        place(&mut packer, 3, (31, 9));
+        place(&mut packer, 1, (30, 9));
+        place(&mut packer, 2, (30, 9));
+        place(&mut packer, 3, (30, 9));
         packer.end_frame();
         packer.get(&3);
         // Twenty texels tall: neither ten-texel shelf alone holds it.
-        assert_eq!(at(place(&mut packer, 4, (31, 19))), (0, 0));
+        assert_eq!(at(place(&mut packer, 4, (30, 19))), (1, 1));
         assert!(packer.get(&3).is_some());
     }
 
     #[test]
     fn a_freed_band_splits_to_the_glyph_it_takes() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 19));
-        place(&mut packer, 2, (31, 9));
+        place(&mut packer, 1, (30, 19));
+        place(&mut packer, 2, (30, 9));
         packer.end_frame();
         packer.get(&2);
-        assert_eq!(at(place(&mut packer, 3, (31, 4))), (0, 0));
+        assert_eq!(at(place(&mut packer, 3, (30, 4))), (1, 1));
         // The fifteen texels below it are a shelf of their own.
-        assert_eq!(at(place(&mut packer, 4, (31, 14))), (0, 5));
+        assert_eq!(at(place(&mut packer, 4, (30, 14))), (1, 6));
     }
 
     #[test]
     fn a_freed_bottom_shelf_reopens_the_space_below() {
         let mut packer = packer(32);
-        place(&mut packer, 1, (31, 9));
-        place(&mut packer, 2, (31, 9));
+        place(&mut packer, 1, (30, 9));
+        place(&mut packer, 2, (30, 9));
         packer.end_frame();
         packer.get(&1);
-        // The bottom shelf is ten texels; with it returned, the twenty-two
+        // The bottom shelf is ten texels; with it returned, the twenty-one
         // below the first shelf hold a taller glyph.
-        assert_eq!(at(place(&mut packer, 3, (31, 21))), (0, 10));
+        assert_eq!(at(place(&mut packer, 3, (30, 20))), (1, 11));
     }
 
     #[test]
@@ -632,19 +659,19 @@ mod tests {
     #[test]
     fn stats_count_what_happened() {
         let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(16, 32, 1);
-        place(&mut packer, 1, (15, 15));
-        place(&mut packer, 2, (15, 15));
-        place(&mut packer, 3, (15, 15));
-        place(&mut packer, 4, (15, 15));
+        place(&mut packer, 1, (14, 14));
+        place(&mut packer, 2, (14, 14));
+        place(&mut packer, 3, (14, 14));
+        place(&mut packer, 4, (14, 14));
         packer.end_frame();
-        place(&mut packer, 5, (31, 15));
+        place(&mut packer, 5, (30, 14));
         let stats = packer.stats();
         assert_eq!(stats.current_size, 32);
         assert_eq!(stats.growth_events, 1);
         assert_eq!(stats.eviction_events, 1);
         assert_eq!(stats.glyphs_evicted_total, 2);
         assert_eq!(stats.glyph_count, 3);
-        assert_eq!(packer.texels_used(), 31 * 15 + 2 * 15 * 15);
+        assert_eq!(packer.texels_used(), 30 * 14 + 2 * 14 * 14);
     }
 }
 
@@ -677,9 +704,9 @@ mod proptests {
     }
 
     proptest! {
-        /// Whatever the sequence, placed glyphs stay inside the square and
-        /// apart, and a glyph used in the current frame keeps its place until
-        /// the frame ends.
+        /// Whatever the sequence, placed glyphs stay inside the square, apart
+        /// and clear of its edges, and a glyph used in the current frame keeps
+        /// its place until the frame ends.
         #[test]
         fn placements_stay_apart_and_pinned_glyphs_stay_put(
             ops in proptest::collection::vec(op(), 1..300),
@@ -716,7 +743,16 @@ mod proptests {
                     .filter(|location| !location.is_empty())
                     .collect();
                 for (i, a) in placed.iter().enumerate() {
-                    prop_assert!(a.x + a.width <= side && a.y + a.height <= side);
+                    prop_assert!(
+                        a.x >= PADDING
+                            && a.y >= PADDING
+                            && a.x + a.width + PADDING <= side
+                            && a.y + a.height + PADDING <= side,
+                        "{:?} reaches within {} texels of the {}-texel square's edge",
+                        a,
+                        PADDING,
+                        side
+                    );
                     for b in &placed[i + 1..] {
                         prop_assert!(!overlap(*a, *b, PADDING), "{:?} overlaps {:?}", a, b);
                     }
