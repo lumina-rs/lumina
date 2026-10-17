@@ -3605,4 +3605,42 @@ mod tests {
 
         assert_ne!(mat_a.content_hash(), mat_b.content_hash());
     }
+
+    /// The SDF shader picks a surface effect and a lighting mode by comparing
+    /// the material's number with constants of its own. A constant out of
+    /// step with the builder draws one effect as another, which no render
+    /// assertion short of the effect's exact pattern would notice.
+    #[test]
+    fn surface_effects_and_lighting_modes_match_the_shader_constants() {
+        let shader = include_str!("shaders/sdf.wgsl");
+        let effect = |effect| {
+            Material::new()
+                .surface_effect(effect, 0.1)
+                .build()
+                .unwrap()
+                .surface_effect
+        };
+        let lighting = |mode| {
+            Material::new()
+                .dynamic_lighting(mode, 0.1)
+                .build()
+                .unwrap()
+                .lighting_mode
+        };
+        for (constant, value) in [
+            ("SURFACE_EFFECT_STATIC", effect(SurfaceEffect::Static)),
+            ("SURFACE_EFFECT_SHIMMER", effect(SurfaceEffect::Shimmer)),
+            ("SURFACE_EFFECT_PULSE", effect(SurfaceEffect::Pulse)),
+            ("SURFACE_EFFECT_RIPPLE", effect(SurfaceEffect::Ripple)),
+            ("LIGHTING_STATIC", lighting(LightingMode::Static)),
+            ("LIGHTING_CURSOR", lighting(LightingMode::Cursor)),
+            ("LIGHTING_ANIMATED", lighting(LightingMode::Animated)),
+        ] {
+            let declaration = format!("const {constant}: u32 = {value}u;");
+            assert!(
+                shader.contains(&declaration),
+                "sdf.wgsl should declare `{declaration}`"
+            );
+        }
+    }
 }
