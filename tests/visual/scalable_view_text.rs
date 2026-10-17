@@ -171,10 +171,13 @@ fn scalable_text_draws_through_the_sdf_lane() {
         let (s, r) = (centroid(&sdf), centroid(&raster));
         [s[0] - r[0], s[1] - r[1]]
     };
-    // The SDF lane sets glyphs about half a pixel left of and a pixel below
-    // where the raster lane sets the same label's.
+    // The SDF glyphs are the true outlines at the layout's exact pens, which
+    // text_helpers' sdf_placement_tests pins. The raster glyphs are hinted
+    // and stand on the baseline floored to a whole pixel, here 0.19 px up,
+    // so the two centroids part by (-0.23, 0.53) px; the SDF lane laying out
+    // on its own line height, or rounding its pens, parts them by a pixel.
     assert!(
-        dx.abs() < 1.5 && dy.abs() < 1.5,
+        dx.abs() < 0.5 && dy.abs() < 0.8,
         "the SDF glyphs lie where the raster layout puts them: their centroid is ({dx:.2}, \
          {dy:.2}) px from the raster glyphs'"
     );

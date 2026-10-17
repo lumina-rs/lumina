@@ -518,14 +518,17 @@ pub(crate) fn create_sdf_text_buffer(
     text_renderer: &mut crate::text::TextRenderer,
     text: &QueuedText,
 ) -> cosmic_text::Buffer {
-    let base_size = 24.0; // Fixed layout size for metric calculation
-    let layout_max_width = text.max_width.map(|w| w * (base_size / text.font_size));
+    // Laid out at a fixed size and scaled to the text's. Its line height and
+    // wrap width scale with it, so its baselines fall where the raster
+    // lane's do.
+    let base_size = 24.0;
+    let layout_scale = base_size / text.font_size;
     create_buffer_for_overflow(
         text_renderer,
         &text.content,
         base_size,
-        base_size * 1.25,
-        layout_max_width,
+        text.line_height * layout_scale,
+        text.max_width.map(|w| w * layout_scale),
         text.overflow,
         text.font_family.as_deref(),
         text.font_weight,
@@ -918,6 +921,78 @@ mod hit_rows_tests {
                 cache.caret_position(byte).map(|(row, _)| row),
                 Some(drawn_row),
                 "byte {byte}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "text-sdf"))]
+mod sdf_placement_tests {
+    use super::{create_sdf_text_buffer, create_text_buffer};
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+    use crate::compositor::Compositor;
+    use crate::text::{SdfAtlas, SdfCacheKey, SdfGenerator, TextRenderer};
+
+    /// Scalable text puts each glyph where the raster lane's layout of the
+    /// same text puts its pen: on the baseline the text's own line height
+    /// places, at its fractional advance. The two lanes then draw one label
+    /// in one place, the raster's only snapped to its pixel grid.
+    #[test]
+    fn scalable_glyphs_sit_on_the_raster_layouts_pens() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for the SDF atlas");
+        let mut compositor = Compositor::create_empty(400, 200, 1.0);
+        compositor
+            .text("Sharpness")
+            .at(24.25, 40.5)
+            .size(28.0)
+            .line_height(33.6)
+            .scalable()
+            .queue();
+        let text = compositor.state.queued_text[0].clone();
+
+        let mut renderer = TextRenderer::new();
+        let mut atlas = SdfAtlas::new(ctx.device(), 512, 2048);
+        let generator = SdfGenerator::new();
+        let buffer = create_sdf_text_buffer(&mut renderer, &text);
+        let glyphs = renderer.prepare_buffer_sdf(
+            &buffer,
+            &mut atlas,
+            &generator,
+            ctx.queue(),
+            text.position,
+            [1.0; 4],
+            text.font_size,
+        );
+
+        let raster = create_text_buffer(&mut renderer, &text);
+        let pens: Vec<_> = raster
+            .layout_runs()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| {
+                        let pen = [
+                            glyph.x + glyph.font_size * glyph.x_offset,
+                            run.line_y + glyph.y - glyph.font_size * glyph.y_offset,
+                        ];
+                        (SdfCacheKey::new(glyph.font_id, glyph.glyph_id), pen)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(glyphs.len(), pens.len(), "every letter has an outline");
+        for (glyph, (key, pen)) in glyphs.iter().zip(&pens) {
+            let bounds = atlas.get(key).expect("generated").metrics.plane_bounds;
+            let want = [
+                text.position[0] + pen[0] + bounds.left * text.font_size,
+                text.position[1] + pen[1] - bounds.top * text.font_size,
+            ];
+            assert!(
+                (glyph.position[0] - want[0]).abs() < 0.01
+                    && (glyph.position[1] - want[1]).abs() < 0.01,
+                "an SDF glyph's corner is at {:?}, where the raster layout puts it at {want:?}",
+                glyph.position
             );
         }
     }

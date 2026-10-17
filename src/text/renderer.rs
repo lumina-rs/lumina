@@ -2734,18 +2734,15 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
-                let cache_key = physical_glyph.cache_key;
-
                 // Create SDF cache key (font_id + glyph_id, size-independent)
-                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+                let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
 
                 // Try to get from SDF atlas or generate
                 let location = match sdf_atlas.get(&sdf_key) {
                     Some(location) => location,
                     None => {
                         // Need to generate - get font data
-                        let font_data = match self.get_font_data(cache_key.font_id) {
+                        let font_data = match self.get_font_data(glyph.font_id) {
                             Some(data) => data,
                             None => continue,
                         };
@@ -2754,7 +2751,7 @@ impl TextRenderer {
                         let generated = match sdf_generator.generate_glyph(
                             &font_data,
                             0, // font index
-                            cache_key.glyph_id,
+                            glyph.glyph_id,
                         ) {
                             Some(g) => g,
                             None => continue, // No outline (e.g., space)
@@ -2796,9 +2793,7 @@ impl TextRenderer {
                 // For Y-down screen coordinates, we flip the Y:
                 //   glyph_y = baseline_y - plane_bounds.top * target_size
 
-                // Pen position from text shaping (scaled to target size)
-                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
-                let baseline_y = run.line_y * inv_scale * size_scale;
+                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
 
                 // Position using plane_bounds (em units * target_size = pixels)
                 let pb = &metrics.plane_bounds;
@@ -2860,20 +2855,18 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
-                let cache_key = physical_glyph.cache_key;
-                let sdf_key = SdfCacheKey::new(cache_key.font_id, cache_key.glyph_id);
+                let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
 
                 let location = match sdf_atlas.get(&sdf_key) {
                     Some(location) => location,
                     None => {
-                        let font_data = match self.get_font_data(cache_key.font_id) {
+                        let font_data = match self.get_font_data(glyph.font_id) {
                             Some(data) => data,
                             None => continue,
                         };
 
                         let generated =
-                            match sdf_generator.generate_glyph(&font_data, 0, cache_key.glyph_id) {
+                            match sdf_generator.generate_glyph(&font_data, 0, glyph.glyph_id) {
                                 Some(g) => g,
                                 None => continue,
                             };
@@ -2907,9 +2900,7 @@ impl TextRenderer {
                 // Calculate glyph position using plane_bounds.
                 // See prepare_buffer_sdf for detailed explanation.
 
-                // Pen position from text shaping (scaled to target size)
-                let pen_x = physical_glyph.x as f32 * inv_scale * size_scale;
-                let baseline_y = run.line_y * inv_scale * size_scale;
+                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
 
                 // Position using plane_bounds (em units * target_size = pixels)
                 let pb = &metrics.plane_bounds;
@@ -3008,6 +2999,22 @@ impl Default for TextRenderer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where `glyph`'s pen sits on its baseline, from the buffer's corner,
+/// multiplied by `scale`: its shaped place unrounded, since an SDF glyph is
+/// drawn at any size and `LayoutGlyph::physical` rounds to whole pixels of
+/// the layout's size, which the scale to the drawn size would magnify.
+#[cfg(feature = "text-sdf")]
+fn sdf_pen(
+    glyph: &cosmic_text::LayoutGlyph,
+    run: &cosmic_text::LayoutRun<'_>,
+    scale: f32,
+) -> [f32; 2] {
+    [
+        (glyph.x + glyph.font_size * glyph.x_offset) * scale,
+        (run.line_y + glyph.y - glyph.font_size * glyph.y_offset) * scale,
+    ]
 }
 
 /// Places a glyph of a shaped run on the physical pixel grid.
