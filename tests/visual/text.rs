@@ -12,10 +12,14 @@
 
 use crate::common::coverage::Coverage;
 use crate::common::frame::{Frame, linear_rgb, over};
+use crate::common::zorder::label;
 use lumina::TextBuilder;
 use lumina::api::Color;
+use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+use lumina::layout::PositionedText;
 use lumina::testing::{Fuzz, compare_renders};
+use lumina::{TextShadow, VibrantTextConfig};
 
 const W: u32 = 400;
 const H: u32 = 200;
@@ -214,8 +218,9 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     // at 0.6, and a coverage `u` read at full alpha cannot say how it splits
     // between them: the line's shadow there lies between 0.6 × u (one glyph's
     // alone) and 1 − (1 − u)^0.6 (many glyphs' faint ones). It is read off the
-    // blue channel, where the background lies farthest from the black, and
-    // held to those bounds; the fill lies over it to within a level.
+    // frame, the three channels' readings combined by least squares (one
+    // channel's 8 bits leave the others' prediction a level adrift), and held
+    // to those bounds; the fill lies over it to within a level.
     let mut ctx = context();
     let line = Label::new("Soft Shadow");
     let frame = draw(&mut ctx, background, &[(line, &shadowed)]);
@@ -235,7 +240,13 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
             if p >= 1.0 - edge {
                 return Some(WHITE);
             }
-            let stored = 1.0 - (frame.linear(x, y)[2] - p) / ((1.0 - p) * ground[2]);
+            // Each channel stores ground × (1 − shadow) × (1 − p) + p.
+            let stored = frame.linear(x, y);
+            let (along, norm) = (0..3).fold((0.0, 0.0), |(along, norm), c| {
+                let weight = (1.0 - p) * ground[c];
+                (along + weight * (stored[c] - p), norm + weight * weight)
+            });
+            let stored = 1.0 - along / norm;
             let u = u.clamp(0.0, 1.0);
             let (least, most) = (0.6 * u, 1.0 - (1.0 - u).powf(0.6));
             let shadow = stored.clamp(least, most.max(least));
@@ -282,13 +293,13 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
             worst = (off, x, y);
         }
     }
-    // The shader masks taps that leave the glyph's atlas rect, which may hold
-    // blank texels this interpolation reads instead: a coverage of a
-    // hundredth or two at a few pixels of the rim. Over the 60 px square
-    // around the glyph, a blur 5 % too wide or too narrow is off by 0.009 RMS.
+    // Over the 60 px square around the glyph the two agree to 0.0007 RMS and
+    // 0.003 at worst, the filter's weights rounding; a blur 5 % too wide or
+    // too narrow is off by 0.009 RMS, and taps masked at the glyph's atlas
+    // rect, short of the half texel its filter reaches, by 0.01 at the rim.
     let rms = (squares / (60.0 * 60.0)).sqrt();
     assert!(
-        rms < 0.003 && worst.0 < 0.02,
+        rms < 0.0015 && worst.0 < 0.006,
         "the shadow alone is the glyph averaged over the disk: off by {rms:.4} RMS around the \
          glyph, by {:.4} at worst at ({}, {})",
         worst.0,
@@ -680,6 +691,136 @@ fn italic_leans_about_the_baseline() {
             let shift = whole_shift(y)?;
             Some([upright.at(i64::from(x) - shift, i64::from(y)); 3])
         });
+}
+
+/// A sheared glyph keeps its anti-aliased edges: every row of italic text is
+/// the upright row moved by −skew × its height above the baseline and read
+/// between pixels by the filter, out to the half texel the filter reaches
+/// past each glyph's bitmap. A skew of −0.2 leaves no row on whole pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn italic_keeps_its_anti_aliased_edges() {
+    let mut ctx = context();
+    let label = Label::new("Italic Style");
+    let upright = coverage_of(&mut ctx, label);
+    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
+    let base = baseline(&upright) as f32;
+    italic
+        .on_black
+        .assert_stores(2, "italic text keeps its anti-aliased edges", |x, y| {
+            // Rows keep their texel rows, so the filter's sample is a linear
+            // one along the row, at the shift's fraction.
+            let shift = -SKEW * (base - (y as f32 + 0.5));
+            let source = x as f32 - shift;
+            let (left, t) = (source.floor() as i64, source.fract());
+            let row = i64::from(y);
+            let c = upright.at(left, row) * (1.0 - t) + upright.at(left + 1, row) * t;
+            Some([c; 3])
+        });
+}
+
+/// Text drawn at a text scale is its glyphs resampled: every pixel is the
+/// upright run's coverage read through the scale about the text's origin,
+/// between pixels by the filter, the anti-aliasing at each glyph's bitmap
+/// edge included where the scale moves it off the pixel grid. Plain, styled
+/// and vibrant glyphs are drawn by shaders of their own: a shadow nothing
+/// can see sends a run through the styled one with the plain run's fill, and
+/// over black, vibrant text inks in its primary colour at the glyph's
+/// coverage and discards what covers less than 1 %.
+#[test]
+#[ignore = "requires GPU backend"]
+fn scaled_text_keeps_its_anti_aliased_edges() {
+    const SCALE: f32 = 1.5;
+    const DISCARDED: f32 = 0.01;
+    let mut ctx = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(W, H).with_vibrant_text(),
+    ))
+    .expect("headless context");
+    let origin = [24.0, 40.0];
+    let text = |scale: f32, ink: f32, vibrant: Option<VibrantTextConfig>| PositionedText {
+        text_scale: scale,
+        vibrant,
+        ..label(
+            "Scaled Edges",
+            [origin[0], origin[1], 352.0, 60.0],
+            24.0,
+            1.0,
+            [ink, ink, ink, 1.0],
+        )
+    };
+    // Vibrant text adapts to what is drawn before it, so each frame lays its
+    // ground as a quad first.
+    let mut draw = |text: PositionedText, ground: Color| {
+        let quad = QuadInstance::new().size(W as f32, H as f32).color(ground);
+        ctx.compositor_mut().queue_positioned_text(vec![text]);
+        ctx.render(&[quad], wgpu::Color::TRANSPARENT)
+            .expect("frame renders");
+        Frame::new(ctx.read_pixels().expect("read back"), W, H)
+    };
+    let mut coverage = |scale: f32| {
+        Coverage::new(
+            draw(text(scale, 1.0, None), Color::BLACK),
+            draw(text(scale, 0.0, None), Color::WHITE),
+        )
+    };
+    let upright = coverage(1.0);
+    let scaled = coverage(SCALE);
+    let config = VibrantTextConfig::default();
+    let styled = draw(
+        PositionedText {
+            shadow: Some(TextShadow {
+                color: Color::TRANSPARENT,
+                // Its quad pads by the offset, less than the half texel a
+                // stretched glyph's filter reaches.
+                offset: [0.25, 0.25],
+                blur: 0.0,
+            }),
+            ..text(SCALE, 1.0, None)
+        },
+        Color::BLACK,
+    );
+    let vibrant = draw(text(SCALE, 1.0, Some(config)), Color::BLACK);
+    scaled.on_black.capture("styled_text/scaled_edges");
+
+    // The upright coverage at the pixel's centre carried back through the
+    // scale, as a position among the upright pixels' centres.
+    let resampled = |x: u32, y: u32| {
+        let source = [
+            origin[0] + (x as f32 + 0.5 - origin[0]) / SCALE - 0.5,
+            origin[1] + (y as f32 + 0.5 - origin[1]) / SCALE - 0.5,
+        ];
+        let (left, top) = (source[0].floor() as i64, source[1].floor() as i64);
+        let (tx, ty) = (source[0].fract(), source[1].fract());
+        let row = |y| upright.at(left, y) * (1.0 - tx) + upright.at(left + 1, y) * tx;
+        row(top) * (1.0 - ty) + row(top + 1) * ty
+    };
+    scaled
+        .on_black
+        .assert_stores(2, "scaled text keeps its anti-aliased edges", |x, y| {
+            Some([resampled(x, y); 3])
+        });
+    styled.assert_stores(
+        2,
+        "scaled styled text keeps its anti-aliased edges",
+        |x, y| Some([resampled(x, y); 3]),
+    );
+    vibrant.assert_stores(
+        2,
+        "scaled vibrant text keeps its anti-aliased edges",
+        |x, y| {
+            let c = resampled(x, y);
+            // Too near the threshold to tell which side the shader saw.
+            if (c - DISCARDED).abs() < 0.002 {
+                return None;
+            }
+            let alpha = if c < DISCARDED {
+                0.0
+            } else {
+                c * config.primary_color[3]
+            };
+            Some([0, 1, 2].map(|i| config.primary_color[i] * alpha))
+        },
+    );
 }
 
 /// Plain, shadowed and plain again in one frame: each run draws in its own

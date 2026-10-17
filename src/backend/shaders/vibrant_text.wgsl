@@ -125,6 +125,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
                         abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
 
+    let texels = instance.inst_uv.zw - instance.inst_uv.xy;
+    let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
+    let corner = glyph_quad_corner(vertex.uv, texels, resampled);
+
     var pixel_pos: vec2<f32>;
 
     if has_transform {
@@ -132,7 +136,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         let transform = build_transform(skew_x, rotation, scale);
 
         // Local position relative to origin
-        let local = vertex.position * instance.inst_size - origin;
+        let local = corner * instance.inst_size - origin;
 
         // Apply transform around origin
         let transformed = transform * local + origin;
@@ -141,7 +145,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         pixel_pos = instance.inst_position + transformed;
     } else {
         // Fast path: no transform
-        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+        pixel_pos = instance.inst_position + corner * instance.inst_size;
     }
 
     // Convert to NDC (normalized device coordinates)
@@ -158,12 +162,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Instance UVs are atlas texels, which survive the atlas growing
     // mid-frame; normalize them by the size of the atlas bound now.
     let atlas_texels = vec2<f32>(textureDimensions(text_atlas));
-    out.uv = mix(
-        instance.inst_uv.xy,
-        instance.inst_uv.zw,
-        vertex.uv
-    ) / atlas_texels;
-    out.texel_pos = vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
+    out.uv = mix(instance.inst_uv.xy, instance.inst_uv.zw, corner) / atlas_texels;
+    out.texel_pos = corner * texels;
     out.glyph_rect = instance.inst_uv;
 
     out.color = instance.inst_color;

@@ -157,15 +157,19 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
                         abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
 
+    let texels = instance.inst_uv.zw - instance.inst_uv.xy;
+    let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
+    let corner = glyph_quad_corner(vertex.uv, texels, resampled);
+
     var pixel_pos: vec2<f32>;
 
     if has_transform {
         let transform = build_transform(skew_x, rotation, scale);
-        let local = vertex.position * instance.inst_size - origin;
+        let local = corner * instance.inst_size - origin;
         let transformed = transform * local + origin;
         pixel_pos = instance.inst_position + transformed;
     } else {
-        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+        pixel_pos = instance.inst_position + corner * instance.inst_size;
     }
 
     // Convert to NDC
@@ -181,11 +185,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Instance UVs are atlas texels, which survive the atlas growing
     // mid-frame; normalize them by the size of the atlas bound now.
     let atlas_texels = vec2<f32>(textureDimensions(glyph_atlas));
-    out.uv = mix(
-        instance.inst_uv.xy,
-        instance.inst_uv.zw,
-        vertex.uv
-    ) / atlas_texels;
+    out.uv = mix(instance.inst_uv.xy, instance.inst_uv.zw, corner) / atlas_texels;
 
     // Pass through styling parameters
     out.color = instance.inst_color;
@@ -199,22 +199,24 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let uv_range = (instance.inst_uv.zw - instance.inst_uv.xy) / atlas_texels;
     out.uv_scale = uv_range / instance.inst_size;
 
-    // Pass original glyph UV bounds for sampling bounds checking
-    // (This is the actual glyph region, not the expanded quad region)
-    out.uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
+    // Where samples may land: the glyph's own rect, not the padded quad's,
+    // and the half texel past it that its filtered reconstruction reaches,
+    // which the atlas's gutter holds blank.
+    out.uv_bounds = (instance.inst_glyph_uv_bounds + vec4<f32>(-0.5, -0.5, 0.5, 0.5))
+        / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
 
     // From the glyph's corner, not the padded quad's: the padding's extent is
     // a small difference, where the atlas coordinates are large numbers.
-    out.texel_pos = (instance.inst_uv.xy - instance.inst_glyph_uv_bounds.xy)
-        + vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
+    out.texel_pos = (instance.inst_uv.xy - instance.inst_glyph_uv_bounds.xy) + corner * texels;
     out.glyph_rect = instance.inst_glyph_uv_bounds;
     out.layer = instance.inst_layer;
 
     return out;
 }
 
-// Sample glyph alpha with offset (in pixels), returning 0 if outside UV bounds.
+// Sample glyph alpha with offset (in pixels), returning 0 past `uv_bounds`, the
+// glyph's reach.
 // The level is explicit, which WebGPU allows in non-uniform control flow, so
 // only the layer an instance paints takes its taps; the atlas has one level.
 fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
@@ -295,10 +297,10 @@ fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>
     return select(soft, hard, blur < 0.5);
 }
 
-// Sample glyph alpha with bounds check - returns 0 if outside glyph region.
+// Sample glyph alpha with bounds check - returns 0 past the glyph's reach.
 // Always samples to satisfy WebGPU's uniform control flow requirement for textureSample.
 fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
-    // Clamp to bounds so we never sample adjacent glyphs in the atlas
+    // Clamp to the reach so we never sample adjacent glyphs in the atlas
     let clamped_uv = clamp(uv, uv_bounds.xy, uv_bounds.zw);
 
     // Always sample (WebGPU requires textureSample in uniform control flow)

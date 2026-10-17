@@ -95,3 +95,15 @@ fn glyph_coverage(atlas: texture_2d<f32>, rect: vec4<f32>, texel_pos: vec2<f32>,
     let exact = select(0.0, textureLoad(atlas, vec2<i32>(texel), 0).r, inside);
     return select(filtered, exact, centred);
 }
+
+// Where corner `t` (0 to 1 across the quad's atlas rect of `texels`) of a
+// glyph quad lands, in the same 0-to-1 measure. A glyph not drawn texel for
+// pixel (`resampled`: transformed, or stretched from its texels) is
+// reconstructed by the filter, which reaches half a texel past its rect on
+// every side; the quad grows that far, or its edges, off the pixel grid, cut
+// the glyph's anti-aliasing. The atlas keeps a blank gutter a texel wide
+// around every glyph, so the reach reads nothing of a neighbour.
+fn glyph_quad_corner(t: vec2<f32>, texels: vec2<f32>, resampled: bool) -> vec2<f32> {
+    let reach = select(vec2<f32>(0.0), 0.5 / max(texels, vec2<f32>(1.0)), resampled);
+    return t * (1.0 + 2.0 * reach) - reach;
+}
