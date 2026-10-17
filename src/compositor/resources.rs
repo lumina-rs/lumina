@@ -1507,8 +1507,9 @@ impl CompositorResources {
     /// The vibrant text pipeline, created on first use.
     ///
     /// Vibrant text is a per-text style, not a renderer mode, so nothing
-    /// opts in ahead of time: the first vibrant instance accumulated in a
-    /// frame builds the pipeline. Prewarming via
+    /// opts in ahead of time: the first vibrant draw builds the pipeline
+    /// (`Compositor::ready_vibrant_draw`, which every vibrant draw calls).
+    /// Prewarming via
     /// [`Pipeline::VibrantText`](crate::backend::pipelines::Pipeline::VibrantText)
     /// remains available to avoid a first-use hitch.
     pub fn ensure_vibrant_text_pipeline(

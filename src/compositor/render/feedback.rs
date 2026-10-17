@@ -247,7 +247,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
 /// Renders vibrant text instances to feedback target buffer.
 ///
 /// Vibrant text samples the vibrant backdrop, which
-/// `Compositor::copy_vibrant_backdrop` fills from `target` first and whose
+/// `Compositor::ready_vibrant_draw` fills from `target` first and whose
 /// share it covers is `backdrop_scale`.
 #[cfg(feature = "text")]
 #[allow(clippy::too_many_arguments)]

@@ -334,6 +334,58 @@ fn vibrant_text_changes_colour_at_the_backdrop_s_edge() {
     Scene::new(400, 100).assert_lines("vibrant_text/alignment", &background, &lines, 0.0);
 }
 
+/// A frame of vibrant text alone clears to its colour before the text draws,
+/// and the text adapts to that colour: dark ink over a light clear. Checked
+/// through `Compositor::render` and through `render_to_view`, which
+/// `HeadlessContext::render` and game-engine overlays take.
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_alone_adapts_to_the_clear_colour() {
+    let lines = [Line {
+        text: "Alone",
+        y: 40.0,
+        size: 32.0,
+        ink: Ink::Vibrant(VibrantTextConfig::default()),
+    }];
+    let (width, height) = (200, 100);
+    let mut scene = Scene::new(width, height);
+    let rendered = scene.render(&[], LIGHT, &lines, 20.0, None);
+    rendered.capture("vibrant_text/alone");
+
+    let config = HeadlessConfig::new(width, height).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+    ctx.compositor_mut()
+        .text(lines[0].text)
+        .at(20.0, lines[0].y)
+        .size(lines[0].size)
+        .vibrant(VibrantTextConfig::default())
+        .queue();
+    let clear = wgpu::Color {
+        r: f64::from(LIGHT.r),
+        g: f64::from(LIGHT.g),
+        b: f64::from(LIGHT.b),
+        a: 1.0,
+    };
+    ctx.render(&[], clear).expect("frame renders");
+    let to_view = Frame::new(ctx.read_pixels().expect("read back"), width, height);
+
+    let c = Coverage::new(
+        scene.render(&[], Color::BLACK, &lines, 20.0, Some(Color::WHITE)),
+        scene.render(&[], Color::WHITE, &lines, 20.0, Some(Color::BLACK)),
+    );
+    let ground = [LIGHT.r, LIGHT.g, LIGHT.b];
+    for (path, frame) in [
+        ("Compositor::render", &rendered),
+        ("render_to_view", &to_view),
+    ] {
+        frame.assert_stores(
+            ROUNDING,
+            &format!("vibrant text alone over the clear colour through {path}"),
+            |x, y| lines[0].over(ground, c.at(i64::from(x), i64::from(y))),
+        );
+    }
+}
+
 /// The View-level `text_vibrant_auto()` reaches the clipped path: a label
 /// straddling a dark half and a light one adapts on each side.
 #[test]

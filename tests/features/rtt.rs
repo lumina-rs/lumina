@@ -700,40 +700,28 @@ fn an_opacity_only_transform_fades_the_tree_as_one_image() {
 }
 
 /// Vibrant text in a tree drawn as one image adapts and fades with the rest of
-/// the tree, as it draws without the image.
+/// the tree, as it draws without the image. The image is the context's first
+/// vibrant draw, so it brings up the vibrant pipeline itself, and the frame's
+/// own vibrant buffer holds nothing it could read instead of its glyphs.
 #[test]
 #[ignore = "requires GPU backend"]
 fn vibrant_text_fades_with_its_trees_image() {
     let mut ctx = text_context();
-    let card = View::new()
-        .style(
-            Style::new()
-                .width(200.0)
-                .height(100.0)
-                .background(Color::rgb(38, 38, 51))
-                .corner_radius(Radius::Px(8.0))
-                .center(),
-        )
-        .text("Adapting")
-        .text_vibrant_auto()
-        .font_size(20.0);
-    let mut tree = laid_out(&mut ctx, centring(card), TEST_WIDTH as f32);
-    let layer = Layer::read(&mut ctx, &tree);
-    assert!(
-        white_ink(&layer.drawn) > 20,
-        "over the dark card the label draws in its light colour"
-    );
-
-    // The frame's own vibrant glyphs, drawn last, are another label's, so an
-    // image that read them instead of its own would show it.
-    let other = View::new()
-        .style(Style::new().width(200.0).height(100.0).center())
-        .text("Elsewhere")
-        .text_vibrant_auto()
-        .font_size(20.0);
-    let other = laid_out(&mut ctx, centring(other), TEST_WIDTH as f32);
-    ctx.render_view_tree(&other, CLEAR).expect("render");
-
+    let card = || {
+        View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .background(Color::rgb(38, 38, 51))
+                    .corner_radius(Radius::Px(8.0))
+                    .center(),
+            )
+            .text("Adapting")
+            .text_vibrant_auto()
+            .font_size(20.0)
+    };
+    let mut tree = laid_out(&mut ctx, centring(card()), TEST_WIDTH as f32);
     let transform = RenderTransform::new().opacity(0.5);
     tree.set_transform(transform);
     let frame = Frame::new(
@@ -743,6 +731,12 @@ fn vibrant_text_fades_with_its_trees_image() {
     );
     frame.capture("rtt/vibrant_text");
 
+    let reference = laid_out(&mut ctx, centring(card()), TEST_WIDTH as f32);
+    let layer = Layer::read(&mut ctx, &reference);
+    assert!(
+        white_ink(&layer.drawn) > 20,
+        "over the dark card the label draws in its light colour"
+    );
     let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
     frame.assert_stores(
         IMAGE_TOLERANCE,

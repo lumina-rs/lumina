@@ -3074,7 +3074,7 @@ impl Compositor {
                                     count,
                                     GlyphSource::Frame,
                                     &config,
-                                    first_batch,
+                                    first_batch.then_some(wgpu_clear_color),
                                     width,
                                     height,
                                     [0.0, 0.0],
@@ -3493,13 +3493,13 @@ impl Compositor {
         Ok(())
     }
 
-    /// Copies `output`, `width × height`, into the vibrant backdrop for the
-    /// vibrant text about to draw into it: texel for texel at the backdrop's
-    /// top-left, the backdrop grown to hold it first. Returns the share of the
-    /// backdrop the copy covers, which the vibrant shader scales its screen
-    /// UVs by.
+    /// Readies a vibrant draw into `output`, `width × height`: the vibrant
+    /// pipeline, created on first use, and the backdrop the text adapts to,
+    /// `output` copied texel for texel to the vibrant backdrop's top-left, the
+    /// backdrop grown to hold it first. Returns the share of the backdrop the
+    /// copy covers, which the vibrant shader scales its screen UVs by.
     #[cfg(feature = "text")]
-    pub(super) fn copy_vibrant_backdrop(
+    pub(super) fn ready_vibrant_draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -3515,6 +3515,7 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
+        resources.ensure_vibrant_text_pipeline(device, queue);
         // The blit pipeline draws in the scene target's format.
         let format = resources.render_targets.scene.format;
         let (held_width, held_height, held_format) = resources
@@ -3566,7 +3567,7 @@ impl Compositor {
     ///
     /// Vibrant text automatically adapts color based on backdrop luminance:
     /// what `target` holds beneath it, copied into the vibrant backdrop first
-    /// ([`copy_vibrant_backdrop`](Self::copy_vibrant_backdrop)).
+    /// ([`ready_vibrant_draw`](Self::ready_vibrant_draw)).
     ///
     /// # Arguments
     /// * `device` - GPU device for bind group creation
@@ -3577,7 +3578,9 @@ impl Compositor {
     /// * `count` - Number of instances to render
     /// * `glyphs` - Which buffer holds those instances
     /// * `config` - Vibrant text configuration (colors, thresholds)
-    /// * `is_first` - Whether this is the first render pass
+    /// * `clear` - The colour to clear `target` to first, when this is the
+    ///   first pass to draw into it: the text adapts to that colour, so the
+    ///   clear comes before the backdrop copy
     /// * `width` - Target width in pixels
     /// * `height` - Target height in pixels
     #[cfg(feature = "text")]
@@ -3592,7 +3595,7 @@ impl Compositor {
         count: u32,
         glyphs: GlyphSource,
         config: &crate::api::text_content::VibrantTextConfig,
-        is_first: bool,
+        clear: Option<wgpu::Color>,
         width: u32,
         height: u32,
         viewport_offset: [f32; 2],
@@ -3602,8 +3605,11 @@ impl Compositor {
         if count == 0 {
             return Ok(());
         }
+        if let Some(color) = clear {
+            self.clear_target(encoder, target, color)?;
+        }
         let backdrop_scale =
-            self.copy_vibrant_backdrop(device, queue, encoder, target, width, height)?;
+            self.ready_vibrant_draw(device, queue, encoder, target, width, height)?;
 
         let resources = self
             .resources
@@ -3652,13 +3658,6 @@ impl Compositor {
 
         let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, backdrop_view);
 
-        // Create render pass
-        let load_op = if is_first {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
         #[cfg(feature = "gpu-profiler")]
         let query = self
             .gpu_timestamps
@@ -3675,7 +3674,7 @@ impl Compositor {
                 view: target,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: load_op,
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
@@ -5357,7 +5356,7 @@ impl Compositor {
                             count,
                             GlyphSource::Frame,
                             config,
-                            false,
+                            None,
                             target.width,
                             target.height,
                             *origin,
@@ -5756,7 +5755,7 @@ impl Compositor {
                             count,
                             GlyphSource::Frame,
                             config,
-                            false,
+                            None,
                             tex_w,
                             tex_h,
                             origin,
@@ -9151,7 +9150,7 @@ impl Compositor {
                 count,
                 GlyphSource::Frame,
                 config,
-                false,
+                None,
                 width,
                 height,
                 [0.0, 0.0],
@@ -10554,11 +10553,6 @@ impl Compositor {
             .get(target_index)
             .view
             .clone();
-        // The backdrop copy reads the image as drawn so far, so a fresh image
-        // is cleared first.
-        if is_first {
-            self.clear_target(encoder, &target, wgpu::Color::TRANSPARENT)?;
-        }
         self.render_vibrant_text_instance_range(
             &device,
             &queue,
@@ -10568,7 +10562,7 @@ impl Compositor {
             range.end - range.start,
             GlyphSource::TransformedTree,
             config,
-            false,
+            is_first.then_some(wgpu::Color::TRANSPARENT),
             width,
             height,
             [0.0, 0.0],

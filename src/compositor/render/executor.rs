@@ -839,7 +839,7 @@ impl Compositor {
                         let (start, count) = *range;
                         if count > 0 {
                             if is_feedback_target {
-                                let backdrop_scale = self.copy_vibrant_backdrop(
+                                let backdrop_scale = self.ready_vibrant_draw(
                                     device, queue, encoder, target, width, height,
                                 )?;
 
@@ -875,7 +875,7 @@ impl Compositor {
                                     count,
                                     crate::compositor::compositor::GlyphSource::Frame,
                                     config,
-                                    is_first,
+                                    is_first.then_some(ctx.clear_color),
                                     width,
                                     height,
                                     [0.0, 0.0],
