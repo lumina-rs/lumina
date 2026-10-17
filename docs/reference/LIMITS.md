@@ -850,15 +850,15 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/text/instance_cache.rs`
 
-- **Value:** `(SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()) as u64`
+- **Value:** `(SCREEN_GLYPHS * GlyphLayer::PAINT_ORDER.len() * std::mem::size_of::<StyledTextInstance>()) as u64`
 - **Unit:** bytes (CPU memory: glyph instances and their cache slots)
 - **Bounds:** text instance cache entries kept for runs the last frame did not draw; runs it drew
   are kept however many there are
 - **Derived from:** a screen of the densest text, so a screen that leaves (a page scrolled past, a
   closed panel, the route navigated away from) draws again without regenerating:
   `SCREEN_GLYPHS` = 548 columns × 135 lines = 73,980 glyphs, a 3840 × 2160 display at scale 1
-  filled with 12 px text (7 px advance, 16 px lines), at the larger instance size, 192 bytes
-  styled: 13.5 MiB
+  filled with 12 px text (7 px advance, 16 px lines), at the larger cost per glyph: styled, an
+  instance of 196 bytes for each of its three layers (shadow, outline ring, fill): 41.5 MiB
 - **Past it:** at the start of each frame's text, runs the previous frame did not draw are evicted,
   least recently drawn first, until their bytes fit; an evicted run regenerates its instances
   (glyph iteration and atlas lookups) when next drawn. Nothing drawn changes

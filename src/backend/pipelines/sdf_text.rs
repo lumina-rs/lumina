@@ -338,7 +338,6 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_size() {
-        // SdfTextInstance should be 192 bytes (was 176, added clip_rect)
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 192);
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 196);
     }
 }

@@ -63,7 +63,14 @@ struct InstanceInput {
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
     @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
+    @location(15) inst_layer: u32,                // GlyphLayer
 }
+
+// GlyphLayer: which layer of its glyph an instance paints. A run's instances
+// come a layer at a time, shadows, then rings, then fills.
+const LAYER_FILL: u32 = 0u;
+const LAYER_SHADOW: u32 = 1u;
+const LAYER_OUTLINE: u32 = 2u;
 
 // Vertex outputs
 struct VertexOutput {
@@ -77,6 +84,7 @@ struct VertexOutput {
     @location(6) screen_px_range: f32,
     @location(7) glyph_uv_bounds: vec4<f32>,
     @location(8) @interpolate(flat) clip_rect: vec4<f32>,
+    @location(9) @interpolate(flat) layer: u32,
 }
 
 // Compute median of three values (MSDF reconstruction)
@@ -180,6 +188,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.screen_px_range = screen_px_range;
     out.glyph_uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
+    out.layer = instance.inst_layer;
 
     return out;
 }
@@ -220,58 +229,59 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The 0.5 offset centers the AA on the edge
     let fill_alpha = clamp(sd * px_range + 0.5, 0.0, 1.0);
 
-    // Start with fill color
-    var final_color = in.color.rgb;
-    var final_alpha = in.color.a * fill_alpha;
-
-    // Apply outline if width > 0
-    if in.outline_width > 0.0 {
-        // Use true SDF for outline (smoother, better for effects):
-        // the dilated glyph is the fill grown by outline_width.
-        let outline_dist = true_sd + in.outline_width / px_range;
-        let outline_alpha = clamp(outline_dist * px_range + 0.5, 0.0, 1.0);
-
-        // The dilated glyph and the fill are nested coverages of one shape —
-        // ring ∪ fill IS the dilated glyph — not independent alpha layers.
-        // Blending them as separate layers under-covers wherever both are
-        // fractional, which at sub-pixel widths turns the whole stroke into a
-        // translucent halo. Partition the pixel instead: fraction `fill_alpha`
-        // is fill paint, `dilated - fill_alpha` is stroke paint. The ring grows
-        // outward only, so no stroke lies under the fill: a transparent fill
-        // leaves the glyph hollow. Accumulate premultiplied, divide back to
-        // straight.
-        // The MSDF fill and true-SDF dilation can disagree by a fraction of a
-        // texel near corners; max() enforces the fill ⊆ dilated nesting.
-        let dilated = max(outline_alpha, fill_alpha);
-        let ring_cov = dilated - fill_alpha;
-        let fill_a = in.color.a;
-        let stroke_a = in.outline_color.a;
-        let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
-            + in.color.rgb * fill_a * fill_alpha;
-        final_alpha = stroke_a * ring_cov + fill_a * fill_alpha;
-        final_color = glyph_premult / max(final_alpha, 0.001);
-    }
-
     // Shadow offset is in UV units, negative to sample "backwards" to source.
-    // Sampled before the shadow branch: `shadow_color.a` varies per fragment,
-    // so a sample inside the branch would be in non-uniform control flow.
+    // Sampled before the layer branches: the layer varies per instance, so a
+    // sample inside a branch would be in non-uniform control flow.
     let shadow_mtsdf = sample_atlas_safe(in.uv - in.shadow_offset, in.glyph_uv_bounds);
+    let shadow_sd = median3(shadow_mtsdf.r, shadow_mtsdf.g, shadow_mtsdf.b) - 0.5;
+    let shadow_alpha = clamp(shadow_sd * px_range + 0.5, 0.0, 1.0);
 
-    // Apply shadow if alpha > 0
-    if in.shadow_color.a > 0.0 {
-        let shadow_sd = median3(shadow_mtsdf.r, shadow_mtsdf.g, shadow_mtsdf.b) - 0.5;
-        let shadow_alpha = clamp(shadow_sd * px_range + 0.5, 0.0, 1.0) * in.shadow_color.a;
-
-        // Composite shadow behind everything
-        let shadow_visible = shadow_alpha * (1.0 - final_alpha);
-        final_color = final_color * final_alpha + in.shadow_color.rgb * shadow_visible;
-        final_alpha = final_alpha + shadow_visible;
+    // The dilated glyph and the fill are nested coverages of one shape —
+    // ring ∪ fill IS the dilated glyph — not independent alpha layers.
+    // Blending them as separate layers under-covers wherever both are
+    // fractional, which at sub-pixel widths turns the whole stroke into a
+    // translucent halo. The pixel is partitioned instead: fraction
+    // `fill_alpha` is fill paint, `ring` stroke paint. The ring grows outward
+    // only, so no stroke lies under the fill: a transparent fill leaves the
+    // glyph hollow. The ring uses the true SDF (smoother, better for effects):
+    // the dilated glyph is the fill grown by outline_width. The MSDF fill and
+    // true-SDF dilation can disagree by a fraction of a texel near corners;
+    // max() enforces the fill ⊆ dilated nesting.
+    var ring = 0.0;
+    if in.outline_width > 0.0 {
+        let outline_dist = true_sd + in.outline_width / px_range;
+        let dilated = clamp(outline_dist * px_range + 0.5, 0.0, 1.0);
+        ring = max(dilated, fill_alpha) - fill_alpha;
     }
+    let ring_alpha = in.outline_color.a * ring;
 
-    // Premultiplied alpha output; gamma-encoded on raw UNORM targets so the
-    // hardware coverage blend runs on encoded bytes (browser/legacy look).
-    if uniforms.params.y == 1.0 {
-        final_color = linear_to_srgb(max(final_color, vec3<f32>(0.0)));
+    // Colours in the target's encoding: on raw UNORM targets the hardware
+    // coverage blend runs on encoded bytes (browser/legacy look), so the fill
+    // mixes with the stroke there too.
+    let raw = uniforms.params.y == 1.0;
+    let fill = select(in.color.rgb, linear_to_srgb(max(in.color.rgb, vec3<f32>(0.0))), raw);
+    let stroke = select(
+        in.outline_color.rgb,
+        linear_to_srgb(max(in.outline_color.rgb, vec3<f32>(0.0))),
+        raw
+    );
+    let shadow = select(
+        in.shadow_color.rgb,
+        linear_to_srgb(max(in.shadow_color.rgb, vec3<f32>(0.0))),
+        raw
+    );
+
+    if in.layer == LAYER_SHADOW {
+        return vec4<f32>(shadow, in.shadow_color.a * shadow_alpha);
     }
-    return vec4<f32>(final_color, final_alpha);
+    if in.layer == LAYER_OUTLINE {
+        return vec4<f32>(stroke, ring_alpha);
+    }
+    // The fill completes the partition its ring began. The ring left what
+    // lay beneath at (1 - ring_alpha) under stroke at ring_alpha; this alpha
+    // and colour, laid over that, leave the fill's share at fill paint and the
+    // ring's at stroke. The ring leaves at least the fill's share of the
+    // pixel, so alpha stays at or under the fill's own.
+    let alpha = in.color.a * fill_alpha / max(1.0 - ring_alpha, 1e-6);
+    return vec4<f32>(mix(fill, stroke, ring_alpha), alpha);
 }

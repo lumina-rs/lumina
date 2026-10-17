@@ -46,7 +46,14 @@ struct InstanceInput {
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1] original glyph UV bounds
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
     @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
+    @location(15) inst_layer: u32,                // GlyphLayer
 }
+
+// GlyphLayer: which layer of its glyph an instance paints. A run's instances
+// come a layer at a time, shadows, then rings, then fills.
+const LAYER_FILL: u32 = 0u;
+const LAYER_SHADOW: u32 = 1u;
+const LAYER_OUTLINE: u32 = 2u;
 
 // Vertex outputs
 struct VertexOutput {
@@ -65,6 +72,7 @@ struct VertexOutput {
     // the padded quad reaches past the rect, so it can be negative.
     @location(10) texel_pos: vec2<f32>,
     @location(11) @interpolate(flat) glyph_rect: vec4<f32>,
+    @location(12) @interpolate(flat) layer: u32,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -201,12 +209,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.texel_pos = (instance.inst_uv.xy - instance.inst_glyph_uv_bounds.xy)
         + vertex.uv * (instance.inst_uv.zw - instance.inst_uv.xy);
     out.glyph_rect = instance.inst_glyph_uv_bounds;
+    out.layer = instance.inst_layer;
 
     return out;
 }
 
 // Sample glyph alpha with offset (in pixels), returning 0 if outside UV bounds.
-// Always samples to satisfy WebGPU's uniform control flow requirement for textureSample.
+// The level is explicit, which WebGPU allows in non-uniform control flow, so
+// only the layer an instance paints takes its taps; the atlas has one level.
 fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
     let offset_uv = offset_px * uv_scale;
     let sample_uv = uv + offset_uv;
@@ -214,8 +224,7 @@ fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>
     // Clamp to bounds to ensure we don't sample neighbors in the atlas
     let clamped_uv = clamp(sample_uv, uv_bounds.xy, uv_bounds.zw);
 
-    // Always sample (WebGPU requires textureSample in uniform control flow)
-    let alpha = textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
+    let alpha = textureSampleLevel(glyph_atlas, glyph_sampler, clamped_uv, 0.0).r;
 
     // Mask to zero if outside bounds
     let epsilon = 0.0001;
@@ -270,7 +279,6 @@ fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4
 }
 
 // Shadow with optional blur (multi-sample for soft shadows).
-// Always runs all samples to satisfy WebGPU uniform control flow for textureSample.
 fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
     // Hard shadow - single sample
     let hard = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
@@ -285,17 +293,6 @@ fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>
 
     // Select hard or soft based on blur amount
     return select(soft, hard, blur < 0.5);
-}
-
-// Alpha composite helper: A over B (both non-premultiplied)
-// Returns non-premultiplied result
-fn alpha_over(a_rgb: vec3<f32>, a_a: f32, b_rgb: vec3<f32>, b_a: f32) -> vec4<f32> {
-    let out_a = a_a + b_a * (1.0 - a_a);
-    if out_a < 0.001 {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    let out_rgb = (a_rgb * a_a + b_rgb * b_a * (1.0 - a_a)) / out_a;
-    return vec4<f32>(out_rgb, out_a);
 }
 
 // Sample glyph alpha with bounds check - returns 0 if outside glyph region.
@@ -337,55 +334,39 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The outline and shadow taps sit at fractional offsets by design and keep
     // the filter; only the fill can land on a texel centre.
     let fill_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, sample_alpha_at(in.uv, in.uv_bounds));
-    let fill_final_alpha = in.color.a * fill_alpha;
 
-    // Build layers from back to front: shadow -> outline -> fill
-    var result = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-
-    // Layer 1: Shadow (back layer)
-    // Compute unconditionally to satisfy WebGPU uniform control flow for textureSample.
-    let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
-    if in.shadow_color.a > 0.0 {
-        let shadow_final_alpha = in.shadow_color.a * shadow_a;
-        result = vec4<f32>(in.shadow_color.rgb, shadow_final_alpha);
+    if in.layer == LAYER_SHADOW {
+        let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
+        return vec4<f32>(in.shadow_color.rgb, in.shadow_color.a * shadow_a);
     }
 
-    // Layer 2: Outline + fill as ONE partitioned coverage.
-    // The ring and the fill are nested coverages of the same shape — their
-    // union IS the dilated glyph — not independent alpha layers. Compositing
-    // them with alpha_over under-covers wherever both are fractional (dilated
-    // coverage 1.0, fill 0.5, same-color opaque stroke: true alpha is 1.0,
-    // alpha_over yields 0.75). At stroke widths >= a few px only a thin sliver
-    // of the ring is fractional, but at sub-pixel widths the ENTIRE stroke is,
-    // which renders as a translucent halo instead of a crisp fattening.
-    // Partition the pixel instead: fraction `fill_alpha` is fill paint,
-    // fraction `dilated - fill_alpha` is stroke paint, and the rest is
-    // uncovered. The ring grows outward only, so no stroke lies under the
-    // fill: a translucent fill shows what is behind the glyph, and a
-    // transparent one leaves it hollow. Accumulate premultiplied, then divide
-    // back to straight alpha for alpha_over.
-    // Note: outline_alpha() calls textureSample, which requires uniform control flow.
-    // Compute unconditionally and mask with outline_width to satisfy WebGPU validation.
-    let outline_a = outline_alpha(in.uv, max(in.outline_width, 0.001), in.uv_scale, in.uv_bounds);
+    // The ring and the fill are nested coverages of one shape — their union
+    // IS the dilated glyph — not independent alpha layers: laid over each
+    // other they under-cover wherever both are fractional (dilated coverage
+    // 1.0, fill 0.5, same-colour opaque stroke: true alpha 1.0, over gives
+    // 0.75), which at sub-pixel widths turns the whole stroke into a
+    // translucent halo. The pixel is partitioned instead: fraction `fill_alpha`
+    // is fill paint, `ring` stroke paint, the rest uncovered. The ring grows
+    // outward only, so no stroke lies under the fill: a translucent fill shows
+    // what is behind the glyph, and a transparent one leaves it hollow. The
+    // outline taps don't include the centre sample, so max() keeps the fill
+    // inside the dilation against tap-estimate noise.
+    var ring = 0.0;
     if in.outline_width > 0.0 {
-        // The outline taps don't include the center sample, so enforce the
-        // fill ⊆ dilated nesting against tap-estimate noise.
-        let dilated = max(outline_a, fill_alpha);
-        let ring_cov = dilated - fill_alpha;
-        let fill_a = in.color.a;
-        let stroke_a = in.outline_color.a;
-        let glyph_premult = in.outline_color.rgb * stroke_a * ring_cov
-            + in.color.rgb * fill_a * fill_alpha;
-        let glyph_a = stroke_a * ring_cov + fill_a * fill_alpha;
-        let glyph_rgb = glyph_premult / max(glyph_a, 0.001);
-
-        // The shadow stays an independent layer: it is offset/blurred content,
-        // not a coverage of the glyph shape.
-        result = alpha_over(glyph_rgb, glyph_a, result.rgb, result.a);
-    } else {
-        // Layer 3: Fill only (front layer)
-        result = alpha_over(in.color.rgb, fill_final_alpha, result.rgb, result.a);
+        let dilated = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds);
+        ring = max(dilated, fill_alpha) - fill_alpha;
+    }
+    let ring_a = in.outline_color.a * ring;
+    if in.layer == LAYER_OUTLINE {
+        return vec4<f32>(in.outline_color.rgb, ring_a);
     }
 
-    return result;
+    // The fill completes the partition its ring began. The ring left
+    // what lay beneath at (1 - ring_a) under stroke at ring_a; this alpha and
+    // colour, laid over that, leave the fill's share at fill paint and the
+    // ring's at stroke, where laying the fill over the ring would halo. The
+    // ring leaves at least the fill's share of the pixel, so alpha stays at or
+    // under the fill's own.
+    let alpha = in.color.a * fill_alpha / max(1.0 - ring_a, 1e-6);
+    return vec4<f32>(mix(in.color.rgb, in.outline_color.rgb, ring_a), alpha);
 }

@@ -136,6 +136,31 @@ pub struct TextInstance {
     pub clip_rect: [f32; 4],
 }
 
+/// Which layer of its glyph a styled glyph instance paints.
+///
+/// A styled run paints as CSS paints text: every glyph's shadow, then every
+/// glyph's outline ring, then every glyph's fill, so no glyph's shadow or
+/// ring lies over another glyph's fill. Its instances come a layer at a time
+/// in that order, every glyph in each ([`GlyphLayer::PAINT_ORDER`]).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphLayer {
+    /// The glyph's fill. Where it shares a pixel with its own outline ring, it
+    /// completes the coverage the ring began there, so a stroke narrower than
+    /// a pixel fattens the glyph instead of haloing it.
+    Fill = 0,
+    /// The glyph's drop shadow.
+    Shadow = 1,
+    /// The glyph's outline ring: the glyph grown by the outline's width, less
+    /// the glyph.
+    Outline = 2,
+}
+
+impl GlyphLayer {
+    /// The order a styled run paints its layers in.
+    pub const PAINT_ORDER: [Self; 3] = [Self::Shadow, Self::Outline, Self::Fill];
+}
+
 /// Instance data for a styled text glyph quad with outline and shadow effects.
 ///
 /// This is an extended version of [`TextInstance`] that supports:
@@ -183,6 +208,8 @@ pub struct StyledTextInstance {
     /// Fragments outside this rect are discarded in the fragment shader.
     /// [`NO_CLIP`] clips nothing.
     pub clip_rect: [f32; 4],
+    /// The [`GlyphLayer`] this instance paints, as its number.
+    pub layer: u32,
 }
 
 impl StyledTextInstance {
@@ -269,6 +296,12 @@ impl StyledTextInstance {
                 offset: 176,
                 shader_location: 14,
             },
+            // layer - location 15
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 192,
+                shader_location: 15,
+            },
         ],
     };
 
@@ -288,6 +321,7 @@ impl StyledTextInstance {
             glyph_uv_bounds: uv, // Same as uv when no expansion
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            layer: GlyphLayer::Fill as u32,
         }
     }
 
@@ -320,6 +354,7 @@ impl StyledTextInstance {
             glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            layer: GlyphLayer::Fill as u32,
         }
     }
 
@@ -327,6 +362,14 @@ impl StyledTextInstance {
     #[inline]
     pub const fn z(mut self, z: f32) -> Self {
         self.z_index[0] = z;
+        self
+    }
+
+    /// This instance painting `layer` of its glyph.
+    #[inline]
+    #[must_use]
+    pub const fn on_layer(mut self, layer: GlyphLayer) -> Self {
+        self.layer = layer as u32;
         self
     }
 
@@ -411,6 +454,7 @@ impl StyledTextInstance {
             glyph_uv_bounds: self.glyph_uv_bounds, // UV bounds don't scale
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
+            layer: self.layer,
         }
     }
 }
@@ -1634,6 +1678,8 @@ pub struct SdfTextInstance {
     /// fragment-shader clipping (scroll views, Overflow::Hidden). The default,
     /// [`NO_CLIP`], clips nothing.
     pub clip_rect: [f32; 4],
+    /// The [`GlyphLayer`] this instance paints, as its number.
+    pub layer: u32,
 }
 
 impl SdfTextInstance {
@@ -1720,6 +1766,12 @@ impl SdfTextInstance {
                 offset: 176,
                 shader_location: 14,
             },
+            // layer - location 15
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 192,
+                shader_location: 15,
+            },
         ],
     };
 
@@ -1745,6 +1797,7 @@ impl SdfTextInstance {
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            layer: GlyphLayer::Fill as u32,
         }
     }
 
@@ -1777,6 +1830,7 @@ impl SdfTextInstance {
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            layer: GlyphLayer::Fill as u32,
         }
     }
 
@@ -1784,6 +1838,14 @@ impl SdfTextInstance {
     #[inline]
     pub const fn z(mut self, z: f32) -> Self {
         self.z_index[0] = z;
+        self
+    }
+
+    /// This instance painting `layer` of its glyph.
+    #[inline]
+    #[must_use]
+    pub const fn on_layer(mut self, layer: GlyphLayer) -> Self {
+        self.layer = layer as u32;
         self
     }
 
@@ -1860,6 +1922,7 @@ impl SdfTextInstance {
             glyph_uv_bounds: self.glyph_uv_bounds,
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
+            layer: self.layer,
         }
     }
 }
@@ -1867,6 +1930,29 @@ impl SdfTextInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text shaders pick what an instance paints by comparing its layer
+    /// with constants of their own; one out of step would paint a glyph's
+    /// shadow as its fill.
+    #[test]
+    fn glyph_layers_match_the_shader_constants() {
+        for (name, shader) in [
+            ("styled_text.wgsl", include_str!("shaders/styled_text.wgsl")),
+            ("sdf_text.wgsl", include_str!("shaders/sdf_text.wgsl")),
+        ] {
+            for (constant, layer) in [
+                ("LAYER_FILL", GlyphLayer::Fill),
+                ("LAYER_SHADOW", GlyphLayer::Shadow),
+                ("LAYER_OUTLINE", GlyphLayer::Outline),
+            ] {
+                let declaration = format!("const {constant}: u32 = {}u;", layer as u32);
+                assert!(
+                    shader.contains(&declaration),
+                    "{name} should declare `{declaration}`"
+                );
+            }
+        }
+    }
 
     /// The shaders' test, `x <= p < x + width`, run in f32: the far edge
     /// stays finite, and content far left of, above or past any target
@@ -2265,8 +2351,9 @@ mod tests {
         // StyledTextInstance: 11 vec4 + 2 vec2 = 176 bytes
         // position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) +
         // outline_color(4) + outline_params(4) + shadow_color(4) + shadow_params(4) +
-        // glyph_uv_bounds(4) + z_index(4) = 48 f32 = 192 bytes
-        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 192);
+        // glyph_uv_bounds(4) + z_index(4) + clip_rect(4) = 48 f32 = 192 bytes,
+        // + layer (u32) = 196 bytes
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 196);
     }
 
     #[test]
@@ -2324,8 +2411,8 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_size_matches_expected() {
-        // SdfTextInstance: StyledTextInstance's 176-byte layout + clip_rect
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 192);
+        // SdfTextInstance: StyledTextInstance's layout, field for field
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 196);
     }
 
     #[test]

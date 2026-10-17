@@ -104,6 +104,7 @@ pub(crate) fn scale_styled_glyph(
         glyph_uv_bounds: inst.glyph_uv_bounds,
         z_index: inst.z_index,
         clip_rect: inst.clip_rect,
+        layer: inst.layer,
     }
 }
 
@@ -203,6 +204,7 @@ mod tests {
             glyph_uv_bounds: [0.0; 4],
             z_index: [0.0; 4],
             clip_rect: crate::backend::buffers::NO_CLIP,
+            layer: crate::backend::buffers::GlyphLayer::Fill as u32,
         };
         let origin = [100.0, 200.0];
         let result = scale_styled_glyph(&inst, 2.0, origin);

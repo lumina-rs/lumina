@@ -502,7 +502,7 @@ impl TextSelection {
     }
 }
 
-use crate::backend::buffers::{StyledTextInstance, TextInstance};
+use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
 use super::snap::snap_origin;
@@ -513,6 +513,20 @@ use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
 
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
+
+/// `glyphs`, one instance each, repeated a layer at a time in the order a run
+/// in `style` paints them.
+fn in_paint_order<T: Copy>(
+    glyphs: &[T],
+    style: &TextStyle,
+    on_layer: impl Fn(T, GlyphLayer) -> T,
+) -> Vec<T> {
+    let on_layer = &on_layer;
+    style
+        .layers()
+        .flat_map(|layer| glyphs.iter().map(move |&glyph| on_layer(glyph, layer)))
+        .collect()
+}
 
 /// Text rendering context.
 ///
@@ -1729,7 +1743,10 @@ impl TextRenderer {
     ///
     /// Returns [`StyledTextInstance`] quads for rendering with the
     /// [`StyledTextPipeline`]. Use this for titles, menu text, and
-    /// other stylized text that needs outlines or shadows.
+    /// other stylized text that needs outlines or shadows. They come a layer
+    /// at a time in the order the run paints them, every glyph in each
+    /// ([`GlyphLayer`]), so drawn in order every shadow lies under every ring
+    /// and every ring under every fill.
     ///
     /// # Arguments
     /// * `buffer` - The shaped text buffer
@@ -1844,7 +1861,7 @@ impl TextRenderer {
             }
         }
 
-        instances
+        in_paint_order(&instances, &style, StyledTextInstance::on_layer)
     }
 
     /// Prepares text with per-character instances for animation.
@@ -1886,40 +1903,6 @@ impl TextRenderer {
         // This is the same as prepare_buffer, but guaranteed to be in character order
         // (which prepare_buffer already does, but this method makes the contract explicit)
         self.prepare_buffer(buffer, atlas, queue, position, color)
-    }
-
-    /// Prepares styled text with per-character instances for animation.
-    ///
-    /// Combines styled rendering (outlines, shadows) with per-character
-    /// access for animated reveals and effects.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let style = TextStyle::new()
-    ///     .fill([1.0, 1.0, 1.0, 1.0])
-    ///     .outline([0.0, 0.0, 0.0, 1.0], 1.5);
-    ///
-    /// let char_instances = text_renderer.prepare_buffer_styled_per_char(
-    ///     &buffer, atlas, queue, [100.0, 200.0], style,
-    /// );
-    ///
-    /// // Animate each character
-    /// for (i, inst) in char_instances.iter_mut().enumerate() {
-    ///     let t = calculate_reveal_progress(i, time);
-    ///     inst.color[3] *= t; // Fade in
-    ///     inst.outline_color[3] *= t;
-    /// }
-    /// ```
-    pub fn prepare_buffer_styled_per_char(
-        &mut self,
-        buffer: &Buffer,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        position: [f32; 2],
-        style: TextStyle,
-    ) -> Vec<StyledTextInstance> {
-        // Same as prepare_buffer_styled - instances are already in character order
-        self.prepare_buffer_styled(buffer, atlas, queue, position, style)
     }
 
     /// Measures the size of text without rendering.
@@ -2842,7 +2825,9 @@ impl TextRenderer {
         instances
     }
 
-    /// Prepares styled SDF text with outline and shadow effects.
+    /// Prepares styled SDF text with outline and shadow effects, a layer at a
+    /// time in the order the run paints them, as
+    /// [`prepare_buffer_styled`](Self::prepare_buffer_styled) does.
     ///
     /// # Arguments
     /// * `buffer` - The shaped text buffer
@@ -3004,7 +2989,7 @@ impl TextRenderer {
             }
         }
 
-        instances
+        in_paint_order(&instances, &style, SdfTextInstance::on_layer)
     }
 
     /// Gets font data bytes for a font ID.

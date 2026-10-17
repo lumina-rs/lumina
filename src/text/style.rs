@@ -1,6 +1,7 @@
 //! Text styling options for stylized UI rendering.
 
 use super::TextTransform;
+use crate::backend::buffers::GlyphLayer;
 
 /// Text styling options for stylized UI rendering.
 ///
@@ -145,6 +146,20 @@ impl TextStyle {
             || self.transform.rotation != 0.0
             || self.transform.scale != (1.0, 1.0)
     }
+
+    /// The layers a glyph in this style paints, in the order a run paints
+    /// them ([`GlyphLayer::PAINT_ORDER`]); a layer with no paint is left out.
+    pub fn layers(&self) -> impl Iterator<Item = GlyphLayer> {
+        let shadow = self.shadow_color[3] > 0.0;
+        let outline = self.outline_width > 0.0 && self.outline_color[3] > 0.0;
+        GlyphLayer::PAINT_ORDER
+            .into_iter()
+            .filter(move |layer| match layer {
+                GlyphLayer::Shadow => shadow,
+                GlyphLayer::Outline => outline,
+                GlyphLayer::Fill => true,
+            })
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +175,21 @@ mod tests {
         assert_eq!(style.shadow_color, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(style.shadow_offset, [0.0, 0.0]);
         assert_eq!(style.shadow_blur, 0.0);
+    }
+
+    #[test]
+    fn a_style_paints_the_layers_it_has_paint_for_shadow_first() {
+        let layers = |style: TextStyle| style.layers().collect::<Vec<_>>();
+        assert_eq!(layers(TextStyle::new()), [GlyphLayer::Fill]);
+        let both = TextStyle::new()
+            .shadow([0.0, 0.0, 0.0, 0.5], [2.0, 2.0])
+            .outline([0.0, 0.0, 0.0, 1.0], 1.0);
+        assert_eq!(
+            layers(both),
+            [GlyphLayer::Shadow, GlyphLayer::Outline, GlyphLayer::Fill]
+        );
+        let clear_outline = TextStyle::new().outline([0.0, 0.0, 0.0, 0.0], 3.0);
+        assert_eq!(layers(clear_outline), [GlyphLayer::Fill]);
     }
 
     #[test]

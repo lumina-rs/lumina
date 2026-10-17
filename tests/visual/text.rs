@@ -4,10 +4,11 @@
 //! is predicted from coverages read off simpler renders in the same run. The
 //! text drawn plain in white on black gives the glyph's coverage `c` at each
 //! pixel, and a hard shadow is that coverage moved by its offset. An outline
-//! drawn in the fill's own colour gives the dilated coverage `D`. The styled
-//! shader composites fill over outline over shadow in straight alpha, which is
-//! each laid over the frame in turn, so the predictions hold to within a level
-//! of rounding on any GPU. The scenes go to review (`lumina::testing::capture`).
+//! drawn in the fill's own colour gives the dilated coverage `D`. A styled
+//! line lays every glyph's shadow, then every glyph's ring, then every glyph's
+//! fill over the frame in straight alpha, so the predictions hold to within a
+//! level of rounding on any GPU. The scenes go to review
+//! (`lumina::testing::capture`).
 
 use crate::common::coverage::Coverage;
 use crate::common::frame::{Frame, linear_rgb, over};
@@ -207,19 +208,46 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
         )
     }
     let background = Color::rgb(124, 149, 170);
-    draw(
-        &mut context(),
-        background,
-        &[(Label::new("Soft Shadow"), &shadowed)],
-    )
-    .capture("styled_text/blurred_shadow");
+
+    // The whole line: every glyph's fill over the shadows of all of them.
+    // Where two glyphs' blurs meet, each glyph's shadow lies over the other's
+    // at 0.6, and a coverage `u` read at full alpha cannot say how it splits
+    // between them: the line's shadow there lies between 0.6 × u (one glyph's
+    // alone) and 1 − (1 − u)^0.6 (many glyphs' faint ones). It is read off the
+    // blue channel, where the background lies farthest from the black, and
+    // held to those bounds; the fill lies over it to within a level.
+    let mut ctx = context();
+    let line = Label::new("Soft Shadow");
+    let frame = draw(&mut ctx, background, &[(line, &shadowed)]);
+    frame.capture("styled_text/blurred_shadow");
+    let plain = coverage_of(&mut ctx, line);
+    let soft = inked(&mut ctx, line, &shadow_alone);
+    let ground = linear_rgb(background);
+    let edge = 0.5 / 255.0;
+    frame.assert_stores(
+        ROUNDING,
+        "white text over the shadows of all its glyphs",
+        |x, y| {
+            let (u, p) = (
+                soft.at(i64::from(x), i64::from(y)),
+                plain.at(i64::from(x), i64::from(y)),
+            );
+            if p >= 1.0 - edge {
+                return Some(WHITE);
+            }
+            let stored = 1.0 - (frame.linear(x, y)[2] - p) / ((1.0 - p) * ground[2]);
+            let u = u.clamp(0.0, 1.0);
+            let (least, most) = (0.6 * u, 1.0 - (1.0 - u).powf(0.6));
+            let shadow = stored.clamp(least, most.max(least));
+            Some(over(over(ground, BLACK, shadow), WHITE, p))
+        },
+    );
 
     // The glyph is the first in its context, on the atlas's first shelf: a
     // sample at its top edge blends in the gutter above it, as on any shelf.
     let mut ctx = context();
-    // One glyph: each glyph draws its shadow and then its fill, so a shadow
-    // reaching back over the glyph before it would darken that glyph's fill
-    // (`a_text_s_shadows_lie_under_all_its_glyphs`).
+    // One glyph: a line's glyphs lay their shadows over each other where
+    // their blurs meet, which this average of one glyph does not model.
     let glyph = Label::new("S");
     let frame = draw(&mut ctx, background, &[(glyph, &shadowed)]);
     let plain = coverage_of(&mut ctx, glyph);
@@ -276,14 +304,11 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
 }
 
 /// A text's shadows lie under all of its glyphs, as CSS paints a text
-/// shadow under the whole text.
-///
-/// They do not: each glyph's quad draws its shadow and then its fill, so a
-/// shadow reaching back over the glyph drawn before it (a negative offset, or
-/// a blur wider than the offset) darkens that glyph's fill.
+/// shadow under the whole text: a shadow reaching back over the glyph before
+/// it (a negative offset, or a blur wider than the offset) leaves that
+/// glyph's fill whole.
 #[test]
 #[ignore = "requires GPU backend"]
-#[should_panic(expected = "a text's shadows lie under all of its glyphs")]
 fn a_text_s_shadows_lie_under_all_its_glyphs() {
     let mut ctx = context();
     let label = Label::new("Hard Shadow");
@@ -305,6 +330,36 @@ fn a_text_s_shadows_lie_under_all_its_glyphs() {
             let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x + 6, y));
             Some(over(shadowed, WHITE, c.at(x, y)))
         },
+    );
+}
+
+/// A text's outline rings lie under all of its glyphs, as an outline renders
+/// under the fill: a ring reaching over the next glyph or the one before
+/// leaves that glyph's fill whole. Tightly spaced glyphs under a 6 px ring
+/// put every glyph's ring over its neighbours.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_text_s_outline_rings_lie_under_all_its_glyphs() {
+    const SPACING: f32 = -4.0;
+    let mut ctx = context();
+    let label = Label::new("AVAW");
+    let frame = draw(
+        &mut ctx,
+        Color::rgb(124, 149, 170),
+        &[(label, &|text| {
+            text.color(Color::WHITE)
+                .letter_spacing(SPACING)
+                .outline([0.0, 0.0, 0.0, 1.0], 6.0)
+        })],
+    );
+    let c = inked(&mut ctx, label, &|text, ink| {
+        text.color(ink).letter_spacing(SPACING)
+    });
+    let edge = 0.5 / 255.0;
+    frame.assert_stores(
+        ROUNDING,
+        "a text's outline rings lie under all of its glyphs",
+        |x, y| (c.at(i64::from(x), i64::from(y)) >= 1.0 - edge).then_some(WHITE),
     );
 }
 

@@ -31,15 +31,17 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use crate::backend::buffers::{StyledTextInstance, TextInstance};
+use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::cache_budget::{Stamped, evict_unused};
 use crate::text::SCREEN_GLYPHS;
 use crate::text::shelf_packer::AtlasRows;
 
 /// Bytes of instances kept for runs the last frame did not draw: a screen of
-/// glyphs at the larger instance size, the styled one.
-const UNUSED_INSTANCE_BUDGET: u64 =
-    (SCREEN_GLYPHS * std::mem::size_of::<StyledTextInstance>()) as u64;
+/// glyphs at the larger cost per glyph, the styled one, an instance for each
+/// layer it paints.
+const UNUSED_INSTANCE_BUDGET: u64 = (SCREEN_GLYPHS
+    * GlyphLayer::PAINT_ORDER.len()
+    * std::mem::size_of::<StyledTextInstance>()) as u64;
 
 /// Cached text instances — either plain or styled.
 #[derive(Debug, Clone)]
@@ -765,6 +767,7 @@ mod tests {
             glyph_uv_bounds: [0.0; 4],
             z_index: [0.0; 4],
             clip_rect: crate::backend::buffers::NO_CLIP,
+            layer: crate::backend::buffers::GlyphLayer::Fill as u32,
         };
         cache.insert(
             42,
