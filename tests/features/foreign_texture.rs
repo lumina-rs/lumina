@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use lumina::api::{Color, Filter, Overflow, View};
+use lumina::api::{Color, Filter, Overflow, View, srgb_u8_to_linear};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;
-use lumina::testing::GoldenTest;
 use lumina::{ForeignTextureId, Radius};
 
+use crate::common::frame::Frame;
 use crate::common::pixel_at;
 
 const W: u32 = 200;
@@ -171,34 +171,24 @@ fn a_foreign_texture_is_its_views_image_on_the_clipped_path() {
 
     let tree = clipped_viewport(viewport, 0.0);
     let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let frame = Frame::new(pixels, W, H);
+    frame.capture("foreign_texture/clipped_viewport");
 
-    // Copied 1:1 inside the panel, clear of the badge.
-    assert_texels_copied(&pixels, [40, 30, 16, 16]);
-    assert_texels_copied(&pixels, [100, 90, 16, 16]);
-    // The panel clips what overflows it.
-    assert_near(&pixels, 150, 60, background(), "right of the panel");
-    assert_near(&pixels, 60, 130, background(), "below the panel");
-    // A later sibling paints over the foreign content.
-    assert_near(
-        &pixels,
-        BADGE[0] + BADGE[2] / 2,
-        BADGE[1] + BADGE[3] / 2,
-        [255; 4],
-        "badge",
-    );
-
-    let result = GoldenTest::from_env("tests/golden")
-        .with_subdir("foreign_texture")
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info())
-        .compare("clipped_viewport", &pixels, W, H)
-        .expect("Golden comparison failed");
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+    // Copied 1:1 inside the panel, which clips what overflows it, with the
+    // later badge painted over it.
+    let within = |[left, top, width, height]: [u32; 4], x: u32, y: u32| {
+        (left..left + width).contains(&x) && (top..top + height).contains(&y)
+    };
+    frame.assert_stores(1, "the clipped viewport", |x, y| {
+        let stored = if within(BADGE, x, y) {
+            [255; 4]
+        } else if within(PANEL, x, y) {
+            located_texel(x - PANEL[0], y - PANEL[1])
+        } else {
+            background()
+        };
+        Some([0, 1, 2].map(|c| srgb_u8_to_linear(stored[c])))
+    });
 }
 
 /// A rounded `Overflow::Hidden` ancestor clips through an alpha mask. The

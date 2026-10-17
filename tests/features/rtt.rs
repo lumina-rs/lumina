@@ -4,22 +4,14 @@
 //! RTT prevents font atlas exhaustion by rendering at 100% scale to an offscreen
 //! texture, then compositing with the transform applied.
 
+use crate::common::frame::{Frame, over};
 use lumina::api::{Color, Quad, Style, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::{Rect, RenderTransform, ViewTree};
-use lumina::testing::GoldenTest;
 use lumina::{Radius, Space};
 
 const TEST_WIDTH: u32 = 400;
 const TEST_HEIGHT: u32 = 300;
-const GOLDEN_SUBDIR: &str = "rtt";
-
-fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
-    GoldenTest::from_env("tests/golden")
-        .with_subdir(GOLDEN_SUBDIR)
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info())
-}
 
 // =============================================================================
 // Unit Tests (no GPU required)
@@ -222,123 +214,242 @@ fn needs_rtt_threshold_edge_cases() {
 }
 
 // =============================================================================
-// Golden Tests (require GPU backend)
+// A tree's image, composited where its transform puts it
 // =============================================================================
+//
+// Each scene below is predicted pixel by pixel from its trees drawn directly:
+// an image of a tree is the tree's content, resampled where the transform puts
+// it and faded by its opacity, over whatever lies beneath.
 
-/// Test: Button with text at 0.98 scale (RTT prevents text wrapping).
-///
-/// This is the primary use case: a modal animation where scale is slightly
-/// less than 1.0. Without RTT, text would wrap incorrectly.
+/// `tree` drawn directly over `clear`, in a context of its own: a context that
+/// has drawn other text can draw that text again in place of the tree's
+/// (`text_caches::a_frame_of_cached_runs_draws_its_own_text`).
+fn drawn_alone(tree: &ViewTree, clear: wgpu::Color) -> Frame {
+    assert!(!tree.needs_rtt(), "a reference draws its tree directly");
+    let pixels = text_context()
+        .render_view_tree(tree, clear)
+        .expect("render");
+    Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT)
+}
+
+/// A tree's content as premultiplied linear colour and coverage, read from the
+/// tree drawn alone and untransformed over black (the premultiplied colour
+/// itself) and over white (that plus 1 − coverage).
+struct Layer {
+    /// The tree drawn over black.
+    drawn: Frame,
+    alpha: Vec<f32>,
+    bounds: Rect,
+}
+
+impl Layer {
+    fn read(tree: &ViewTree) -> Self {
+        let bounds = tree.cached_bounds().expect("a laid-out tree");
+        assert_eq!(
+            bounds,
+            Rect::new(0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32),
+            "the trees here fill the frame, so a layer is a frame"
+        );
+        let black = drawn_alone(tree, wgpu::Color::BLACK);
+        let white = drawn_alone(tree, wgpu::Color::WHITE);
+        Self {
+            alpha: black
+                .coordinates()
+                .map(|(x, y)| {
+                    let (under_black, under_white) = (black.linear(x, y), white.linear(x, y));
+                    let lift: f32 = (0..3).map(|c| under_white[c] - under_black[c]).sum();
+                    1.0 - lift / 3.0
+                })
+                .collect(),
+            drawn: black,
+            bounds,
+        }
+    }
+
+    /// The layer filtered bilinearly at `(x, y)`, in pixels, as the GPU
+    /// samples an image of it: in linear light, clamped at its edges.
+    fn sample(&self, x: f32, y: f32) -> ([f32; 3], f32) {
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let texel = |dx: f32, dy: f32| {
+            let tx = (x0 + dx).clamp(0.0, (TEST_WIDTH - 1) as f32) as u32;
+            let ty = (y0 + dy).clamp(0.0, (TEST_HEIGHT - 1) as f32) as u32;
+            (tx, ty)
+        };
+        let taps = [
+            (texel(0.0, 0.0), (1.0 - fx) * (1.0 - fy)),
+            (texel(1.0, 0.0), fx * (1.0 - fy)),
+            (texel(0.0, 1.0), (1.0 - fx) * fy),
+            (texel(1.0, 1.0), fx * fy),
+        ];
+        let color = [0, 1, 2].map(|c| {
+            taps.iter()
+                .map(|&((x, y), w)| self.drawn.linear(x, y)[c] * w)
+                .sum()
+        });
+        let alpha = taps
+            .iter()
+            .map(|&((x, y), w)| self.alpha[(y * TEST_WIDTH + x) as usize] * w)
+            .sum();
+        (color, alpha)
+    }
+
+    /// What pixel `(x, y)` stores with the layer drawn as one image by
+    /// `transform` over `under`, or `None` within a pixel of the image's
+    /// edge, where the image quad's own coverage is partial. The image is
+    /// the tree's bounds scaled about their centre, then moved by the offset.
+    fn composite(
+        &self,
+        transform: RenderTransform,
+        under: [f32; 3],
+        (x, y): (u32, u32),
+    ) -> Option<[f32; 3]> {
+        assert!(
+            transform.pivot.is_none(),
+            "the scenes scale about the centre"
+        );
+        let bounds = self.bounds;
+        let (cx, cy) = (
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        );
+        let scale = transform.scale;
+        let dest = Rect::new(
+            cx + (bounds.x - cx) * scale + transform.offset.0,
+            cy + (bounds.y - cy) * scale + transform.offset.1,
+            bounds.width * scale,
+            bounds.height * scale,
+        );
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let margin = |low: f32, extent: f32, at: f32| (at - low).min(low + extent - at);
+        let inset = margin(dest.x, dest.width, px).min(margin(dest.y, dest.height, py));
+        if inset < -1.0 {
+            return Some(under);
+        }
+        if inset < 1.0 {
+            return None;
+        }
+        let (color, alpha) = self.sample(
+            (px - dest.x) / dest.width * self.bounds.width,
+            (py - dest.y) / dest.height * self.bounds.height,
+        );
+        let opacity = transform.opacity;
+        Some([0, 1, 2].map(|c| under[c] * (1.0 - alpha * opacity) + color[c] * opacity))
+    }
+}
+
+/// Pixels of white ink — every channel past 200 — in `frame`. On these
+/// scenes' dark and saturated fills only their labels are white, so a frame
+/// predicted from a reference with none would check no text.
+fn white_ink(frame: &Frame) -> usize {
+    frame
+        .coordinates()
+        .filter(|&(x, y)| frame.at(x, y)[..3].iter().all(|&c| c > 200))
+        .count()
+}
+
+/// A headless context with text, the size of the frame.
+fn text_context() -> HeadlessContext {
+    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
+    pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext")
+}
+
+/// `root` laid out at `width` × [`TEST_HEIGHT`] with `ctx`'s text renderer.
+fn laid_out(ctx: &mut HeadlessContext, root: View, width: f32) -> ViewTree {
+    let mut tree = ViewTree::new(root).expect("Failed to create tree");
+    let text_renderer = ctx
+        .compositor_mut()
+        .text_renderer_mut()
+        .expect("text renderer");
+    tree.compute_layout_with_text(width, TEST_HEIGHT as f32, text_renderer)
+        .expect("Layout failed");
+    tree
+}
+
+/// A full-frame container centring `child`.
+fn centring(child: View) -> View {
+    View::new()
+        .style(
+            Style::new()
+                .width(TEST_WIDTH as f32)
+                .height(TEST_HEIGHT as f32)
+                .center(),
+        )
+        .child(child)
+}
+
+/// Levels a frame may stray from its prediction: a level of rounding in the
+/// reference the prediction reads and one in the image's own 8-bit target, and
+/// the GPU's filter weights, which hardware keeps to 8 bits of fraction or
+/// fewer.
+const IMAGE_TOLERANCE: u8 = 2;
+
+/// A button with text under scale 0.98 and opacity 0.95, the start of a
+/// modal's entrance, draws as one image of the tree at full layout size: the
+/// label is laid out and rasterized once, so it cannot rewrap, and the image
+/// is scaled about the tree's centre and faded.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_rtt_scaled_button() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Create a button with text that exactly fits
+fn a_scaled_trees_image_is_its_content_resampled_and_faded() {
+    let mut ctx = text_context();
     let button = View::new()
         .style(
             Style::new()
                 .width(150.0)
                 .height(40.0)
-                .background(Color::srgb(0.2, 0.5, 0.8))
+                .background(Color::rgb(51, 128, 204))
                 .corner_radius(Radius::Px(8.0))
                 .padding(Space::Px(10.0)),
         )
         .text("Cancel")
         .text_color(Color::WHITE)
         .font_size(18.0);
+    let mut tree = laid_out(&mut ctx, centring(button), TEST_WIDTH as f32);
+    let layer = Layer::read(&tree);
+    assert!(white_ink(&layer.drawn) > 20, "the button shows its label");
 
-    let container = View::new()
-        .style(
-            Style::new()
-                .width(TEST_WIDTH as f32)
-                .height(TEST_HEIGHT as f32)
-                .center(),
-        )
-        .child(button);
-
-    let mut tree = ViewTree::new(container).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-
-    // Apply 0.98 scale (modal appearing)
-    tree.set_transform(RenderTransform::new().scale(0.98).opacity(0.95));
-
-    // Render using the new ViewTree rendering methods (automatic RTT)
+    let transform = RenderTransform::new().scale(0.98).opacity(0.95);
+    tree.set_transform(transform);
     let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("scaled_button", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+    let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
+    frame.capture("rtt/scaled_button");
+    frame.assert_stores(IMAGE_TOLERANCE, "the button's image", |x, y| {
+        layer.composite(transform, [0.0; 3], (x, y))
+    });
 }
 
-/// Test: RTT with z-interleaving (main UI + scrim + modal).
-///
-/// Verifies that RTT textures composite at the correct z-position,
-/// interleaved with regular quads: the main UI at z 0, the scrim over it at
-/// z 10, and the modal's image above both at the modal tree's z.
+/// An image composites at its tree's z among the frame's other quads: the
+/// main UI at z 0, a half-black scrim over it at z 10, and the modal's image
+/// at the modal tree's z 20, above both.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_rtt_z_interleaving() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Main UI tree (no transform - direct rendering)
+fn a_trees_image_composites_at_the_trees_z() {
+    let mut ctx = text_context();
     let main_content = View::new()
         .style(
             Style::new()
                 .width(TEST_WIDTH as f32)
                 .height(TEST_HEIGHT as f32)
-                .background(Color::srgb(0.15, 0.15, 0.2))
+                .background(Color::rgb(38, 38, 51))
                 .center(),
         )
         .text("Main Content")
         .text_color(Color::srgba(1.0, 1.0, 1.0, 0.8))
         .font_size(24.0);
-
-    let mut main_tree = ViewTree::new(main_content).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        main_tree
-            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-
-    // Scrim (regular quad - no RTT)
+    let main_tree = laid_out(&mut ctx, main_content, TEST_WIDTH as f32);
     let scrim = Quad::new()
         .at(0.0, 0.0)
         .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .z(10.0)
         .color(Color::srgba(0.0, 0.0, 0.0, 0.5));
-
-    // Modal tree (with scale transform - needs RTT)
+    let scrims = [scrim];
     let modal = View::new()
         .style(
             Style::new()
                 .width(200.0)
                 .height(120.0)
-                .background(Color::srgb(0.25, 0.25, 0.3))
+                .background(Color::rgb(64, 64, 77))
                 .corner_radius(Radius::Px(12.0))
                 .padding(Space::Px(16.0))
                 .center(),
@@ -346,135 +457,71 @@ fn golden_rtt_z_interleaving() {
         .text("Modal Dialog")
         .text_color(Color::WHITE)
         .font_size(18.0);
+    let mut modal_tree = laid_out(
+        &mut ctx,
+        centring(modal).with_style(|s| s.z_index(20.0)),
+        TEST_WIDTH as f32,
+    );
 
-    let modal_container = View::new()
-        .style(
-            Style::new()
-                .width(TEST_WIDTH as f32)
-                .height(TEST_HEIGHT as f32)
-                .z_index(20.0)
-                .center(),
-        )
-        .child(modal);
-
-    let mut modal_tree = ViewTree::new(modal_container).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        modal_tree
-            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-    modal_tree.set_transform(RenderTransform::new().scale(0.95));
-
-    // Render all three layers
+    let main = drawn_alone(&main_tree, wgpu::Color::BLACK);
+    let layer = Layer::read(&modal_tree);
+    assert!(white_ink(&main) > 20, "the main UI shows its text");
+    assert!(white_ink(&layer.drawn) > 20, "the modal shows its text");
+    let transform = RenderTransform::new().scale(0.95);
+    modal_tree.set_transform(transform);
     let pixels = ctx
         .frame(wgpu::Color::BLACK)
         .view_tree(&main_tree)
-        .quads(&[scrim])
+        .quads(&scrims)
         .view_tree(&modal_tree)
         .render()
         .unwrap();
-    let (width, height) = ctx.dimensions();
+    let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
+    frame.capture("rtt/z_interleaving");
 
-    // The modal's image sits above the scrim, so its fill shows undimmed, while
-    // the main UI around it is dimmed. Sampled clear of both trees' text.
-    let pixel = |x: u32, y: u32| {
-        let i = ((y * width + x) * 4) as usize;
-        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    let expected = |x, y| {
+        let dimmed = over(main.linear(x, y), [0.0; 3], 0.5);
+        layer.composite(transform, dimmed, (x, y))
     };
-    // srgb(0.25, 0.25, 0.3) and srgb(0.15, 0.15, 0.2) as stored bytes.
-    let modal_fill: [u8; 3] = [64, 64, 77];
-    let inside_modal = pixel(200, 200);
-    assert!(
-        inside_modal
-            .iter()
-            .zip(modal_fill)
-            .all(|(got, want)| got.abs_diff(want) <= 2),
-        "the modal draws above the scrim: {inside_modal:?}, fill {modal_fill:?}"
-    );
-    let main_fill: [u8; 3] = [38, 38, 51];
-    let beside_modal = pixel(20, 20);
-    assert!(
-        beside_modal[2] + 10 < main_fill[2],
-        "the scrim dims the main UI: {beside_modal:?}, fill {main_fill:?}"
-    );
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("z_interleaving", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+    frame.assert_stores(
+        IMAGE_TOLERANCE,
+        "the modal's image over the scrim over the main UI",
+        expected,
     );
 }
 
-/// Test: Multiple trees, some RTT, some direct.
-///
-/// Verifies that rendering correctly routes trees to RTT or direct
-/// rendering based on their transform.
+/// In one frame an untransformed tree draws directly and a scale 0.9,
+/// opacity 0.8 tree draws as an image, each in place.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_rtt_mixed_trees() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Tree 1: No transform (direct rendering)
-    let box1 = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(80.0)
-                .background(Color::srgb(0.8, 0.2, 0.2))
-                .center(),
-        )
-        .text("Direct")
-        .text_color(Color::WHITE)
-        .font_size(14.0);
-
-    let container1 = View::new()
+fn trees_with_and_without_a_transform_share_a_frame() {
+    let mut ctx = text_context();
+    let labelled_box = |color: Color, label: &str| {
+        View::new()
+            .style(
+                Style::new()
+                    .width(100.0)
+                    .height(80.0)
+                    .background(color)
+                    .center(),
+            )
+            .text(label)
+            .text_color(Color::WHITE)
+            .font_size(14.0)
+    };
+    let direct_root = View::new()
         .style(
             Style::new()
                 .width(TEST_WIDTH as f32 / 2.0)
                 .height(TEST_HEIGHT as f32)
                 .center(),
         )
-        .child(box1);
-
-    let mut tree1 = ViewTree::new(container1).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        tree1
-            .compute_layout_with_text(TEST_WIDTH as f32 / 2.0, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-
-    // Tree 2: With scale transform (RTT)
-    let box2 = View::new()
-        .style(
-            Style::new()
-                .width(100.0)
-                .height(80.0)
-                .background(Color::srgb(0.2, 0.6, 0.2))
-                .center(),
-        )
-        .text("RTT")
-        .text_color(Color::WHITE)
-        .font_size(14.0);
+        .child(labelled_box(Color::rgb(204, 51, 51), "Direct"));
+    let direct = laid_out(&mut ctx, direct_root, TEST_WIDTH as f32 / 2.0);
 
     // A layout root always sits at the origin (taffy ignores its insets), so
     // the right half is reached with padding rather than `left`.
-    let container2 = View::new()
+    let imaged_root = View::new()
         .style(
             Style::new()
                 .width(TEST_WIDTH as f32)
@@ -482,67 +529,39 @@ fn golden_rtt_mixed_trees() {
                 .padding_left(Space::Px(TEST_WIDTH as f32 / 2.0))
                 .center(),
         )
-        .child(box2);
+        .child(labelled_box(Color::rgb(51, 153, 51), "RTT"));
+    let mut imaged = laid_out(&mut ctx, imaged_root, TEST_WIDTH as f32);
 
-    let mut tree2 = ViewTree::new(container2).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        tree2
-            .compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-    tree2.set_transform(RenderTransform::new().scale(0.9).opacity(0.8));
-
-    // Render both trees
+    let under = drawn_alone(&direct, wgpu::Color::BLACK);
+    let layer = Layer::read(&imaged);
+    assert!(white_ink(&under) > 20, "the direct box shows its label");
+    assert!(
+        white_ink(&layer.drawn) > 20,
+        "the imaged box shows its label"
+    );
+    let transform = RenderTransform::new().scale(0.9).opacity(0.8);
+    imaged.set_transform(transform);
     let pixels = ctx
         .frame(wgpu::Color::BLACK)
-        .view_tree(&tree1)
-        .view_tree(&tree2)
+        .view_tree(&direct)
+        .view_tree(&imaged)
         .render()
         .unwrap();
-    let (width, height) = ctx.dimensions();
+    let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
+    frame.capture("rtt/mixed_trees");
 
-    // Box interiors above the labels: the direct box spans x 50..150, and the
-    // RTT box, scaled 0.9 about the tree's centre (200, 150), spans 245..335.
-    let direct = crate::common::pixel_at(&pixels, 100, 125, width).expect("in bounds");
-    let rtt = crate::common::pixel_at(&pixels, 290, 125, width).expect("in bounds");
-    assert!(
-        direct[0] > 2 * direct[1],
-        "direct box should be red at (100, 125), got {direct:?}"
-    );
-    assert!(
-        rtt[1] > 2 * rtt[0],
-        "RTT box should be green at (290, 125), got {rtt:?}"
-    );
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("mixed_trees", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+    let expected = |x, y| layer.composite(transform, under.linear(x, y), (x, y));
+    frame.assert_stores(IMAGE_TOLERANCE, "a direct tree beside an image", expected);
 }
 
 /// Deterministic check that RTT opacity actually composites over a NON-black
-/// background, asserting the exact blend numerically instead of trusting a
-/// stored image.
+/// background, asserting the exact blend numerically.
 ///
-/// Every stored RTT golden clears to black, where a dropped-opacity bug is
-/// invisible: an opaque box over black looks identical whether opacity is
-/// applied (`content*o + black*(1-o)` darkens) or dropped (full content) only
-/// in the dark direction — and the baselines simply baked in the undimmed
-/// result. Here we clear to a saturated non-black color and sample a clean box
-/// interior (no text, no corner AA), so the expected blend
-/// `content*opacity + bg*(1-opacity)` differs sharply from the dropped-opacity
-/// result on every channel.
+/// Over black, opacity only darkens (`content*o + black*(1-o)`), so a blend
+/// that ignored the ground would pass there. Here we clear to a saturated
+/// non-black color and sample a clean box interior (no text, no corner AA),
+/// so the expected blend `content*opacity + bg*(1-opacity)` differs sharply
+/// from the dropped-opacity result on every channel.
 ///
 /// The `Rgba8UnormSrgb` target blends in linear space, so the comparison is
 /// done in linear after decoding the sampled sRGB bytes.
@@ -645,63 +664,43 @@ fn rtt_opacity_composites_over_nonblack_background() {
     }
 }
 
-/// Test: Opacity-only transform (should trigger RTT).
+/// An opacity-only transform draws the tree as one image, so the card and its
+/// text fade together: the text is laid over the card first, then the two
+/// over the ground at half strength.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_rtt_opacity_only() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let content = View::new()
+fn an_opacity_only_transform_fades_the_tree_as_one_image() {
+    let mut ctx = text_context();
+    let card = View::new()
         .style(
             Style::new()
                 .width(200.0)
                 .height(100.0)
-                .background(Color::srgb(0.3, 0.5, 0.8))
+                .background(Color::rgb(77, 128, 204))
                 .corner_radius(Radius::Px(8.0))
                 .center(),
         )
         .text("Fading Out")
         .text_color(Color::WHITE)
         .font_size(20.0);
+    let mut tree = laid_out(&mut ctx, centring(card), TEST_WIDTH as f32);
+    let layer = Layer::read(&tree);
+    assert!(white_ink(&layer.drawn) > 20, "the card shows its label");
 
-    let container = View::new()
-        .style(
-            Style::new()
-                .width(TEST_WIDTH as f32)
-                .height(TEST_HEIGHT as f32)
-                .center(),
-        )
-        .child(content);
-
-    let mut tree = ViewTree::new(container).expect("Failed to create tree");
-    {
-        let text_renderer = ctx
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("text renderer");
-        tree.compute_layout_with_text(TEST_WIDTH as f32, TEST_HEIGHT as f32, text_renderer)
-            .expect("Layout failed");
-    }
-
-    // Opacity-only transform (scale=1.0, opacity=0.5)
-    tree.set_transform(RenderTransform::new().opacity(0.5));
-
-    let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("opacity_only", &pixels, width, height)
-        .expect("Golden comparison failed");
-
+    let transform = RenderTransform::new().opacity(0.5);
+    tree.set_transform(transform);
     assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+        tree.needs_rtt(),
+        "an opacity below 1 draws the tree as an image"
     );
+    let pixels = ctx.render_view_tree(&tree, CLEAR).unwrap();
+    let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
+    frame.capture("rtt/opacity_only");
+
+    let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
+    frame.assert_stores(IMAGE_TOLERANCE, "the card faded as one image", |x, y| {
+        layer.composite(transform, ground, (x, y))
+    });
 }
 
 // =============================================================================
