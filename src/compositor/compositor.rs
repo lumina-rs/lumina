@@ -1421,6 +1421,19 @@ impl Compositor {
         self.state.fidelity.note_degraded(kind, count);
     }
 
+    /// Counts the quads among `quads` that ask for a backdrop, for a render
+    /// call that composites none.
+    pub(crate) fn note_backdrops_without_a_pass(&mut self, quads: &[QuadInstance]) {
+        let Some(resources) = self.resources.as_ref() else {
+            return;
+        };
+        let asking = quads
+            .iter()
+            .filter(|quad| quad.needs_composite_pass(resources.materials.get(quad.material_id)))
+            .count();
+        self.note_dropped(super::Dropped::SimplePathBackdrop, asking);
+    }
+
     /// The longest side a 2D texture can have on the compositor's device, in
     /// texels; unbounded before a device is attached, when nothing renders.
     pub(crate) fn max_texture_side(&self) -> u32 {
@@ -2365,6 +2378,12 @@ impl Compositor {
     /// The compositor must have been created with [`from_device`](Self::from_device)
     /// to use this method.
     ///
+    /// This path has no backdrop pass: a quad whose material blurs its
+    /// backdrop draws its own fill alone, and the frame's
+    /// [`FidelityReport`](crate::FidelityReport) counts it as
+    /// [`Dropped::SimplePathBackdrop`](crate::Dropped::SimplePathBackdrop).
+    /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop) draws it.
+    ///
     /// # Arguments
     ///
     /// * `encoder` - Command encoder for recording GPU commands
@@ -2427,6 +2446,7 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let _span =
             tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
+        self.note_backdrops_without_a_pass(quads);
 
         // Start frame capture tracker
         let mut tracker =

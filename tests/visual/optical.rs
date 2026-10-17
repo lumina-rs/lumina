@@ -9,12 +9,14 @@
 //! goes to review (`lumina::testing::capture`), which is where a change to how
 //! an effect looks shows up.
 
-use lumina::api::{Color, srgb_u8_to_linear};
+use lumina::api::{Color, Quad, srgb_u8_to_linear};
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+use lumina::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use lumina::math::sdf::sd_rounded_box_smooth;
-use lumina::testing::{Fuzz, capture, compare_renders};
-use lumina::{LightingMode, Material, SurfaceEffect};
+use lumina::testing::{
+    CompositorHarnessError, CompositorTestHarness, Fuzz, capture, compare_renders,
+};
+use lumina::{ColorScheme, Dropped, GlassVariant, LightingMode, Material, SurfaceEffect};
 
 /// How far a pixel centre must sit from an edge for its coverage to be all or
 /// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
@@ -698,6 +700,11 @@ fn presets_draw_inside_their_cards() {
         ),
     ];
     let mut scene = Scene::new(400, 300);
+    scene.ctx.allow_dropped(
+        Dropped::SimplePathBackdrop,
+        "holographic and chrome_bar blur their backdrop, which this path does not draw; \
+         their SDF stages are what is checked here",
+    );
     for (name, preset, fill, radius, clear) in presets {
         let card = Card::standard(radius);
         let material = scene.material(preset);
@@ -705,6 +712,55 @@ fn presets_draw_inside_their_cards() {
         frame.capture(name);
         assert_nothing_outside(&frame, &[card], clear, name);
     }
+}
+
+/// Glass is drawn by a backdrop pass, which `render_to_view` and a
+/// `render_instances` call given no backdrop regions do not have: there the
+/// card draws its own fill alone, and the frame says so.
+/// `render_with_auto_backdrop` composites the backdrop, and drops nothing.
+#[test]
+#[ignore = "requires GPU backend"]
+fn glass_without_a_backdrop_pass_is_reported() {
+    let glass = Material::glass(GlassVariant::Regular, ColorScheme::Light);
+    let card = Card::standard(24.0);
+    let fill = Color::srgba(0.1, 0.1, 0.12, 0.7);
+    let dropped_once =
+        |report: &lumina::FidelityReport| report.dropped(Dropped::SimplePathBackdrop) == 1;
+
+    let mut scene = Scene::new(400, 300);
+    let id = scene.material(glass.clone());
+    let error = scene
+        .ctx
+        .render(&[card.quad(fill, id)], wgpu::Color::WHITE)
+        .expect_err("render_to_view has no backdrop pass");
+    assert!(
+        matches!(&error, HeadlessError::ContentDropped(report) if dropped_once(report)),
+        "{error}"
+    );
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 300)).expect("harness");
+    let id = harness
+        .compositor_mut()
+        .materials_mut()
+        .expect("compositor initialized")
+        .get_or_insert(glass.clone());
+    let error = harness
+        .render_simple(&[card.quad(fill, id)], wgpu::Color::WHITE)
+        .expect_err("render_instances without regions has no backdrop pass");
+    assert!(
+        matches!(&error, CompositorHarnessError::ContentDropped(report) if dropped_once(report)),
+        "{error}"
+    );
+
+    let quad = Quad::new()
+        .at(card.x, card.y)
+        .size(card.width, card.height)
+        .corner_radius(24.0)
+        .color(fill)
+        .with_material(glass);
+    harness
+        .render_auto_backdrop(&[quad], wgpu::Color::WHITE, 0.0)
+        .expect("the backdrop pass draws the glass");
 }
 
 // =============================================================================

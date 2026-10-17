@@ -674,6 +674,7 @@ impl Compositor {
         request: RenderRequest,
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
+        self.note_backdrops_without_a_pass(instances);
         if self.state.feedback_config.is_some() {
             return self.render_with_feedback(device, queue, request, instances);
         }

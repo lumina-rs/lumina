@@ -31,6 +31,11 @@ pub enum Dropped {
     /// Backdrop regions in a frame with feedback enabled: the feedback path
     /// draws no backdrop, so the regions are not drawn at all.
     FeedbackBackdrop,
+    /// Backdrops that quads ask for, by their material or their flag, in a
+    /// render call with no backdrop pass: `render_to_view`, or `render` and
+    /// `render_instances` given no backdrop regions. Each quad draws its own
+    /// fill, without the blur and the composite over it.
+    SimplePathBackdrop,
     /// A filtered element inside a filtered ancestor: it renders as its own
     /// layer, which the ancestor's filter never reaches.
     NestedFilter,
@@ -63,12 +68,13 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
         Self::BackdropBlur,
         Self::FeedbackBackdrop,
+        Self::SimplePathBackdrop,
         Self::NestedFilter,
         Self::FlatPathFilter,
         Self::LayerTargetFilter,
@@ -95,6 +101,11 @@ impl Dropped {
                 "backdrop region",
                 "backdrop regions",
                 "a feedback frame draws no backdrop",
+            ),
+            Self::SimplePathBackdrop => (
+                "backdrop",
+                "backdrops",
+                "this render call has no backdrop pass",
             ),
             Self::NestedFilter => (
                 "nested filter",
