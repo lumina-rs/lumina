@@ -12,8 +12,10 @@ pub struct TextTransform {
     pub rotation: f32,
     /// Scale factors (1.0 = normal)
     pub scale: (f32, f32),
-    /// Transform origin offset from glyph position
-    pub origin: (f32, f32),
+    /// The pivot for skew and rotation, from each glyph's top-left corner.
+    /// `None`, the default, pivots on the glyph's left edge at the baseline,
+    /// so a skew leans the run about the line it sits on.
+    pub origin: Option<(f32, f32)>,
 }
 
 impl Default for TextTransform {
@@ -29,7 +31,7 @@ impl TextTransform {
             skew: 0.0,
             rotation: 0.0,
             scale: (1.0, 1.0),
-            origin: (0.0, 0.0),
+            origin: None,
         }
     }
 
@@ -43,7 +45,7 @@ impl TextTransform {
             skew,
             rotation: 0.0,
             scale: (1.0, 1.0),
-            origin: (0.0, 0.0),
+            origin: None,
         }
     }
 
@@ -56,7 +58,7 @@ impl TextTransform {
             skew: 0.0,
             rotation: radians,
             scale: (1.0, 1.0),
-            origin: (0.0, 0.0),
+            origin: None,
         }
     }
 
@@ -94,7 +96,7 @@ impl TextTransform {
             skew: 0.0,
             rotation: 0.0,
             scale: (scale_x, scale_y),
-            origin: (0.0, 0.0),
+            origin: None,
         }
     }
 
@@ -119,13 +121,11 @@ impl TextTransform {
         self
     }
 
-    /// Sets the transform origin offset.
-    ///
-    /// The origin is relative to each glyph's position. Use this to transform
-    /// around the text baseline or center instead of the top-left corner.
+    /// Sets the pivot for skew and rotation, from each glyph's top-left
+    /// corner, in place of the baseline (see [`origin`](Self::origin)).
     #[inline]
     pub const fn with_origin(mut self, x: f32, y: f32) -> Self {
-        self.origin = (x, y);
+        self.origin = Some((x, y));
         self
     }
 }
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.0, 1.0));
-        assert_eq!(t.origin, (0.0, 0.0));
+        assert_eq!(t.origin, None);
     }
 
     #[test]
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.0, 1.0));
-        assert_eq!(t.origin, (0.0, 0.0));
+        assert_eq!(t.origin, None);
     }
 
     #[test]
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(t.skew, -0.3);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.0, 1.0));
-        assert_eq!(t.origin, (0.0, 0.0));
+        assert_eq!(t.origin, None);
     }
 
     #[test]
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert!((t.rotation - std::f32::consts::FRAC_PI_4).abs() < 0.001);
         assert_eq!(t.scale, (1.0, 1.0));
-        assert_eq!(t.origin, (0.0, 0.0));
+        assert_eq!(t.origin, None);
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(t.skew, 0.0);
         assert_eq!(t.rotation, 0.0);
         assert_eq!(t.scale, (1.5, 2.0));
-        assert_eq!(t.origin, (0.0, 0.0));
+        assert_eq!(t.origin, None);
     }
 
     #[test]
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn text_transform_with_origin() {
         let t = TextTransform::new().with_origin(10.0, 20.0);
-        assert_eq!(t.origin, (10.0, 20.0));
+        assert_eq!(t.origin, Some((10.0, 20.0)));
     }
 
     #[test]
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(t.skew, -0.2);
         assert!((t.rotation - 0.1).abs() < 0.001);
         assert_eq!(t.scale, (1.2, 0.8));
-        assert_eq!(t.origin, (10.0, 20.0));
+        assert_eq!(t.origin, Some((10.0, 20.0)));
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
 
         assert_eq!(t.skew, -0.3);
         assert!((t.rotation - 0.1).abs() < 0.001);
-        assert_eq!(t.origin, (5.0, 10.0));
+        assert_eq!(t.origin, Some((5.0, 10.0)));
     }
 
     // =========================================================================

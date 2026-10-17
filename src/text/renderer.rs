@@ -1650,9 +1650,6 @@ impl TextRenderer {
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
-        // Get line height for baseline-relative origin
-        let line_height = buffer.metrics().line_height * inv_scale;
-
         // Extract transform scale - we apply this CPU-side to both positions AND sizes
         // This ensures proper kerning when scaling text
         let (scale_x, scale_y) = transform.scale;
@@ -1678,12 +1675,13 @@ impl TextRenderer {
                 let glyph_w = atlas_glyph.location.width as f32 * inv_scale * scale_x;
                 let glyph_h = atlas_glyph.location.height as f32 * inv_scale * scale_y;
 
-                // Calculate origin for skew/rotation (scale it too)
-                let origin = if transform.origin == (0.0, 0.0) {
-                    // Default: transform around bottom-left (near baseline)
-                    [0.0, line_height * scale_y]
-                } else {
-                    [transform.origin.0 * scale_x, transform.origin.1 * scale_y]
+                // The pivot for skew and rotation, from the quad's corner. By
+                // default the glyph's left edge on the baseline, which lies
+                // `top` below the corner: a skew then leans every glyph about
+                // the line it sits on, as an oblique face does.
+                let origin = match transform.origin {
+                    None => [0.0, atlas_glyph.top as f32 * inv_scale * scale_y],
+                    Some((x, y)) => [x * scale_x, y * scale_y],
                 };
 
                 // Pass skew/rotation to shader, but scale is already applied (use 1.0)
@@ -1779,7 +1777,6 @@ impl TextRenderer {
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
-        let line_height = buffer.metrics().line_height * inv_scale;
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
         let letter_spacing = style.letter_spacing;
@@ -1831,14 +1828,12 @@ impl TextRenderer {
                 let expanded_u1 = u1 + pad_x * uv_per_px_x;
                 let expanded_v1 = v1 + pad_y * uv_per_px_y;
 
-                let origin = if transform.origin == (0.0, 0.0) {
-                    // Adjust origin to account for padding
-                    [pad_x, line_height * scale_y + pad_y]
-                } else {
-                    [
-                        transform.origin.0 * scale_x + pad_x,
-                        transform.origin.1 * scale_y + pad_y,
-                    ]
+                // The pivot, from the padded quad's corner: by default the
+                // glyph's left edge on the baseline (see
+                // `prepare_buffer_with_transform`).
+                let origin = match transform.origin {
+                    None => [pad_x, atlas_glyph.top as f32 * inv_scale * scale_y + pad_y],
+                    Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
                 let mut instance = StyledTextInstance::with_style(
@@ -2862,7 +2857,6 @@ impl TextRenderer {
 
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
-        let line_height = buffer.metrics().line_height * inv_scale * size_scale;
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
@@ -2961,13 +2955,12 @@ impl TextRenderer {
                 let shadow_uv_offset_x = style.shadow_offset[0] * uv_per_px_x;
                 let shadow_uv_offset_y = style.shadow_offset[1] * uv_per_px_y;
 
-                let origin = if transform.origin == (0.0, 0.0) {
-                    [pad_x, line_height * scale_y + pad_y]
-                } else {
-                    [
-                        transform.origin.0 * scale_x + pad_x,
-                        transform.origin.1 * scale_y + pad_y,
-                    ]
+                // The pivot, from the padded quad's corner: by default the
+                // glyph's left edge on the baseline, which lies the plane
+                // bounds' top below the glyph's.
+                let origin = match transform.origin {
+                    None => [pad_x, pb.top * target_size * scale_y + pad_y],
+                    Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
                 let mut instance = SdfTextInstance::with_style(
@@ -3378,7 +3371,7 @@ mod tests {
         assert_eq!(transform.skew, 0.0);
         assert_eq!(transform.rotation, 0.0);
         assert_eq!(transform.scale, (1.0, 1.0));
-        assert_eq!(transform.origin, (0.0, 0.0));
+        assert_eq!(transform.origin, None);
     }
 
     #[test]
@@ -3412,7 +3405,7 @@ mod tests {
         assert!((transform.skew + 0.25).abs() < 0.001);
         assert!((transform.rotation - 0.1).abs() < 0.001);
         assert_eq!(transform.scale, (1.5, 1.2));
-        assert_eq!(transform.origin, (10.0, 20.0));
+        assert_eq!(transform.origin, Some((10.0, 20.0)));
     }
 
     // =========================================================================
@@ -3774,6 +3767,81 @@ mod tests {
         assert!(!plain.is_empty() && !styled.is_empty());
         assert_eq!(renderer.rasterizer.image_cache.len(), 0);
         assert_eq!(renderer.rasterizer.outline_command_cache.len(), 0);
+    }
+
+    /// By default every arm that skews pivots each glyph on the baseline: its
+    /// pivot, measured from its quad's corner, lands on the run's baseline
+    /// (stretched with the run), whatever the glyph's height, so italic leans
+    /// the run about the line it sits on.
+    #[test]
+    fn a_skew_pivots_every_glyph_on_the_baseline() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Iag Tyx", 24.0, 30.0);
+        let position = [10.25, 10.5];
+        let scale_y = 1.5;
+        let transform = TextTransform::italic(-0.25).with_scale(1.0, scale_y);
+        let run = buffer.layout_runs().next().expect("one line");
+
+        let origin = snap_origin(position, 1.0).position;
+        let baseline = place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0).y as f32;
+        let raster_baseline = origin[1] + (baseline - origin[1]) * scale_y;
+        let plain = renderer.prepare_buffer_with_transform(
+            &buffer,
+            &mut atlas,
+            ctx.queue(),
+            position,
+            [1.0; 4],
+            transform,
+        );
+        let style = TextStyle::new()
+            .outline([0.0, 0.0, 0.0, 1.0], 2.0)
+            .transform(transform);
+        let styled =
+            renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
+        let pivots = plain
+            .iter()
+            .map(|glyph| glyph.position[1] + glyph.origin[1])
+            .chain(
+                styled
+                    .iter()
+                    .map(|glyph| glyph.position[1] + glyph.origin[1]),
+            );
+        for pivot in pivots {
+            assert!(
+                (pivot - raster_baseline).abs() < 1e-3,
+                "a raster glyph pivots at y {pivot}, off the baseline at {raster_baseline}"
+            );
+        }
+        assert!(plain.len() >= 6, "{} glyphs drew", plain.len());
+        // An outlined run draws a ring and a fill for each glyph.
+        assert_eq!(styled.len(), 2 * plain.len());
+
+        #[cfg(feature = "text-sdf")]
+        {
+            let mut sdf_atlas = SdfAtlas::new(ctx.device(), 512, 1024);
+            let generator = SdfGenerator::new();
+            let target_size = 48.0;
+            let sdf = renderer.prepare_buffer_sdf_styled(
+                &buffer,
+                &mut sdf_atlas,
+                &generator,
+                ctx.queue(),
+                position,
+                style,
+                target_size,
+            );
+            let sdf_baseline = position[1] + run.line_y * target_size / 24.0 * scale_y;
+            assert!(sdf.len() >= 6, "{} SDF glyphs drew", sdf.len());
+            for glyph in &sdf {
+                let pivot = glyph.position[1] + glyph.origin[1];
+                assert!(
+                    (pivot - sdf_baseline).abs() < 1e-3,
+                    "an SDF glyph pivots at y {pivot}, off the baseline at {sdf_baseline}"
+                );
+            }
+        }
     }
 
     /// A glyph drawn from the atlas sits where its raster put it the first

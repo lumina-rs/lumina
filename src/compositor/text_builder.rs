@@ -456,15 +456,15 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
-    /// Sets the transform origin for rotation and scale.
+    /// Sets the pivot for skew and rotation.
     ///
-    /// The origin is relative to each glyph's position. By default, transforms
-    /// are applied around the bottom-left (near baseline). Use this to transform
-    /// around the text center or another point.
+    /// The pivot is relative to each glyph's top-left corner. By default
+    /// glyphs pivot on their left edge at the baseline, so italic leans the
+    /// run about the line it sits on. Use this to pivot on another point.
     ///
     /// # Arguments
-    /// * `x` - Horizontal offset from glyph position
-    /// * `y` - Vertical offset from glyph position
+    /// * `x` - Horizontal offset from the glyph's corner
+    /// * `y` - Vertical offset from the glyph's corner
     ///
     /// # Example
     ///
@@ -482,7 +482,7 @@ impl<'c> TextBuilder<'c> {
     pub fn transform_origin(mut self, x: f32, y: f32) -> Self {
         let base = self.make_base_style();
         let style = self.style.get_or_insert(base);
-        style.transform.origin = (x, y);
+        style.transform.origin = Some((x, y));
         self
     }
 
@@ -914,7 +914,7 @@ mod tests {
         let queued = &compositor.state.queued_text[0];
         assert!(queued.style.is_some());
         let style = queued.style.as_ref().unwrap();
-        assert_eq!(style.transform.origin, (10.0, 20.0));
+        assert_eq!(style.transform.origin, Some((10.0, 20.0)));
     }
 
     #[test]
@@ -935,7 +935,7 @@ mod tests {
         assert!((style.transform.skew + 0.2).abs() < 0.001);
         assert!((style.transform.rotation - 0.1).abs() < 0.001);
         assert_eq!(style.transform.scale, (1.2, 1.2));
-        assert_eq!(style.transform.origin, (5.0, 10.0));
+        assert_eq!(style.transform.origin, Some((5.0, 10.0)));
     }
 
     #[test]

@@ -344,8 +344,10 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
         s.transform.rotation.to_bits().hash(&mut hasher);
         s.transform.scale.0.to_bits().hash(&mut hasher);
         s.transform.scale.1.to_bits().hash(&mut hasher);
-        s.transform.origin.0.to_bits().hash(&mut hasher);
-        s.transform.origin.1.to_bits().hash(&mut hasher);
+        s.transform
+            .origin
+            .map(|(x, y)| (x.to_bits(), y.to_bits()))
+            .hash(&mut hasher);
     } else {
         0u8.hash(&mut hasher);
     }

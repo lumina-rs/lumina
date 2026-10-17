@@ -646,35 +646,39 @@ fn italic_leans_the_glyphs_by_their_skew() {
     });
 }
 
+/// A skew of −2/7 moves every seventh row a whole number of pixels: there
+/// the shader samples texel centres and copies the glyphs exactly.
+const WHOLE_SKEW: f32 = -2.0 / 7.0;
+
 /// Italic leans about the baseline: a row moves by −skew × its height above
 /// the baseline, the baseline stays where it was, and so does every glyph's
-/// place along it, whatever its height.
-///
-/// It does not. The text renderer's styled instances, raster and SDF alike,
-/// pivot each glyph on a point a line height below the glyph's own top, so
-/// the whole run moves
-/// right at the baseline (by about 4.5 px here), and glyphs of different
-/// heights by different amounts, about 2 px between an `I` and an `a`.
+/// place along it, whatever its height. On the rows a skew moves whole
+/// pixels, the italic run is the upright run moved that far.
 #[test]
 #[ignore = "requires GPU backend"]
-#[should_panic(expected = "italic text is sheared about its baseline")]
 fn italic_leans_about_the_baseline() {
     let mut ctx = context();
     let label = Label::new("Italic Style");
     let upright = coverage_of(&mut ctx, label);
-    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
+    let italic = inked(&mut ctx, label, &|text, ink| {
+        text.color(ink).italic(WHOLE_SKEW)
+    });
     let base = baseline(&upright) as f32;
+    let whole_shift = |y: u32| {
+        let shift = -WHOLE_SKEW * (base - (y as f32 + 0.5));
+        ((shift - shift.round()).abs() < 1e-4).then(|| shift.round() as i64)
+    };
+    let inked_rows = (0..H)
+        .filter(|&y| {
+            whole_shift(y).is_some() && (0..i64::from(W)).any(|x| upright.at(x, y.into()) > 0.5)
+        })
+        .count();
+    assert!(inked_rows >= 5, "{inked_rows} inked rows move whole pixels");
     italic
         .on_black
         .assert_stores(2, "italic text is sheared about its baseline", |x, y| {
-            // Rows keep their texel rows, so the shader's bilinear sample is
-            // a linear one along the row, at the shift's fraction.
-            let shift = -SKEW * (base - (y as f32 + 0.5));
-            let source = x as f32 - shift;
-            let (left, t) = (source.floor() as i64, source.fract());
-            let row = i64::from(y);
-            let c = upright.at(left, row) * (1.0 - t) + upright.at(left + 1, row) * t;
-            Some([c; 3])
+            let shift = whole_shift(y)?;
+            Some([upright.at(i64::from(x) - shift, i64::from(y)); 3])
         });
 }
 
