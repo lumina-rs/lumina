@@ -592,10 +592,10 @@ impl Compositor {
                 .with_shape(crate::compositor::backdrop::ClipShape::from_quad(quad))
                 .with_rotation(rotation);
                 backdrop_regions.push(region);
-                foreground_quads.push(quad.layer(RenderLayer::Foreground));
+                foreground_quads.push(*quad);
             } else if quad.position[2] > min_backdrop_z {
                 // Above backdrop z - render sharp on top (overlay content)
-                foreground_quads.push(quad.layer(RenderLayer::Foreground));
+                foreground_quads.push(*quad);
             } else {
                 // Below backdrop z - gets blurred (background content)
                 background_quads.push(*quad);
@@ -1409,6 +1409,15 @@ impl Compositor {
         instances: &[QuadInstance],
         foreground_instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
+        // A request's foreground draws over the backdrop composite, whatever
+        // layer its quads were built with; in the background layer they
+        // would be captured and blurred under the frost.
+        let foreground: Vec<QuadInstance> = foreground_instances
+            .iter()
+            .map(|quad| quad.layer(RenderLayer::Foreground))
+            .collect();
+        let foreground_instances = foreground.as_slice();
+
         // A feedback frame has no backdrop pass, so its regions are left out
         // of the frame and reported.
         if self.state.feedback_config.is_some() {

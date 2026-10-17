@@ -13,7 +13,7 @@
 //! The displacement shapes are in `backdrop/displacement.rs`, the glass
 //! materials of the auto-backdrop path in `backdrop/glass.rs`.
 
-use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
+use crate::common::frame::{Frame, linear_rgb, over, srgb_byte, stores};
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::compositor::{BackdropConfig, BackdropRegion, BlurAlgorithm};
@@ -624,8 +624,9 @@ fn noise(noisy: &Frame, quiet: &Frame, panel: Panel, scale: f32) -> Vec<f32> {
 }
 
 /// The frosted_glass preset draws its blur through the colour stage
-/// (vibrancy 1.8, brightness 0.05, effect strength 0.72) and dithers it with
-/// zero-mean noise of its intensity.
+/// (vibrancy 1.8, brightness 0.05, effect strength 0.72), dithers it with
+/// zero-mean noise of its intensity, and a translucent overlay drawn over it
+/// composites like any quad.
 #[test]
 #[ignore = "requires GPU backend"]
 fn frosted_glass_colours_and_dithers_its_blur() {
@@ -700,6 +701,12 @@ fn frosted_glass_colours_and_dithers_its_blur() {
         "frosted noise reaches {peak:.4}, past its intensity {}",
         frosted.noise_intensity
     );
+
+    let laid_over: Vec<[f32; 3]> = frame
+        .coordinates()
+        .map(|(x, y)| over(frame.linear(x, y), linear_rgb(overlay), overlay.a))
+        .collect();
+    assert_matches_inside(&with_overlay, &laid_over, PANEL, 1, "overlay on the frost");
 }
 
 /// The vibrant_dark preset (vibrancy 1.6, brightness −0.15, effect strength
@@ -760,6 +767,82 @@ fn vibrant_dark_darkens_its_blur_through_its_tint() {
 // =============================================================================
 // Composition
 // =============================================================================
+
+/// Foreground quads draw sharp over the frost: a translucent panel, a title
+/// bar and a button each composite over the blurred backdrop exactly as they
+/// would over any colour, right up to their edges.
+#[test]
+#[ignore = "requires GPU backend"]
+fn foreground_draws_sharp_over_the_frost() {
+    const PANEL: Panel = Panel::new(75.0, 50.0, 250.0, 200.0, 20.0);
+    let sheet = Color::WHITE.with_alpha(0.3);
+    let bar_color = Color::BLACK.with_alpha(0.2);
+    let button_color = Color::srgba(0.2, 0.5, 0.9, 0.9);
+    let bar = Panel::new(85.0, 60.0, 230.0, 30.0, 0.0);
+    let button = Panel::new(150.0, 180.0, 100.0, 40.0, 8.0);
+    let foreground = [
+        QuadInstance::new()
+            .at(PANEL.x, PANEL.y)
+            .size(PANEL.width, PANEL.height)
+            .color(sheet)
+            .corner_radii([PANEL.radius; 4]),
+        QuadInstance::new()
+            .at(bar.x, bar.y)
+            .size(bar.width, bar.height)
+            .color(bar_color)
+            .corner_radii([8.0, 8.0, 0.0, 0.0]),
+        QuadInstance::new()
+            .at(button.x, button.y)
+            .size(button.width, button.height)
+            .color(button_color)
+            .corner_radii([button.radius; 4]),
+    ];
+
+    let mut harness = harness(W, H);
+    let background = quads(&SCENE);
+    let region = [PANEL.region(BackdropConfig::frosted_glass())];
+    let frost = render(&mut harness, &background, &region, &[]);
+    let frame = render(&mut harness, &background, &region, &foreground);
+    frame.capture("backdrop/with_foreground");
+    let plain = render_plain(&mut harness, &background);
+    assert_unchanged_outside(&frame, &plain, &[PANEL], "foreground");
+
+    // The bar's top corners are rounded; its straight bottom half is checked.
+    let bar_body = Panel::new(85.0, 75.0, 230.0, 15.0, 0.0);
+    let expected: Vec<[f32; 3]> = frame
+        .coordinates()
+        .map(|(x, y)| {
+            let under = over(frost.linear(x, y), linear_rgb(sheet), sheet.a);
+            if button.inside(x, y) {
+                over(under, linear_rgb(button_color), button_color.a)
+            } else if bar_body.inside(x, y) {
+                over(under, linear_rgb(bar_color), bar_color.a)
+            } else {
+                under
+            }
+        })
+        .collect();
+    let clear_of_foreground = |x, y| {
+        [bar, button]
+            .iter()
+            .all(|p| p.distance(x, y).abs() > CLEAR_OF_EDGE)
+    };
+    let wrong: Vec<(u32, u32)> = frame
+        .coordinates()
+        .filter(|&(x, y)| PANEL.inside(x, y) && clear_of_foreground(x, y))
+        .filter(|&(x, y)| !(bar.inside(x, y) && !bar_body.inside(x, y)))
+        .filter(|&(x, y)| !stores(frame.at(x, y), expected[(y * W + x) as usize]))
+        .collect();
+    if let Some(&(x, y)) = wrong.first() {
+        panic!(
+            "{} pixels of the foreground differ from it laid over the frost, first ({x}, {y}): \
+             {:?} where {:?} belongs",
+            wrong.len(),
+            frame.at(x, y),
+            expected[(y * W + x) as usize].map(srgb_byte)
+        );
+    }
+}
 
 /// A backdrop request with no regions draws the plain scene, byte for byte.
 #[test]

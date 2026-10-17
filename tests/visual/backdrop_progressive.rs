@@ -7,6 +7,7 @@
 //! stripes under it keep their contrast; along the top edge it reads 1, so they
 //! flatten. The relationship assertions pin that, and review shows the look.
 
+use crate::common::frame::{Frame, linear_rgb, over, srgb_byte, stores};
 use lumina::api::{BlurRamp, Color, Quad};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::materials::Material;
@@ -180,6 +181,32 @@ fn progressive_toolbar_keeps_its_ramp_under_a_hairline() {
         .expect("render");
     capture("backdrop/progressive_toolbar", &pixels, W, H).expect("capture");
     assert_ramp_shape(&pixels, "toolbar");
+
+    // The hairline is laid over the band's sharp end and changes nothing else.
+    let bare = harness
+        .render_with_backdrop(&stripes_instances(), &regions, &[], wgpu::Color::BLACK)
+        .expect("render");
+    let (bare, toolbar) = (Frame::new(bare, W, H), Frame::new(pixels, W, H));
+    let hairline_row = (y + h) as u32 - 1;
+    let white = Color::WHITE.with_alpha(0.6);
+    for (px, py) in toolbar.coordinates() {
+        if py == hairline_row {
+            let expected = over(bare.linear(px, py), linear_rgb(white), white.a);
+            assert!(
+                stores(toolbar.at(px, py), expected),
+                "the hairline at ({px}, {py}) reads {:?} where it over {:?} gives {:?}",
+                toolbar.at(px, py),
+                bare.at(px, py),
+                expected.map(srgb_byte)
+            );
+        } else {
+            assert_eq!(
+                toolbar.at(px, py),
+                bare.at(px, py),
+                "the hairline changed ({px}, {py}) off its row"
+            );
+        }
+    }
 }
 
 /// A ramp captures at full density, so its sharp end resolves detail a
