@@ -193,18 +193,11 @@ impl Scene {
         Frame::new(pixels, width, height)
     }
 
-    /// Draws `lines` from `x` over `background` and checks every row of the
-    /// lines `checked` passes: the backdrop alone where the line has no ink,
-    /// its ink over the backdrop where it does, and a fully covered pixel of
-    /// it over a light stripe and over a dark one.
-    fn assert_lines(
-        &mut self,
-        name: &str,
-        background: &[Quad],
-        lines: &[Line],
-        x: f32,
-        checked: impl Fn(usize) -> bool,
-    ) {
+    /// Draws `lines` from `x` over `background` and checks every pixel: the
+    /// backdrop alone where no line has ink, the ink of the line owning its
+    /// row over the backdrop where one does, and a fully covered pixel of
+    /// each line over a light stripe and over a dark one.
+    fn assert_lines(&mut self, name: &str, background: &[Quad], lines: &[Line], x: f32) {
         let frame = self.render(background, Color::BLACK, lines, x, None);
         frame.capture(name);
         let behind = self.render(background, Color::BLACK, &[], x, None);
@@ -213,12 +206,11 @@ impl Scene {
             self.render(&[], Color::WHITE, lines, x, Some(Color::BLACK)),
         );
         frame.assert_stores(ROUNDING, name, |px, py| {
-            let line = owner(lines, py);
             let coverage = c.at(i64::from(px), i64::from(py));
-            checked(line).then(|| lines[line].over(behind.linear(px, py), coverage))?
+            lines[owner(lines, py)].over(behind.linear(px, py), coverage)
         });
 
-        for (index, line) in lines.iter().enumerate().filter(|&(i, _)| checked(i)) {
+        for (index, line) in lines.iter().enumerate() {
             for (shade, backdrop) in [("light", LIGHT), ("dark", DARK)] {
                 let full = frame.coordinates().any(|(px, py)| {
                     owner(lines, py) == index
@@ -249,7 +241,8 @@ fn stripes(width: f32, height: f32) -> Vec<Quad> {
 }
 
 /// Vibrant text takes its secondary colour over light stripes and its
-/// primary over dark ones, line by line.
+/// primary over dark ones, each line in its own config: the blue-tinted line
+/// follows two of the default config.
 #[test]
 #[ignore = "requires GPU backend"]
 fn vibrant_text_adapts_to_its_backdrop() {
@@ -281,14 +274,11 @@ fn vibrant_text_adapts_to_its_backdrop() {
             ink: Ink::Vibrant(blue),
         },
     ];
-    // The blue line follows two lines of the default config, and a run of
-    // vibrant lines draws in its first line's config, so it goes unchecked.
     Scene::new(400, 200).assert_lines(
         "vibrant_text/adapts_to_background",
         &stripes(400.0, 200.0),
         &lines,
         20.0,
-        |line| line < 2,
     );
 }
 
@@ -323,7 +313,6 @@ fn vibrant_text_stays_legible_where_plain_text_fades() {
         &stripes(400.0, 200.0),
         &lines,
         20.0,
-        |_| true,
     );
 }
 
@@ -342,7 +331,7 @@ fn vibrant_text_changes_colour_at_the_backdrop_s_edge() {
         size: 20.0,
         ink: Ink::Vibrant(VibrantTextConfig::default()),
     }];
-    Scene::new(400, 100).assert_lines("vibrant_text/alignment", &background, &lines, 0.0, |_| true);
+    Scene::new(400, 100).assert_lines("vibrant_text/alignment", &background, &lines, 0.0);
 }
 
 /// The View-level `text_vibrant_auto()` reaches the clipped path: a label

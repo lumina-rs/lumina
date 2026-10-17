@@ -833,13 +833,10 @@ impl Compositor {
                     *text_range_idx += 1;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::VibrantText(texts) => {
+                RenderBatch::VibrantText { config, .. } => {
                     if let Some(range) = &batch_ref.vibrant_range {
                         let (start, count) = *range;
                         if count > 0 {
-                            // Get config from first text item
-                            let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
-
                             if is_feedback_target {
                                 // Blit current target to scene for backdrop sampling
                                 self.blit_output_to_scene(
@@ -858,7 +855,7 @@ impl Compositor {
                                     encoder,
                                     target,
                                     super::InstanceRange { start, count },
-                                    &config,
+                                    config,
                                     super::Viewport {
                                         width,
                                         height,
@@ -879,7 +876,7 @@ impl Compositor {
                                     target,
                                     start,
                                     count,
-                                    &config,
+                                    config,
                                     is_first,
                                     width,
                                     height,

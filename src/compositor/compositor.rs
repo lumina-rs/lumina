@@ -2803,13 +2803,11 @@ impl Compositor {
                             ));
                         }
                     }
-                    RenderBatch::VibrantText(text_items) => {
+                    RenderBatch::VibrantText {
+                        config,
+                        texts: text_items,
+                    } => {
                         let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        // Use the first item's config for this batch (consecutive vibrant texts share config)
-                        let config = text_items
-                            .first()
-                            .and_then(|t| t.vibrant)
-                            .unwrap_or_default();
 
                         for text in text_items {
                             let resources = self
@@ -2881,7 +2879,7 @@ impl Compositor {
                                 batch_idx,
                                 vibrant_start,
                                 vibrant_count,
-                                config,
+                                *config,
                             ));
                         }
                     }
@@ -3015,7 +3013,7 @@ impl Compositor {
                             text_range_idx += 1;
                         }
                     }
-                    RenderBatch::VibrantText(_) => {
+                    RenderBatch::VibrantText { .. } => {
                         // Find the pre-computed ranges for this vibrant text batch
                         if vibrant_range_idx < vibrant_batch_ranges.len() {
                             let (range_batch_idx, start, count, config) =
@@ -10215,7 +10213,7 @@ impl Compositor {
                     is_first = false;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::VibrantText(_) => {
+                RenderBatch::VibrantText { .. } => {
                     // Skip vibrant text in RTT
                 }
             }

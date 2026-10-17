@@ -195,13 +195,19 @@ pub enum RenderBatch {
     /// A batch of consecutive non-vibrant text items.
     #[cfg(feature = "text")]
     Text(Vec<QueuedText>),
-    /// A batch of consecutive vibrant (backdrop-adaptive) text items.
+    /// A batch of consecutive vibrant (backdrop-adaptive) text items that
+    /// share one config.
     ///
     /// Vibrant text requires special handling: before rendering each batch,
     /// the current output must be blitted to the scene texture so the shader
     /// can sample the correct backdrop for luminance-adaptive coloring.
     #[cfg(feature = "text")]
-    VibrantText(Vec<QueuedText>),
+    VibrantText {
+        /// The config every text in the batch draws with.
+        config: crate::api::text_content::VibrantTextConfig,
+        /// The texts, in draw order.
+        texts: Vec<QueuedText>,
+    },
 }
 
 /// Result of sorting render items by z-index.
@@ -489,12 +495,16 @@ impl SortedRenderData {
                     }
                 }
                 RenderItem::Text(t) => {
-                    if t.vibrant.is_some() {
-                        // Vibrant text - separate batch type
-                        if let Some(RenderBatch::VibrantText(texts)) = batches.last_mut() {
-                            texts.push(t);
-                        } else {
-                            batches.push(RenderBatch::VibrantText(vec![t]));
+                    if let Some(config) = t.vibrant {
+                        match batches.last_mut() {
+                            Some(RenderBatch::VibrantText {
+                                config: batch_config,
+                                texts,
+                            }) if *batch_config == config => texts.push(t),
+                            _ => batches.push(RenderBatch::VibrantText {
+                                config,
+                                texts: vec![t],
+                            }),
                         }
                     } else {
                         // Plain/styled text
@@ -527,7 +537,7 @@ impl SortedRenderData {
                 .map(|q| q.position[2])
                 .unwrap_or(f32::MAX),
             #[cfg(feature = "text")]
-            RenderBatch::Text(texts) | RenderBatch::VibrantText(texts) => {
+            RenderBatch::Text(texts) | RenderBatch::VibrantText { texts, .. } => {
                 texts.first().map(|t| t.z_index).unwrap_or(f32::MAX)
             }
         }
@@ -644,7 +654,7 @@ impl SortedRenderData {
                             batch_type: "Text",
                         })?
                     }
-                    RenderBatch::VibrantText(_) => {
+                    RenderBatch::VibrantText { .. } => {
                         text_ranges.get(&idx).cloned().ok_or(TextRangeError {
                             batch_index: idx,
                             batch_type: "VibrantText",
@@ -2039,6 +2049,59 @@ mod tests {
             selected[0].batch,
             RenderBatch::Quads { start: 0, count: 1 }
         ));
+    }
+
+    /// Consecutive vibrant texts share a batch only when they share a
+    /// config, since a batch draws with one.
+    #[cfg(feature = "text")]
+    #[test]
+    fn vibrant_texts_batch_by_config() {
+        use crate::api::text_content::VibrantTextConfig;
+
+        let auto = VibrantTextConfig::default();
+        let blue = VibrantTextConfig {
+            primary_color: [0.8, 0.9, 1.0, 1.0],
+            secondary_color: [0.0, 0.1, 0.3, 1.0],
+            ..auto
+        };
+        let text = |vibrant| QueuedText {
+            content: "vibrant".to_string(),
+            position: [0.0, 0.0],
+            z_index: 0.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style: None,
+            clip_bounds: None,
+            vibrant: Some(vibrant),
+            render_layer: RenderLayer::Background,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
+            filter_layer: None,
+            isolated_layer: None,
+            screen_layer: None,
+            view_key: None,
+            edit_text_id: None,
+            edit_info: None,
+        };
+        let sorted = SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)]);
+        let batches: Vec<_> = sorted
+            .batches
+            .iter()
+            .map(|batch| match batch {
+                RenderBatch::VibrantText { config, texts } => (*config, texts.len()),
+                _ => panic!("vibrant texts batch as vibrant text"),
+            })
+            .collect();
+        assert_eq!(batches, vec![(auto, 2), (blue, 1)]);
     }
 
     #[cfg(feature = "text")]

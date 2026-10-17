@@ -817,9 +817,8 @@ impl Compositor {
                             ));
                         }
                     }
-                    RenderBatch::VibrantText(texts) => {
+                    RenderBatch::VibrantText { config, texts } => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self
                             .resources
                             .as_mut()
@@ -835,7 +834,7 @@ impl Compositor {
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
                         }
                     }
                     RenderBatch::Quads { .. } => {}
@@ -1163,9 +1162,8 @@ impl Compositor {
                             ));
                         }
                     }
-                    RenderBatch::VibrantText(texts) => {
+                    RenderBatch::VibrantText { config, texts } => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self
                             .resources
                             .as_mut()
@@ -1181,7 +1179,7 @@ impl Compositor {
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
                         }
                     }
                     RenderBatch::Quads { .. } => {}
@@ -1498,9 +1496,8 @@ impl Compositor {
                             styled_count,
                         ));
                     }
-                    RenderBatch::VibrantText(texts) => {
+                    RenderBatch::VibrantText { config, texts } => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         for text in texts {
                             text_helpers::accumulate_vibrant_text_instances(
                                 &mut self.state,
@@ -1512,7 +1509,7 @@ impl Compositor {
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
                         }
                     }
                     RenderBatch::Quads { .. } => {}
@@ -2044,9 +2041,8 @@ impl Compositor {
                             ));
                         }
                     }
-                    RenderBatch::VibrantText(texts) => {
+                    RenderBatch::VibrantText { config, texts } => {
                         let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let config = texts.first().and_then(|t| t.vibrant).unwrap_or_default();
                         let resources = self
                             .resources
                             .as_mut()
@@ -2062,7 +2058,7 @@ impl Compositor {
                         }
                         let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
                         if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, config));
+                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
                         }
                     }
                     RenderBatch::Quads { .. } => {}
