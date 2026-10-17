@@ -1,7 +1,8 @@
-//! Golden image tests for high-level .scalable() text API.
+//! Scenes of the immediate-mode `.scalable()` text API
+//! (`compositor.text().scalable().queue()`), drawn through `Compositor::render`.
 //!
-//! These tests verify that text rendered via `compositor.text().scalable().queue()`
-//! works correctly using the SDF pipeline.
+//! They assert nothing: each render goes to review (`lumina::testing::capture`).
+//! The clipped path's SDF lane is checked in `scalable_view_text.rs`.
 
 #![cfg(feature = "text-sdf")]
 
@@ -10,15 +11,11 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::compositor::{Compositor, RenderRequest};
 
-use crate::common::save_png;
+use crate::common::frame::Frame;
 
-/// Directory for inspection dumps of rendered output (gitignored build artifact).
-const DEBUG_DIR: &str = "target/golden-debug/scalable_text";
-
-/// Writes the render to [`DEBUG_DIR`] for visual inspection.
+/// Hands the render to review as `scalable_text/<name>`.
 fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
-    let path = format!("{}/{}.png", DEBUG_DIR, name);
-    save_png(&path, pixels, width, height);
+    Frame::new(pixels.to_vec(), width, height).capture(&format!("scalable_text/{name}"));
 }
 
 // =============================================================================
@@ -26,7 +23,7 @@ fn save_image(name: &str, pixels: &[u8], width: u32, height: u32) {
 // =============================================================================
 
 #[test]
-fn golden_direct_sdf_text() {
+fn direct_sdf_text() {
     println!("\n=== Direct SDF Text (baseline via Compositor) ===\n");
 
     let config = HeadlessConfig::new(400, 200);
@@ -127,7 +124,7 @@ fn golden_direct_sdf_text() {
 // =============================================================================
 
 #[test]
-fn golden_scalable_text_api() {
+fn scalable_text_api() {
     println!("\n=== High-Level .scalable() Text API ===\n");
 
     let config = HeadlessConfig::new(400, 200);
@@ -234,7 +231,7 @@ fn golden_scalable_text_api() {
 
 #[test]
 #[ignore] // Uses multiple HeadlessContext instances which causes resource conflicts
-fn golden_scalable_vs_direct_comparison() {
+fn scalable_vs_direct_comparison() {
     println!("\n=== Scalable API: Left vs Right Comparison ===\n");
 
     let config = HeadlessConfig::new(600, 200);
@@ -359,8 +356,6 @@ fn golden_scalable_vs_direct_comparison() {
         .expect("readback failed");
 
     save_image("scalable_api_comparison", &scalable_pixels, 600, 200);
-
-    println!("Comparison images saved. Check tests/golden/scalable_text/");
 }
 
 // =============================================================================
@@ -368,7 +363,7 @@ fn golden_scalable_vs_direct_comparison() {
 // =============================================================================
 
 #[test]
-fn golden_render_sdf_text_path() {
+fn render_sdf_text_path() {
     let config = HeadlessConfig::new(400, 150);
     let ctx = pollster::block_on(HeadlessContext::new(config))
         .expect("Failed to create headless context");
@@ -463,7 +458,7 @@ fn golden_render_sdf_text_path() {
 // =============================================================================
 
 #[test]
-fn golden_scalable_text_hidpi() {
+fn scalable_text_hidpi() {
     println!("\n=== HiDPI Scalable Text (scale=2.0) ===\n");
 
     let config = HeadlessConfig::new(800, 400); // Physical size
@@ -573,7 +568,7 @@ fn golden_scalable_text_hidpi() {
 // =============================================================================
 
 #[test]
-fn golden_scalable_text_animated() {
+fn scalable_text_animated() {
     println!("\n=== Animated Scalable Text (10 frames) ===\n");
 
     let config = HeadlessConfig::new(400, 200);

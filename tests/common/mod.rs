@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod blur;
+pub mod coverage;
 pub mod frame;
 pub mod zorder;
 

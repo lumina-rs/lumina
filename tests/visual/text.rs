@@ -1,400 +1,671 @@
-//! Golden image tests for styled text rendering.
+//! Styled text: drop shadows, outlines, italic skew and their combinations.
 //!
-//! These tests verify text styling effects:
-//! - Drop shadows (hard and blurred)
-//! - Outlines/strokes
-//! - Italic skew
-//! - Combined effects
+//! Every effect is a coverage of the glyph laid over the frame, so each scene
+//! is predicted from coverages read off simpler renders in the same run. The
+//! text drawn plain in white on black gives the glyph's coverage `c` at each
+//! pixel, and a hard shadow is that coverage moved by its offset. An outline
+//! drawn in the fill's own colour gives the dilated coverage `D`. The styled
+//! shader composites fill over outline over shadow in straight alpha, which is
+//! each laid over the frame in turn, so the predictions hold to within a level
+//! of rounding on any GPU. The scenes go to review (`lumina::testing::capture`).
 
+use crate::common::coverage::Coverage;
+use crate::common::frame::{Frame, linear_rgb, over};
+use lumina::TextBuilder;
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::testing::GoldenTest;
+use lumina::testing::{Fuzz, compare_renders};
 
-const TEST_WIDTH: u32 = 400;
-const TEST_HEIGHT: u32 = 200;
-const GOLDEN_SUBDIR: &str = "styled_text";
+const W: u32 = 400;
+const H: u32 = 200;
 
-fn create_golden_test(ctx: &HeadlessContext) -> GoldenTest {
-    GoldenTest::from_env("tests/golden")
-        .with_subdir(GOLDEN_SUBDIR)
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info())
+/// A prediction from coverages read back through 8 bits rounds once more
+/// than the GPU's single blend, so a pixel lands a level either side.
+const ROUNDING: u8 = 1;
+
+const WHITE: [f32; 3] = [1.0; 3];
+const BLACK: [f32; 3] = [0.0; 3];
+
+/// A line of styled text as a scene lays it out.
+#[derive(Clone, Copy)]
+struct Label {
+    text: &'static str,
+    x: f32,
+    y: f32,
+    size: f32,
 }
 
-// =============================================================================
-// Drop Shadow Tests
-// =============================================================================
+impl Label {
+    /// `text` at 48 px from (50, 80), where most scenes put it.
+    const fn new(text: &'static str) -> Self {
+        Self::at(text, 50.0, 80.0, 48.0)
+    }
 
+    const fn at(text: &'static str, x: f32, y: f32, size: f32) -> Self {
+        Self { text, x, y, size }
+    }
+}
+
+type Style<'a> = dyn Fn(TextBuilder<'_>) -> TextBuilder<'_> + 'a;
+
+fn context() -> HeadlessContext {
+    pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
+        .expect("headless context")
+}
+
+/// Draws each label, styled by its function, over `background`.
+fn draw(ctx: &mut HeadlessContext, background: Color, labels: &[(Label, &Style<'_>)]) -> Frame {
+    for (label, style) in labels {
+        let text = ctx
+            .compositor_mut()
+            .text(label.text)
+            .at(label.x, label.y)
+            .size(label.size);
+        style(text).queue();
+    }
+    let clear = wgpu::Color {
+        r: f64::from(background.r),
+        g: f64::from(background.g),
+        b: f64::from(background.b),
+        a: 1.0,
+    };
+    ctx.render(&[], clear).expect("frame renders");
+    Frame::new(ctx.read_pixels().expect("readback"), W, H)
+}
+
+/// A coverage render's style: it applies the ink to whatever it measures.
+type Inked<'a> = dyn Fn(TextBuilder<'_>, Color) -> TextBuilder<'_> + 'a;
+
+/// The glyphs' own coverage: `label` drawn plain.
+fn coverage_of(ctx: &mut HeadlessContext, label: Label) -> Coverage {
+    inked(ctx, label, &|text, ink| text.color(ink))
+}
+
+/// The coverage of `label` styled by `style` in each ink.
+fn inked(ctx: &mut HeadlessContext, label: Label, style: &Inked<'_>) -> Coverage {
+    Coverage::new(
+        draw(
+            ctx,
+            Color::BLACK,
+            &[(label, &|text| style(text, Color::WHITE))],
+        ),
+        draw(
+            ctx,
+            Color::WHITE,
+            &[(label, &|text| style(text, Color::BLACK))],
+        ),
+    )
+}
+
+/// The distance from each pixel's centre to the nearest centre of a pixel
+/// `within` holds, searched out to `reach` px; farther is `f32::INFINITY`.
+fn distances(within: impl Fn(i64, i64) -> bool, reach: i64) -> Vec<f32> {
+    let mut nearest = vec![f32::INFINITY; (W * H) as usize];
+    for y in 0..i64::from(H) {
+        for x in 0..i64::from(W) {
+            if !within(x, y) {
+                continue;
+            }
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let (px, py) = (x + dx, y + dy);
+                    if !(0..i64::from(W)).contains(&px) || !(0..i64::from(H)).contains(&py) {
+                        continue;
+                    }
+                    let i = (py * i64::from(W) + px) as usize;
+                    let d = ((dx * dx + dy * dy) as f32).sqrt();
+                    nearest[i] = nearest[i].min(d);
+                }
+            }
+        }
+    }
+    nearest
+}
+
+/// The frame a text with coverage `fill`, dilated by its outline to
+/// `dilated` and opaque in both paints, stores over `behind`: the fill
+/// fraction holds fill paint, the ring between it and the dilation stroke
+/// paint, and the rest whatever lies behind.
+fn outlined(
+    fill: [f32; 3],
+    stroke: [f32; 3],
+    c: f32,
+    dilated: f32,
+    behind: [f32; 3],
+) -> Option<[f32; 3]> {
+    Some([0, 1, 2].map(|i| c * fill[i] + (dilated - c) * stroke[i] + (1.0 - dilated) * behind[i]))
+}
+
+/// A hard shadow is the glyphs' own coverage moved by its offset, at the
+/// shadow's alpha, under the white fill.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_text_hard_shadow() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+fn a_hard_shadow_is_the_glyph_moved_by_its_offset() {
+    let mut ctx = context();
+    let label = Label::new("Hard Shadow");
+    let background = Color::rgb(124, 149, 170);
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(Color::WHITE)
+                .shadow([0.0, 0.0, 0.0, 0.8], [4.0, 4.0])
+        })],
+    );
+    frame.capture("styled_text/hard_shadow");
+    let c = coverage_of(&mut ctx, label);
+    frame.assert_stores(ROUNDING, "white text over its hard shadow", |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x - 4, y - 4));
+        Some(over(shadowed, WHITE, c.at(x, y)))
+    });
+}
 
-    // Queue text with hard drop shadow
-    ctx.compositor_mut()
-        .text("Hard Shadow")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .shadow([0.0, 0.0, 0.0, 0.8], [4.0, 4.0])
-        .queue();
+/// A shadow takes its own colour, not black's.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_shadow_takes_its_own_colour() {
+    let mut ctx = context();
+    let label = Label::new("Color Shadow");
+    let background = Color::rgb(89, 89, 108);
+    let shadow = [0.8, 0.2, 0.1];
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(Color::WHITE)
+                .shadow([shadow[0], shadow[1], shadow[2], 0.7], [4.0, 4.0])
+        })],
+    );
+    frame.capture("styled_text/colored_shadow");
+    let c = coverage_of(&mut ctx, label);
+    frame.assert_stores(ROUNDING, "white text over its red shadow", |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let shadowed = over(linear_rgb(background), shadow, 0.7 * c.at(x - 4, y - 4));
+        Some(over(shadowed, WHITE, c.at(x, y)))
+    });
+}
 
-    // Render
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.2,
-            g: 0.3,
-            b: 0.4,
-            a: 1.0,
-        },
+/// A blurred shadow averages the glyph over styled_text.wgsl's 32-tap disk:
+/// tap i sits at radius √(i/32) × blur and angle i × 2.3999632 rad, and each
+/// is a bilinear sample of the glyph moved by the offset. The white fill lies
+/// over it as over a hard one.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
+    const BLUR: f32 = 4.0;
+    const OFFSET: f32 = 3.0;
+    fn shadowed(text: TextBuilder<'_>) -> TextBuilder<'_> {
+        text.color(Color::WHITE)
+            .shadow_blur([0.0, 0.0, 0.0, 0.6], [OFFSET, OFFSET], BLUR)
+    }
+    fn shadow_alone(text: TextBuilder<'_>, ink: Color) -> TextBuilder<'_> {
+        text.color(Color::linear(0.0, 0.0, 0.0, 0.0)).shadow_blur(
+            ink.into(),
+            [OFFSET, OFFSET],
+            BLUR,
+        )
+    }
+    let background = Color::rgb(124, 149, 170);
+    draw(
+        &mut context(),
+        background,
+        &[(Label::new("Soft Shadow"), &shadowed)],
     )
-    .expect("frame renders");
+    .capture("styled_text/blurred_shadow");
 
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
+    let mut ctx = context();
+    // A smaller glyph takes the atlas's first shelf, so the glyph measured
+    // lands below it: nothing lies above the first shelf, and the sampler's
+    // clamp to the texture's edge reads a glyph there its own top row again
+    // above it, where on any other shelf the padding reads blank.
+    draw(
+        &mut ctx,
+        Color::BLACK,
+        &[(Label::at("x", 0.0, 0.0, 8.0), &|text| text)],
+    );
+    // One glyph: each glyph draws its shadow and then its fill, so a shadow
+    // reaching back over the glyph before it would darken that glyph's fill
+    // (`a_text_s_shadows_lie_under_all_its_glyphs`).
+    let glyph = Label::new("S");
+    let frame = draw(&mut ctx, background, &[(glyph, &shadowed)]);
+    let plain = coverage_of(&mut ctx, glyph);
+    let soft = inked(&mut ctx, glyph, &shadow_alone);
 
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("hard_shadow", &pixels, width, height)
-        .expect("Golden comparison failed");
-
+    let taps: Vec<[f32; 2]> = (0..32)
+        .map(|i| {
+            let (radius, angle) = ((i as f32 / 32.0).sqrt(), i as f32 * 2.399_963_2);
+            [BLUR * radius * angle.cos(), BLUR * radius * angle.sin()]
+        })
+        .collect();
+    // Bilinear between the texel centres around the point, which the plain
+    // render stores at the pixel centres.
+    let bilinear = |px: f32, py: f32| -> f32 {
+        let (u, v) = (px - 0.5, py - 0.5);
+        let (x, y) = (u.floor() as i64, v.floor() as i64);
+        let (fx, fy) = (u - u.floor(), v - v.floor());
+        let row = |y| plain.at(x, y) * (1.0 - fx) + plain.at(x + 1, y) * fx;
+        row(y) * (1.0 - fy) + row(y + 1) * fy
+    };
+    let (mut squares, mut worst) = (0.0, (0.0f32, 0, 0));
+    for (x, y) in frame.coordinates() {
+        let (cx, cy) = (x as f32 + 0.5 - OFFSET, y as f32 + 0.5 - OFFSET);
+        let expected = taps
+            .iter()
+            .map(|[tx, ty]| bilinear(cx + tx, cy + ty))
+            .sum::<f32>()
+            / 32.0;
+        let off = (soft.at(i64::from(x), i64::from(y)) - expected).abs();
+        squares += off * off;
+        if off > worst.0 {
+            worst = (off, x, y);
+        }
+    }
+    // The shader masks taps that leave the glyph's atlas rect, which may hold
+    // blank texels this interpolation reads instead: a coverage of a
+    // hundredth or two at a few pixels of the rim. Over the 60 px square
+    // around the glyph, a blur 5 % too wide or too narrow is off by 0.009 RMS.
+    let rms = (squares / (60.0 * 60.0)).sqrt();
     assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+        rms < 0.003 && worst.0 < 0.02,
+        "the shadow alone is the glyph averaged over the disk: off by {rms:.4} RMS around the \
+         glyph, by {:.4} at worst at ({}, {})",
+        worst.0,
+        worst.1,
+        worst.2
+    );
+
+    frame.assert_stores(ROUNDING, "white text over its blurred shadow", |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let shadowed = over(linear_rgb(background), BLACK, 0.6 * soft.at(x, y));
+        Some(over(shadowed, WHITE, plain.at(x, y)))
+    });
+}
+
+/// A text's shadows lie under all of its glyphs, as CSS paints a text
+/// shadow under the whole text.
+///
+/// They do not: each glyph's quad draws its shadow and then its fill, so a
+/// shadow reaching back over the glyph drawn before it (a negative offset, or
+/// a blur wider than the offset) darkens that glyph's fill.
+#[test]
+#[ignore = "requires GPU backend"]
+#[should_panic(expected = "a text's shadows lie under all of its glyphs")]
+fn a_text_s_shadows_lie_under_all_its_glyphs() {
+    let mut ctx = context();
+    let label = Label::new("Hard Shadow");
+    let background = Color::rgb(124, 149, 170);
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(Color::WHITE)
+                .shadow([0.0, 0.0, 0.0, 0.8], [-6.0, 0.0])
+        })],
+    );
+    let c = coverage_of(&mut ctx, label);
+    frame.assert_stores(
+        ROUNDING,
+        "a text's shadows lie under all of its glyphs",
+        |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x + 6, y));
+            Some(over(shadowed, WHITE, c.at(x, y)))
+        },
     );
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_text_blurred_shadow() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+/// Checks an outlined scene: it stores its fill over its stroke on the
+/// dilation read off an outline in the fill's own colour, and that dilation
+/// reaches `width` px past the glyphs and no farther.
+fn assert_outlined(name: &str, label: Label, width: f32, fill: Color, background: Color) {
+    let stroke = [0.0, 0.0, 0.0];
+    let mut ctx = context();
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(fill)
+                .outline([stroke[0], stroke[1], stroke[2], 1.0], width)
+        })],
+    );
+    frame.capture(name);
+    let c = coverage_of(&mut ctx, label);
+    let dilated = inked(&mut ctx, label, &|text, ink| {
+        text.color(ink).outline(ink.into(), width)
+    });
 
-    // Queue text with blurred drop shadow
-    ctx.compositor_mut()
-        .text("Soft Shadow")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .shadow_blur([0.0, 0.0, 0.0, 0.6], [3.0, 3.0], 4.0)
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.2,
-            g: 0.3,
-            b: 0.4,
-            a: 1.0,
+    frame.assert_stores(
+        ROUNDING,
+        "fill over stroke on the dilated glyphs",
+        |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            outlined(
+                linear_rgb(fill),
+                stroke,
+                c.at(x, y),
+                dilated.at(x, y),
+                linear_rgb(background),
+            )
         },
-    )
-    .expect("frame renders");
+    );
 
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
+    // The dilation holds the glyph: wherever the fill covers, so does it.
+    let level = 1.0 / 255.0;
+    for (x, y) in frame.coordinates() {
+        let (x, y) = (i64::from(x), i64::from(y));
+        assert!(
+            dilated.at(x, y) >= c.at(x, y) - level,
+            "{name}: the outline's dilation ({}) holds the glyph's coverage ({}) at ({x}, {y})",
+            dilated.at(x, y),
+            c.at(x, y)
+        );
+    }
 
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("blurred_shadow", &pixels, width, height)
-        .expect("Golden comparison failed");
-
+    // On a half-covered edge pixel the glyph lies within half a pixel, so a
+    // dilation by a pixel or more covers it whole. Compositing the ring over
+    // the fill as separate layers leaves it at 1 − c(1 − c), three quarters
+    // at c = ½: a translucent halo.
+    let edge: Vec<f32> = frame
+        .coordinates()
+        .map(|(x, y)| (i64::from(x), i64::from(y)))
+        .filter(|&(x, y)| (0.25..=0.75).contains(&c.at(x, y)))
+        .map(|(x, y)| dilated.at(x, y))
+        .collect();
+    let mean = edge.iter().sum::<f32>() / edge.len() as f32;
     assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+        mean > 0.97,
+        "{name}: the outline covers the glyph's {} half-covered edge pixels whole; they average \
+         {mean:.3}",
+        edge.len()
+    );
+
+    // A pixel within width − 1 of a half-covered pixel's centre has glyph
+    // within `width` of its own, so the dilation covers it, but for the odd
+    // pixel off a sharp corner, which the shader's 16 directions can step
+    // past. One past width + 1.5 of any inked pixel has no glyph within
+    // `width` of it, nor a bilinear sample reaching any.
+    let reach = width as i64;
+    let inner = distances(|x, y| c.at(x, y) >= 0.5, reach + 2);
+    let inked = distances(|x, y| c.at(x, y) > 0.0, reach + 2);
+    let (mut covered, mut near) = (0.0, 0.0);
+    for (x, y) in frame.coordinates() {
+        let i = (y * W + x) as usize;
+        let d = dilated.at(i64::from(x), i64::from(y));
+        if inner[i] <= width - 1.0 {
+            covered += d;
+            near += 1.0;
+        }
+        assert!(
+            inked[i] <= width + 1.5 || d == 0.0,
+            "{name}: ({x}, {y}) lies over {} px past the glyphs, beyond a {width} px outline, \
+             yet the outline covers {d:.3} of it",
+            width + 1.5
+        );
+    }
+    assert!(
+        covered / near > 0.98,
+        "{name}: within {} px of the glyphs a {width} px outline covers all but a corner \
+         pixel or two; it averages {:.3} over {near} pixels",
+        width - 1.0,
+        covered / near
     );
 }
 
+/// A one-pixel outline is a crisp fattening: its partly covered edge pixels
+/// are covered whole, not a translucent halo.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_text_colored_shadow() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Queue text with colored shadow
-    ctx.compositor_mut()
-        .text("Color Shadow")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .shadow([0.8, 0.2, 0.1, 0.7], [4.0, 4.0])
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.1,
-            g: 0.1,
-            b: 0.15,
-            a: 1.0,
-        },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("colored_shadow", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+fn a_thin_outline_fattens_the_glyph() {
+    assert_outlined(
+        "styled_text/thin_outline",
+        Label::new("Thin Outline"),
+        1.0,
+        Color::WHITE,
+        Color::rgb(203, 203, 218),
     );
 }
 
-// =============================================================================
-// Outline Tests
-// =============================================================================
-
+/// A three-pixel outline surrounds the fill without eating it.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_text_thin_outline() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Queue text with thin outline
-    ctx.compositor_mut()
-        .text("Thin Outline")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .outline([0.0, 0.0, 0.0, 1.0], 1.0)
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.6,
-            g: 0.6,
-            b: 0.7,
-            a: 1.0,
-        },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("thin_outline", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+fn a_thick_outline_surrounds_the_fill() {
+    assert_outlined(
+        "styled_text/thick_outline",
+        Label::new("Bold Outline"),
+        3.0,
+        Color::rgb(255, 230, 0),
+        Color::rgb(124, 124, 137),
     );
 }
 
+/// A shadow lies under the outline: the undilated glyph moved by the
+/// shadow's offset, beneath the stroke and the fill.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_text_thick_outline() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+fn a_shadow_lies_under_the_outline() {
+    let mut ctx = context();
+    let label = Label::new("Combined");
+    let background = Color::rgb(170, 188, 203);
+    let stroke = [0.2, 0.2, 0.3];
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(Color::WHITE)
+                .shadow([0.0, 0.0, 0.0, 0.6], [3.0, 3.0])
+                .outline([stroke[0], stroke[1], stroke[2], 1.0], 2.0)
+        })],
+    );
+    frame.capture("styled_text/shadow_and_outline");
+    let c = coverage_of(&mut ctx, label);
+    let dilated = inked(&mut ctx, label, &|text, ink| {
+        text.color(ink).outline(ink.into(), 2.0)
+    });
+    frame.assert_stores(ROUNDING, "the outlined text over its shadow", |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let shadowed = over(linear_rgb(background), BLACK, 0.6 * c.at(x - 3, y - 3));
+        outlined(WHITE, stroke, c.at(x, y), dilated.at(x, y), shadowed)
+    });
+}
 
-    // Queue text with thick outline
-    ctx.compositor_mut()
-        .text("Bold Outline")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::srgb(1.0, 0.9, 0.0))
-        .outline([0.0, 0.0, 0.0, 1.0], 3.0)
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.2,
-            g: 0.2,
-            b: 0.25,
-            a: 1.0,
+/// Hollow text: a transparent fill with an outline leaves the glyph open, the
+/// ring alone in the outline's colour.
+///
+/// It fills instead. styled_text.wgsl (and sdf_text.wgsl) put stroke paint
+/// under the whole fill fraction of a pixel, so a fill with no alpha shows
+/// stroke paint across the glyph. TextStyle::outline documents an outline
+/// that grows outward only; under a translucent fill the glyph shows what
+/// lies behind it, as with CSS's `-webkit-text-stroke` over a transparent
+/// `-webkit-text-fill-color`.
+#[test]
+#[ignore = "requires GPU backend"]
+#[should_panic(expected = "hollow text shows the frame through its glyphs")]
+fn hollow_text_draws_only_its_ring() {
+    let mut ctx = context();
+    let label = Label::at("Hollow Text", 50.0, 60.0, 36.0);
+    let stroke = Color::rgb(51, 102, 204);
+    let background = Color::WHITE;
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| {
+            text.color(Color::linear(0.0, 0.0, 0.0, 0.0))
+                .outline([stroke.r, stroke.g, stroke.b, 1.0], 2.0)
+        })],
+    );
+    frame.capture("styled_text/outline_only");
+    let c = coverage_of(&mut ctx, label);
+    let dilated = inked(&mut ctx, label, &|text, ink| {
+        text.color(ink).outline(ink.into(), 2.0)
+    });
+    frame.assert_stores(
+        ROUNDING,
+        "hollow text shows the frame through its glyphs",
+        |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let ring = dilated.at(x, y) - c.at(x, y);
+            Some(over(linear_rgb(background), linear_rgb(stroke), ring))
         },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("thick_outline", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
     );
 }
 
-// =============================================================================
-// Combined Effects Tests
-// =============================================================================
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_text_shadow_and_outline() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Queue text with both shadow and outline
-    ctx.compositor_mut()
-        .text("Combined")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .shadow([0.0, 0.0, 0.0, 0.6], [3.0, 3.0])
-        .outline([0.2, 0.2, 0.3, 1.0], 2.0)
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.4,
-            g: 0.5,
-            b: 0.6,
-            a: 1.0,
-        },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("shadow_and_outline", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+/// The row a glyph run's baseline sits on, read off its first glyph: the
+/// first column with ink, followed down to its last inked row. Holds for a
+/// run starting with a flat-bottomed glyph like `I`.
+fn baseline(c: &Coverage) -> i64 {
+    let (x, top) = (0..i64::from(W))
+        .find_map(|x| {
+            (0..i64::from(H))
+                .find(|&y| c.at(x, y) > 0.5)
+                .map(|y| (x, y))
+        })
+        .expect("the run has ink");
+    (top..i64::from(H))
+        .find(|&y| c.at(x, y) <= 0.5)
+        .expect("the glyph ends inside the frame")
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_text_italic() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Queue italic text
-    ctx.compositor_mut()
-        .text("Italic Style")
-        .at(50.0, 80.0)
-        .size(48.0)
-        .color(Color::WHITE)
-        .italic(-0.2)
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.15,
-            g: 0.15,
-            b: 0.2,
-            a: 1.0,
-        },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("italic", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+/// The leading edge of row `y`: where its coverage first crosses ½, to a
+/// fraction of a pixel.
+fn leading_edge(c: &Coverage, y: i64) -> Option<f32> {
+    let x = (0..i64::from(W)).find(|&x| c.at(x, y) > 0.5)?;
+    let (before, after) = (c.at(x - 1, y), c.at(x, y));
+    Some(x as f32 - 0.5 + (0.5 - before) / (after - before))
 }
 
-// =============================================================================
-// Mixed Plain and Styled Text
-// =============================================================================
+const SKEW: f32 = -0.2;
 
+/// `.italic(skew)` shears the glyphs: each row moves right by −skew per pixel
+/// it sits above another, so a stem's edge leans at that slope.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_text_mixed_styles() {
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Queue plain text (no style)
-    ctx.compositor_mut()
-        .text("Plain")
-        .at(20.0, 50.0)
-        .size(32.0)
-        .color(Color::WHITE)
-        .queue();
-
-    // Queue styled text (with shadow)
-    ctx.compositor_mut()
-        .text("Styled")
-        .at(20.0, 100.0)
-        .size(32.0)
-        .color(Color::srgb(1.0, 0.8, 0.2))
-        .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
-        .queue();
-
-    // Queue another plain text
-    ctx.compositor_mut()
-        .text("More Plain")
-        .at(20.0, 150.0)
-        .size(32.0)
-        .color(Color::srgb(0.8, 0.9, 1.0))
-        .queue();
-
-    ctx.render(
-        &[],
-        wgpu::Color {
-            r: 0.2,
-            g: 0.25,
-            b: 0.3,
-            a: 1.0,
-        },
-    )
-    .expect("frame renders");
-
-    let pixels = ctx.read_pixels().unwrap();
-    let (width, height) = ctx.dimensions();
-
-    let golden = create_golden_test(&ctx);
-    let result = golden
-        .compare("mixed_styles", &pixels, width, height)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "Golden image mismatch: {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
+fn italic_leans_the_glyphs_by_their_skew() {
+    let mut ctx = context();
+    let label = Label::new("Italic Style");
+    let background = Color::rgb(108, 108, 124);
+    let frame = draw(
+        &mut ctx,
+        background,
+        &[(label, &|text| text.color(Color::WHITE).italic(SKEW))],
     );
+    frame.capture("styled_text/italic");
+    let upright = coverage_of(&mut ctx, label);
+    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
+
+    // The rows the first glyph's straight stem spans: where the upright run's
+    // leading edge stands still.
+    let stem_x = leading_edge(&upright, baseline(&upright) - 1).expect("ink above the baseline");
+    let rows: Vec<i64> = (0..i64::from(H))
+        .filter(|&y| leading_edge(&upright, y).is_some_and(|x| (x - stem_x).abs() < 0.05))
+        .collect();
+    assert!(rows.len() > 20, "the stem spans {} rows", rows.len());
+    let shifts: Vec<(f32, f32)> = rows
+        .iter()
+        .map(|&y| {
+            let shift = leading_edge(&italic, y).expect("the sheared stem") - stem_x;
+            (y as f32, shift)
+        })
+        .collect();
+    let n = shifts.len() as f32;
+    let (mean_y, mean_shift) = shifts
+        .iter()
+        .fold((0.0, 0.0), |(sy, ss), &(y, s)| (sy + y / n, ss + s / n));
+    let slope = shifts
+        .iter()
+        .map(|&(y, s)| (y - mean_y) * (s - mean_shift))
+        .sum::<f32>()
+        / shifts
+            .iter()
+            .map(|&(y, _)| (y - mean_y).powi(2))
+            .sum::<f32>();
+    assert!(
+        (slope - SKEW).abs() < 0.005,
+        "the stem's edge moves {slope:.4} px per row; a skew of {SKEW} leans it {SKEW}"
+    );
+    frame.assert_stores(ROUNDING, "the italic text", |x, y| {
+        let c = italic.at(i64::from(x), i64::from(y));
+        Some(over(linear_rgb(background), WHITE, c))
+    });
+}
+
+/// Italic leans about the baseline: a row moves by −skew × its height above
+/// the baseline, the baseline stays where it was, and so does every glyph's
+/// place along it, whatever its height.
+///
+/// It does not. The text renderer's styled instances, raster and SDF alike,
+/// pivot each glyph on a point a line height below the glyph's own top, so
+/// the whole run moves
+/// right at the baseline (by about 4.5 px here), and glyphs of different
+/// heights by different amounts, about 2 px between an `I` and an `a`.
+#[test]
+#[ignore = "requires GPU backend"]
+#[should_panic(expected = "italic text is sheared about its baseline")]
+fn italic_leans_about_the_baseline() {
+    let mut ctx = context();
+    let label = Label::new("Italic Style");
+    let upright = coverage_of(&mut ctx, label);
+    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
+    let base = baseline(&upright) as f32;
+    italic
+        .on_black
+        .assert_stores(2, "italic text is sheared about its baseline", |x, y| {
+            // Rows keep their texel rows, so the shader's bilinear sample is
+            // a linear one along the row, at the shift's fraction.
+            let shift = -SKEW * (base - (y as f32 + 0.5));
+            let source = x as f32 - shift;
+            let (left, t) = (source.floor() as i64, source.fract());
+            let row = i64::from(y);
+            let c = upright.at(left, row) * (1.0 - t) + upright.at(left + 1, row) * t;
+            Some([c; 3])
+        });
+}
+
+/// Plain, shadowed and plain again in one frame: each run draws in its own
+/// pipeline and colour, as it does alone.
+#[test]
+#[ignore = "requires GPU backend"]
+fn plain_and_styled_runs_share_a_frame() {
+    let mut ctx = context();
+    let background = Color::rgb(124, 137, 149);
+    let runs: [(Label, &Style<'_>); 3] = [
+        (Label::at("Plain", 20.0, 50.0, 32.0), &|text| {
+            text.color(Color::WHITE)
+        }),
+        (Label::at("Styled", 20.0, 100.0, 32.0), &|text| {
+            text.color(Color::rgb(255, 204, 51))
+                .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
+        }),
+        (Label::at("More Plain", 20.0, 150.0, 32.0), &|text| {
+            text.color(Color::rgb(204, 230, 255))
+        }),
+    ];
+    let mixed = draw(&mut ctx, background, &runs);
+    mixed.capture("styled_text/mixed_styles");
+
+    // Each run alone, its band of rows cut out: the runs' glyphs and the
+    // styled run's shadow keep to [y, y + 45) of their own y.
+    let mut expected = Vec::with_capacity(mixed.pixels.len());
+    let alone: Vec<Frame> = runs
+        .iter()
+        .map(|run| draw(&mut ctx, background, std::slice::from_ref(run)))
+        .collect();
+    for y in 0..H {
+        let band = match y {
+            0..95 => &alone[0],
+            95..145 => &alone[1],
+            _ => &alone[2],
+        };
+        let row = (y * W * 4) as usize..((y + 1) * W * 4) as usize;
+        expected.extend_from_slice(&band.pixels[row]);
+    }
+    compare_renders(
+        "styled_text/mixed_styles",
+        &expected,
+        &mixed.pixels,
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("each run draws as it does alone");
 }

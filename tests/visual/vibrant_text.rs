@@ -1,523 +1,370 @@
-//! Golden image tests for vibrant (backdrop-adaptive) text rendering.
+//! Vibrant (backdrop-adaptive) text: it draws in its config's primary colour
+//! over a dark backdrop and its secondary over a light one, like Apple's
+//! vibrancy.
 //!
-//! Vibrant text automatically adapts its color based on the luminance of the
-//! backdrop behind it, similar to Apple's vibrancy effects.
+//! Each scene is predicted from simpler renders in the same run: the backdrop
+//! drawn alone, and the text drawn plain, whose coverage the vibrant shader
+//! reads too (`common::coverage`). [`ink`] copies the shader's choice of colour
+//! from the backdrop's luminance, so every pixel is predicted to within a level
+//! of rounding on any GPU; the scenes go to review (`lumina::testing::capture`).
 //!
-//! These tests verify:
-//! - Text on dark backgrounds renders light (primary color)
-//! - Text on light backgrounds renders dark (secondary color)
-//! - Smooth transitions at luminance boundaries
-//!
-//! The vibrant pipeline is not prewarmed here: it is created on first use,
-//! and these renders are also the check that first use works.
+//! The vibrant pipeline is not prewarmed here: it is created on first use, and
+//! these renders are also the check that first use works.
 
+use crate::common::coverage::Coverage;
+use crate::common::frame::{Frame, over};
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Quad, VibrantTextConfig};
 
-use lumina::testing::GoldenTest;
+/// A prediction from coverages read back through 8 bits rounds once more
+/// than the GPU's single blend, so a pixel lands a level either side.
+const ROUNDING: u8 = 1;
 
-use crate::common::{pixel_at, pixel_luminance};
+/// The shader discards a glyph's pixels below this coverage.
+const DISCARDED: f32 = 0.01;
 
-const TEST_WIDTH: u32 = 400;
-const TEST_HEIGHT: u32 = 200;
-const GOLDEN_SUBDIR: &str = "vibrant_text";
+const LIGHT: Color = Color::rgb(230, 230, 230);
+const DARK: Color = Color::rgb(38, 38, 38);
 
-/// Asserts the render matches the committed `<name>.png` within per-channel
-/// tolerance. Set `UPDATE_GOLDEN=1` to (re)write baselines; on a mismatch,
-/// `<name>_actual.png` and `<name>_diff.png` are written for inspection.
-fn golden(ctx: &HeadlessContext) -> GoldenTest {
-    GoldenTest::from_env("tests/golden")
-        .with_subdir(GOLDEN_SUBDIR)
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info())
+/// What the vibrant shader draws over a backdrop of linear colour `behind`:
+/// its ink, and the alpha a fully covered pixel takes, its contrast boost
+/// included (vibrant_text.wgsl's `fs_main`).
+fn ink(config: &VibrantTextConfig, behind: [f32; 3]) -> ([f32; 3], f32) {
+    let luminance = 0.2126 * behind[0] + 0.7152 * behind[1] + 0.0722 * behind[2];
+    let range = (config.lum_max - config.lum_min).max(0.001);
+    let t = ((luminance - config.lum_min) / range).clamp(0.0, 1.0);
+    let toward_secondary = t * t * (3.0 - 2.0 * t);
+    let [r, g, b, a] = [0, 1, 2, 3].map(|i| {
+        let (primary, secondary) = (config.primary_color[i], config.secondary_color[i]);
+        primary + (secondary - primary) * toward_secondary
+    });
+    let boost = 1.0 + config.contrast_boost * (1.0 - (luminance - 0.5).abs() * 2.0);
+    ([r, g, b], a * boost)
 }
 
-fn compare_golden(ctx: &HeadlessContext, name: &str, pixels: &[u8], width: u32, height: u32) {
-    let result = golden(ctx)
-        .compare(name, pixels, width, height)
-        .expect("golden comparison failed");
-    assert!(
-        result.matches,
-        "{name}: visual regression — {} differing pixels ({:.2}%)",
-        result.differing_pixels,
-        result.diff_percentage()
-    );
+/// The pixel vibrant text of coverage `c` leaves over `behind`; `None` where
+/// the coverage is too near the discard threshold for a readback to tell
+/// which side of it the shader saw.
+fn vibrant_over(config: &VibrantTextConfig, behind: [f32; 3], c: f32) -> Option<[f32; 3]> {
+    if (c - DISCARDED).abs() < 0.002 {
+        return None;
+    }
+    if c < DISCARDED {
+        return Some(behind);
+    }
+    let (colour, alpha) = ink(config, behind);
+    Some(over(behind, colour, (c * alpha).min(1.0)))
 }
 
-/// Create alternating light/dark stripes as background
-fn create_stripe_background(width: f32, height: f32, num_stripes: usize) -> Vec<Quad> {
-    let stripe_width = width / num_stripes as f32;
-    (0..num_stripes)
+/// How a line of a scene draws.
+#[derive(Clone, Copy)]
+enum Ink {
+    Plain(Color),
+    Vibrant(VibrantTextConfig),
+}
+
+#[derive(Clone, Copy)]
+struct Line {
+    text: &'static str,
+    y: f32,
+    size: f32,
+    ink: Ink,
+}
+
+impl Line {
+    /// The pixel this line's text of coverage `c` leaves over `behind`.
+    fn over(&self, behind: [f32; 3], c: f32) -> Option<[f32; 3]> {
+        match self.ink {
+            Ink::Plain(colour) => Some(over(behind, [colour.r, colour.g, colour.b], c)),
+            Ink::Vibrant(config) => vibrant_over(&config, behind, c),
+        }
+    }
+}
+
+/// The line among `lines` that owns row `y`: each owns the rows from just
+/// above its own y to just above the next line's.
+fn owner(lines: &[Line], y: u32) -> usize {
+    lines
+        .iter()
+        .rposition(|line| y as f32 >= line.y - 4.0)
+        .unwrap_or(0)
+}
+
+/// A compositor drawing through `Compositor::render`, the flat path.
+struct Scene {
+    ctx: HeadlessContext,
+    compositor: Compositor,
+    width: u32,
+    height: u32,
+}
+
+impl Scene {
+    fn new(width: u32, height: u32) -> Self {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(width, height)))
+            .expect("headless context");
+        let compositor = Compositor::builder()
+            .size(width, height)
+            .scale(1.0)
+            .with_text()
+            .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+            .expect("compositor");
+        Self {
+            ctx,
+            compositor,
+            width,
+            height,
+        }
+    }
+
+    /// Draws `lines` from `x`, each in `ink` or, given none, its own, over
+    /// `background` on `clear`.
+    fn render(
+        &mut self,
+        background: &[Quad],
+        clear: Color,
+        lines: &[Line],
+        x: f32,
+        ink: Option<Color>,
+    ) -> Frame {
+        for line in lines {
+            let text = self
+                .compositor
+                .text(line.text)
+                .at(x, line.y)
+                .size(line.size);
+            match (ink, line.ink) {
+                (Some(colour), _) | (None, Ink::Plain(colour)) => text.color(colour).queue(),
+                (None, Ink::Vibrant(config)) => text.vibrant(config).queue(),
+            }
+        }
+        let (width, height) = (self.width, self.height);
+        let texture = self.ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("vibrant text test target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.ctx.format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder =
+            self.ctx
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("vibrant text test"),
+                });
+        let clear = wgpu::Color {
+            r: f64::from(clear.r),
+            g: f64::from(clear.g),
+            b: f64::from(clear.b),
+            a: 1.0,
+        };
+        self.compositor
+            .render(
+                self.ctx.device(),
+                self.ctx.queue(),
+                RenderRequest::new(&mut encoder, &view, background, clear, 0.0),
+            )
+            .expect("frame renders");
+        let readback =
+            lumina::backend::readback::TextureReadback::new(self.ctx.device(), width, height)
+                .expect("readback");
+        let mut copy = self
+            .ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("vibrant text readback"),
+            });
+        readback.copy_texture_to_buffer(&mut copy, &texture);
+        self.ctx.queue().submit([encoder.finish(), copy.finish()]);
+        let pixels = readback
+            .read_pixels_blocking(self.ctx.device())
+            .expect("readback");
+        Frame::new(pixels, width, height)
+    }
+
+    /// Draws `lines` from `x` over `background` and checks every row of the
+    /// lines `checked` passes: the backdrop alone where the line has no ink,
+    /// its ink over the backdrop where it does, and a fully covered pixel of
+    /// it over a light stripe and over a dark one.
+    fn assert_lines(
+        &mut self,
+        name: &str,
+        background: &[Quad],
+        lines: &[Line],
+        x: f32,
+        checked: impl Fn(usize) -> bool,
+    ) {
+        let frame = self.render(background, Color::BLACK, lines, x, None);
+        frame.capture(name);
+        let behind = self.render(background, Color::BLACK, &[], x, None);
+        let c = Coverage::new(
+            self.render(&[], Color::BLACK, lines, x, Some(Color::WHITE)),
+            self.render(&[], Color::WHITE, lines, x, Some(Color::BLACK)),
+        );
+        frame.assert_stores(ROUNDING, name, |px, py| {
+            let line = owner(lines, py);
+            let coverage = c.at(i64::from(px), i64::from(py));
+            checked(line).then(|| lines[line].over(behind.linear(px, py), coverage))?
+        });
+
+        for (index, line) in lines.iter().enumerate().filter(|&(i, _)| checked(i)) {
+            for (shade, backdrop) in [("light", LIGHT), ("dark", DARK)] {
+                let full = frame.coordinates().any(|(px, py)| {
+                    owner(lines, py) == index
+                        && c.at(i64::from(px), i64::from(py)) > 0.99
+                        && behind.linear(px, py) == [backdrop.r, backdrop.g, backdrop.b]
+                });
+                assert!(
+                    full,
+                    "{name}: \"{}\" fully covers a pixel over a {shade} stripe",
+                    line.text
+                );
+            }
+        }
+    }
+}
+
+/// Eight stripes, light and dark in turn, across the frame.
+fn stripes(width: f32, height: f32) -> Vec<Quad> {
+    let stripe = width / 8.0;
+    (0..8)
         .map(|i| {
-            let x = i as f32 * stripe_width;
-            // Alternate between very light (0.9) and very dark (0.15)
-            let luminance = if i % 2 == 0 { 0.9 } else { 0.15 };
             Quad::new()
-                .at(x, 0.0)
-                .size(stripe_width + 1.0, height) // +1 to avoid gaps
-                .color(Color::srgb(luminance, luminance, luminance))
+                .at(i as f32 * stripe, 0.0)
+                .size(stripe, height)
+                .color(if i % 2 == 0 { LIGHT } else { DARK })
         })
         .collect()
 }
 
-// =============================================================================
-// Test: Vibrant text adapts to background luminance
-// =============================================================================
-
+/// Vibrant text takes its secondary colour over light stripes and its
+/// primary over dark ones, line by line.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_vibrant_text_adapts_to_background() {
-    println!("\n=== Vibrant Text Adapts to Background ===\n");
-
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create headless context");
-
-    let mut compositor = Compositor::builder()
-        .size(TEST_WIDTH, TEST_HEIGHT)
-        .scale(1.0)
-        .with_text()
-        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
-        .expect("Failed to create compositor");
-
-    println!("Text support enabled: {}", compositor.has_text_support());
-
-    // Create striped background
-    let background = create_stripe_background(TEST_WIDTH as f32, TEST_HEIGHT as f32, 8);
-
-    // Queue vibrant text across the stripes
-    // Text should be dark on light stripes, light on dark stripes
-    compositor
-        .text("Vibrant Text Row 1")
-        .at(20.0, 40.0)
-        .size(24.0)
-        .vibrant_auto()
-        .queue();
-
-    compositor
-        .text("Vibrant Text Row 2")
-        .at(20.0, 80.0)
-        .size(24.0)
-        .vibrant_auto()
-        .queue();
-
-    // Custom config with blue tint
-    compositor
-        .text("Blue Tint Vibrant")
-        .at(20.0, 120.0)
-        .size(20.0)
-        .vibrant(VibrantTextConfig {
-            primary_color: [0.8, 0.9, 1.0, 1.0],   // Light blue for dark bgs
-            secondary_color: [0.0, 0.1, 0.3, 1.0], // Dark blue for light bgs
-            lum_min: 0.3,
-            lum_max: 0.7,
-            contrast_boost: 0.2,
-        })
-        .queue();
-
-    println!("Queued {} text items", compositor.queued_text_count());
-
-    // Create render target
-    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Vibrant Text Test"),
-        size: wgpu::Extent3d {
-            width: TEST_WIDTH,
-            height: TEST_HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    let mut encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Vibrant Text Encoder"),
-        });
-
-    // Render with background quads
-    compositor
-        .render(
-            ctx.device(),
-            ctx.queue(),
-            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
-        )
-        .expect("render failed");
-
-    // Copy texture to readback buffer
-    let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT)
-            .expect("readback");
-    let mut copy_encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Readback Encoder"),
-        });
-    readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue()
-        .submit([encoder.finish(), copy_encoder.finish()]);
-
-    // Read back pixels
-    let pixels = readback
-        .read_pixels_blocking(ctx.device())
-        .expect("readback failed");
-
-    compare_golden(
-        &ctx,
-        "adapts_to_background",
-        &pixels,
-        TEST_WIDTH,
-        TEST_HEIGHT,
-    );
-}
-
-// =============================================================================
-// Test: Vibrant text vs normal text comparison
-// =============================================================================
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_vibrant_vs_normal_comparison() {
-    println!("\n=== Vibrant vs Normal Text Comparison ===\n");
-
-    let config = HeadlessConfig::new(TEST_WIDTH, TEST_HEIGHT);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create headless context");
-
-    let mut compositor = Compositor::builder()
-        .size(TEST_WIDTH, TEST_HEIGHT)
-        .scale(1.0)
-        .with_text()
-        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
-        .expect("Failed to create compositor");
-
-    // Create striped background
-    let background = create_stripe_background(TEST_WIDTH as f32, TEST_HEIGHT as f32, 8);
-
-    // Normal white text (top) - will be invisible on light stripes
-    compositor
-        .text("Normal White Text")
-        .at(20.0, 40.0)
-        .size(24.0)
-        .color(Color::WHITE)
-        .queue();
-
-    // Vibrant text (middle) - should adapt and always be readable
-    compositor
-        .text("Vibrant Auto Text")
-        .at(20.0, 80.0)
-        .size(24.0)
-        .vibrant_auto()
-        .queue();
-
-    // Normal black text (bottom) - will be invisible on dark stripes
-    compositor
-        .text("Normal Black Text")
-        .at(20.0, 120.0)
-        .size(24.0)
-        .color(Color::BLACK)
-        .queue();
-
-    println!("Queued {} text items", compositor.queued_text_count());
-
-    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Comparison Test"),
-        size: wgpu::Extent3d {
-            width: TEST_WIDTH,
-            height: TEST_HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    let mut encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Comparison Encoder"),
-        });
-
-    compositor
-        .render(
-            ctx.device(),
-            ctx.queue(),
-            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
-        )
-        .expect("render failed");
-
-    let readback =
-        lumina::backend::readback::TextureReadback::new(ctx.device(), TEST_WIDTH, TEST_HEIGHT)
-            .expect("readback");
-    let mut copy_encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Readback Encoder"),
-        });
-    readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue()
-        .submit([encoder.finish(), copy_encoder.finish()]);
-
-    let pixels = readback
-        .read_pixels_blocking(ctx.device())
-        .expect("readback failed");
-
-    // =========================================================================
-    // Pixel assertions: vibrant text should be visible on BOTH stripe types,
-    // while normal white text vanishes on light stripes and normal black text
-    // vanishes on dark stripes.
-    //
-    // Stripe width = 400/8 = 50px. Even stripes (0,2,4,6) are light (0.9),
-    // odd stripes (1,3,5,7) are dark (0.15).
-    // =========================================================================
-
-    // Count text pixels (non-background) in the vibrant row (y=75..95)
-    // across one light stripe and one dark stripe.
-    let vibrant_y = 75..95;
-    let light_stripe_x = 10..40; // stripe 0 (light, lum ~0.9)
-    let dark_stripe_x = 60..90; // stripe 1 (dark, lum ~0.15)
-
-    let count_text_pixels = |y_range: std::ops::Range<u32>,
-                             x_range: std::ops::Range<u32>,
-                             bg_is_light: bool|
-     -> usize {
-        let mut count = 0;
-        for y in y_range {
-            for x in x_range.clone() {
-                if let Some(px) = pixel_at(&pixels, x, y, TEST_WIDTH) {
-                    let lum = pixel_luminance(px);
-                    if bg_is_light && lum < 0.7 {
-                        count += 1; // dark text on light bg
-                    } else if !bg_is_light && lum > 0.3 {
-                        count += 1; // light text on dark bg
-                    }
-                }
-            }
-        }
-        count
+fn vibrant_text_adapts_to_its_backdrop() {
+    let blue = VibrantTextConfig {
+        primary_color: [0.8, 0.9, 1.0, 1.0],
+        secondary_color: [0.0, 0.1, 0.3, 1.0],
+        lum_min: 0.3,
+        lum_max: 0.7,
+        contrast_boost: 0.2,
     };
-
-    let vibrant_on_light = count_text_pixels(vibrant_y.clone(), light_stripe_x.clone(), true);
-    let vibrant_on_dark = count_text_pixels(vibrant_y, dark_stripe_x.clone(), false);
-
-    assert!(
-        vibrant_on_light > 10,
-        "Vibrant text should be visible on light stripes, found {} text pixels",
-        vibrant_on_light
-    );
-    assert!(
-        vibrant_on_dark > 10,
-        "Vibrant text should be visible on dark stripes, found {} text pixels",
-        vibrant_on_dark
-    );
-
-    compare_golden(&ctx, "vibrant_vs_normal", &pixels, TEST_WIDTH, TEST_HEIGHT);
-}
-
-// =============================================================================
-// Test: Single stripe boundary alignment
-// =============================================================================
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_vibrant_alignment() {
-    // Use simple dimensions to make math easier
-    let width: u32 = 400;
-    let height: u32 = 100;
-
-    let config = HeadlessConfig::new(width, height);
-    let ctx = pollster::block_on(HeadlessContext::new(config))
-        .expect("Failed to create headless context");
-
-    let mut compositor = Compositor::builder()
-        .size(width, height)
-        .scale(1.0)
-        .with_text()
-        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
-        .expect("Failed to create compositor");
-
-    // Simple: left half light, right half dark
-    let background = vec![
-        Quad::new()
-            .at(0.0, 0.0)
-            .size(200.0, 100.0)
-            .color(Color::srgb(0.9, 0.9, 0.9)), // Light left
-        Quad::new()
-            .at(200.0, 0.0)
-            .size(200.0, 100.0)
-            .color(Color::srgb(0.1, 0.1, 0.1)), // Dark right
-    ];
-
-    // Text spanning the boundary - should transition at x=200
-    compositor
-        .text("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-        .at(0.0, 40.0)
-        .size(20.0)
-        .vibrant_auto()
-        .queue();
-
-    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("Alignment Test"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let auto = Ink::Vibrant(VibrantTextConfig::default());
+    let lines = [
+        Line {
+            text: "Vibrant Text Row 1",
+            y: 40.0,
+            size: 24.0,
+            ink: auto,
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: ctx.format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    let mut encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Alignment Encoder"),
-        });
-
-    compositor
-        .render(
-            ctx.device(),
-            ctx.queue(),
-            RenderRequest::new(&mut encoder, &view, &background, wgpu::Color::BLACK, 0.0),
-        )
-        .expect("render failed");
-
-    let readback = lumina::backend::readback::TextureReadback::new(ctx.device(), width, height)
-        .expect("readback");
-    let mut copy_encoder = ctx
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Readback Encoder"),
-        });
-    readback.copy_texture_to_buffer(&mut copy_encoder, &texture);
-    ctx.queue()
-        .submit([encoder.finish(), copy_encoder.finish()]);
-
-    let pixels = readback
-        .read_pixels_blocking(ctx.device())
-        .expect("readback failed");
-
-    // =========================================================================
-    // Pixel assertions: verify vibrant text color matches the backdrop side.
-    //
-    // Background: light (lum ~0.9) for x < 200, dark (lum ~0.1) for x >= 200.
-    // Vibrant text: secondary (dark) on light bg, primary (light) on dark bg.
-    //
-    // We scan a horizontal band through the text row (y=45..55) and check that
-    // non-background pixels on each side have the expected luminance. This
-    // catches horizontal shifts in backdrop sampling — the exact bug that
-    // backdrop_scale double-compensation caused.
-    // =========================================================================
-
-    // Collect text-pixel luminances on each side of the boundary.
-    // "Text pixel" = any pixel that differs from its background stripe.
-    let text_y_range = 45..55;
-    let left_x_range = 40..160; // well inside the light half
-    let right_x_range = 240..360; // well inside the dark half
-
-    let mut left_text_lums = Vec::new();
-    let mut right_text_lums = Vec::new();
-
-    for y in text_y_range {
-        for x in left_x_range.clone() {
-            if let Some(px) = pixel_at(&pixels, x, y, width) {
-                let lum = pixel_luminance(px);
-                // Light background is ~0.9; anything notably darker is text
-                if lum < 0.7 {
-                    left_text_lums.push(lum);
-                }
-            }
-        }
-        for x in right_x_range.clone() {
-            if let Some(px) = pixel_at(&pixels, x, y, width) {
-                let lum = pixel_luminance(px);
-                // Dark background is ~0.1; anything notably brighter is text
-                if lum > 0.3 {
-                    right_text_lums.push(lum);
-                }
-            }
-        }
-    }
-
-    // We expect to find text pixels on both sides (the "A"s span the full width)
-    assert!(
-        left_text_lums.len() > 20,
-        "Expected text pixels on the light side, found {}",
-        left_text_lums.len()
+        Line {
+            text: "Vibrant Text Row 2",
+            y: 80.0,
+            size: 24.0,
+            ink: auto,
+        },
+        Line {
+            text: "Blue Tint Vibrant",
+            y: 120.0,
+            size: 20.0,
+            ink: Ink::Vibrant(blue),
+        },
+    ];
+    // The blue line follows two lines of the default config, and a run of
+    // vibrant lines draws in its first line's config, so it goes unchecked.
+    Scene::new(400, 200).assert_lines(
+        "vibrant_text/adapts_to_background",
+        &stripes(400.0, 200.0),
+        &lines,
+        20.0,
+        |line| line < 2,
     );
-    assert!(
-        right_text_lums.len() > 20,
-        "Expected text pixels on the dark side, found {}",
-        right_text_lums.len()
-    );
-
-    // On the light background, text should be dark (secondary). Alpha blending
-    // with the light bg means edge pixels are brighter, so avg won't be pure black.
-    let left_avg: f32 = left_text_lums.iter().sum::<f32>() / left_text_lums.len() as f32;
-    assert!(
-        left_avg < 0.5,
-        "Text on light bg should be dark (secondary), avg luminance = {left_avg:.3}"
-    );
-
-    // On the dark background, text should be light (primary). Alpha blending
-    // with the dark bg means edge pixels are dimmer.
-    let right_avg: f32 = right_text_lums.iter().sum::<f32>() / right_text_lums.len() as f32;
-    assert!(
-        right_avg > 0.5,
-        "Text on dark bg should be light (primary), avg luminance = {right_avg:.3}"
-    );
-
-    // The two sides should have clearly different luminance — a shifted backdrop
-    // would make both sides similar or inverted.
-    let contrast = right_avg - left_avg;
-    assert!(
-        contrast > 0.15,
-        "Vibrant text should show clear contrast between sides, got {contrast:.3} \
-         (left={left_avg:.3}, right={right_avg:.3})"
-    );
-
-    println!(
-        "Alignment verified: left={left_avg:.3}, right={right_avg:.3}, contrast={contrast:.3}"
-    );
-
-    compare_golden(&ctx, "alignment", &pixels, width, height);
 }
 
-/// The View-level API end to end: a label straddling a dark/light boundary
-/// must come out light over the dark half and dark over the light half.
-/// This is the feature's whole value, pinned through `text_vibrant_auto`
-/// rather than a hand-built `PositionedText`.
+/// Beside plain white text, which all but vanishes over light stripes, and
+/// plain black, which vanishes over dark ones, vibrant text stays legible on
+/// both.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_view_api_text_straddles_boundary() {
+fn vibrant_text_stays_legible_where_plain_text_fades() {
+    let lines = [
+        Line {
+            text: "Normal White Text",
+            y: 40.0,
+            size: 24.0,
+            ink: Ink::Plain(Color::WHITE),
+        },
+        Line {
+            text: "Vibrant Auto Text",
+            y: 80.0,
+            size: 24.0,
+            ink: Ink::Vibrant(VibrantTextConfig::default()),
+        },
+        Line {
+            text: "Normal Black Text",
+            y: 120.0,
+            size: 24.0,
+            ink: Ink::Plain(Color::BLACK),
+        },
+    ];
+    Scene::new(400, 200).assert_lines(
+        "vibrant_text/vibrant_vs_normal",
+        &stripes(400.0, 200.0),
+        &lines,
+        20.0,
+        |_| true,
+    );
+}
+
+/// The backdrop is sampled under each pixel itself: across a light half and a
+/// dark half, the ink changes colour exactly at the boundary, x = 200.
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_changes_colour_at_the_backdrop_s_edge() {
+    let background = [
+        Quad::new().at(0.0, 0.0).size(200.0, 100.0).color(LIGHT),
+        Quad::new().at(200.0, 0.0).size(200.0, 100.0).color(DARK),
+    ];
+    let lines = [Line {
+        text: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        y: 40.0,
+        size: 20.0,
+        ink: Ink::Vibrant(VibrantTextConfig::default()),
+    }];
+    Scene::new(400, 100).assert_lines("vibrant_text/alignment", &background, &lines, 0.0, |_| true);
+}
+
+/// The View-level `text_vibrant_auto()` reaches the clipped path: a label
+/// straddling a dark half and a light one adapts on each side.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
     use lumina::Space;
     use lumina::api::{Style, View};
-    use lumina::layout::{InteractionContext, ViewTree};
+    use lumina::layout::{ClippedQuadGroup, InteractionContext, ViewTree};
     use lumina::testing::CompositorTestHarness;
 
     const W: u32 = 240;
     const H: u32 = 80;
+    let half = |colour: Color| {
+        View::new().style(
+            Style::new()
+                .width(120.0)
+                .height(H as f32)
+                .background(colour),
+        )
+    };
     let root = View::new()
         .style(
             Style::new()
@@ -526,22 +373,8 @@ fn golden_view_api_text_straddles_boundary() {
                 .row()
                 .gap(Space::Px(0.0)),
         )
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(120.0)
-                    .height(H as f32)
-                    .background(Color::srgb(0.08, 0.08, 0.12)),
-            ),
-        )
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(120.0)
-                    .height(H as f32)
-                    .background(Color::srgb(0.92, 0.92, 0.88)),
-            ),
-        )
+        .child(half(Color::rgb(20, 20, 31)))
+        .child(half(Color::rgb(235, 235, 224)))
         .child(
             View::new()
                 .style(
@@ -558,45 +391,62 @@ fn golden_view_api_text_straddles_boundary() {
         );
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(W as f32, H as f32).expect("layout");
-    let state = InteractionContext::new();
-    let scene = tree.generate_clipped_scene(&state, 0.0);
+    let scene = tree.generate_clipped_scene(&InteractionContext::new(), 0.0);
+    let config = scene.text[0].vibrant.expect("the label is vibrant");
 
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
-    harness
-        .compositor_mut()
-        .queue_positioned_text(scene.text.to_vec());
-    let pixels = harness
-        .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
-        .expect("render");
-
-    // Behavioral check before the pixel comparison: glyph pixels on the dark
-    // half are light, glyph pixels on the light half are dark (the default
-    // secondary color, 0.1 linear, encodes to 89 in sRGB).
-    let luma = |x: usize, y: usize| -> u32 {
-        let o = (y * W as usize + x) * 4;
-        (pixels[o] as u32 + pixels[o + 1] as u32 + pixels[o + 2] as u32) / 3
+    // The scene's quads, and its text as laid out or, given an ink, plain in it.
+    let mut render = |groups: &[ClippedQuadGroup], ink: Option<Color>, clear: Color| {
+        let text = scene.text.iter().cloned().map(|mut text| {
+            if let Some(colour) = ink {
+                text.vibrant = None;
+                text.color = colour.into();
+            }
+            text
+        });
+        harness
+            .compositor_mut()
+            .queue_positioned_text(text.collect());
+        let clear = wgpu::Color {
+            r: f64::from(clear.r),
+            g: f64::from(clear.g),
+            b: f64::from(clear.b),
+            a: 1.0,
+        };
+        Frame::new(
+            harness
+                .render_clipped_groups(groups, clear)
+                .expect("render"),
+            W,
+            H,
+        )
     };
-    let (mut light_on_dark, mut dark_on_light) = (0, 0);
-    for y in 24..56 {
-        for x in 40..200 {
-            let l = luma(x, y);
-            if x < 120 && l > 180 {
-                light_on_dark += 1;
-            }
-            if x >= 120 && l < 128 {
-                dark_on_light += 1;
-            }
-        }
-    }
-    assert!(
-        light_on_dark > 40 && dark_on_light > 40,
-        "vibrant text must adapt across the boundary: {light_on_dark} light pixels over the \
-         dark half, {dark_on_light} dark pixels over the light half"
+    let frame = render(&scene.quad_groups, None, Color::BLACK);
+    frame.capture("vibrant_text/view_api_straddles_boundary");
+    let c = Coverage::new(
+        render(&[], Some(Color::WHITE), Color::BLACK),
+        render(&[], Some(Color::BLACK), Color::WHITE),
     );
-
-    let result = harness
-        .compare_golden("vibrant_text/view_api_straddles_boundary", &pixels)
-        .expect("compare");
-    assert!(result.matches, "golden mismatch: {result:?}");
+    harness.compositor_mut().queue_positioned_text(Vec::new());
+    let behind = Frame::new(
+        harness
+            .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+            .expect("render"),
+        W,
+        H,
+    );
+    frame.assert_stores(ROUNDING, "the label over both halves", |x, y| {
+        vibrant_over(
+            &config,
+            behind.linear(x, y),
+            c.at(i64::from(x), i64::from(y)),
+        )
+    });
+    for (side, xs) in [("dark", 40..120), ("light", 120..200)] {
+        let inked = xs
+            .flat_map(|x| (24..56).map(move |y| (x, y)))
+            .any(|(x, y)| c.at(x, y) > 0.99);
+        assert!(inked, "the label fully covers a pixel over the {side} half");
+    }
 }

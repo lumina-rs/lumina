@@ -1,22 +1,30 @@
-//! Golden image tests for View-pipeline scalable (SDF) text.
+//! View-pipeline scalable (SDF) text on the clipped path, the one every
+//! ViewTree render takes: `PositionedText` → `QueuedText` → the SDF lane of
+//! `render_clipped_quads`.
 //!
-//! The immediate-mode `.scalable()` path is covered by `scalable_text.rs`;
-//! these tests exercise the *clipped* path — the one every ViewTree render
-//! takes — where scalable text flows `PositionedText` → `QueuedText` →
-//! the SDF lane of `render_clipped_quads`.
+//! The SDF lane is checked against the raster glyphs of the same label, drawn
+//! in the same run, which an MTSDF reconstruction tracks closely but never
+//! byte for byte, and a scroll container's texture against the main phase.
+//! The scenes go to review (`lumina::testing::capture`).
 
 #![cfg(feature = "text-sdf")]
 
+use crate::common::coverage::Coverage;
+use crate::common::frame::{Frame, over};
 use lumina::TextOverflow;
 use lumina::api::{Color, Quad, View};
 use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 
-/// A white label on a dark card, as `PositionedText` with the given flags.
-fn label(text: &str, scroll_key: Option<String>, scalable: bool) -> PositionedText {
+const W: u32 = 400;
+const H: u32 = 150;
+const TEXT: &str = "Sharp at any size";
+
+/// A label at (24, 40), 28 px on a 34 px line, as `PositionedText`.
+fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> PositionedText {
     PositionedText {
         view_id: View::new().id(),
-        text: text.to_string(),
+        text: TEXT.to_string(),
         x: 24.0,
         y: 40.0,
         z_index: 1.0,
@@ -24,7 +32,7 @@ fn label(text: &str, scroll_key: Option<String>, scalable: bool) -> PositionedTe
         height: 60.0,
         font_size: 28.0,
         line_height: 34.0,
-        color: [1.0, 1.0, 1.0, 1.0],
+        color: colour.into(),
         overflow: TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,
@@ -47,144 +55,227 @@ fn label(text: &str, scroll_key: Option<String>, scalable: bool) -> PositionedTe
     }
 }
 
-/// Dark full-frame background card so white glyphs are unambiguous.
+/// A dark card under the whole frame.
 fn background_group() -> ClippedQuadGroup {
     ClippedQuadGroup {
         quads: vec![
             Quad::new()
                 .at(0.0, 0.0)
                 .z(0.0)
-                .size(400.0, 150.0)
-                .color(Color::srgb(0.07, 0.07, 0.12)),
+                .size(W as f32, H as f32)
+                .color(Color::rgb(18, 18, 31)),
         ],
         ..Default::default()
     }
 }
 
-/// Counts bright (glyph) pixels in the label's region.
-fn bright_pixels(pixels: &[u8], width: usize) -> usize {
-    let mut bright = 0;
-    for y in 30..90 {
-        for x in 16..390 {
-            let o = y * width * 4 + x * 4;
-            if pixels[o] > 180 && pixels[o + 1] > 180 && pixels[o + 2] > 180 {
-                bright += 1;
-            }
+fn harness() -> CompositorTestHarness {
+    pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness")
+}
+
+/// Renders `groups` with `text` on the clipped path over `clear`.
+fn clipped(
+    harness: &mut CompositorTestHarness,
+    groups: &[ClippedQuadGroup],
+    text: Vec<PositionedText>,
+    clear: Color,
+) -> Frame {
+    harness.compositor_mut().queue_positioned_text(text);
+    let clear = wgpu::Color {
+        r: f64::from(clear.r),
+        g: f64::from(clear.g),
+        b: f64::from(clear.b),
+        a: 1.0,
+    };
+    Frame::new(
+        harness
+            .render_clipped_groups(groups, clear)
+            .expect("render"),
+        W,
+        H,
+    )
+}
+
+/// The label's coverage on the clipped path, raster or scalable.
+fn coverage(harness: &mut CompositorTestHarness, scalable: bool) -> Coverage {
+    Coverage::new(
+        clipped(
+            harness,
+            &[],
+            vec![label(Color::WHITE, None, scalable)],
+            Color::BLACK,
+        ),
+        clipped(
+            harness,
+            &[],
+            vec![label(Color::BLACK, None, scalable)],
+            Color::WHITE,
+        ),
+    )
+}
+
+/// `c` averaged over the 5 × 5 pixels around `(x, y)`: the glyphs' shapes,
+/// short of how each pipeline draws their edges.
+fn shape(c: &Coverage, x: i64, y: i64) -> f32 {
+    let mut sum = 0.0;
+    for dy in -2..=2 {
+        for dx in -2..=2 {
+            sum += c.at(x + dx, y + dy);
         }
     }
-    bright
+    sum / 25.0
 }
 
-/// Scalable text renders through the clipped path's SDF lane and differs
-/// from the raster rendering of the identical scene — proof the flag
-/// actually switches pipelines rather than being silently dropped.
+/// Scalable text takes the clipped path's SDF lane: its glyphs are not the
+/// raster ones, yet they have the raster glyphs' shapes, where the raster
+/// layout puts them, and lie over the card in the label's colour.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_view_text_scalable_main_phase() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 150))
-        .expect("Failed to create harness");
-
-    let groups = vec![background_group()];
-
-    // Raster pass first (flag off).
-    harness
-        .compositor_mut()
-        .queue_positioned_text(vec![label("Sharp at any size", None, false)]);
-    let raster_pixels = harness
-        .render_clipped_groups(&groups, wgpu::Color::BLACK)
-        .expect("raster render failed");
-
-    // Same scene with the flag on.
-    harness
-        .compositor_mut()
-        .queue_positioned_text(vec![label("Sharp at any size", None, true)]);
-    let sdf_pixels = harness
-        .render_clipped_groups(&groups, wgpu::Color::BLACK)
-        .expect("SDF render failed");
-
-    // Both renders produced glyphs...
-    assert!(
-        bright_pixels(&raster_pixels, 400) > 100,
-        "raster label should render bright glyphs"
+fn scalable_text_draws_through_the_sdf_lane() {
+    let mut harness = harness();
+    let card = Color::rgb(18, 18, 31);
+    let frame = clipped(
+        &mut harness,
+        &[background_group()],
+        vec![label(Color::WHITE, None, true)],
+        Color::BLACK,
     );
-    assert!(
-        bright_pixels(&sdf_pixels, 400) > 100,
-        "scalable label should render bright glyphs"
-    );
-    // ...and they are not the same pixels: MTSDF reconstruction and raster
-    // atlas sampling never agree bit-for-bit. If the SDF lane were silently
-    // falling back to raster, these buffers would be identical.
-    assert_ne!(
-        raster_pixels, sdf_pixels,
-        "scalable text must take the SDF lane, not fall back to raster"
-    );
+    frame.capture("scalable_view_text/main_phase");
+    let raster = coverage(&mut harness, false);
+    let sdf = coverage(&mut harness, true);
 
-    let result = harness
-        .compare_golden("scalable_view_text/main_phase", &sdf_pixels)
-        .expect("golden comparison failed");
+    frame.assert_stores(1, "white SDF glyphs over the card", |x, y| {
+        let c = sdf.at(i64::from(x), i64::from(y));
+        Some(over([card.r, card.g, card.b], [1.0; 3], c))
+    });
+
+    let pixels = || (0..i64::from(H)).flat_map(|y| (0..i64::from(W)).map(move |x| (x, y)));
+    let redrawn = pixels()
+        .filter(|&(x, y)| (sdf.at(x, y) - raster.at(x, y)).abs() > 0.1)
+        .count();
     assert!(
-        result.matches,
-        "golden mismatch: mean_error={} max_error={} differing={}/{}",
-        result.mean_error, result.max_error, result.differing_pixels, result.total_pixels
+        redrawn > 100,
+        "the SDF lane draws its own edges, not the raster glyphs: {redrawn} pixels differ"
+    );
+    let centroid = |c: &Coverage| {
+        let (mut mass, mut x_sum, mut y_sum) = (0.0, 0.0, 0.0);
+        for (x, y) in pixels() {
+            let w = c.at(x, y);
+            mass += w;
+            x_sum += w * x as f32;
+            y_sum += w * y as f32;
+        }
+        [x_sum / mass, y_sum / mass]
+    };
+    let [dx, dy] = {
+        let (s, r) = (centroid(&sdf), centroid(&raster));
+        [s[0] - r[0], s[1] - r[1]]
+    };
+    // The SDF lane sets glyphs about half a pixel left of and a pixel below
+    // where the raster lane sets the same label's.
+    assert!(
+        dx.abs() < 1.5 && dy.abs() < 1.5,
+        "the SDF glyphs lie where the raster layout puts them: their centroid is ({dx:.2}, \
+         {dy:.2}) px from the raster glyphs'"
+    );
+    // The raster glyphs moved onto the SDF ones, between pixels by bilinear
+    // interpolation.
+    let moved = |x: i64, y: i64| {
+        let (u, v) = (x as f32 - dx, y as f32 - dy);
+        let (x0, y0) = (u.floor() as i64, v.floor() as i64);
+        let (fx, fy) = (u - u.floor(), v - v.floor());
+        let row = |y| raster.at(x0, y) * (1.0 - fx) + raster.at(x0 + 1, y) * fx;
+        row(y0) * (1.0 - fy) + row(y0 + 1) * fy
+    };
+    let (mut apart, mut ink) = (0.0, 0.0);
+    for (x, y) in pixels() {
+        let mut around = 0.0;
+        for (ddx, ddy) in (-2..=2).flat_map(|ddy| (-2..=2).map(move |ddx| (ddx, ddy))) {
+            around += moved(x + ddx, y + ddy) / 25.0;
+        }
+        apart += (shape(&sdf, x, y) - around).abs();
+        ink += around;
+    }
+    // MTSDF reconstruction rounds corners and weights edges unlike the
+    // rasterizer's coverage, about a tenth of the ink once each is averaged
+    // over 5 × 5 pixels; glyphs sampled from the wrong part of the atlas
+    // share little of it.
+    assert!(
+        apart / ink < 0.2,
+        "the SDF glyphs have the raster glyphs' shapes: averaged over 5 × 5 px they differ by \
+         {:.3} of the ink",
+        apart / ink
     );
 }
 
-/// Scalable text inside a scroll container renders into the container's RTT
-/// through the SDF lane (the second `queue_positioned_text` consumer the
-/// engine has — losing it would silently rasterize all scrolled text).
+/// Scalable text in a scroll container is baked into the container's texture
+/// through the SDF lane and blitted intact: the bytes the same label draws in
+/// the main phase, clipped to the container.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_view_text_scalable_in_scroll_rtt() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 150))
-        .expect("Failed to create harness");
-
-    let scroll_key = "sdf_scroll".to_string();
+fn scalable_text_survives_a_scroll_container_s_texture() {
+    let key = "sdf_scroll".to_string();
     let bounds = [16.0, 16.0, 368.0, 118.0];
+    let groups = |scroll_container_key: Option<String>| {
+        vec![
+            background_group(),
+            ClippedQuadGroup {
+                clip_rect: Some(bounds),
+                quads: vec![
+                    Quad::new()
+                        .at(16.0, 16.0)
+                        .z(0.5)
+                        .size(368.0, 118.0)
+                        .color(Color::rgb(26, 26, 46)),
+                ],
+                scroll_container_key,
+                ..Default::default()
+            },
+        ]
+    };
+    let text = |scroll_key: Option<String>| {
+        let mut text = label(Color::WHITE, scroll_key, true);
+        text.z_index = 1.5;
+        text.clip_bounds = Some(bounds);
+        vec![text]
+    };
 
-    let groups = vec![
-        background_group(),
-        ClippedQuadGroup {
-            clip_rect: Some(bounds),
-            quads: vec![
-                Quad::new()
-                    .at(16.0, 16.0)
-                    .z(0.5)
-                    .size(368.0, 118.0)
-                    .color(Color::srgb(0.10, 0.10, 0.18)),
-            ],
-            scroll_container_key: Some(scroll_key.clone()),
-            ..Default::default()
+    let mut harness = harness();
+    harness
+        .compositor_mut()
+        .queue_positioned_text(text(Some(key.clone())));
+    let scrolled = harness
+        .render_clipped_groups_cached(
+            &groups(Some(key.clone())),
+            wgpu::Color::BLACK,
+            1,
+            &[ScrollContainerInfo {
+                key,
+                bounds,
+                clip: bounds,
+                offset: (0.0, 0.0),
+                overscan: [0.0; 4],
+                z: 0.0,
+            }],
+            true,
+        )
+        .expect("render");
+    Frame::new(scrolled.clone(), W, H).capture("scalable_view_text/scroll_rtt");
+    let direct = clipped(&mut harness, &groups(None), text(None), Color::BLACK);
+    compare_renders(
+        "scalable_view_text/scroll_rtt",
+        &direct.pixels,
+        &scrolled,
+        W,
+        H,
+        // In the texture the glyphs sit 16 px nearer its origin, where their
+        // fractional positions round differently in f32, so a few of the
+        // label's edge pixels land a level apart. With the container at the
+        // frame's origin the two are byte-identical.
+        Fuzz {
+            max_difference: 1,
+            max_pixels: 40,
         },
-    ];
-    let scroll_containers = vec![ScrollContainerInfo {
-        key: scroll_key.clone(),
-        bounds,
-        clip: bounds,
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-    }];
-
-    let mut text = label("Scrolled + sharp", Some(scroll_key), true);
-    text.z_index = 1.5;
-    text.clip_bounds = Some(bounds);
-    harness.compositor_mut().queue_positioned_text(vec![text]);
-
-    let pixels = harness
-        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &scroll_containers, true)
-        .expect("Render failed");
-
-    assert!(
-        bright_pixels(&pixels, 400) > 100,
-        "scalable text inside the scroll RTT should survive the bake and blit"
-    );
-
-    let result = harness
-        .compare_golden("scalable_view_text/scroll_rtt", &pixels)
-        .expect("golden comparison failed");
-    assert!(
-        result.matches,
-        "golden mismatch: mean_error={} max_error={} differing={}/{}",
-        result.mean_error, result.max_error, result.differing_pixels, result.total_pixels
-    );
+    )
+    .expect("the scroll container draws its label as the main phase does");
 }
