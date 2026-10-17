@@ -192,6 +192,75 @@ fn filter_blur_is_premultiplied_no_dark_fringe() {
     }
 }
 
+/// A blurred child overflowing an `overflow: hidden` ancestor is cut at the
+/// ancestor's edge after its blur, as CSS filters before it clips: past the
+/// ancestor's rounded edge neither the child nor its halo draws, while inside
+/// the child's own edge is soft.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_blur_is_cut_by_a_clipping_ancestor() {
+    use lumina::api::{Overflow, Radius, View};
+    use lumina::layout::{InteractionContext, ViewTree};
+    use lumina::math::sdf::sd_rounded_box;
+
+    // A 40 × 40 clip with 12 px corners at (20, 20), and inside it a white
+    // bar from x = 40 to 8 px past the clip's right edge, its halo reaching
+    // 3σ = 12 px further.
+    let bar = View::new().with_style(|s| {
+        s.absolute()
+            .left(20.0)
+            .top(10.0)
+            .width(28.0)
+            .height(20.0)
+            .background(Color::WHITE)
+            .filter(Filter::Blur(SIGMA))
+    });
+    let clip = View::new()
+        .with_style(|s| {
+            s.absolute()
+                .left(20.0)
+                .top(20.0)
+                .width(40.0)
+                .height(40.0)
+                .corner_radius(Radius::Px(12.0))
+                .overflow(Overflow::Hidden)
+                .background(bg())
+        })
+        .child(bar);
+    let root = View::new()
+        .with_style(|s| s.width(W as f32).height(H as f32))
+        .child(clip);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let buf = harness
+        .render_clipped_groups(&scene.quad_groups, CLEAR)
+        .expect("render");
+
+    // Coverage is all or nothing 0.64 px from an edge; the rest is room for
+    // the GPU's distance to differ from the CPU's.
+    let outside_clip = |x: u32, y: u32| {
+        let p = [x as f32 + 0.5 - 40.0, y as f32 + 0.5 - 40.0];
+        sd_rounded_box(p, [20.0, 20.0], [12.0; 4]) > 0.75
+    };
+    let leaked = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| outside_clip(x, y) && px(&buf, x, y) != (0, 0, 0, 255))
+        .count();
+    assert_eq!(leaked, 0, "the bar or its halo draws past the clip");
+
+    // The bar's left edge, x = 40, lies inside the clip: its blur lifts the
+    // clip's background before the edge and dims the bar after it.
+    let row = 40;
+    let (before, after) = (px(&buf, 36, row), px(&buf, 43, row));
+    let (background, white) = (px(&buf, 24, row), (255, 255, 255, 255));
+    assert!(
+        before.0 > background.0 + 20 && after.0 + 20 < white.0,
+        "the bar's edge is hard: {before:?} before it, {after:?} after, over {background:?}"
+    );
+}
+
 /// Stored golden + viewable artifact: a gel-style gloss — a semi-transparent
 /// white→faint gradient lozenge with `filter: blur` — composited over a deep-blue
 /// surface through the real compositor. Graduates the synthetic-disc
