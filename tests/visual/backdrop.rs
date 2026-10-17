@@ -230,26 +230,11 @@ fn assert_matches_inside(
     tolerance: u8,
     what: &str,
 ) {
-    let mut checked = 0usize;
-    let mut worst: Option<(u8, u32, u32)> = None;
-    for (x, y) in frame.coordinates().filter(|&(x, y)| panel.inside(x, y)) {
-        checked += 1;
-        let want = expected[(y * frame.width + x) as usize].map(srgb_byte);
-        let got = frame.at(x, y);
-        let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
-        if off > tolerance && worst.is_none_or(|(w, _, _)| off > w) {
-            worst = Some((off, x, y));
-        }
-    }
-    assert!(checked > 100, "{what}: the panel covers {checked} pixels");
-    if let Some((off, x, y)) = worst {
-        panic!(
-            "{what}: ({x}, {y}) reads {:?}, {off} levels from the predicted {:?} (allowed \
-             {tolerance})",
-            frame.at(x, y),
-            expected[(y * frame.width + x) as usize].map(srgb_byte)
-        );
-    }
+    frame.assert_stores(tolerance, what, |x, y| {
+        panel
+            .inside(x, y)
+            .then(|| expected[(y * frame.width + x) as usize])
+    });
 }
 
 // =============================================================================
