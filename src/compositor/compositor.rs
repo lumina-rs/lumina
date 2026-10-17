@@ -3549,9 +3549,9 @@ impl Compositor {
             .ok_or(CompositorError::TextNotEnabled)?;
         let scene_view = &resources.render_targets.scene.view;
 
-        // Backdrop scale is [1.0, 1.0] because blit_output_to_scene stretches the
-        // viewport content to fill the entire (bucketed) scene texture. The screen_pos
-        // UV from the vertex shader maps directly to the scene texture UV.
+        // Backdrop scale is [1.0, 1.0]: blit_output_to_scene copies the frame
+        // into a scene texture of its own size, so the screen_pos UV from the
+        // vertex shader maps directly to the scene texture UV.
         let backdrop_scale = [1.0_f32, 1.0_f32];
 
         // Update uniforms with this config
@@ -4211,16 +4211,11 @@ impl Compositor {
         // instead of the caller's `target` parameter, then blit scene → target
         // as the final step (see the end of this function).
         //
-        // Why a separate target instead of `render_targets.scene`: the
-        // auto-backdrop path's scene texture is bucket-rounded for blur sampling
-        // and depends on that rounding for its source-UV math. The clipped path
-        // needs the *opposite* property — exact dimensions matching the
-        // destination — so the final scene→target copy can be a verbatim
-        // pixel-for-pixel write. With bucket rounding, content gets uniformly
-        // stretched (because the SDF shader's NDC mapping uses physical_size
-        // while the GPU viewport defaults to texture size), and the final blit
-        // would have to bilinear-sample the stretched content back, softening
-        // antialiased edges of masked content by ~1 pixel.
+        // Why a separate target instead of `render_targets.scene`: vibrant
+        // text copies the frame into that one as its backdrop
+        // (`blit_output_to_scene`). This target matches the destination's
+        // dimensions exactly, so the final scene→target copy is a verbatim
+        // pixel-for-pixel write.
         //
         // The clipped scene target is allocated lazily (first call) and
         // recreated when the physical size changes. Same lifecycle as

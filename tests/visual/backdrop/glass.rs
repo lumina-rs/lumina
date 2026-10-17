@@ -383,6 +383,84 @@ fn glass_shadows_darken_or_light_the_field_by_their_coverage() {
     }
 }
 
+/// A caustic shadow tints from the scene under each fragment: the average of
+/// the scene at the fragment and 6 px either side of it on each axis. Over a
+/// field split down the middle, the tint changes colour where the cross of
+/// samples straddles the split, and nowhere else.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_caustic_shadow_tints_from_the_scene_under_it() {
+    const PANEL: Panel = Panel::new(150.0, 60.0, 100.0, 80.0, 16.0);
+    const SPLIT: u32 = 200;
+    const REACH: i32 = 6;
+    let (left, right) = (Color::rgb(26, 179, 51), Color::rgb(51, 77, 204));
+    let shadow = Color::BLACK.with_alpha(0.5);
+    let (softness, offset) = (30.0, [0.0, 40.0]);
+    let (saturation_boost, brightness_boost) = (1.2, 0.1);
+    let caustic = Material::new()
+        .backdrop_blur(BackdropConfig::default().blur_radius(16.0))
+        .shadow(softness, shadow, offset)
+        .shadow_mode(ShadowMode::Caustic {
+            saturation_boost,
+            brightness_boost,
+        });
+    let field = |x: i32| linear_rgb(if x < SPLIT as i32 { left } else { right });
+
+    let mut harness = harness(W, H);
+    let id = register(&mut harness, caustic);
+    let quads = [
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(SPLIT as f32, H as f32)
+            .color(left),
+        Quad::new()
+            .at(SPLIT as f32, 0.0)
+            .size((W - SPLIT) as f32, H as f32)
+            .color(right),
+        Quad::new()
+            .at(PANEL.x, PANEL.y)
+            .size(PANEL.width, PANEL.height)
+            .z(1.0)
+            .color(Color::TRANSPARENT)
+            .corner_radius(PANEL.radius)
+            .material(id),
+    ];
+    let frame = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
+    frame.capture("backdrop/caustic_shadow_split");
+
+    let half = [PANEL.width / 2.0, PANEL.height / 2.0];
+    let centre = [PANEL.x + half[0], PANEL.y + half[1]];
+    let mut wrong = Vec::new();
+    for (x, y) in frame
+        .coordinates()
+        .filter(|&(x, y)| PANEL.distance(x, y) > CLEAR_OF_EDGE)
+    {
+        let x = x as i32;
+        let taps = [0, -REACH, REACH, 0, 0].map(|dx| field(x + dx));
+        let light = [0, 1, 2].map(|c| taps.iter().map(|t| t[c]).sum::<f32>() / 5.0);
+        let luma = 0.299 * light[0] + 0.587 * light[1] + 0.114 * light[2];
+        let tint = light.map(|c| luma + (c - luma) * saturation_boost + brightness_boost);
+        let p = [
+            x as f32 + 0.5 - centre[0] - offset[0],
+            y as f32 + 0.5 - centre[1] - offset[1],
+        ];
+        let coverage = rounded_box_shadow(half, p, softness / 2.0, [PANEL.radius; 4]);
+        let expected = over(field(x), tint, shadow.a * coverage);
+        if !stores(frame.at(x as u32, y), expected) {
+            wrong.push((x as u32, y, expected));
+        }
+    }
+    if let Some(&(x, y, expected)) = wrong.first() {
+        panic!(
+            "{} shadow pixels differ from the tint of the scene under them, first ({x}, {y}) \
+             reads {:?} where {:?} belongs",
+            wrong.len(),
+            frame.at(x, y),
+            expected.map(srgb_byte)
+        );
+    }
+}
+
 // =============================================================================
 // Composed glass, judged by eye
 // =============================================================================

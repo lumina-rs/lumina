@@ -538,6 +538,55 @@ fn a_region_masks_its_effect_to_its_corners() {
     }
 }
 
+/// A region's blur is the same in any frame its capture fits: the scene a
+/// 240 × 200 frame captures is the one it draws, pixel for pixel, as in a
+/// 256 × 256 frame, whatever texture holds the capture.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_region_blurs_the_same_in_any_frame_it_fits() {
+    const PANEL: Panel = Panel::new(60.0, 50.0, 120.0, 100.0, 12.0);
+    // Hairlines and a small checker: detail a resampled capture softens.
+    let mut detail = vec![Fill::new(0, 0, 256, 256, Color::rgb(40, 40, 48))];
+    detail.extend(
+        (40..200)
+            .step_by(6)
+            .map(|x| Fill::new(x, 30, 1, 140, Color::WHITE)),
+    );
+    detail.extend(
+        (30..170)
+            .step_by(10)
+            .map(|y| Fill::new(40, y, 160, 1, Color::rgb(255, 204, 51))),
+    );
+    let config = BackdropConfig::default()
+        .blur_radius(1.0)
+        .capture_scale(1.0);
+    let draw = |width, height| {
+        let mut harness = harness(width, height);
+        render(
+            &mut harness,
+            &quads(&detail),
+            &[PANEL.region(config.clone())],
+            &[],
+        )
+    };
+    let exact = draw(256, 256);
+    let cropped = draw(240, 200);
+    cropped.capture("backdrop/region_in_a_cropped_frame");
+    let differing: Vec<(u32, u32)> = cropped
+        .coordinates()
+        .filter(|&(x, y)| PANEL.inside(x, y) && cropped.at(x, y) != exact.at(x, y))
+        .collect();
+    if let Some(&(x, y)) = differing.first() {
+        panic!(
+            "{} region pixels differ between a 240 × 200 and a 256 × 256 frame, first ({x}, {y}): \
+             {:?} against {:?}",
+            differing.len(),
+            cropped.at(x, y),
+            exact.at(x, y)
+        );
+    }
+}
+
 /// Three frosted regions in one frame draw exactly what each draws alone.
 #[test]
 #[ignore = "requires GPU backend"]

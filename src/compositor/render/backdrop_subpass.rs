@@ -683,10 +683,8 @@ fn encode_one_region(
     let expanded = ExpandedRect::new(aabb_rect, config.blur_radius, logical_size);
     let placed = placement.place(&expanded, config.capture_scale);
 
-    // Source UV rect in [0, 1] of the source texture (the scene). Since both
-    // the rendered scene and this UV calculation use the *logical* viewport
-    // as the denominator, this maps correctly even if the texture is bucket-
-    // rounded — the auto path's blur sampling relies on the same property.
+    // Source UV rect in [0, 1] of the source texture (the scene), which is
+    // the logical viewport's size.
     let source_uv = expanded.source_uv_rect(logical_size);
 
     // ----- Pass 1: Blit scene region into the blur pool ---------------------

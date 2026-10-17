@@ -226,14 +226,7 @@ fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
         &clipped.pixels,
         W,
         H,
-        // The auto path draws its scene capture stretched into a texture
-        // rounded up to a 64 px bucket and resamples it (an open gap), so
-        // its frost reads from a softened copy; the clipped path's capture
-        // is exact-size.
-        Fuzz {
-            max_difference: 2,
-            max_pixels: 20_000,
-        },
+        Fuzz::EXACT,
     )
     .expect("the clipped path frosts the panel as the auto path does");
 

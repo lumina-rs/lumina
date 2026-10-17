@@ -5,10 +5,11 @@
 //!
 //! # Sizes
 //!
-//! Target sides round up to 64-pixel boundaries ("bucketing"), so a 1000x800
-//! window and a 1020x810 window both use 1024x832 textures and a resize within
-//! a bucket keeps them. One that crosses a bucket allocates new textures and
-//! frees the old: only the live targets are held.
+//! The scene targets are the frame's size exactly: passes sample them pixel
+//! for pixel. The backdrop blur pool's slot arrays round their sides up to
+//! 64-pixel boundaries instead ([`round_to_bucket`]), so a resize within a
+//! bucket keeps them; one that crosses a bucket allocates new arrays and
+//! frees the old.
 //!
 //! # Depth/Stencil Support
 //!
@@ -451,10 +452,9 @@ impl RenderTarget {
 ///
 /// # Sizes
 ///
-/// Dimensions are rounded up to 64-pixel boundaries, so the actual texture
-/// may be slightly larger than the requested size and a resize within a
-/// bucket keeps every target. Crossing a bucket allocates new targets and
-/// frees the old ones.
+/// Every target is the frame's size exactly. A scene capture larger than its
+/// frame would be drawn stretched over it, and every edge would fall off the
+/// pixel grid for the passes that sample it.
 ///
 /// # Depth/Stencil Support
 ///
@@ -471,9 +471,9 @@ pub struct RenderTargetManager {
     pub scene: RenderTarget,
     /// Downsampled target for blur horizontal pass (1/2 or 1/4 size)
 
-    /// Current requested width (not bucket-rounded)
+    /// Current width
     width: u32,
-    /// Current requested height (not bucket-rounded)
+    /// Current height
     height: u32,
     /// Texture format for all targets
     format: wgpu::TextureFormat,
@@ -497,14 +497,7 @@ impl RenderTargetManager {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> Result<Self, OverDeviceLimit> {
-        let max_side = allocate::max_texture_side(device);
-        let scene = RenderTarget::new(
-            device,
-            round_to_bucket(width, max_side),
-            round_to_bucket(height, max_side),
-            format,
-            Some("Scene Target"),
-        )?;
+        let scene = RenderTarget::new(device, width, height, format, Some("Scene Target"))?;
 
         Ok(Self {
             scene,
@@ -518,9 +511,8 @@ impl RenderTargetManager {
 
     /// Resizes all render targets to match new dimensions.
     ///
-    /// This should be called whenever the window is resized. If the new size
-    /// maps to the same bucket as the current size (within 64 pixels), this is
-    /// a no-op; otherwise the targets are replaced and the old ones freed.
+    /// This should be called whenever the window is resized. A new size
+    /// replaces the targets and frees the old ones; the same size keeps them.
     ///
     /// # Errors
     ///
@@ -538,46 +530,21 @@ impl RenderTargetManager {
         if width == 0 || height == 0 {
             return Ok(());
         }
-        // Every target below is a bucket clamped to the device's side, so
-        // once the size fits, they all do.
+        // Every target below is the frame's size, so once it fits, they all do.
         allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
-
-        // Check if new size maps to same buckets (optimization: avoid swap if same bucket)
-        let max_side = allocate::max_texture_side(device);
-        let new_scene_bucket = (
-            round_to_bucket(width, max_side),
-            round_to_bucket(height, max_side),
-        );
-        let old_scene_bucket = (self.scene.width, self.scene.height);
 
         self.width = width;
         self.height = height;
+        self.scene = RenderTarget::new(device, width, height, self.format, Some("Scene Target"))?;
 
-        // Only swap scene if bucket changed
-        if new_scene_bucket != old_scene_bucket {
-            self.scene = RenderTarget::new(
-                device,
-                new_scene_bucket.0,
-                new_scene_bucket.1,
-                self.format,
-                Some("Scene Target"),
-            )?;
+        // The depth/stencil buffer resizes in place through its own `resize`,
+        // which keeps its mode.
+        if let Some(ds) = self.depth_stencil.as_mut() {
+            ds.resize(device, width, height)?;
         }
 
-        // Resize depth/stencil buffer if it exists and dimensions changed,
-        // in place through the buffer's own `resize`, which keeps its mode.
-        if let Some(ds) = self.depth_stencil.as_mut()
-            && (ds.width != new_scene_bucket.0 || ds.height != new_scene_bucket.1)
-        {
-            ds.resize(device, new_scene_bucket.0, new_scene_bucket.1)?;
-        }
-
-        if self
-            .normal_target
-            .as_ref()
-            .is_some_and(|normal| (normal.width, normal.height) != new_scene_bucket)
-        {
-            self.normal_target = Some(normal_target(device, new_scene_bucket)?);
+        if self.normal_target.is_some() {
+            self.normal_target = Some(normal_target(device, (width, height))?);
         }
         Ok(())
     }
@@ -631,7 +598,7 @@ impl RenderTargetManager {
             return Ok(());
         }
 
-        // At scene dimensions (bucket-rounded), which the scene target already
+        // At scene dimensions, which the scene target already
         // holds on this device; `mode` is not `None`, so neither error is
         // expected, and the first is passed on rather than hidden.
         self.depth_stencil = match DepthStencilBuffer::new(
@@ -721,7 +688,7 @@ impl RenderTargetManager {
     }
 }
 
-/// The displacement normal target at a bucketed scene `size`: `Rgba16Float`
+/// The displacement normal target at the scene's `size`: `Rgba16Float`
 /// for accurate normals, RGB the normal's XYZ and A the displacement strength.
 fn normal_target(device: &wgpu::Device, size: (u32, u32)) -> Result<RenderTarget, OverDeviceLimit> {
     RenderTarget::new(
@@ -819,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_within_a_bucket_keeps_every_target() {
+    fn a_resize_to_the_same_size_keeps_every_target() {
         let ctx = gpu();
         let device = ctx.device();
         let mut targets =
@@ -829,29 +796,34 @@ mod tests {
         let scene = targets.scene.texture.clone();
         let normal = targets.normal_target().map(|normal| normal.texture.clone());
 
-        targets.resize(device, 120, 90).expect("resize");
+        targets.resize(device, 100, 75).expect("resize");
         assert!(targets.scene.texture == scene);
         assert!(targets.normal_target().map(|normal| normal.texture.clone()) == normal);
-        assert_eq!((targets.scene.width, targets.scene.height), (128, 128));
+        assert_eq!((targets.scene.width, targets.scene.height), (100, 75));
     }
 
     #[test]
-    fn a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket() {
+    fn a_resize_replaces_every_target_at_the_new_size() {
         let ctx = gpu();
         let device = ctx.device();
         let mut targets =
             RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
                 .expect("targets");
+        targets
+            .ensure_depth_stencil(device, DepthStencilMode::StencilOnly)
+            .expect("stencil");
         targets.ensure_normal_target(device).expect("normal target");
 
-        targets.resize(device, 130, 75).expect("resize");
-        assert_eq!((targets.scene.width, targets.scene.height), (192, 128));
+        targets.resize(device, 101, 75).expect("resize");
+        assert_eq!((targets.scene.width, targets.scene.height), (101, 75));
         let normal = targets.normal_target().expect("the normal target");
-        assert_eq!((normal.width, normal.height), (192, 128));
+        assert_eq!((normal.width, normal.height), (101, 75));
+        let stencil = targets.depth_stencil().expect("the stencil buffer");
+        assert_eq!((stencil.width, stencil.height), (101, 75));
     }
 
-    /// On a device of 100-texel sides, a 90-px frame's bucket stops at the
-    /// side, and a frame past the side is refused with every target kept.
+    /// On a device of 100-texel sides, a frame past the side is refused with
+    /// every target kept.
     #[test]
     fn targets_fit_the_device_side_and_refuse_past_it() {
         use crate::backend::headless::{HeadlessConfig, HeadlessContext};
@@ -866,13 +838,13 @@ mod tests {
             .ensure_depth_stencil(device, DepthStencilMode::StencilOnly)
             .expect("stencil");
         targets.ensure_normal_target(device).expect("normal target");
-        assert_eq!((targets.scene.width, targets.scene.height), (100, 64));
+        assert_eq!((targets.scene.width, targets.scene.height), (90, 40));
 
         let refused = targets.resize(device, 120, 40).expect_err("past the side");
         assert_eq!(refused.limit, allocate::DeviceLimit::TextureSide);
         assert_eq!((refused.requested, refused.allowed), (120, 100));
         assert_eq!(targets.size(), (90, 40));
-        assert_eq!((targets.scene.width, targets.scene.height), (100, 64));
+        assert_eq!((targets.scene.width, targets.scene.height), (90, 40));
 
         assert!(
             RenderTargetManager::new(device, 40, 101, wgpu::TextureFormat::Rgba8Unorm).is_err()

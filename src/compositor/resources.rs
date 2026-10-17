@@ -1228,21 +1228,18 @@ pub struct CompositorResources {
 
     /// Stencil buffer for clip shape rendering, sized to exact physical pixels.
     ///
-    /// Separate from `render_targets.depth_stencil` because that uses bucket-rounded
-    /// dimensions, which can differ from the surface texture's actual size.
+    /// Separate from `render_targets.depth_stencil`, which is the auto-backdrop
+    /// path's and resizes with its scene target.
     pub clip_stencil_buffer: Option<DepthStencilBuffer>,
 
     /// Primary scene render target for the clipped rendering path, sized to
     /// exact physical pixels.
     ///
-    /// `render_targets.scene` is bucket-rounded for the auto-backdrop path's
-    /// blur sampling, which compensates for the rounding via matched UV
-    /// normalization. The clipped path has different needs: it renders the
-    /// frame here and then blits the result verbatim to the caller's target,
-    /// so the source dimensions must match the destination exactly to avoid
-    /// bilinear softening at the antialiased edges of masked content. Lazily
-    /// created when `render_clipped_quads` is first called; recreated on
-    /// physical-size changes.
+    /// The clipped path renders the frame here and then blits the result
+    /// verbatim to the caller's target. It cannot render into
+    /// `render_targets.scene`: vibrant text copies the frame there as its
+    /// backdrop. Lazily created when `render_clipped_quads` is first called;
+    /// recreated on physical-size changes.
     pub clipped_scene_target: Option<crate::backend::render_targets::RenderTarget>,
 
     /// Mask write variant of the SDF pipeline for alpha mask rendering.

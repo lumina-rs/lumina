@@ -573,16 +573,15 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64`
 - **Unit:** physical px (rounding step of a target's side)
-- **Bounds:** the step `RenderTargetManager` rounds scene and normal target sides up to, and
-  `RegionBlurPool` its blur arrays' sides; no bucket passes the device's longest texture side
-- **Derived from:** any value works: it trades up to 63 unused px per axis of each target against
+- **Bounds:** the step `RegionBlurPool` rounds its blur arrays' sides up to; no bucket passes the
+  device's longest texture side. The scene targets are not bucketed: a capture larger than its
+  frame is drawn stretched over it, which moves every edge off the pixel grid
+- **Derived from:** any value works: it trades up to 63 unused px per axis of each array against
   how often a window drag allocates a new one; the blur pool's placement reads the bucketed slot
   size (`RegionBlurPool::size` into `SlotPlacement`), so its frames draw the same at any value
-- **Past it:** a resize within one 64-px step keeps the targets; crossing a step allocates them at
+- **Past it:** a resize within one 64-px step keeps the arrays; crossing a step allocates them at
   the next bucket and frees the old; a bucket that would pass the device's side stops at it
 - **Tested by:** `round_to_bucket_rounds_up`, `a_bucket_stops_at_the_device_side`,
-  `a_resize_within_a_bucket_keeps_every_target`,
-  `a_resize_across_a_bucket_replaces_every_target_at_the_new_bucket`,
   `a_resize_within_a_bucket_keeps_the_arrays`,
   `a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket`
 
