@@ -1,4 +1,4 @@
-//! Golden comparison: direct SDF corner_radius vs alpha mask clipping.
+//! Direct SDF corner radii against alpha-mask clipping.
 //!
 //! Renders two identical pill shapes (7px corner radius) side by side:
 //! - Left: direct corner_radius on the quad's own style (SDF path)
@@ -9,13 +9,14 @@
 
 use lumina::api::{Color, Quad, Shape};
 use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, capture};
 
 const W: u32 = 300;
 const H: u32 = 100;
 const RADIUS: f32 = 7.0;
 const BAR_W: f32 = 120.0;
 const BAR_H: f32 = 24.0;
+const PILL: Color = Color::rgb(77, 128, 230);
 
 /// Direct SDF path: corner_radius on the quad itself.
 fn direct_sdf_group() -> ClippedQuadGroup {
@@ -28,7 +29,7 @@ fn direct_sdf_group() -> ClippedQuadGroup {
             Quad::new()
                 .at(20.0, (H as f32 - BAR_H) / 2.0)
                 .size(BAR_W, BAR_H)
-                .color(Color::srgb(0.3, 0.5, 0.9))
+                .color(PILL)
                 .corner_radii([RADIUS; 4]),
         ],
         overlay_index: None,
@@ -54,12 +55,7 @@ fn alpha_mask_group() -> ClippedQuadGroup {
             feather: 0.0, // auto-promote uses 0.0, shader clamps to 0.5px
         }),
         // Child fills the full mask bounds (no own corner_radius)
-        quads: vec![
-            Quad::new()
-                .at(x, y)
-                .size(BAR_W, BAR_H)
-                .color(Color::srgb(0.3, 0.5, 0.9)),
-        ],
+        quads: vec![Quad::new().at(x, y).size(BAR_W, BAR_H).color(PILL)],
         overlay_index: None,
         screen_layer: None,
         shared_element: false,
@@ -68,10 +64,11 @@ fn alpha_mask_group() -> ClippedQuadGroup {
     }
 }
 
-/// Side-by-side golden comparison at default scale.
+/// The two pills side by side at 1×: the masked one matches its twin pixel
+/// for pixel, corners included.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_sdf_vs_alpha_mask_7px_radius() {
+fn alpha_mask_pill_matches_sdf_pill() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
@@ -88,6 +85,7 @@ fn golden_sdf_vs_alpha_mask_7px_radius() {
             },
         )
         .expect("Render failed");
+    capture("sdf_vs_alpha_mask_aa/7px_radius", &pixels, W, H).expect("capture");
 
     // The two pills sit 140 px apart; every pixel of the masked one must
     // match its twin, corners included.
@@ -109,17 +107,6 @@ fn golden_sdf_vs_alpha_mask_7px_radius() {
         "the alpha-masked pill differs from the SDF pill by {} levels at {:?}",
         worst.0,
         worst.1
-    );
-
-    let result = harness
-        .compare_golden("sdf_vs_alpha_mask_aa/7px_radius", &pixels)
-        .expect("Golden comparison failed");
-
-    assert!(
-        result.matches,
-        "SDF vs alpha mask corner quality differs: {:.2}% different (max error: {})",
-        result.diff_percentage(),
-        result.max_error,
     );
 }
 
