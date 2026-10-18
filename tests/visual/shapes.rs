@@ -1,833 +1,938 @@
-//! Golden image tests for shape primitives.
+//! Shape primitives through the SDF pass: ellipses, polygons (triangles,
+//! regular polygons, stars, chevrons, arrows, callouts, polylines), lines
+//! and arcs.
 //!
-//! These tests verify the SDF rendering of non-rectangle shapes including:
-//! - Ellipses (circles, ovals)
-//! - Triangles (all four directions)
-//! - Hexagons, octagons, stars
-//! - Lines (horizontal, vertical, diagonal)
-//! - Callouts (tooltip shapes)
-//! - Arcs (progress rings, pie slices, semicircles)
+//! Each shape is held to the CPU copy of the shader's distance field
+//! (`common::silhouette`): pixels clear of its edge store the fill or the
+//! background exactly, edge pixels a blend of the two, and the blends add up
+//! to the shape's area, which a closed form gives wherever one exists. What
+//! the distance field cannot vouch for, because it reads the same vertices
+//! the GPU does, is checked against each shape's documented geometry: which
+//! way a triangle points, where an arc sweeps, that a star is symmetric.
+//! Every scene also goes to review (`lumina::testing::capture`).
 
+use std::f32::consts::{PI, TAU};
+
+use crate::common::frame::{Frame, linear_rgb, stores};
+use crate::common::silhouette::{
+    CLEAR_OF_EDGE, Placed, Region, area, assert_coverage_is_area, assert_silhouette, blend_of,
+    pixels, shoelace,
+};
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
-use lumina::{CLASSIC_STAR_RATIO, CalloutConfig, Edge, Shape, TriangleDirection};
+use lumina::{CLASSIC_STAR_RATIO, CalloutConfig, Edge, JoinStyle, Shape, TriangleDirection};
 
-/// Test rendering ellipse shapes (circles and ovals)
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_shape_ellipse() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+const WHITE: [f32; 3] = [1.0; 3];
 
-    let quads = [
-        // Circle (equal width/height)
-        QuadInstance::new()
-            .at(50.0, 50.0)
-            .size(100.0, 100.0)
-            .color(Color::srgb(0.3, 0.6, 0.9))
-            .with_shape_type(1), // Ellipse
-        // Horizontal oval
-        QuadInstance::new()
-            .at(200.0, 50.0)
-            .size(150.0, 80.0)
-            .color(Color::srgb(0.9, 0.4, 0.3))
-            .with_shape_type(1),
-        // Vertical oval
-        QuadInstance::new()
-            .at(100.0, 180.0)
-            .size(80.0, 100.0)
-            .color(Color::srgb(0.4, 0.8, 0.4))
-            .with_shape_type(1),
-    ];
-
-    let result = harness
-        .render_and_compare("shapes/ellipse", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
+/// One headless compositor and the polygons registered on it.
+struct Scene {
+    harness: CompositorTestHarness,
 }
 
-/// Test rendering triangles in all four directions
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_shape_triangles() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(500, 300)).expect("Failed to create harness");
-
-    let directions = [
-        (TriangleDirection::Up, Color::srgb(0.9, 0.3, 0.3)),
-        (TriangleDirection::Down, Color::srgb(0.3, 0.9, 0.3)),
-        (TriangleDirection::Left, Color::srgb(0.3, 0.3, 0.9)),
-        (TriangleDirection::Right, Color::srgb(0.9, 0.9, 0.3)),
-    ];
-
-    let mut quads = Vec::new();
-    for (i, (dir, color)) in directions.iter().enumerate() {
-        let shape = Shape::triangle(*dir);
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(&shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(30.0 + (i as f32 * 120.0), 100.0)
-                .size(80.0, 80.0)
-                .color(*color)
-                .with_shape_type(2) // Polygon
-                .with_polygon(polygon_id)
-                .with_vertex_count(3),
-        );
+impl Scene {
+    fn new(width: u32, height: u32) -> Self {
+        let harness =
+            pollster::block_on(CompositorTestHarness::new(width, height)).expect("harness");
+        Self { harness }
     }
 
-    let result = harness
-        .render_and_compare("shapes/triangles", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
+    /// Registers `shape`'s polygon data, returning its id.
+    fn polygon(&mut self, shape: &Shape) -> u32 {
+        self.harness
+            .compositor_mut()
+            .polygons_mut()
+            .expect("polygon buffer")
+            .add_shape(shape)
+    }
 
+    /// The quad that draws `placed` in `color`, its polygon data registered.
+    fn quad(&mut self, placed: Placed, color: Color) -> QuadInstance {
+        let polygon = self.polygon(&placed.shape);
+        quad(placed, color, polygon)
+    }
+
+    /// Draws `quads` over `clear`, a linear-light colour.
+    fn render(&mut self, quads: &[QuadInstance], clear: [f32; 3]) -> Frame {
+        let [r, g, b] = clear.map(f64::from);
+        let pixels = self
+            .harness
+            .render_simple(quads, wgpu::Color { r, g, b, a: 1.0 })
+            .expect("frame renders");
+        let (width, height) = self.harness.dimensions();
+        Frame::new(pixels, width, height)
+    }
+}
+
+/// The quad that draws `placed` in `color` from the polygon data `polygon`.
+fn quad(placed: Placed, color: Color, polygon: u32) -> QuadInstance {
+    let [x, y, w, h] = placed.rect;
+    QuadInstance::new()
+        .at(x, y)
+        .size(w, h)
+        .color(color)
+        .corner_radii(placed.radii)
+        .with_shape_type(placed.shape.shape_type_id())
+        .with_polygon(polygon)
+        .with_vertex_count(placed.shape.vertex_count() as u8)
+}
+
+/// A line of mirror symmetry on the pixel grid.
+#[derive(Debug, Clone, Copy)]
+enum Mirror {
+    /// The vertical line `x = a`, a pixel boundary.
+    Vertical(u32),
+    /// The horizontal line `y = a`.
+    Horizontal(u32),
+    /// The diagonal through the region's top-left corner, swapping x and y.
+    Diagonal,
+}
+
+/// Asserts that `region` reads the same as its mirror image across `mirror`,
+/// to within two levels: the GPU interpolates and differentiates the two
+/// halves through different pixels, which can move an edge pixel's coverage
+/// by a few thousandths (two of the six-point star's pixels, mirrored, differ
+/// by 0.006), while a shape mirrored wrong moves whole edges.
+fn assert_mirror_symmetric(frame: &Frame, region: Region, mirror: Mirror, what: &str) {
+    let [x0, y0, x1, y1] = region;
+    let image = |x: u32, y: u32| -> Option<(u32, u32)> {
+        let (mx, my) = match mirror {
+            Mirror::Vertical(a) => ((2 * a).checked_sub(x + 1)?, y),
+            Mirror::Horizontal(a) => (x, (2 * a).checked_sub(y + 1)?),
+            Mirror::Diagonal => (x0 + (y - y0), y0 + (x - x0)),
+        };
+        ((x0..x1).contains(&mx) && (y0..y1).contains(&my)).then_some((mx, my))
+    };
+    let mut worst = (0, (0, 0));
+    for (x, y) in pixels(region) {
+        let Some((mx, my)) = image(x, y) else {
+            continue;
+        };
+        let (a, b) = (frame.at(x, y), frame.at(mx, my));
+        let off = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+        if off > worst.0 {
+            worst = (off, (x, y));
+        }
+    }
     assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+        worst.0 <= 2,
+        "{what}: not symmetric across {mirror:?}; ({}, {}) differs from its mirror image by \
+         {} levels",
+        worst.1.0,
+        worst.1.1,
+        worst.0
     );
 }
 
-/// Test rendering regular polygons: hexagon, octagon, diamond
+/// Asserts that the pixel holding each point stores `expected`, to within a
+/// level.
+fn assert_pixels_store(frame: &Frame, points: &[(f32, f32)], expected: [f32; 3], what: &str) {
+    for &(x, y) in points {
+        let (px, py) = (x.floor() as u32, y.floor() as u32);
+        assert!(
+            stores(frame.at(px, py), expected),
+            "{what}: ({px}, {py}) stores {:?}, not linear {expected:?}",
+            frame.at(px, py)
+        );
+    }
+}
+
+/// The coverage of `fill` over `background` summed along `run`, and the
+/// coverage-weighted mean position along it: a stroke's width and centre.
+fn stroke_across(
+    frame: &Frame,
+    run: impl Iterator<Item = ((u32, u32), f32)>,
+    fill: [f32; 3],
+    background: [f32; 3],
+) -> (f32, f32) {
+    let (covered, moment) = run.fold((0.0, 0.0), |(c, m), ((x, y), position)| {
+        let a = blend_of(frame.linear(x, y), fill, background);
+        (c + a, m + a * position)
+    });
+    (covered, moment / covered)
+}
+
+/// Asserts what [`assert_silhouette`] does, with the coverage held to the
+/// closed-form `area` as well as to the distance field's own.
+fn assert_shape(frame: &Frame, placed: Placed, fill: [f32; 3], area: f32, what: &str) {
+    assert_silhouette(frame, placed, fill, WHITE, what);
+    assert_coverage_is_area(
+        frame,
+        placed.region(frame),
+        |p| placed.distance(p),
+        (fill, WHITE),
+        area,
+        what,
+    );
+}
+
+/// Draws each `(shape, rect, color)` over white.
+fn draw(scene: &mut Scene, shapes: &[(Placed, Color)]) -> Frame {
+    let quads: Vec<_> = shapes
+        .iter()
+        .map(|&(shape, color)| scene.quad(shape, color))
+        .collect();
+    scene.render(&quads, WHITE)
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_polygons() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
-
+fn ellipses_fill_their_bounds() {
+    let mut scene = Scene::new(400, 300);
     let shapes = [
-        (Shape::hexagon(), Color::srgb(0.4, 0.7, 0.3), 6u8),
-        (Shape::octagon(), Color::srgb(0.7, 0.3, 0.5), 8u8),
-        (Shape::diamond(), Color::srgb(0.3, 0.5, 0.8), 4u8),
-    ];
+        (
+            [50.0, 50.0, 100.0, 100.0],
+            Color::rgb(77, 153, 230),
+            "circle",
+        ),
+        (
+            [200.0, 50.0, 150.0, 80.0],
+            Color::rgb(230, 102, 77),
+            "horizontal oval",
+        ),
+        (
+            [100.0, 180.0, 80.0, 100.0],
+            Color::rgb(102, 204, 102),
+            "vertical oval",
+        ),
+    ]
+    .map(|(rect, color, what)| (Placed::new(Shape::Ellipse, rect), color, what));
+    let frame = draw(&mut scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    frame.capture("shapes/ellipse");
 
-    let mut quads = Vec::new();
-    for (i, (shape, color, vertex_count)) in shapes.iter().enumerate() {
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(50.0 + (i as f32 * 150.0), 50.0)
-                .size(100.0, 100.0)
-                .color(*color)
-                .with_shape_type(2)
-                .with_polygon(polygon_id)
-                .with_vertex_count(*vertex_count),
+    for (shape, color, what) in shapes {
+        let [x, y, w, h] = shape.rect;
+        assert_shape(
+            &frame,
+            shape,
+            linear_rgb(color),
+            PI * w / 2.0 * h / 2.0,
+            what,
         );
+        let region = shape.region(&frame);
+        let (cx, cy) = ((x + w / 2.0) as u32, (y + h / 2.0) as u32);
+        assert_mirror_symmetric(&frame, region, Mirror::Vertical(cx), what);
+        assert_mirror_symmetric(&frame, region, Mirror::Horizontal(cy), what);
     }
+}
 
-    let result = harness
-        .render_and_compare("shapes/polygons", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
+#[test]
+#[ignore = "requires GPU backend"]
+fn triangles_point_their_way() {
+    let mut scene = Scene::new(500, 300);
+    let triangles = [
+        (TriangleDirection::Up, Color::rgb(230, 77, 77)),
+        (TriangleDirection::Down, Color::rgb(77, 230, 77)),
+        (TriangleDirection::Left, Color::rgb(77, 77, 230)),
+        (TriangleDirection::Right, Color::rgb(230, 230, 77)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (direction, color))| {
+        let rect = [30.0 + i as f32 * 120.0, 100.0, 80.0, 80.0];
+        (
+            direction,
+            Placed::new(Shape::triangle(direction), rect),
+            color,
+        )
+    })
+    .collect::<Vec<_>>();
+    let shapes: Vec<_> = triangles
+        .iter()
+        .map(|&(_, shape, color)| (shape, color))
+        .collect();
+    let frame = draw(&mut scene, &shapes);
+    frame.capture("shapes/triangles");
 
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+    for (direction, shape, color) in triangles {
+        let what = format!("{direction:?} triangle");
+        let fill = linear_rgb(color);
+        assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), &what);
+
+        // The apex, 3.5 px in from the edge it points at, is covered, and the
+        // corners on either side of it are not.
+        let [x, y, w, h] = shape.rect;
+        let (near, far) = (3.5, 76.5);
+        let (apex, beside, mirror) = match direction {
+            TriangleDirection::Up => (
+                (x + w / 2.0, y + near),
+                [(x + near, y + near), (x + far, y + near)],
+                Mirror::Vertical((x + w / 2.0) as u32),
+            ),
+            TriangleDirection::Down => (
+                (x + w / 2.0, y + far),
+                [(x + near, y + far), (x + far, y + far)],
+                Mirror::Vertical((x + w / 2.0) as u32),
+            ),
+            TriangleDirection::Left => (
+                (x + near, y + h / 2.0),
+                [(x + near, y + near), (x + near, y + far)],
+                Mirror::Horizontal((y + h / 2.0) as u32),
+            ),
+            TriangleDirection::Right => (
+                (x + far, y + h / 2.0),
+                [(x + far, y + near), (x + far, y + far)],
+                Mirror::Horizontal((y + h / 2.0) as u32),
+            ),
+        };
+        assert_pixels_store(&frame, &[apex], fill, &format!("{what}'s apex"));
+        assert_pixels_store(&frame, &beside, WHITE, &format!("{what}'s apex side"));
+        assert_mirror_symmetric(&frame, shape.region(&frame), mirror, &what);
+    }
+}
+
+/// Draws each shape in a 100 × 100 cell, 150 px apart along a 500 × 200
+/// frame, and checks its silhouette, its shoelace area, and its symmetry
+/// about the cell's vertical axis, horizontal axis unless `vertical_only`
+/// names it, and diagonal if `diagonal` does.
+fn assert_regular_shapes(
+    shapes: [(Shape, Color, &str); 3],
+    (vertical_only, diagonal): (&[&str], &[&str]),
+    capture: &str,
+) {
+    let mut scene = Scene::new(500, 200);
+    let mut i = 0.0;
+    let placed = shapes.map(|(shape, color, what)| {
+        let rect = [50.0 + i * 150.0, 50.0, 100.0, 100.0];
+        i += 1.0;
+        (Placed::new(shape, rect), color, what)
+    });
+    let frame = draw(&mut scene, &placed.map(|(shape, color, _)| (shape, color)));
+    frame.capture(capture);
+
+    for (shape, color, what) in placed {
+        assert_shape(
+            &frame,
+            shape,
+            linear_rgb(color),
+            shoelace(&shape.vertices()),
+            what,
+        );
+        let [x, y] = [shape.rect[0] as u32, shape.rect[1] as u32];
+        let cell = [x, y, x + 100, y + 100];
+        assert_mirror_symmetric(&frame, cell, Mirror::Vertical(x + 50), what);
+        if !vertical_only.contains(&what) {
+            assert_mirror_symmetric(&frame, cell, Mirror::Horizontal(y + 50), what);
+        }
+        if diagonal.contains(&what) {
+            assert_mirror_symmetric(&frame, cell, Mirror::Diagonal, what);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn regular_polygons_draw_their_vertices() {
+    assert_regular_shapes(
+        [
+            (Shape::hexagon(), Color::rgb(102, 179, 77), "hexagon"),
+            (Shape::octagon(), Color::rgb(179, 77, 128), "octagon"),
+            (Shape::diamond(), Color::rgb(77, 128, 204), "diamond"),
+        ],
+        (&[], &["octagon", "diamond"]),
+        "shapes/polygons",
     );
 }
 
-/// Test rendering star shapes
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_stars() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
-
-    let shapes = [
-        (
-            Shape::star(5, CLASSIC_STAR_RATIO),
-            Color::srgb(0.95, 0.8, 0.2),
-            10u8,
-        ),
-        (Shape::star(6, 0.5), Color::srgb(0.9, 0.5, 0.2), 12u8),
-        (Shape::star(4, 0.4), Color::srgb(0.8, 0.3, 0.6), 8u8),
-    ];
-
-    let mut quads = Vec::new();
-    for (i, (shape, color, vertex_count)) in shapes.iter().enumerate() {
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(50.0 + (i as f32 * 150.0), 50.0)
-                .size(100.0, 100.0)
-                .color(*color)
-                .with_shape_type(2)
-                .with_polygon(polygon_id)
-                .with_vertex_count(*vertex_count),
-        );
-    }
-
-    let result = harness
-        .render_and_compare("shapes/stars", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+fn stars_draw_their_points() {
+    assert_regular_shapes(
+        [
+            (
+                Shape::star(5, CLASSIC_STAR_RATIO),
+                Color::rgb(242, 204, 51),
+                "five-point star",
+            ),
+            (
+                Shape::star(6, 0.5),
+                Color::rgb(230, 128, 51),
+                "six-point star",
+            ),
+            (
+                Shape::star(4, 0.4),
+                Color::rgb(204, 77, 153),
+                "four-point star",
+            ),
+        ],
+        (&["five-point star"], &["four-point star"]),
+        "shapes/stars",
     );
 }
 
-/// Test rendering line shapes (horizontal, vertical, diagonal)
-///
-/// Line thickness is now specified via `.thickness()` in logical pixels,
-/// decoupled from element bounds. This enables thin diagonal lines that
-/// were previously impossible when thickness was tied to element height.
+/// Line thickness is given in pixels, apart from the element's bounds, so a
+/// 4 px line keeps 4 px across any canvas and at any angle.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_lines() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
+fn lines_keep_their_thickness_at_any_angle() {
+    let mut scene = Scene::new(400, 300);
+    let thickness = 4.0;
+    let lines = [
+        (
+            Shape::line_horizontal(),
+            [50.0, 30.0, 200.0, 20.0],
+            Color::rgb(128, 128, 153),
+            "horizontal line",
+        ),
+        (
+            Shape::line_vertical(),
+            [340.0, 30.0, 20.0, 150.0],
+            Color::rgb(102, 179, 102),
+            "vertical line",
+        ),
+        (
+            Shape::line_diagonal_down(),
+            [50.0, 100.0, 120.0, 120.0],
+            Color::rgb(179, 102, 128),
+            "diagonal down",
+        ),
+        (
+            Shape::line_diagonal_up(),
+            [200.0, 100.0, 120.0, 120.0],
+            Color::rgb(128, 102, 179),
+            "diagonal up",
+        ),
+    ]
+    .map(|(shape, rect, color, what)| (Placed::new(shape.thickness(thickness), rect), color, what));
+    let frame = draw(&mut scene, &lines.map(|(shape, color, _)| (shape, color)));
+    frame.capture("shapes/lines");
 
-    // Thickness specified via .thickness() - element size is just the "canvas"
-    let shapes = [
-        // 4px thick horizontal line
-        (
-            Shape::line_horizontal().thickness(4.0),
-            50.0,
-            30.0,
-            200.0,
-            20.0,
-            Color::srgb(0.5, 0.5, 0.6),
-        ),
-        // 4px thick vertical line
-        (
-            Shape::line_vertical().thickness(4.0),
-            300.0,
-            30.0,
-            20.0,
-            150.0,
-            Color::srgb(0.4, 0.7, 0.4),
-        ),
-        // 4px thick diagonal - now possible! (was impossible when thickness = element height)
-        (
-            Shape::line_diagonal_down().thickness(4.0),
-            50.0,
-            100.0,
-            120.0,
-            120.0,
-            Color::srgb(0.7, 0.4, 0.5),
-        ),
-        // 4px thick diagonal up
-        (
-            Shape::line_diagonal_up().thickness(4.0),
-            200.0,
-            100.0,
-            120.0,
-            120.0,
-            Color::srgb(0.5, 0.4, 0.7),
-        ),
-    ];
-
-    let mut quads = Vec::new();
-    for (shape, x, y, w, h, color) in shapes.iter() {
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(*x, *y)
-                .size(*w, *h)
-                .color(*color)
-                .with_shape_type(3) // Line
-                .with_polygon(polygon_id)
-                .with_vertex_count(2),
-        );
+    // A line runs between its canvas's edges, which cut its round caps off:
+    // a straight one covers its length times its thickness, and a diagonal
+    // across a 120 px square loses the corners of its strip that lie outside
+    // it, 120² − (120 − t/√2)².
+    let diagonal = 120.0_f32.powi(2) - (120.0 - thickness / 2.0_f32.sqrt()).powi(2);
+    let areas = [200.0 * thickness, 150.0 * thickness, diagonal, diagonal];
+    for ((shape, color, what), area) in lines.into_iter().zip(areas) {
+        assert_shape(&frame, shape, linear_rgb(color), area, what);
     }
 
-    let result = harness
-        .render_and_compare("shapes/lines", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
+    // Every column the horizontal line crosses holds 4 px of it, centred on
+    // its canvas's middle row, and every row of the vertical one likewise.
+    let [(_, horizontal, _), (_, vertical, _), ..] = lines;
+    for x in 50..250 {
+        let column = (28..52).map(|y| ((x, y), y as f32 + 0.5));
+        let (width, centre) = stroke_across(&frame, column, linear_rgb(horizontal), WHITE);
+        assert!(
+            (width - thickness).abs() < 0.05 && (centre - 40.0).abs() < 0.05,
+            "column {x} holds {width:.3} px of the horizontal line around y = {centre:.3}, not \
+             {thickness} px around 40"
+        );
+    }
+    for y in 30..180 {
+        let row = (338..362).map(|x| ((x, y), x as f32 + 0.5));
+        let (width, centre) = stroke_across(&frame, row, linear_rgb(vertical), WHITE);
+        assert!(
+            (width - thickness).abs() < 0.05 && (centre - 350.0).abs() < 0.05,
+            "row {y} holds {width:.3} px of the vertical line around x = {centre:.3}, not \
+             {thickness} px around 350"
+        );
+    }
 }
 
-/// Test rendering callout shapes (tooltip pointers on each edge)
+/// The point `inset` px inside edge `edge` of `rect`, a fraction `along` of
+/// the way along it from its left or top end, as `CalloutConfig` positions
+/// its pointer.
+fn inside_edge(rect: [f32; 4], edge: Edge, along: f32, inset: f32) -> (f32, f32) {
+    let [x, y, w, h] = rect;
+    match edge {
+        Edge::Top => (x + along * w, y + inset),
+        Edge::Bottom => (x + along * w, y + h - inset),
+        Edge::Left => (x + inset, y + along * h),
+        Edge::Right => (x + w - inset, y + along * h),
+    }
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_callouts() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
-
-    let edges = [
-        (Edge::Top, 50.0, 50.0),
-        (Edge::Bottom, 200.0, 50.0),
-        (Edge::Left, 350.0, 50.0),
-        (Edge::Right, 50.0, 220.0),
-    ];
-
-    let colors = [
-        Color::srgb(0.2, 0.2, 0.25),
-        Color::srgb(0.15, 0.25, 0.35),
-        Color::srgb(0.25, 0.2, 0.3),
-        Color::srgb(0.3, 0.25, 0.2),
-    ];
-
+fn callouts_point_from_their_edge() {
+    let mut scene = Scene::new(600, 400);
     let (w, h) = (130.0, 100.0);
-    let mut quads = Vec::new();
-    for (i, (edge, x, y)) in edges.iter().enumerate() {
-        let shape = CalloutConfig::new(*edge)
+    let callouts = [
+        (Edge::Top, 50.0, 50.0, Color::rgb(51, 51, 64)),
+        (Edge::Bottom, 200.0, 50.0, Color::rgb(38, 64, 89)),
+        (Edge::Left, 350.0, 50.0, Color::rgb(64, 51, 77)),
+        (Edge::Right, 50.0, 220.0, Color::rgb(77, 64, 51)),
+    ]
+    .map(|(edge, x, y, color)| {
+        let shape = CalloutConfig::new(edge)
             .position(0.5)
             .pointer_size(15.0, 10.0)
             .build(w, h);
-
-        let vertex_count = match &shape {
-            Shape::Polygon { count, .. } => *count,
-            _ => 7,
-        };
-
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(&shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(*x, *y)
-                .size(w, h)
-                .color(colors[i])
-                .with_shape_type(2) // Polygon
-                .with_polygon(polygon_id)
-                .with_vertex_count(vertex_count),
-        );
-    }
-
-    let result = harness
-        .render_and_compare("shapes/callouts", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+        (edge, Placed::new(shape, [x, y, w, h]), color)
+    });
+    let frame = draw(
+        &mut scene,
+        &callouts.map(|(_, shape, color)| (shape, color)),
     );
+    frame.capture("shapes/callouts");
+
+    for (edge, shape, color) in callouts {
+        let what = format!("callout pointing {edge:?}");
+        let fill = linear_rgb(color);
+        assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), &what);
+
+        // Along the pointer's edge only the pointer reaches the bounds: 3.5 px
+        // in, the middle is covered and the ends are not. The opposite edge
+        // is the body's, covered end to end.
+        let opposite = match edge {
+            Edge::Top => Edge::Bottom,
+            Edge::Bottom => Edge::Top,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+        };
+        for (side, ends_store) in [(edge, WHITE), (opposite, fill)] {
+            let middle = inside_edge(shape.rect, side, 0.5, 3.5);
+            let ends = [0.04, 0.96].map(|along| inside_edge(shape.rect, side, along, 3.5));
+            assert_pixels_store(&frame, &[middle], fill, &format!("{what}, {side:?} middle"));
+            assert_pixels_store(&frame, &ends, ends_store, &format!("{what}, {side:?} ends"));
+        }
+    }
 }
 
-/// Test callouts with visible rounded corners and aspect-ratio-independent pointers.
-///
-/// Uses `build(w, h)` so the pointer shape is consistent across all
-/// edges. All callouts use the same element size for direct visual comparison.
+/// Rounded callouts sized for their element: `build(w, h)` keeps one pointer
+/// shape whatever the edge, so the four centred pointers cover one area, the
+/// area of the pointer the distance field draws.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_callouts_rounded() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(600, 300)).expect("Failed to create harness");
+fn rounded_callouts_share_one_pointer_shape() {
+    let mut scene = Scene::new(600, 300);
+    let (pointer_width, pointer_height) = (10.0, 12.0);
+    let callouts = [
+        (Edge::Bottom, 0.5, 8.0, 30.0, 30.0, Color::rgb(51, 128, 204)),
+        (Edge::Top, 0.5, 8.0, 210.0, 40.0, Color::rgb(204, 77, 102)),
+        (
+            Edge::Bottom,
+            0.3,
+            6.0,
+            390.0,
+            30.0,
+            Color::rgb(77, 179, 102),
+        ),
+        (Edge::Left, 0.5, 8.0, 30.0, 170.0, Color::rgb(153, 102, 204)),
+        (
+            Edge::Right,
+            0.5,
+            8.0,
+            210.0,
+            170.0,
+            Color::rgb(204, 153, 51),
+        ),
+    ]
+    .map(|(edge, position, radius, x, y, color)| {
+        let shape = CalloutConfig::new(edge)
+            .position(position)
+            .pointer_size(pointer_width, pointer_height)
+            .corner_radius(radius)
+            .build(150.0, 100.0);
+        (
+            edge,
+            position,
+            Placed::new(shape, [x, y, 150.0, 100.0]),
+            color,
+        )
+    });
+    let frame = draw(
+        &mut scene,
+        &callouts.map(|(.., shape, color)| (shape, color)),
+    );
+    frame.capture("shapes/callouts_rounded");
 
-    // All callouts use the same element size so pointer proportions
-    // are directly comparable across edges.
-    let configs = [
-        // (edge, position, corner_radius_px, x, y, w, h)
-        (Edge::Bottom, 0.5, 8.0, 30.0, 30.0, 150.0, 100.0),
-        (Edge::Top, 0.5, 8.0, 210.0, 40.0, 150.0, 100.0),
-        (Edge::Bottom, 0.3, 6.0, 390.0, 30.0, 150.0, 100.0),
-        (Edge::Left, 0.5, 8.0, 30.0, 170.0, 150.0, 100.0),
-        (Edge::Right, 0.5, 8.0, 210.0, 170.0, 150.0, 100.0),
-    ];
+    let mut pointers = Vec::new();
+    for (edge, position, shape, color) in callouts {
+        let what = format!("rounded callout pointing {edge:?} at {position}");
+        let fill = linear_rgb(color);
+        assert_silhouette(&frame, shape, fill, WHITE, &what);
 
-    let colors = [
-        Color::srgb(0.2, 0.5, 0.8),
-        Color::srgb(0.8, 0.3, 0.4),
-        Color::srgb(0.3, 0.7, 0.4),
-        Color::srgb(0.6, 0.4, 0.8),
-        Color::srgb(0.8, 0.6, 0.2),
-    ];
+        // The pointer, 9.5 px in from the bounds where the position puts its
+        // tip (whose rounding takes up to 6.4 px off the point), is covered;
+        // the bounds' corners, cut by the body's radius, are not.
+        let tip = inside_edge(shape.rect, edge, position, 9.5);
+        assert_pixels_store(&frame, &[tip], fill, &format!("{what}'s tip"));
+        let [x, y, w, h] = shape.rect;
+        let corners = [
+            (x + 0.5, y + 0.5),
+            (x + w - 0.5, y + 0.5),
+            (x + w - 0.5, y + h - 0.5),
+            (x + 0.5, y + h - 0.5),
+        ];
+        assert_pixels_store(&frame, &corners, WHITE, &format!("{what}'s corners"));
 
-    let mut quads = Vec::new();
-    for (i, (edge, pos, cr, x, y, w, h)) in configs.iter().enumerate() {
-        let shape = CalloutConfig::new(*edge)
-            .position(*pos)
-            .pointer_size(10.0, 12.0)
-            .corner_radius(*cr)
-            .build(*w, *h);
-
-        let vertex_count = match &shape {
-            Shape::Polygon { count, .. } => *count,
-            _ => 7,
-        };
-
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(&shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(*x, *y)
-                .size(*w, *h)
-                .color(colors[i])
-                .with_shape_type(2) // Polygon
-                .with_polygon(polygon_id)
-                .with_vertex_count(vertex_count),
+        // The pointer is all the shape draws past the body's edge.
+        if position == 0.5 {
+            let [x, y, w, h] = shape.rect.map(|v| v as u32);
+            let p = pointer_height as u32;
+            let past_body = match edge {
+                Edge::Top => [x, y - 2, x + w, y + p],
+                Edge::Bottom => [x, y + h - p, x + w, y + h + 2],
+                Edge::Left => [x - 2, y, x + p, y + h],
+                Edge::Right => [x + w - p, y, x + w + 2, y + h],
+            };
+            let covered: f32 = pixels(past_body)
+                .map(|(px, py)| blend_of(frame.linear(px, py), fill, WHITE))
+                .sum();
+            pointers.push((edge, covered, area(past_body, |p| shape.distance(p))));
+        }
+    }
+    let (first, first_covers, pointer) = pointers[0];
+    for (edge, covered, _) in pointers {
+        assert!(
+            (covered - first_covers).abs() < 0.5 && (covered - pointer).abs() < 0.5,
+            "the {edge:?} pointer covers {covered:.2} px² and the {first:?} one \
+             {first_covers:.2}, where the pointer's area is {pointer:.2}"
         );
     }
-
-    let result = harness
-        .render_and_compare("shapes/callouts_rounded", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
 }
 
-/// Test rendering chevron and arrow shapes
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_arrows() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(500, 200)).expect("Failed to create harness");
-
+fn chevrons_and_arrows_point_their_way() {
+    let mut scene = Scene::new(500, 200);
+    let mut i = 0.0;
     let shapes = [
         (
             Shape::chevron(TriangleDirection::Right, 0.4),
-            Color::srgb(0.3, 0.7, 0.9),
+            Color::rgb(77, 179, 230),
+            "chevron right",
         ),
         (
             Shape::arrow(TriangleDirection::Right, 0.5),
-            Color::srgb(0.9, 0.6, 0.2),
+            Color::rgb(230, 153, 51),
+            "arrow right",
         ),
         (
             Shape::chevron(TriangleDirection::Down, 0.3),
-            Color::srgb(0.6, 0.3, 0.8),
+            Color::rgb(153, 77, 204),
+            "chevron down",
+        ),
+    ]
+    .map(|(shape, color, what)| {
+        let rect = [50.0 + i * 150.0, 50.0, 100.0, 100.0];
+        i += 1.0;
+        (Placed::new(shape, rect), color, what)
+    });
+    let frame = draw(&mut scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    frame.capture("shapes/arrows");
+
+    for (shape, color, what) in shapes {
+        let fill = linear_rgb(color);
+        assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), what);
+
+        // The tip, 3.5 px in from the edge it points at, is covered. Across
+        // from it a chevron leaves its notch open and an arrow has its tail.
+        let [x, y, w, h] = shape.rect;
+        let cell = [x as u32, y as u32, (x + w) as u32, (y + h) as u32];
+        let (tip, back, mirror) = if what == "chevron down" {
+            let axis = x + w / 2.0;
+            (
+                (axis, y + h - 3.5),
+                (axis, y + 3.5),
+                Mirror::Vertical(axis as u32),
+            )
+        } else {
+            let axis = y + h / 2.0;
+            (
+                (x + w - 3.5, axis),
+                (x + 3.5, axis),
+                Mirror::Horizontal(axis as u32),
+            )
+        };
+        assert_pixels_store(&frame, &[tip], fill, &format!("{what}'s tip"));
+        let back_stores = if what == "arrow right" { fill } else { WHITE };
+        assert_pixels_store(&frame, &[back], back_stores, &format!("{what}'s back"));
+        assert_mirror_symmetric(&frame, cell, mirror, what);
+    }
+}
+
+/// Five polylines in a 500 × 300 frame: a step, a zigzag, an L, a U and a
+/// flow-chart arrow.
+fn polylines() -> [(Placed, Color, &'static str); 5] {
+    let polyline = |points: &[(f32, f32)], width| {
+        Shape::polyline(points, width, JoinStyle::Miter).expect("a valid polyline")
+    };
+    [
+        (
+            polyline(&[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)], 0.08),
+            [30.0, 30.0, 150.0, 80.0],
+            Color::rgb(102, 179, 230),
+            "step",
+        ),
+        (
+            polyline(
+                &[(0.0, 1.0), (0.25, 0.0), (0.5, 1.0), (0.75, 0.0), (1.0, 1.0)],
+                0.06,
+            ),
+            [220.0, 30.0, 200.0, 80.0],
+            Color::rgb(230, 128, 77),
+            "zigzag",
+        ),
+        (
+            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.1),
+            [30.0, 150.0, 100.0, 100.0],
+            Color::rgb(128, 204, 102),
+            "L",
+        ),
+        (
+            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)], 0.08),
+            [170.0, 150.0, 120.0, 100.0],
+            Color::rgb(179, 102, 204),
+            "U",
+        ),
+        (
+            polyline(
+                &[
+                    (0.0, 0.5),
+                    (0.7, 0.5),
+                    (0.7, 0.0),
+                    (1.0, 0.5),
+                    (0.7, 1.0),
+                    (0.7, 0.5),
+                ],
+                0.05,
+            ),
+            [330.0, 150.0, 140.0, 100.0],
+            Color::rgb(230, 179, 51),
+            "flow arrow",
+        ),
+    ]
+    .map(|(shape, rect, color, what)| (Placed::new(shape, rect), color, what))
+}
+
+/// Polylines stroke into filled polygons, and like every polygon each is cut
+/// by its element's bounds, so a stroke along the bounds shows only its inner
+/// half.
+#[test]
+#[ignore = "requires GPU backend"]
+fn polylines_are_cut_by_their_bounds() {
+    let paths = polylines();
+    let frame = draw(
+        &mut Scene::new(500, 300),
+        &paths.map(|(shape, color, _)| (shape, color)),
+    );
+    frame.capture("shapes/polylines");
+
+    for (shape, color, what) in paths {
+        assert_silhouette(&frame, shape, linear_rgb(color), WHITE, what);
+    }
+}
+
+/// A stroke keeps its width through a miter join, whose corner lies half the
+/// width out from both segments. `Shape::polyline` puts each join's outline
+/// vertices half the width out along the bisector instead, half the width
+/// from neither segment, so a right-angled join pinches its segments to
+/// 1/√2 of their width; it also ignores `JoinStyle`.
+///
+/// A stroke's width is a fraction of its element's size on each axis: the
+/// step's middle segment runs down x = 0.3 of its 150 px element, so across
+/// it the stroke is 0.08 × 150 = 12 px wide, centred on x = 75. The L's left
+/// stroke lies on its element's left edge, so only its inner half shows,
+/// 0.05 × 100 = 5 px.
+#[test]
+#[ignore = "requires GPU backend"]
+#[should_panic(expected = "stroke on row")]
+fn polyline_strokes_keep_their_width_through_their_joins() {
+    let paths = polylines();
+    let frame = draw(
+        &mut Scene::new(500, 300),
+        &paths.map(|(shape, color, _)| (shape, color)),
+    );
+
+    let [(_, step, ..), _, (_, l, ..), ..] = paths;
+    for (color, what, row, columns, width, centre) in [
+        (step, "step", 50, 60..90, 12.0, 75.0),
+        (l, "L", 200, 28..45, 5.0, 32.5),
+    ] {
+        let run = columns.map(|x| ((x, row), x as f32 + 0.5));
+        let (drawn, at) = stroke_across(&frame, run, linear_rgb(color), WHITE);
+        assert!(
+            (drawn - width).abs() < 0.05 && (at - centre).abs() < 0.05,
+            "the {what}'s stroke on row {row} is {drawn:.3} px wide around x = {at:.3}, not \
+             {width} px around {centre}"
+        );
+    }
+}
+
+/// Every shape type in one instanced draw, with the star's polygon shared by
+/// three quads: each draws its own shape over the card.
+#[test]
+#[ignore = "requires GPU backend"]
+fn every_shape_type_draws_in_one_batch() {
+    let mut scene = Scene::new(600, 400);
+    let clear = linear_rgb(Color::rgb(89, 89, 97));
+    let card = Placed::rounded([20.0, 20.0, 560.0, 360.0], [12.0; 4]);
+    let card_color = Color::rgb(38, 38, 46);
+    let star = Shape::star(5, CLASSIC_STAR_RATIO);
+    let star_color = Color::rgb(242, 204, 51);
+    let shapes = [
+        (
+            Placed::new(Shape::Ellipse, [40.0, 40.0, 60.0, 60.0]),
+            Color::rgb(102, 153, 230),
+            "avatar",
+        ),
+        (
+            Placed::new(
+                Shape::triangle(TriangleDirection::Down),
+                [520.0, 55.0, 30.0, 20.0],
+            ),
+            Color::rgb(153, 153, 179),
+            "dropdown triangle",
+        ),
+        (
+            Placed::new(Shape::hexagon(), [480.0, 150.0, 80.0, 80.0]),
+            Color::rgb(77, 179, 128),
+            "hexagon",
+        ),
+        (
+            Placed::new(
+                Shape::line_horizontal().thickness(2.0),
+                [40.0, 130.0, 520.0, 10.0],
+            ),
+            Color::rgb(77, 77, 89),
+            "separator",
         ),
     ];
+    let stars = [40.0, 85.0, 130.0].map(|x| Placed::new(star, [x, 300.0, 40.0, 40.0]));
 
-    let mut quads = Vec::new();
-    for (i, (shape, color)) in shapes.iter().enumerate() {
-        let vertex_count = match shape {
-            Shape::Polygon { count, .. } => *count,
-            _ => 6,
-        };
+    let mut quads = vec![scene.quad(card, card_color)];
+    quads.extend(shapes.map(|(shape, color, _)| scene.quad(shape, color)));
+    let star_polygon = scene.polygon(&star);
+    quads.extend(stars.map(|shape| quad(shape, star_color, star_polygon)));
+    let frame = scene.render(&quads, clear);
+    frame.capture("shapes/mixed");
 
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(shape);
-
-        quads.push(
-            QuadInstance::new()
-                .at(50.0 + (i as f32 * 150.0), 50.0)
-                .size(100.0, 100.0)
-                .color(*color)
-                .with_shape_type(2)
-                .with_polygon(polygon_id)
-                .with_vertex_count(vertex_count),
-        );
+    // The card shows wherever it is clear of every shape on it, and the
+    // clear colour wherever the frame is clear of the card.
+    let card_fill = linear_rgb(card_color);
+    let all: Vec<Placed> = shapes
+        .iter()
+        .map(|&(shape, ..)| shape)
+        .chain(stars)
+        .collect();
+    frame.assert_stores(1, "the card", |x, y| {
+        let on_card = card.at_pixel(x, y);
+        let nearest = all
+            .iter()
+            .map(|s| s.at_pixel(x, y))
+            .fold(f32::INFINITY, f32::min);
+        if on_card > CLEAR_OF_EDGE {
+            Some(clear)
+        } else {
+            (on_card < -CLEAR_OF_EDGE && nearest > CLEAR_OF_EDGE).then_some(card_fill)
+        }
+    });
+    for (shape, color, what) in shapes {
+        assert_silhouette(&frame, shape, linear_rgb(color), card_fill, what);
     }
-
-    let result = harness
-        .render_and_compare("shapes/arrows", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
-}
-
-/// Test rendering polylines (connected multi-segment paths)
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_shape_polylines() {
-    use lumina::JoinStyle;
-
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(500, 300)).expect("Failed to create harness");
-
-    let mut quads = Vec::new();
-
-    // Simple 3-segment connector (step pattern)
-    let step_path = Shape::polyline(
-        &[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)],
-        0.08, // 8% width
-        JoinStyle::Miter,
-    )
-    .expect("Valid polyline");
-
-    let step_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&step_path);
-
-    quads.push(
-        QuadInstance::new()
-            .at(30.0, 30.0)
-            .size(150.0, 80.0)
-            .color(Color::srgb(0.4, 0.7, 0.9))
-            .with_shape_type(2) // Polygon (polylines render as filled polygons)
-            .with_polygon(step_id)
-            .with_vertex_count(step_path.vertex_count() as u8),
-    );
-
-    // Zigzag pattern
-    let zigzag = Shape::polyline(
-        &[(0.0, 1.0), (0.25, 0.0), (0.5, 1.0), (0.75, 0.0), (1.0, 1.0)],
-        0.06,
-        JoinStyle::Miter,
-    )
-    .expect("Valid polyline");
-
-    let zigzag_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&zigzag);
-
-    quads.push(
-        QuadInstance::new()
-            .at(220.0, 30.0)
-            .size(200.0, 80.0)
-            .color(Color::srgb(0.9, 0.5, 0.3))
-            .with_shape_type(2)
-            .with_polygon(zigzag_id)
-            .with_vertex_count(zigzag.vertex_count() as u8),
-    );
-
-    // L-shaped connector
-    let l_shape = Shape::polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.1, JoinStyle::Miter)
-        .expect("Valid polyline");
-
-    let l_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&l_shape);
-
-    quads.push(
-        QuadInstance::new()
-            .at(30.0, 150.0)
-            .size(100.0, 100.0)
-            .color(Color::srgb(0.5, 0.8, 0.4))
-            .with_shape_type(2)
-            .with_polygon(l_id)
-            .with_vertex_count(l_shape.vertex_count() as u8),
-    );
-
-    // U-shaped path
-    let u_shape = Shape::polyline(
-        &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
-        0.08,
-        JoinStyle::Miter,
-    )
-    .expect("Valid polyline");
-
-    let u_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&u_shape);
-
-    quads.push(
-        QuadInstance::new()
-            .at(170.0, 150.0)
-            .size(120.0, 100.0)
-            .color(Color::srgb(0.7, 0.4, 0.8))
-            .with_shape_type(2)
-            .with_polygon(u_id)
-            .with_vertex_count(u_shape.vertex_count() as u8),
-    );
-
-    // Arrow-like path (for flow diagrams)
-    let arrow_path = Shape::polyline(
-        &[
-            (0.0, 0.5),
-            (0.7, 0.5),
-            (0.7, 0.0),
-            (1.0, 0.5),
-            (0.7, 1.0),
-            (0.7, 0.5),
-        ],
-        0.05,
-        JoinStyle::Miter,
-    )
-    .expect("Valid polyline");
-
-    let arrow_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&arrow_path);
-
-    quads.push(
-        QuadInstance::new()
-            .at(330.0, 150.0)
-            .size(140.0, 100.0)
-            .color(Color::srgb(0.9, 0.7, 0.2))
-            .with_shape_type(2)
-            .with_polygon(arrow_id)
-            .with_vertex_count(arrow_path.vertex_count() as u8),
-    );
-
-    let result = harness
-        .render_and_compare("shapes/polylines", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
-}
-
-/// Test mixed shapes rendered together (realistic UI scenario)
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_shape_mixed() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
-
-    let mut quads = Vec::new();
-
-    // RoundedRect background
-    quads.push(
-        QuadInstance::new()
-            .at(20.0, 20.0)
-            .size(560.0, 360.0)
-            .color(Color::srgb(0.15, 0.15, 0.18))
-            .corner_radii([12.0, 12.0, 12.0, 12.0]),
-    );
-
-    // Ellipse (avatar placeholder)
-    quads.push(
-        QuadInstance::new()
-            .at(40.0, 40.0)
-            .size(60.0, 60.0)
-            .color(Color::srgb(0.4, 0.6, 0.9))
-            .with_shape_type(1),
-    );
-
-    // Triangle (dropdown indicator)
-    let tri_shape = Shape::triangle(TriangleDirection::Down);
-    let tri_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&tri_shape);
-    quads.push(
-        QuadInstance::new()
-            .at(520.0, 55.0)
-            .size(30.0, 20.0)
-            .color(Color::srgb(0.6, 0.6, 0.7))
-            .with_shape_type(2)
-            .with_polygon(tri_id)
-            .with_vertex_count(3),
-    );
-
-    // Hexagon (decorative)
-    let hex_shape = Shape::hexagon();
-    let hex_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&hex_shape);
-    quads.push(
-        QuadInstance::new()
-            .at(480.0, 150.0)
-            .size(80.0, 80.0)
-            .color(Color::srgb(0.3, 0.7, 0.5))
-            .with_shape_type(2)
-            .with_polygon(hex_id)
-            .with_vertex_count(6),
-    );
-
-    // Star (rating) - reuse same polygon for all stars
-    let star_shape = Shape::star(5, CLASSIC_STAR_RATIO);
-    let star_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&star_shape);
-    for i in 0..3 {
-        quads.push(
-            QuadInstance::new()
-                .at(40.0 + (i as f32 * 45.0), 300.0)
-                .size(40.0, 40.0)
-                .color(Color::srgb(0.95, 0.8, 0.2))
-                .with_shape_type(2)
-                .with_polygon(star_id)
-                .with_vertex_count(10),
-        );
+    for (i, shape) in stars.into_iter().enumerate() {
+        let what = format!("star {}", i + 1);
+        assert_silhouette(&frame, shape, linear_rgb(star_color), card_fill, &what);
     }
-
-    // Line separator - using explicit thickness (2px line)
-    let line_shape = Shape::line_horizontal().thickness(2.0);
-    let line_id = harness
-        .compositor_mut()
-        .polygons_mut()
-        .expect("No polygon buffer")
-        .add_shape(&line_shape);
-    quads.push(
-        QuadInstance::new()
-            .at(40.0, 130.0)
-            .size(520.0, 10.0) // Height is now just the canvas, not the line thickness
-            .color(Color::srgb(0.3, 0.3, 0.35))
-            .with_shape_type(3)
-            .with_polygon(line_id)
-            .with_vertex_count(2),
-    );
-
-    let result = harness
-        .render_and_compare(
-            "shapes/mixed",
-            &quads,
-            wgpu::Color {
-                r: 0.1,
-                g: 0.1,
-                b: 0.12,
-                a: 1.0,
-            },
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
 }
 
-/// Test rendering arc shapes (progress rings, pie slices, semicircles)
+/// Arcs measure angles clockwise from 12 o'clock and radii as fractions of
+/// half the element's smaller side. Each is drawn at the angle its
+/// documentation puts it, halfway across its band, and leaves open the angle
+/// across from it, both written out in degrees rather than read back from
+/// the shape.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_shape_arcs() {
-    use std::f32::consts::TAU;
-
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(600, 400)).expect("Failed to create harness");
-
+fn arcs_sweep_clockwise_from_twelve() {
+    let mut scene = Scene::new(600, 400);
     let arcs = [
-        // 75% progress ring (thick ring, 3/4 sweep)
         (
             Shape::progress_ring(0.75),
-            50.0,
-            30.0,
-            100.0,
-            100.0,
-            Color::srgb(0.3, 0.7, 0.9),
+            [50.0, 30.0],
+            Color::rgb(77, 179, 230),
+            "75% progress ring",
+            (135.0, Some(315.0)),
         ),
-        // Full ring (complete circle with hole)
         (
             Shape::arc(0.0, TAU, 0.8, 1.0),
-            180.0,
-            30.0,
-            100.0,
-            100.0,
-            Color::srgb(0.9, 0.5, 0.3),
+            [180.0, 30.0],
+            Color::rgb(230, 128, 77),
+            "full ring",
+            (0.0, None),
         ),
-        // Pie slice (quarter, no hole)
         (
             Shape::pie_slice(0.0, TAU / 4.0),
-            310.0,
-            30.0,
-            100.0,
-            100.0,
-            Color::srgb(0.5, 0.8, 0.4),
+            [310.0, 30.0],
+            Color::rgb(128, 204, 102),
+            "quarter pie",
+            (45.0, Some(225.0)),
         ),
-        // Semicircle (flat edge at bottom)
         (
             Shape::semicircle(TriangleDirection::Down),
-            440.0,
-            30.0,
-            100.0,
-            100.0,
-            Color::srgb(0.8, 0.4, 0.7),
+            [440.0, 30.0],
+            Color::rgb(204, 102, 179),
+            "semicircle with its flat edge down",
+            (0.0, Some(180.0)),
         ),
-        // Thin gauge arc (270° sweep, thin ring)
         (
             Shape::arc(-TAU * 3.0 / 8.0, TAU * 3.0 / 4.0, 0.85, 1.0),
-            50.0,
-            170.0,
-            100.0,
-            100.0,
-            Color::srgb(0.6, 0.6, 0.9),
+            [50.0, 170.0],
+            Color::rgb(153, 153, 230),
+            "gauge",
+            (0.0, Some(180.0)),
         ),
-        // Half ring (donut half)
         (
-            Shape::arc(0.0, std::f32::consts::PI, 0.6, 1.0),
-            180.0,
-            170.0,
-            100.0,
-            100.0,
-            Color::srgb(0.9, 0.8, 0.3),
+            Shape::arc(0.0, PI, 0.6, 1.0),
+            [180.0, 170.0],
+            Color::rgb(230, 204, 77),
+            "half ring",
+            (90.0, Some(270.0)),
         ),
-        // Small sweep (30° wedge)
         (
             Shape::arc(0.0, TAU / 12.0, 0.0, 1.0),
-            310.0,
-            170.0,
-            100.0,
-            100.0,
-            Color::srgb(0.4, 0.9, 0.7),
+            [310.0, 170.0],
+            Color::rgb(102, 230, 179),
+            "wedge",
+            (15.0, Some(195.0)),
         ),
-        // Nearly full ring with small gap
         (
             Shape::arc(0.0, TAU * 0.9, 0.7, 1.0),
-            440.0,
-            170.0,
-            100.0,
-            100.0,
-            Color::srgb(0.9, 0.4, 0.4),
+            [440.0, 170.0],
+            Color::rgb(230, 102, 102),
+            "90% ring",
+            (162.0, Some(342.0)),
         ),
-    ];
+    ]
+    .map(|(shape, [x, y], color, what, angles)| {
+        (
+            Placed::new(shape, [x, y, 100.0, 100.0]),
+            color,
+            what,
+            angles,
+        )
+    });
+    let frame = draw(&mut scene, &arcs.map(|(shape, color, ..)| (shape, color)));
+    frame.capture("shapes/arcs");
 
-    let mut quads = Vec::new();
-    for (shape, x, y, w, h, color) in arcs.iter() {
-        let polygon_id = harness
-            .compositor_mut()
-            .polygons_mut()
-            .expect("No polygon buffer")
-            .add_shape(shape);
+    for (shape, color, what, (drawn, open)) in arcs {
+        let Shape::Arc {
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+            ..
+        } = shape.shape
+        else {
+            panic!("{what} is an arc");
+        };
+        let (inner, outer) = (inner_radius * 50.0, outer_radius * 50.0);
+        let fill = linear_rgb(color);
+        let sector = sweep_angle / 2.0 * (outer * outer - inner * inner);
+        assert_shape(&frame, shape, fill, sector, what);
 
-        quads.push(
-            QuadInstance::new()
-                .at(*x, *y)
-                .size(*w, *h)
-                .color(*color)
-                .with_shape_type(4) // Arc
-                .with_polygon(polygon_id),
-        );
+        let [x, y, ..] = shape.rect;
+        let at = |degrees: f32| {
+            let (radius, angle) = ((inner + outer) / 2.0, degrees.to_radians());
+            (
+                x + 50.0 + radius * angle.sin(),
+                y + 50.0 - radius * angle.cos(),
+            )
+        };
+        assert_pixels_store(&frame, &[at(drawn)], fill, &format!("{what} at {drawn}°"));
+        if let Some(open) = open {
+            assert_pixels_store(&frame, &[at(open)], WHITE, &format!("{what} at {open}°"));
+        }
     }
-
-    let result = harness
-        .render_and_compare("shapes/arcs", &quads, wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
 }
