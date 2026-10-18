@@ -7,7 +7,7 @@
 // Key features:
 // - Sharp text at any scale (no blur when zooming)
 // - Configurable outline/stroke effects using true SDF
-// - Drop shadows with offset
+// - Drop shadows with offset and blur
 // - Consistent anti-aliasing via screen_px_range
 
 // Uniforms for viewport transformation and SDF parameters
@@ -59,7 +59,7 @@ struct InstanceInput {
     @location(8) inst_outline_color: vec4<f32>,
     @location(9) inst_outline_params: vec4<f32>,  // [width, _, _, _]
     @location(10) inst_shadow_color: vec4<f32>,
-    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, _, _] (atlas texels)
+    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y (atlas texels), blur (target px), _]
     @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1]
     @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
     @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
@@ -85,7 +85,68 @@ struct VertexOutput {
     @location(7) glyph_uv_bounds: vec4<f32>,
     @location(8) @interpolate(flat) clip_rect: vec4<f32>,
     @location(9) @interpolate(flat) layer: u32,
+    @location(10) shadow_blur: f32,
+    // Atlas UV per pixel of the glyph's quad, which turns pixel distances
+    // (blur, the outline past the field's reach) into sample offsets.
+    @location(11) uv_per_px: vec2<f32>,
 }
+
+// Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
+// r = sqrt(i / 32.0), theta = i * 2.3999632
+const vogel_offsets: array<vec2<f32>, 32> = array<vec2<f32>, 32>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(-0.130350, 0.119411),
+    vec2<f32>(0.021856, -0.249043),
+    vec2<f32>(0.186296, 0.242990),
+    vec2<f32>(-0.348149, -0.061583),
+    vec2<f32>(0.333524, -0.212160),
+    vec2<f32>(-0.112412, 0.418167),
+    vec2<f32>(-0.215570, -0.415066),
+    vec2<f32>(0.469661, 0.171519),
+    vec2<f32>(-0.490208, 0.202351),
+    vec2<f32>(0.236937, -0.506321),
+    vec2<f32>(0.175471, 0.559428),
+    vec2<f32>(-0.529832, -0.307048),
+    vec2<f32>(0.622511, -0.136858),
+    vec2<f32>(-0.380412, 0.541098),
+    vec2<f32>(-0.087986, -0.678976),
+    vec2<f32>(0.540689, 0.455693),
+    vec2<f32>(-0.728247, 0.030116),
+    vec2<f32>(0.531622, -0.529035),
+    vec2<f32>(-0.035592, 0.769729),
+    vec2<f32>(-0.506525, -0.606986),
+    vec2<f32>(0.802858, 0.108023),
+    vec2<f32>(-0.680619, 0.473558),
+    vec2<f32>(0.186074, -0.827119),
+    vec2<f32>(0.430572, 0.751404),
+    vec2<f32>(-0.842070, -0.268642),
+    vec2<f32>(0.818272, -0.378063),
+    vec2<f32>(-0.354619, 0.847346),
+    vec2<f32>(-0.316594, -0.880209),
+    vec2<f32>(0.842676, 0.442886),
+    vec2<f32>(-0.936264, 0.246797),
+    vec2<f32>(0.532319, -0.827881)
+);
+
+// The 16 directions the raster lane's outline taps, every 22.5°.
+const outline_directions: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(0.9239, 0.3827),
+    vec2<f32>(0.7071, 0.7071),
+    vec2<f32>(0.3827, 0.9239),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(-0.3827, 0.9239),
+    vec2<f32>(-0.7071, 0.7071),
+    vec2<f32>(-0.9239, 0.3827),
+    vec2<f32>(-1.0, 0.0),
+    vec2<f32>(-0.9239, -0.3827),
+    vec2<f32>(-0.7071, -0.7071),
+    vec2<f32>(-0.3827, -0.9239),
+    vec2<f32>(0.0, -1.0),
+    vec2<f32>(0.3827, -0.9239),
+    vec2<f32>(0.7071, -0.7071),
+    vec2<f32>(0.9239, -0.3827)
+);
 
 // Compute median of three values (MSDF reconstruction)
 fn median3(r: f32, g: f32, b: f32) -> f32 {
@@ -100,6 +161,82 @@ fn sample_atlas_safe(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
     let in_bounds = step(bounds.x, uv.x) * step(uv.x, bounds.z)
         * step(bounds.y, uv.y) * step(uv.y, bounds.w);
     return texel * in_bounds;
+}
+
+// sample_atlas_safe at an explicit level, which WebGPU allows in non-uniform
+// control flow, so only the layer an instance paints takes its taps; the
+// atlas has one level.
+fn sample_atlas_level(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
+    let texel = textureSampleLevel(sdf_atlas, sdf_sampler, uv, 0.0);
+    let in_bounds = step(bounds.x, uv.x) * step(uv.x, bounds.z)
+        * step(bounds.y, uv.y) * step(uv.y, bounds.w);
+    return texel * in_bounds;
+}
+
+// The glyph's coverage at `uv`, from the multi-channel field.
+fn coverage_at(uv: vec2<f32>, bounds: vec4<f32>, px_range: f32) -> f32 {
+    let t = sample_atlas_level(uv, bounds);
+    return clamp((median3(t.r, t.g, t.b) - 0.5) * px_range + 0.5, 0.0, 1.0);
+}
+
+// The glyph grown by `grow` pixels at `uv`, from the true SDF. Exact while
+// the grown edge's anti-aliasing lies within the field's reach (px_range / 2
+// pixels past the outline): `grow` + 0.5 <= px_range / 2. Beyond the glyph's
+// slot the field reads as its reach, so a grow at that bound covers nothing.
+fn dilated_at(uv: vec2<f32>, bounds: vec4<f32>, px_range: f32, grow: f32) -> f32 {
+    let t = sample_atlas_level(uv, bounds);
+    return clamp((t.a - 0.5) * px_range + grow + 0.5, 0.0, 1.0);
+}
+
+// The glyph dilated by `width` pixels. Within the field's reach the true SDF
+// gives it exactly. Past it, the glyph dilated as far as the field allows is
+// unioned at the centre and at the raster lane's 16 directions a circle of
+// the remaining radius away: exact across a straight edge, a 16-gon's 2 %
+// short of the circle between directions, and nothing where every tap reads
+// past the field, so no halo fills the padded quad. Each tap is whole only
+// half a pixel inside its grown edge, so beside a mark smaller than the
+// circle, where the nearest tap grazes it, the ring can fall a little short
+// of whole.
+fn outline_coverage(
+    uv: vec2<f32>,
+    bounds: vec4<f32>,
+    px_range: f32,
+    width: f32,
+    uv_per_px: vec2<f32>,
+) -> f32 {
+    let reach = px_range * 0.5;
+    if width + 0.5 <= reach {
+        return dilated_at(uv, bounds, px_range, width);
+    }
+    let grow = reach - 0.5;
+    let rest = width - grow;
+    var dilated = dilated_at(uv, bounds, px_range, grow);
+    for (var i = 0; i < 16; i = i + 1) {
+        let tap = uv + outline_directions[i] * rest * uv_per_px;
+        dilated = max(dilated, dilated_at(tap, bounds, px_range, grow));
+    }
+    return dilated;
+}
+
+// The shadow's coverage: the glyph moved by its offset, and blurred by the
+// raster lane's 32-tap Vogel disk of `blur` pixels' radius when it has one.
+fn shadow_coverage(
+    uv: vec2<f32>,
+    bounds: vec4<f32>,
+    px_range: f32,
+    offset: vec2<f32>,
+    blur: f32,
+    uv_per_px: vec2<f32>,
+) -> f32 {
+    let at = uv - offset;
+    if blur < 0.5 {
+        return coverage_at(at, bounds, px_range);
+    }
+    var sum = 0.0;
+    for (var i = 0; i < 32; i = i + 1) {
+        sum += coverage_at(at + vogel_offsets[i] * blur * uv_per_px, bounds, px_range);
+    }
+    return sum / 32.0;
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -189,6 +326,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.glyph_uv_bounds = instance.inst_glyph_uv_bounds / atlas_texels.xyxy;
     out.clip_rect = instance.inst_clip_rect;
     out.layer = instance.inst_layer;
+    out.shadow_blur = instance.inst_shadow_params.z;
+    out.uv_per_px = (instance.inst_uv.zw - instance.inst_uv.xy)
+        / max(instance.inst_size, vec2<f32>(1e-6)) / atlas_texels;
 
     return out;
 }
@@ -212,14 +352,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Reconstruct signed distance from multi-channel (median of RGB)
     let msdf_dist = median3(mtsdf.r, mtsdf.g, mtsdf.b);
-    // True SDF from alpha channel (for effects)
-    let true_sdf = mtsdf.a;
-
     // Convert from [0, 1] to signed distance
     // Standard MSDF convention: >0.5 is inside the glyph, <0.5 is outside
     // After subtraction: positive sd = inside, negative sd = outside
     let sd = msdf_dist - 0.5;
-    let true_sd = true_sdf - 0.5;
 
     // Screen-space anti-aliasing
     // screen_px_range determines how many screen pixels the SDF range covers
@@ -228,13 +364,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Compute alpha with anti-aliasing
     // The 0.5 offset centers the AA on the edge
     let fill_alpha = clamp(sd * px_range + 0.5, 0.0, 1.0);
-
-    // Shadow offset is in UV units, negative to sample "backwards" to source.
-    // Sampled before the layer branches: the layer varies per instance, so a
-    // sample inside a branch would be in non-uniform control flow.
-    let shadow_mtsdf = sample_atlas_safe(in.uv - in.shadow_offset, in.glyph_uv_bounds);
-    let shadow_sd = median3(shadow_mtsdf.r, shadow_mtsdf.g, shadow_mtsdf.b) - 0.5;
-    let shadow_alpha = clamp(shadow_sd * px_range + 0.5, 0.0, 1.0);
 
     // The dilated glyph and the fill are nested coverages of one shape —
     // ring ∪ fill IS the dilated glyph — not independent alpha layers.
@@ -248,9 +377,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // true-SDF dilation can disagree by a fraction of a texel near corners;
     // max() enforces the fill ⊆ dilated nesting.
     var ring = 0.0;
-    if in.outline_width > 0.0 {
-        let outline_dist = true_sd + in.outline_width / px_range;
-        let dilated = clamp(outline_dist * px_range + 0.5, 0.0, 1.0);
+    if in.outline_width > 0.0 && in.layer != LAYER_SHADOW {
+        let dilated = outline_coverage(
+            in.uv,
+            in.glyph_uv_bounds,
+            px_range,
+            in.outline_width,
+            in.uv_per_px,
+        );
         ring = max(dilated, fill_alpha) - fill_alpha;
     }
     let ring_alpha = in.outline_color.a * ring;
@@ -272,6 +406,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     if in.layer == LAYER_SHADOW {
+        let shadow_alpha = shadow_coverage(
+            in.uv,
+            in.glyph_uv_bounds,
+            px_range,
+            in.shadow_offset,
+            in.shadow_blur,
+            in.uv_per_px,
+        );
         return vec4<f32>(shadow, in.shadow_color.a * shadow_alpha);
     }
     if in.layer == LAYER_OUTLINE {

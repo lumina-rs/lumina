@@ -93,6 +93,9 @@ mod scalable_text;
 #[path = "visual/scalable_view_text.rs"]
 mod scalable_view_text;
 
+#[path = "visual/scalable_styled_text.rs"]
+mod scalable_styled_text;
+
 #[path = "visual/feedback.rs"]
 mod feedback;
 

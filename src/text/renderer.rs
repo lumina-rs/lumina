@@ -2879,13 +2879,16 @@ impl TextRenderer {
         let layout_size = buffer.metrics().font_size * inv_scale;
         let size_scale = target_size / layout_size;
 
-        let sdf_size = sdf_generator.glyph_size() as f32;
-        let sdf_range = sdf_generator.range();
-        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
-        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
-
         let transform = style.transform;
         let (scale_x, scale_y) = transform.scale;
+
+        let sdf_size = sdf_generator.glyph_size() as f32;
+        let sdf_range = sdf_generator.range();
+        // The field's whole span, 2 * range, in target pixels at the size the
+        // style's scale draws the glyph; a stretch draws it at the mean of its
+        // two scales, so an edge still ramps over about a pixel.
+        let drawn_size = target_size * (scale_x * scale_y).abs().sqrt();
+        let screen_px_range = (drawn_size / sdf_size) * sdf_range * 2.0;
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
@@ -2950,13 +2953,10 @@ impl TextRenderer {
                 let glyph_w = base_w * scale_x;
                 let glyph_h = base_h * scale_y;
 
-                // Calculate padding needed for outline and shadow
-                // The quad needs to be expanded to have room for effects outside the glyph
-
+                // The quad reaches past the glyph as far as its shadow or
+                // outline draws, and two pixels more for their anti-aliasing.
                 let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur + 2.0;
                 let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur + 2.0;
-                // Pad enough for outline too (though outline is usually small)
-                // Use max of outline and shadow padding?
                 let pad_x = shadow_pad_x.max(style.outline_width + 2.0);
                 let pad_y = shadow_pad_y.max(style.outline_width + 2.0);
 
@@ -3001,6 +3001,7 @@ impl TextRenderer {
                     style.outline_width,
                     style.shadow_color,
                     [shadow_uv_offset_x, shadow_uv_offset_y],
+                    style.shadow_blur,
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;

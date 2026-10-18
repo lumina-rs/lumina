@@ -550,27 +550,17 @@ pub(crate) fn create_sdf_text_buffer(
     )
 }
 
-/// Accumulates SDF (scalable) text instances into the state buffer.
-///
-/// The scalable lane's counterpart to [`accumulate_text_instances`]: instances
-/// land in `scaled_sdf_text_buffer` with subtree zoom, compositor scale,
-/// z-index, and physical clip rect applied, ready for the single per-frame
-/// upload. Only plain text reaches this lane — the partition keeps styled
-/// (shadow/outline) text on the raster pipelines, whose stroke is exact.
-///
-/// The text instance cache is deliberately raster-only: scalable text's
-/// primary use is per-frame size animation, where a content-keyed cache
-/// never hits, and static scalable text re-shapes at the same cost the
-/// immediate-mode SDF path already pays. Atlas work is unaffected — glyphs
-/// are cached in the SDF atlas by (font, glyph) regardless of size.
+/// A scalable text's glyph instances in physical pixels at display `scale`:
+/// plain, or a layer at a time (shadows, rings, fills) when it is styled,
+/// with its subtree zoom, display scale and physical clip rect applied. Every
+/// path that draws through the SDF lane builds them here and sets their z.
 #[cfg(feature = "text-sdf")]
-pub(crate) fn accumulate_sdf_text_instances(
-    state: &mut CompositorState,
+pub(crate) fn sdf_text_instances(
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
     text: &QueuedText,
     scale: f32,
-) -> Result<(), CompositorError> {
+) -> Result<Vec<crate::backend::buffers::SdfTextInstance>, CompositorError> {
     let text_renderer = resources
         .text_renderer
         .as_mut()
@@ -585,16 +575,30 @@ pub(crate) fn accumulate_sdf_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
 
     let buffer = create_sdf_text_buffer(text_renderer, text);
-    let instances = text_renderer.prepare_buffer_sdf(
-        &buffer,
-        sdf_atlas,
-        sdf_generator,
-        queue,
-        text.position,
-        text.color.into(),
-        text.font_size,
-        text.letter_spacing,
-    );
+    let instances = match text.style {
+        Some(mut style) => {
+            style.letter_spacing = text.letter_spacing;
+            text_renderer.prepare_buffer_sdf_styled(
+                &buffer,
+                sdf_atlas,
+                sdf_generator,
+                queue,
+                text.position,
+                style,
+                text.font_size,
+            )
+        }
+        None => text_renderer.prepare_buffer_sdf(
+            &buffer,
+            sdf_atlas,
+            sdf_generator,
+            queue,
+            text.position,
+            text.color.into(),
+            text.font_size,
+            text.letter_spacing,
+        ),
+    };
 
     // Clip bounds live in logical content space; the fragment shader
     // compares against physical pixel positions, so scale them up front.
@@ -603,22 +607,44 @@ pub(crate) fn accumulate_sdf_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
-
-    state
-        .scaled_sdf_text_buffer
-        .extend(instances.into_iter().map(|inst| {
-            let mut i = inst;
+    Ok(instances
+        .into_iter()
+        .map(|mut i| {
             if has_ts {
                 i = super::text::scale_sdf_glyph(&i, ts, origin);
             }
             if has_scale {
                 i = i.scaled(scale);
             }
-            i.z_index[0] = text.z_index;
             i.clip_rect = phys_clip;
             i
-        }));
+        })
+        .collect())
+}
 
+/// Accumulates SDF (scalable) text instances into the state buffer.
+///
+/// The scalable lane's counterpart to [`accumulate_text_instances`]: the
+/// text's [`sdf_text_instances`] land in `scaled_sdf_text_buffer` at its
+/// z-index, ready for the single per-frame upload.
+///
+/// The text instance cache is deliberately raster-only: scalable text's
+/// primary use is per-frame size animation, where a content-keyed cache
+/// never hits, and static scalable text re-shapes at the same cost the
+/// immediate-mode SDF path already pays. Atlas work is unaffected — glyphs
+/// are cached in the SDF atlas by (font, glyph) regardless of size.
+#[cfg(feature = "text-sdf")]
+pub(crate) fn accumulate_sdf_text_instances(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    queue: &wgpu::Queue,
+    text: &QueuedText,
+    scale: f32,
+) -> Result<(), CompositorError> {
+    let instances = sdf_text_instances(resources, queue, text, scale)?;
+    state
+        .scaled_sdf_text_buffer
+        .extend(instances.into_iter().map(|i| i.z(text.z_index)));
     Ok(())
 }
 

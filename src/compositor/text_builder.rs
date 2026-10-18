@@ -192,9 +192,9 @@ impl<'c> TextBuilder<'c> {
     ///
     /// # Interactions
     ///
-    /// Vibrant and styled (shadow/outline) text render through their raster
-    /// pipelines and ignore this flag: vibrancy has no SDF variant, and the
-    /// raster stroke is exact where the true-SDF stroke is not.
+    /// Vibrant text renders through its raster pipeline and ignores this
+    /// flag: vibrancy has no SDF variant. Shadows and outlines draw from the
+    /// same distance field as the fill, so styled text stays scalable.
     ///
     /// # Feature Requirement
     ///

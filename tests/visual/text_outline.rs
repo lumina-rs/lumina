@@ -323,10 +323,44 @@ fn zero_width_outline_is_byte_identical() {
     );
 }
 
-/// The SDF text path shares the partition fix: a same-color opaque sub-pixel
-/// stroke on scalable text is also a pure outward translation of the ramp.
-/// Here the dilated coverage comes exactly from the true SDF, so the profile
-/// check is the same, just with the MTSDF ramp as baseline.
+/// The stems a row of scalable text crosses, as `[left, right]` edge
+/// positions in pixels. A scalable glyph's coverage across a straight edge is
+/// a one-pixel ramp, `clamp(distance from the pixel's centre to the edge +
+/// 0.5)`, so a stem's first and last covered pixels place its edges exactly:
+/// the left at `x + 1 - c`, the right at `x + c`, for coverage `c`.
+fn stems(profile: &[f32]) -> Vec<[f32; 2]> {
+    let mut stems = Vec::new();
+    let mut x = 0;
+    while x < profile.len() {
+        if profile[x] > 0.0 {
+            let first = x;
+            while x + 1 < profile.len() && profile[x + 1] > 0.0 {
+                x += 1;
+            }
+            stems.push([
+                first as f32 + 1.0 - profile[first] / 255.0,
+                x as f32 + profile[x] / 255.0,
+            ]);
+        }
+        x += 1;
+    }
+    stems
+}
+
+/// The alpha a row of `stems` stores at `x`.
+fn stem_alpha(stems: &[[f32; 2]], x: usize) -> f32 {
+    let x = x as f32;
+    stems
+        .iter()
+        .map(|[left, right]| (x + 1.0 - left).min(right - x).clamp(0.0, 1.0))
+        .fold(0.0, f32::max)
+        * 255.0
+}
+
+/// A same-colour opaque sub-pixel outline on scalable text is the glyph
+/// dilated exactly: the true SDF grows each edge of the "H"'s stems by the
+/// width, and its one-pixel ramp moves with it, every pixel of the row to
+/// within a level of the stems the plain glyph's row places, grown by 0.6 px.
 #[test]
 #[ignore = "requires GPU backend"]
 fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
@@ -357,25 +391,18 @@ fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
     let row = stem_row(&base_px);
     let base = row_profile(&base_px, row);
     let stroked = row_profile(&stroked_px, row);
-
-    assert!(
-        stroked.iter().any(|&a| a >= 254.0),
-        "stroked SDF stem should be opaque"
-    );
-    // x is a pixel coordinate feeding three consumers; an enumerate/skip/take
-    // chain would bury the `1..W-1` interior-columns intent.
-    #[expect(clippy::needless_range_loop)]
-    for x in 1..(W as usize - 1) {
-        let expected = dilated(&base, x, WIDTH);
+    let plain = stems(&base);
+    assert_eq!(plain.len(), 2, "the row crosses the H's two stems");
+    let grown: Vec<[f32; 2]> = plain
+        .iter()
+        .map(|[left, right]| [left - WIDTH, right + WIDTH])
+        .collect();
+    for (x, &alpha) in stroked.iter().enumerate() {
+        let expected = stem_alpha(&grown, x);
         assert!(
-            (stroked[x] - expected).abs() <= 40.0,
-            "x={x}: SDF stroked alpha {} should track dilated coverage {expected}",
-            stroked[x]
+            (alpha - expected).abs() <= 1.5,
+            "x={x}: the outlined stems store alpha {alpha} where the plain stems grown by {WIDTH} \
+             px store {expected:.1}"
         );
     }
-    let shift = left_crossing(&base) - left_crossing(&stroked);
-    assert!(
-        (0.2..=1.2).contains(&shift),
-        "SDF outer edge should shift outward by ≈{WIDTH}px, measured {shift:.2}px"
-    );
 }

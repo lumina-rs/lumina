@@ -999,6 +999,109 @@ fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
     }
 }
 
+/// Quadrants under a scalable label with a blurred shadow, an outline and
+/// letter spacing, and a plain scalable one.
+#[cfg(feature = "text-sdf")]
+fn scalable_image_fixture() -> ViewTree {
+    let cell = |color: Color| {
+        View::new().style(
+            Style::new()
+                .width(IMAGE_WIDTH / 2.0)
+                .height(IMAGE_HEIGHT / 2.0)
+                .background(color),
+        )
+    };
+    let row = |left: Color, right: Color| {
+        View::new()
+            .style(Style::new().row().gap(Space::Px(0.0)))
+            .child(cell(left))
+            .child(cell(right))
+    };
+    let root = View::new()
+        .style(
+            Style::new()
+                .column()
+                .width(IMAGE_WIDTH)
+                .height(IMAGE_HEIGHT)
+                .gap(Space::Px(0.0)),
+        )
+        .child(row(Color::RED, Color::GREEN))
+        .child(row(Color::BLUE, Color::WHITE))
+        .child(
+            View::new()
+                .text("Styled")
+                .text_scalable()
+                .text_color(Color::WHITE)
+                .text_blur_shadow(Color::rgb(0, 0, 102), [2.0, 2.0], 3.0)
+                .text_outline(Color::BLACK, 1.5)
+                .letter_spacing(1.5)
+                .font_size(24.0)
+                .style(Style::new().absolute().left(10.0).top(6.0)),
+        )
+        .child(
+            View::new()
+                .text("Plain")
+                .text_scalable()
+                .text_color(Color::BLACK)
+                .font_size(20.0)
+                .style(Style::new().absolute().left(110.0).top(66.0)),
+        );
+    let mut tree = ViewTree::new(root).expect("fixture tree");
+    tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
+        .expect("fixture layout");
+    tree
+}
+
+/// A tree drawn as one image draws its scalable text, styled and plain, as
+/// the tree draws it directly: the image's SDF lane builds the same layered
+/// glyphs as the clipped frame's, at every display scale.
+#[cfg(feature = "text-sdf")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_trees_image_draws_its_scalable_text_at_every_scale() {
+    let backdrop = || {
+        let mut tree =
+            ViewTree::new(View::new().style(Style::new().width(IMAGE_WIDTH).height(IMAGE_HEIGHT)))
+                .expect("backdrop tree");
+        tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
+            .expect("backdrop layout");
+        tree
+    };
+    let image = || {
+        let mut tree = scalable_image_fixture();
+        tree.set_transform(RenderTransform {
+            force_rtt: true,
+            ..RenderTransform::new()
+        });
+        tree
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        let mut ctx = context_at(scale, None);
+        let width = ctx.dimensions().0;
+        let direct = ctx
+            .frame(CLEAR)
+            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .view_tree(&scalable_image_fixture())
+            .render()
+            .expect("direct");
+        let image = ctx
+            .frame(CLEAR)
+            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .view_tree(&image())
+            .render()
+            .expect("image");
+        if scale == 2.0 {
+            Frame::new(image.clone(), width, ctx.dimensions().1).capture("rtt/scalable_text");
+        }
+        assert_same_render(
+            &format!("scalable text at {scale}x"),
+            &direct,
+            &image,
+            width,
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_trees_image_draws_the_tree_on_a_raw_target() {

@@ -10244,53 +10244,16 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let text_renderer = resources
-                .text_renderer
-                .as_mut()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let sdf_atlas = resources
-                .sdf_atlas
-                .as_mut()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let sdf_generator = resources
-                .sdf_generator
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            let buffer = crate::compositor::render::text_helpers::create_sdf_text_buffer(
-                text_renderer,
-                text,
-            );
-            let instances = text_renderer.prepare_buffer_sdf(
-                &buffer,
-                sdf_atlas,
-                sdf_generator,
-                &queue,
-                text.position,
-                text.color.into(),
-                text.font_size,
-                text.letter_spacing,
-            );
-
-            // Clip bounds arrive already translated to RTT-local space, in
-            // logical pixels; the shader compares device pixels.
-            let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-            let ts = text.text_scale;
-            let has_ts = (ts - 1.0).abs() >= 0.001;
-            let origin = text.position;
-            sdf_instances.extend(instances.into_iter().map(|mut i| {
-                if has_ts {
-                    i = crate::compositor::render::text::scale_sdf_glyph(&i, ts, origin);
-                }
-                i = i.scaled(scale);
-                i.z_index[0] = if max_z > 0.0 {
-                    (text.z_index / max_z) * 0.999 + 0.0005
-                } else {
-                    0.5
-                };
-                i.clip_rect = phys_clip;
-                i
-            }));
+            // Clip bounds arrive already translated to RTT-local space.
+            let instances = crate::compositor::render::text_helpers::sdf_text_instances(
+                resources, &queue, text, scale,
+            )?;
+            let z = if max_z > 0.0 {
+                (text.z_index / max_z) * 0.999 + 0.0005
+            } else {
+                0.5
+            };
+            sdf_instances.extend(instances.into_iter().map(|i| i.z(z)));
         }
 
         if sdf_instances.is_empty() {

@@ -889,10 +889,9 @@ impl QueuedText {
     /// Whether this text draws in the scalable (SDF) lane, given whether the
     /// compositor has SDF resources: it asked to be scalable and is not
     /// vibrant, which has its own lane. Every render path routes by this.
-    /// Styled text draws raster: the SDF lane draws no blurred shadows.
     #[cfg(feature = "text-sdf")]
     pub(crate) fn draws_scalable(&self, sdf_ready: bool) -> bool {
-        sdf_ready && self.scalable && self.vibrant.is_none() && self.style.is_none()
+        sdf_ready && self.scalable && self.vibrant.is_none()
     }
 }
 

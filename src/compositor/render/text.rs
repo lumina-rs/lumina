@@ -45,9 +45,9 @@ pub(crate) fn scale_plain_glyph(
 /// `screen_px_range` scales with the glyph: it counts screen pixels per SDF
 /// distance unit, which grows with the rendered size — leaving it fixed would
 /// widen the anti-aliasing ramp under zoom and soften exactly the text the
-/// scalable flag promises stays sharp. The outline, a width in screen pixels,
-/// grows with the glyph as [`scale_styled_glyph`]'s does; the shadow offset,
-/// in atlas texels, already does.
+/// scalable flag promises stays sharp. The outline width and the shadow's
+/// blur, in screen pixels, grow with the glyph as [`scale_styled_glyph`]'s
+/// do; the shadow offset, in atlas texels, already does.
 #[cfg(feature = "text-sdf")]
 #[inline]
 pub(crate) fn scale_sdf_glyph(
@@ -65,6 +65,7 @@ pub(crate) fn scale_sdf_glyph(
     out.origin[1] *= text_scale;
     out.origin[2] *= text_scale; // screen_px_range
     out.outline_params[0] *= text_scale;
+    out.shadow_params[2] *= text_scale;
     out
 }
 
@@ -126,10 +127,14 @@ mod tests {
             4.0,
         )
         .outline([0.0; 4], 1.5)
-        .shadow([0.0; 4], [3.0, -2.0]);
+        .shadow([0.0; 4], [3.0, -2.0], 2.5);
         let result = scale_sdf_glyph(&inst, 2.0, [80.0, 190.0]);
         assert_eq!(result.origin[2], 8.0);
         assert_eq!(result.outline_params[0], 3.0);
+        assert_eq!(
+            result.shadow_params[2], 5.0,
+            "the blur grows with the glyph"
+        );
         assert_eq!(
             [result.shadow_params[0], result.shadow_params[1]],
             [3.0, -2.0],

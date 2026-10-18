@@ -1665,8 +1665,9 @@ pub struct SdfTextInstance {
     pub outline_params: [f32; 4],
     /// Shadow color [r, g, b, a]
     pub shadow_color: [f32; 4],
-    /// Shadow parameters [offset_x, offset_y, _, _]
+    /// Shadow parameters [offset_x, offset_y, blur, _]
     /// - offset_x/y: Shadow displacement in atlas texels
+    /// - blur: Blur radius in target pixels (under half a pixel draws hard)
     pub shadow_params: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
     pub glyph_uv_bounds: [f32; 4],
@@ -1815,6 +1816,7 @@ impl SdfTextInstance {
         outline_width: f32,
         shadow_color: [f32; 4],
         shadow_offset: [f32; 2],
+        shadow_blur: f32,
     ) -> Self {
         Self {
             position,
@@ -1826,7 +1828,7 @@ impl SdfTextInstance {
             outline_color,
             outline_params: [outline_width, 0.0, 0.0, 0.0],
             shadow_color,
-            shadow_params: [shadow_offset[0], shadow_offset[1], 0.0, 0.0],
+            shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
@@ -1857,11 +1859,12 @@ impl SdfTextInstance {
         self
     }
 
-    /// Sets the drop shadow parameters.
+    /// Sets the drop shadow: its colour, its offset in atlas texels and its
+    /// blur radius in target pixels.
     #[inline]
-    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2]) -> Self {
+    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
         self.shadow_color = color;
-        self.shadow_params = [offset[0], offset[1], 0.0, 0.0];
+        self.shadow_params = [offset[0], offset[1], blur, 0.0];
         self
     }
 
@@ -1897,10 +1900,10 @@ impl SdfTextInstance {
 
     /// This instance in physical pixels at display `scale`: everything
     /// measured in target pixels scales, the field's span on screen
-    /// (`screen_px_range`) and the outline width included, so edges stay a
-    /// physical pixel wide and outlines keep their logical width. The shadow
-    /// offset is in atlas texels, which the glyph's larger quad already
-    /// spreads over more pixels.
+    /// (`screen_px_range`), the outline width and the shadow's blur included,
+    /// so edges stay a physical pixel wide and effects keep their logical
+    /// size. The shadow offset is in atlas texels, which the glyph's larger
+    /// quad already spreads over more pixels.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -1923,7 +1926,12 @@ impl SdfTextInstance {
                 self.outline_params[3],
             ],
             shadow_color: self.shadow_color,
-            shadow_params: self.shadow_params,
+            shadow_params: [
+                self.shadow_params[0],
+                self.shadow_params[1],
+                self.shadow_params[2] * scale,
+                self.shadow_params[3],
+            ],
             glyph_uv_bounds: self.glyph_uv_bounds,
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
@@ -2460,9 +2468,13 @@ mod tests {
     fn sdf_text_instance_scaled_keeps_target_pixel_widths() {
         let instance = SdfTextInstance::new([10.0, 20.0], [30.0, 40.0], [0.0; 4], [1.0; 4], 4.0)
             .outline([0.0; 4], 1.5)
-            .shadow([0.0; 4], [3.0, -2.0]);
+            .shadow([0.0; 4], [3.0, -2.0], 2.5);
         let scaled = instance.scaled(2.0);
         assert_eq!(scaled.origin[2], 8.0, "the field spans twice the pixels");
+        assert_eq!(
+            scaled.shadow_params[2], 5.0,
+            "the blur keeps its logical radius"
+        );
         assert_eq!(
             scaled.outline_params[0], 3.0,
             "the outline keeps its logical width"
@@ -2501,6 +2513,7 @@ mod tests {
             0.0,
             [0.0; 4],
             [0.0, 0.0],
+            0.0,
         );
         // with_style should also initialize z_index to 0
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
