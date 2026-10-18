@@ -12,6 +12,7 @@ pub mod blur;
 pub mod coverage;
 pub mod frame;
 pub mod gradient;
+pub mod rounded_rect;
 pub mod silhouette;
 pub mod zorder;
 

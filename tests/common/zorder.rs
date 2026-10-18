@@ -14,6 +14,7 @@ use lumina::api::{Color, View, srgb_u8_to_linear};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::HeadlessContext;
 use lumina::layout::PositionedText;
+use lumina::math::normalize_corner_radii;
 use lumina::math::sdf::sd_rounded_box;
 
 /// The colour a layer lays over pixel `(x, y)` and the alpha it lays it at,
@@ -30,15 +31,27 @@ impl<'a> Layer<'a> {
     /// A quad over `rect` (`[x, y, width, height]` in whole pixels) with
     /// corners of `radius`, filled with `color`.
     pub fn quad(rect: [f32; 4], radius: f32, z: f32, color: Color) -> Self {
+        Self::rounded(rect, [radius; 4], z, color)
+    }
+
+    /// A quad over `rect` (`[x, y, width, height]` in whole pixels) with
+    /// corner `radii` (top-left, top-right, bottom-right, bottom-left),
+    /// scaled down where they overlap as CSS scales them, filled with `color`.
+    pub fn rounded(rect: [f32; 4], radii: [f32; 4], z: f32, color: Color) -> Self {
         assert!(
             rect.iter().all(|v| v.fract() == 0.0),
             "{rect:?}: a predicted quad sits on whole pixels"
         );
         let [x, y, width, height] = rect;
+        let radii = normalize_corner_radii(radii, width, height);
         // A straight edge on whole pixels leaves every pixel centre half a
         // pixel or more from it; a curve's anti-aliasing reaches about a
         // pixel either side.
-        let margin = if radius > 0.0 { 1.0 } else { 0.0 };
+        let margin = if radii.iter().any(|&r| r > 0.0) {
+            1.0
+        } else {
+            0.0
+        };
         Self {
             z,
             paint: Box::new(move |px, py| {
@@ -46,7 +59,7 @@ impl<'a> Layer<'a> {
                     px as f32 + 0.5 - (x + width / 2.0),
                     py as f32 + 0.5 - (y + height / 2.0),
                 ];
-                let d = sd_rounded_box(p, [width / 2.0, height / 2.0], [radius; 4]);
+                let d = sd_rounded_box(p, [width / 2.0, height / 2.0], radii);
                 let coverage = if d < -margin {
                     1.0
                 } else if d > margin {
