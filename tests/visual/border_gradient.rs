@@ -10,12 +10,20 @@
 //! `border_gradient` leaves the edge colours transparent, which is a trapdoor:
 //! `has_visible_border()` is false for such a style, so the behavioural tests
 //! here pin that the view still produces a quad and still reaches the GPU.
+//!
+//! The pixel tests predict every pixel clear of the ring's edges, and check
+//! the ring's coverage against a flat border's. Every scene also goes to
+//! review (`lumina::testing::capture`).
 
+use crate::common::area::{ESTIMATOR_ERROR, covered};
+use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
+use crate::common::gradient::{conic_t, sample};
 use lumina::Radius;
-use lumina::api::{Color, Style, View};
+use lumina::api::{Color, Shape, Style, View, srgb_u8_to_linear};
 use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::layout::{InteractionContext, ViewTree};
-use lumina::testing::CompositorTestHarness;
+use lumina::math::sdf::{sd_box_2d, sd_polygon_general, sd_rounded_box};
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 
 /// A six-stop hue sweep, closed so the wrap point is seamless.
 fn rainbow_conic() -> GradientDefinition {
@@ -189,191 +197,416 @@ fn border_gradient_does_not_bleed_into_the_fill() {
     }
 }
 
-/// A gradient border must not shift the silhouette. The conserved partition
-/// gives the annulus `shape_alpha - fill_cov`; sampling the gradient for that
-/// band instead of a constant must leave the outer edge exactly where a flat
-/// border of the same width puts it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn border_gradient_matches_flat_border_silhouette() {
-    let build = |style: Style| {
-        View::new()
-            .style(Style::new().width(120.0).height(120.0))
-            .child(View::new().style(style.width(80.0).height(80.0).margin(20.0)))
-    };
+// =============================================================================
+// Pixels: the ring, predicted
+// =============================================================================
+//
+// Each scene below draws one bordered box over black and predicts every pixel
+// clear of the ring's two edges from the CPU distance field: outside, the
+// clear; in the ring, the background, the border colour and the gradient laid
+// over one another in linear light (the gradient evaluated across the whole
+// border box, `common::gradient`); inside, the background.
 
-    let flat = render_pixels(
-        120,
-        120,
-        build(Style::new().border(6.0, Color::srgb(1.0, 1.0, 1.0))),
-    );
-    let grad = render_pixels(
-        120,
-        120,
-        build(Style::new().border_gradient(6.0, rainbow_conic())),
-    );
+/// How far a pixel centre must sit from an edge for its coverage to be all or
+/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
+/// centre and each ramps over a sixth of a pixel, so coverage is exact past
+/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
+const CLEAR_OF_EDGE: f32 = 0.75;
 
-    for y in 0..120 {
-        for x in 0..120 {
-            let a = px(&flat, 120, x, y)[3];
-            let b = px(&grad, 120, x, y)[3];
-            assert!(
-                (a as i32 - b as i32).abs() <= 2,
-                "silhouette differs at ({x},{y}): flat alpha {a}, gradient alpha {b}"
-            );
+/// One level of rounding when the GPU's float result and the prediction
+/// straddle a byte boundary.
+const ROUNDING: u8 = 1;
+
+/// A bordered box as the scenes lay it out: `margin` in from the frame's
+/// top-left corner.
+struct Ring {
+    margin: f32,
+    width: f32,
+    height: f32,
+    border: f32,
+    outline: Outline,
+}
+
+/// The outline a ring follows.
+enum Outline {
+    Rounded(f32),
+    /// Vertices relative to the box's centre, in pixels.
+    Polygon(Vec<[f32; 2]>),
+}
+
+impl Ring {
+    fn rounded(margin: f32, width: f32, height: f32, radius: f32, border: f32) -> Self {
+        Self {
+            margin,
+            width,
+            height,
+            border,
+            outline: Outline::Rounded(radius),
+        }
+    }
+
+    /// `Shape::hexagon()` scaled to a `side` × `side` box.
+    fn hexagon(margin: f32, side: f32, border: f32) -> Self {
+        let Shape::Polygon {
+            vertices, count, ..
+        } = Shape::hexagon()
+        else {
+            panic!("a hexagon is a polygon");
+        };
+        let vertices = vertices[..usize::from(count)]
+            .iter()
+            .map(|&(x, y)| [(x - 0.5) * side, (y - 0.5) * side])
+            .collect();
+        Self {
+            margin,
+            width: side,
+            height: side,
+            border,
+            outline: Outline::Polygon(vertices),
+        }
+    }
+
+    /// Pixel `(x, y)`'s centre relative to the box's centre.
+    fn local(&self, x: u32, y: u32) -> [f32; 2] {
+        self.relative([x as f32 + 0.5, y as f32 + 0.5])
+    }
+
+    /// The frame point `p` relative to the box's centre.
+    fn relative(&self, p: [f32; 2]) -> [f32; 2] {
+        [
+            p[0] - (self.margin + self.width / 2.0),
+            p[1] - (self.margin + self.height / 2.0),
+        ]
+    }
+
+    /// Pixel `(x, y)`'s centre, normalised over the border box.
+    fn uv(&self, x: u32, y: u32) -> (f32, f32) {
+        let [px, py] = self.local(x, y);
+        (px / self.width + 0.5, py / self.height + 0.5)
+    }
+
+    /// Signed distance from pixel `(x, y)`'s centre to the box's outer edge,
+    /// negative inside; the ring's inner edge lies `border` further in.
+    fn distance(&self, x: u32, y: u32) -> f32 {
+        self.distance_at([x as f32 + 0.5, y as f32 + 0.5])
+    }
+
+    /// Signed distance from the frame point `p` to the box's outer edge.
+    fn distance_at(&self, p: [f32; 2]) -> f32 {
+        let p = self.relative(p);
+        let half = [self.width / 2.0, self.height / 2.0];
+        match &self.outline {
+            Outline::Rounded(radius) => sd_rounded_box(p, half, [*radius; 4]),
+            Outline::Polygon(vertices) => {
+                sd_polygon_general(p, vertices, vertices.len()).max(sd_box_2d(p, half))
+            }
+        }
+    }
+
+    /// What pixel `(x, y)` stores, in linear light: `ring` there over black in
+    /// the ring, `fill` inside it, black outside; `None` near either edge.
+    fn predict(
+        &self,
+        x: u32,
+        y: u32,
+        fill: [f32; 3],
+        ring: impl Fn(f32, f32) -> [f32; 3],
+    ) -> Option<[f32; 3]> {
+        let d = self.distance(x, y);
+        let inner = d + self.border;
+        if d > CLEAR_OF_EDGE {
+            Some([0.0; 3])
+        } else if d < -CLEAR_OF_EDGE && inner > CLEAR_OF_EDGE {
+            let (u, v) = self.uv(x, y);
+            Some(ring(u, v))
+        } else if inner < -CLEAR_OF_EDGE {
+            Some(fill)
+        } else {
+            None
         }
     }
 }
 
-// =============================================================================
-// Goldens
-// =============================================================================
-
-/// The headline case: a conic rainbow border on a rounded rect.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_conic_rainbow_border() {
-    let root = View::new()
-        .style(Style::new().width(300.0).height(200.0))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(240.0)
-                    .height(140.0)
-                    .margin(30.0)
-                    .corner_radius(Radius::Px(24.0))
-                    .background(Color::srgb(0.06, 0.06, 0.08))
-                    .border_gradient(4.0, rainbow_conic()),
-            ),
-        );
-    compare(300, 200, root, "border_gradient/conic_rainbow");
+/// The linear-light step of one level at the byte that stores `linear`.
+fn level_at(linear: f32) -> f32 {
+    let byte = srgb_byte(linear);
+    (srgb_u8_to_linear(byte.saturating_add(1)) - srgb_u8_to_linear(byte.saturating_sub(1))) / 2.0
 }
 
-/// A linear two-stop gradient border — the gradient runs across the box, so
-/// opposite edges differ in the linear direction only.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_linear_border() {
-    let gradient = Gradient::linear(45.0)
-        .stop(Color::srgb(1.0, 0.3, 0.0), 0.0)
-        .stop(Color::srgb(0.0, 0.5, 1.0), 1.0)
-        .build();
-    let root = View::new()
-        .style(Style::new().width(300.0).height(200.0))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(240.0)
-                    .height(140.0)
-                    .margin(30.0)
-                    .corner_radius(Radius::Px(16.0))
-                    .border_gradient(6.0, gradient),
-            ),
-        );
-    compare(300, 200, root, "border_gradient/linear");
+/// `gradient` at `t` laid over `below`, in linear light.
+fn gradient_over(gradient: &GradientDefinition, below: [f32; 3], t: f32) -> [f32; 3] {
+    let [r, g, b, a] = sample(gradient, t);
+    over(below, [r, g, b], a)
 }
 
-/// Gradient border over a filled background: the annulus and the fill are
-/// disjoint partitions of the same coverage, so their seam must be invisible.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_border_over_fill() {
-    let root = View::new()
-        .style(Style::new().width(300.0).height(200.0))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(240.0)
-                    .height(140.0)
-                    .margin(30.0)
-                    .corner_radius(Radius::Px(20.0))
-                    .background(Color::srgb(0.85, 0.85, 0.9))
-                    .border_gradient(8.0, rainbow_conic()),
-            ),
-        );
-    compare(300, 200, root, "border_gradient/over_fill");
+/// Renders `root` over black as a frame and hands it to review as `name`.
+fn render_frame(width: u32, height: u32, root: View, name: &str) -> Frame {
+    let frame = Frame::new(render_pixels(width, height, root), width, height);
+    frame.capture(name);
+    frame
 }
 
-/// A translucent gradient over a solid border colour — pins the compositing
-/// rule (gradient *over* colour, not replacing it).
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_translucent_over_solid_border() {
-    let gradient = Gradient::linear(0.0)
-        .stop(Color::srgb(1.0, 1.0, 1.0).with_alpha(0.0), 0.0)
-        .stop(Color::srgb(1.0, 1.0, 1.0).with_alpha(0.9), 1.0)
-        .build();
-    let root = View::new()
-        .style(Style::new().width(300.0).height(200.0))
+/// The view tree of one bordered box `margin` in from the top-left of a
+/// `frame_w` × `frame_h` frame.
+fn bordered(frame_w: f32, frame_h: f32, ring: &Ring, style: Style) -> View {
+    View::new()
+        .style(Style::new().width(frame_w).height(frame_h))
         .child(
             View::new().style(
-                Style::new()
-                    .width(240.0)
-                    .height(140.0)
-                    .margin(30.0)
-                    .corner_radius(Radius::Px(16.0))
-                    .border_gradient(10.0, gradient)
-                    .border(10.0, Color::srgb(0.8, 0.1, 0.3)),
+                style
+                    .width(ring.width)
+                    .height(ring.height)
+                    .margin(ring.margin),
             ),
-        );
-    compare(300, 200, root, "border_gradient/translucent_over_solid");
+        )
 }
 
-/// A 1px border at 1x — the thinnest annulus the device-pixel snapping leaves
-/// intact, and the case where a coverage regression shows first.
+/// The ring takes a conic rainbow evaluated across the border box, starting
+/// red at 3 o'clock, while the background fills the inside untouched.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_hairline_border() {
-    let root = View::new()
-        .style(Style::new().width(200.0).height(120.0))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(160.0)
-                    .height(80.0)
-                    .margin(20.0)
-                    .corner_radius(Radius::Px(12.0))
-                    .border_gradient(1.0, rainbow_conic()),
-            ),
-        );
-    compare(200, 120, root, "border_gradient/hairline");
-}
-
-/// A non-rounded-rect silhouette: the annulus comes from the polygon SDF, so
-/// this covers the shape path the rounded-rect goldens cannot.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_polygon_border() {
-    use lumina::api::Shape;
-    let root = View::new()
-        .style(Style::new().width(200.0).height(200.0))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(160.0)
-                    .height(160.0)
-                    .margin(20.0)
-                    .shape(Shape::hexagon())
-                    .border_gradient(6.0, rainbow_conic()),
-            ),
-        );
-    compare(200, 200, root, "border_gradient/polygon");
-}
-
-fn compare(width: u32, height: u32, root: View, name: &str) {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(width, height)).expect("create harness");
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(width as f32, height as f32)
-        .expect("layout");
-    let interaction = InteractionContext::new();
-    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
-    let result = harness
-        .render_clipped_groups_and_compare(name, &scene.quad_groups, wgpu::Color::BLACK)
-        .expect("render");
-    assert!(
-        result.matches,
-        "Visual regression in {name}: {:.2}% different",
-        result.diff_percentage()
+fn a_conic_border_gradient_runs_round_the_ring() {
+    let ring = Ring::rounded(30.0, 240.0, 140.0, 24.0, 4.0);
+    let gradient = rainbow_conic();
+    let background = Color::rgb(15, 15, 20);
+    let style = Style::new()
+        .corner_radius(Radius::Px(24.0))
+        .background(background)
+        .border_gradient(4.0, gradient.clone());
+    let frame = render_frame(
+        300,
+        200,
+        bordered(300.0, 200.0, &ring, style),
+        "border_gradient/conic_rainbow",
     );
+
+    let fill = linear_rgb(background);
+    frame.assert_stores(ROUNDING, "a conic border gradient", |x, y| {
+        ring.predict(x, y, fill, |u, v| {
+            gradient_over(&gradient, fill, conic_t(&gradient, u, v))
+        })
+    });
+}
+
+/// A border gradient spans the border box, not the ring's inside: a left to
+/// right gradient holds its first stop at the box's left edge and its last at
+/// the right, and the top and bottom strokes ramp between them column by
+/// column. With no background, the inside stays clear.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_border_gradient_spans_the_border_box() {
+    let ring = Ring::rounded(30.0, 240.0, 140.0, 16.0, 6.0);
+    let gradient = Gradient::linear(0.0)
+        .stop(Color::rgb(255, 149, 0), 0.0)
+        .stop(Color::rgb(0, 128, 255), 1.0)
+        .build();
+    let style = Style::new()
+        .corner_radius(Radius::Px(16.0))
+        .border_gradient(6.0, gradient.clone());
+    let frame = render_frame(
+        300,
+        200,
+        bordered(300.0, 200.0, &ring, style),
+        "border_gradient/linear",
+    );
+
+    frame.assert_stores(ROUNDING, "a linear border gradient", |x, y| {
+        ring.predict(x, y, [0.0; 3], |u, _| gradient_over(&gradient, [0.0; 3], u))
+    });
+}
+
+/// The ring and the fill are disjoint parts of one coverage, so where they meet
+/// a pixel shows the two mixed by how much of it each covers: a gap or a
+/// double-counted overlap would show the black clear through, and a fill drawn
+/// in the ring's colour would move the inner edge.
+#[test]
+#[ignore = "requires GPU backend"]
+fn the_ring_and_the_fill_meet_without_a_seam() {
+    let ring = Ring::rounded(30.0, 240.0, 140.0, 20.0, 8.0);
+    let gradient = rainbow_conic();
+    let background = Color::rgb(217, 217, 230);
+    let style = Style::new()
+        .corner_radius(Radius::Px(20.0))
+        .background(background)
+        .border_gradient(8.0, gradient.clone());
+    let frame = render_frame(
+        300,
+        200,
+        bordered(300.0, 200.0, &ring, style),
+        "border_gradient/over_fill",
+    );
+
+    let fill = linear_rgb(background);
+    let ring_colour = |u: f32, v: f32| gradient_over(&gradient, fill, conic_t(&gradient, u, v));
+    frame.assert_stores(ROUNDING, "a conic border gradient over a fill", |x, y| {
+        ring.predict(x, y, fill, ring_colour)
+    });
+
+    // Along the inner edge the pixel lies wholly inside the shape, so its
+    // colour is the ring's and the fill's mixed by the area each covers.
+    let mut checked = 0;
+    for (x, y) in frame.coordinates() {
+        let inner = ring.distance(x, y) + ring.border;
+        if inner.abs() > 1.5 {
+            continue;
+        }
+        checked += 1;
+        let filled = covered(x, y, |p| ring.distance_at(p) < -ring.border);
+        let (u, v) = ring.uv(x, y);
+        let stroke = ring_colour(u, v);
+        let got = frame.linear(x, y);
+        for c in 0..3 {
+            let want = fill[c] * filled + stroke[c] * (1.0 - filled);
+            let level = level_at(want);
+            let allowed = ESTIMATOR_ERROR * (fill[c] - stroke[c]).abs() + level;
+            assert!(
+                (got[c] - want).abs() <= allowed,
+                "where the ring meets the fill, ({x}, {y}) mixes them by area: channel {c} \
+                 stores {:.4} where {want:.4} belongs (fill covers {filled:.3} of it)",
+                got[c]
+            );
+        }
+    }
+    assert!(checked > 1000, "the seam band covers the ring's inner edge");
+}
+
+/// A translucent gradient lays over the solid border colour rather than
+/// replacing it: clear at the left, where the stroke shows the colour, and 90%
+/// white at the right.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_translucent_border_gradient_lays_over_the_border_colour() {
+    let ring = Ring::rounded(30.0, 240.0, 140.0, 16.0, 10.0);
+    let gradient = Gradient::linear(0.0)
+        .stop(Color::WHITE.with_alpha(0.0), 0.0)
+        .stop(Color::WHITE.with_alpha(0.9), 1.0)
+        .build();
+    let solid = Color::rgb(204, 26, 77);
+    let style = Style::new()
+        .corner_radius(Radius::Px(16.0))
+        .border_gradient(10.0, gradient.clone())
+        .border(10.0, solid);
+    let frame = render_frame(
+        300,
+        200,
+        bordered(300.0, 200.0, &ring, style),
+        "border_gradient/translucent_over_solid",
+    );
+
+    let stroke = linear_rgb(solid);
+    frame.assert_stores(ROUNDING, "a translucent border gradient", |x, y| {
+        ring.predict(x, y, [0.0; 3], |u, _| gradient_over(&gradient, stroke, u))
+    });
+}
+
+/// A 1 px ring keeps full coverage: on each straight edge the ring's one row or
+/// column shows the gradient at full strength, with the clear on both sides.
+/// Its corners are `a_white_border_gradient_draws_exactly_a_white_border`'s.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_hairline_border_gradient_keeps_full_coverage() {
+    let ring = Ring::rounded(20.0, 160.0, 80.0, 12.0, 1.0);
+    let gradient = rainbow_conic();
+    let style = Style::new()
+        .corner_radius(Radius::Px(12.0))
+        .border_gradient(1.0, gradient.clone());
+    let frame = render_frame(
+        200,
+        120,
+        bordered(200.0, 120.0, &ring, style),
+        "border_gradient/hairline",
+    );
+
+    // The box spans pixels 20..180 across and 20..100 down; its straight
+    // edges run between the 12 px corners.
+    let edges = |x: u32, y: u32| {
+        let along_top = (32..168).contains(&x);
+        let along_side = (32..88).contains(&y);
+        let row = along_top && [19, 20, 21, 98, 99, 100].contains(&y);
+        let column = along_side && [19, 20, 21, 178, 179, 180].contains(&x);
+        row || column
+    };
+    frame.assert_stores(ROUNDING, "a hairline border gradient's edges", |x, y| {
+        if !edges(x, y) {
+            return None;
+        }
+        let on_ring = [20, 99].contains(&y) || [20, 179].contains(&x);
+        Some(if on_ring {
+            let (u, v) = ring.uv(x, y);
+            gradient_over(&gradient, [0.0; 3], conic_t(&gradient, u, v))
+        } else {
+            [0.0; 3]
+        })
+    });
+}
+
+/// The ring follows a polygon's own outline: a hexagon's 6 px band takes the
+/// rainbow, inside and outside it stay clear.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_polygon_takes_a_border_gradient_on_its_own_outline() {
+    let ring = Ring::hexagon(20.0, 160.0, 6.0);
+    let gradient = rainbow_conic();
+    let style = Style::new()
+        .shape(Shape::hexagon())
+        .border_gradient(6.0, gradient.clone());
+    let frame = render_frame(
+        200,
+        200,
+        bordered(200.0, 200.0, &ring, style),
+        "border_gradient/polygon",
+    );
+
+    frame.assert_stores(ROUNDING, "a hexagon's border gradient", |x, y| {
+        ring.predict(x, y, [0.0; 3], |u, v| {
+            gradient_over(&gradient, [0.0; 3], conic_t(&gradient, u, v))
+        })
+    });
+}
+
+/// A border gradient covers exactly what a flat border of its width covers: a
+/// white-to-white gradient draws the same bytes as a white border, on a
+/// rounded box, at a hairline and on a polygon. A gradient band with its own
+/// coverage would move the silhouette or the inner edge.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_white_border_gradient_draws_exactly_a_white_border() {
+    let white = Color::WHITE;
+    let solid_white = || {
+        Gradient::linear(0.0)
+            .stop(white, 0.0)
+            .stop(white, 1.0)
+            .build()
+    };
+    let cases: [(&str, Style); 3] = [
+        ("rounded", Style::new().corner_radius(Radius::Px(24.0))),
+        ("hairline", Style::new().corner_radius(Radius::Px(12.0))),
+        ("hexagon", Style::new().shape(Shape::hexagon())),
+    ];
+    for ((name, shape), width) in cases.into_iter().zip([4.0, 1.0, 6.0]) {
+        let build = |style: Style| {
+            View::new()
+                .style(Style::new().width(160.0).height(120.0))
+                .child(
+                    View::new().style(
+                        style
+                            .width(120.0)
+                            .height(80.0)
+                            .margin(20.0)
+                            .background(Color::rgb(30, 30, 40)),
+                    ),
+                )
+        };
+        let flat = render_pixels(160, 120, build(shape.clone().border(width, white)));
+        let graded = render_pixels(160, 120, build(shape.border_gradient(width, solid_white())));
+        compare_renders(
+            &format!("border_gradient/white_{name}"),
+            &flat,
+            &graded,
+            160,
+            120,
+            Fuzz::EXACT,
+        )
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
 }

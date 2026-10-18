@@ -14,12 +14,16 @@
 //! The fix composites the annulus as a *conserved partition* of the shape's
 //! coverage using an analytic one-pixel box filter, so a grid-aligned stroke
 //! covers a whole pixel and the corners match the straight edges. These tests
-//! pin that: a behavioural assertion on the actual pixels (would fail on the
-//! old product formula) and a golden of the reported button scenario.
+//! pin that on the actual pixels (each would fail on the old product formula),
+//! the reported button scenario included, and hand their scenes to review
+//! (`lumina::testing::capture`).
 
+use crate::common::area::{ESTIMATOR_ERROR, covered};
+use crate::common::frame::{Frame, linear_rgb, srgb_byte};
 use lumina::Radius;
-use lumina::api::{Color, View};
+use lumina::api::{Color, View, srgb_u8_to_linear};
 use lumina::layout::{InteractionContext, ViewTree};
+use lumina::math::sdf::sd_rounded_box;
 use lumina::testing::CompositorTestHarness;
 
 /// Renders `root` and returns the raw RGBA pixels (no golden comparison).
@@ -225,83 +229,151 @@ fn border_saturates_and_is_uniform_around_perimeter() {
     );
 }
 
-/// Golden of the reported scenario: an accent-amber (`#E2BA5A`) outlined button
-/// on the near-white chrome background, plus 1px/2px/3px white strokes on black
-/// as a coverage ramp. Pins the corners rendering the border's true colour
-/// rather than a desaturated fringe.
-#[test]
-#[ignore = "requires GPU backend"]
-fn golden_thin_border_coverage() {
-    let amber = Color::hex(0xE2BA5A);
-    let chrome = Color::hex(0xFAF7F2);
+/// A bordered box laid out at whole-pixel coordinates.
+struct Outlined {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    border: f32,
+    fill: Color,
+    stroke: Color,
+}
 
-    // The outlined "Open Project…" idiom: transparent fill, 1px amber border.
-    let outlined = View::new().with_style(|s| {
-        s.absolute()
-            .top(20.0)
-            .left(20.0)
-            .width(200.0)
-            .height(44.0)
-            .corner_radius(Radius::Px(8.0))
-            .background(chrome)
-            .border(1.0, amber)
-    });
-
-    // A 2px amber border — the HiDPI weight of the same 1px CSS border.
-    let outlined_2x = View::new().with_style(|s| {
-        s.absolute()
-            .top(76.0)
-            .left(20.0)
-            .width(200.0)
-            .height(44.0)
-            .corner_radius(Radius::Px(8.0))
-            .background(chrome)
-            .border(2.0, amber)
-    });
-
-    // White-on-black coverage ramp: 1 / 2 / 3 px strokes, so a regression in
-    // stroke opacity is obvious against the black field.
-    let mk_ramp = |left: f32, bw: f32| {
+impl Outlined {
+    fn view(&self) -> View {
+        let (left, top, width, height) = (self.left, self.top, self.width, self.height);
+        let (radius, border, fill, stroke) = (self.radius, self.border, self.fill, self.stroke);
         View::new().with_style(move |s| {
             s.absolute()
-                .top(140.0)
+                .top(top)
                 .left(left)
-                .width(56.0)
-                .height(40.0)
-                .corner_radius(Radius::Px(10.0))
-                .background(Color::srgb(0.06, 0.06, 0.08))
-                .border(bw, Color::WHITE)
+                .width(width)
+                .height(height)
+                .corner_radius(Radius::Px(radius))
+                .background(fill)
+                .border(border, stroke)
         })
+    }
+
+    /// Signed distance from the frame point `p` to the box's outer edge,
+    /// negative inside; the border's inner edge lies `border` further in.
+    fn distance(&self, p: [f32; 2]) -> f32 {
+        let half = [self.width / 2.0, self.height / 2.0];
+        let centre = [self.left + half[0], self.top + half[1]];
+        sd_rounded_box([p[0] - centre[0], p[1] - centre[1]], half, [self.radius; 4])
+    }
+
+    /// The fractions of pixel `(x, y)` the border and the fill cover. Pixels
+    /// clear of both edges are covered all or nothing.
+    fn coverage(&self, x: u32, y: u32) -> (f32, f32) {
+        let centre = self.distance([x as f32 + 0.5, y as f32 + 0.5]);
+        if centre > 1.0 {
+            return (0.0, 0.0);
+        }
+        if centre < -self.border - 1.0 {
+            return (0.0, 1.0);
+        }
+        if centre < -1.0 && centre > -self.border + 1.0 {
+            return (1.0, 0.0);
+        }
+        let fill = covered(x, y, |p| self.distance(p) < -self.border);
+        let shape = covered(x, y, |p| self.distance(p) < 0.0);
+        (shape - fill, fill)
+    }
+}
+
+/// An accent-amber (`#E2BA5A`) outlined button on the near-white chrome
+/// background, at 1 px and at 2 px (the HiDPI weight of the same CSS border),
+/// and 1, 2 and 3 px white strokes around a dark fill. Every pixel shows the
+/// border by the area of it the border covers, straight edges and corners
+/// alike: a grid-aligned straight stroke at its full colour, a corner by the
+/// area of the arc's band in it, never a desaturated fringe or a washed-out
+/// edge.
+#[test]
+#[ignore = "requires GPU backend"]
+fn thin_borders_cover_their_true_area() {
+    let amber = Color::hex(0xE2BA5A);
+    let chrome = Color::hex(0xFAF7F2);
+    let dark = Color::rgb(15, 15, 20);
+    let button = |top: f32, border: f32| Outlined {
+        left: 20.0,
+        top,
+        width: 200.0,
+        height: 44.0,
+        radius: 8.0,
+        border,
+        fill: chrome,
+        stroke: amber,
     };
+    let ramp = |left: f32, border: f32| Outlined {
+        left,
+        top: 140.0,
+        width: 56.0,
+        height: 40.0,
+        radius: 10.0,
+        border,
+        fill: dark,
+        stroke: Color::WHITE,
+    };
+    let boxes = [
+        button(20.0, 1.0),
+        button(76.0, 2.0),
+        ramp(20.0, 1.0),
+        ramp(92.0, 2.0),
+        ramp(164.0, 3.0),
+    ];
 
-    let root = View::new()
-        .with_style(|s| s.width(240.0).height(200.0).background(chrome))
-        .child(outlined)
-        .child(outlined_2x)
-        .child(mk_ramp(20.0, 1.0))
-        .child(mk_ramp(92.0, 2.0))
-        .child(mk_ramp(164.0, 3.0));
-
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(240, 200)).expect("create harness");
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(240.0, 200.0).expect("layout");
-    let interaction = InteractionContext::new();
-    let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "border_coverage/thin_border_coverage",
-            &scene.quad_groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("render");
-
-    assert!(
-        result.matches,
-        "thin_border_coverage regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
+    let root = boxes.iter().fold(
+        View::new().with_style(move |s| s.width(240.0).height(200.0).background(chrome)),
+        |root, outlined| root.child(outlined.view()),
     );
+    let frame = Frame::new(render_pixels(240, 200, root), 240, 200);
+    frame.capture("border_coverage/thin_border_coverage");
+
+    // Each box composites its border and fill, by the area of the pixel each
+    // covers, over what lies beneath (the boxes do not overlap). A pixel may
+    // stray from that by a level of rounding plus the estimator's error over
+    // the span of colours mixed in it.
+    let mut worst: Option<(f32, u32, u32, usize, f32, f32)> = None;
+    for (x, y) in frame.coordinates() {
+        let mut want = linear_rgb(chrome);
+        let mut colours = vec![want];
+        for outlined in &boxes {
+            let (ring, fill) = outlined.coverage(x, y);
+            if ring + fill == 0.0 {
+                continue;
+            }
+            let (stroke, inside) = (linear_rgb(outlined.stroke), linear_rgb(outlined.fill));
+            want = [0, 1, 2]
+                .map(|c| want[c] * (1.0 - ring - fill) + stroke[c] * ring + inside[c] * fill);
+            colours.extend([stroke, inside]);
+        }
+        let got = frame.linear(x, y);
+        for c in 0..3 {
+            let (low, high) = colours.iter().fold((f32::MAX, f32::MIN), |(l, h), col| {
+                (l.min(col[c]), h.max(col[c]))
+            });
+            let allowed = ESTIMATOR_ERROR * (high - low) + level_at(want[c]);
+            let excess = (got[c] - want[c]).abs() - allowed;
+            if excess > 0.0 && worst.is_none_or(|w| excess > w.0) {
+                worst = Some((excess, x, y, c, got[c], want[c]));
+            }
+        }
+    }
+    if let Some((excess, x, y, c, got, want)) = worst {
+        panic!(
+            "every pixel shows a border by the area it covers: worst ({x}, {y}) channel {c} \
+             stores {got:.4} where {want:.4} belongs, {excess:.4} past the estimator's error"
+        );
+    }
+}
+
+/// The linear-light step of one level at the byte that stores `linear`.
+fn level_at(linear: f32) -> f32 {
+    let byte = srgb_byte(linear);
+    (srgb_u8_to_linear(byte.saturating_add(1)) - srgb_u8_to_linear(byte.saturating_sub(1))) / 2.0
 }
 
 /// The modal-fringe regression: a settled overlay whose centering offset is
@@ -399,17 +471,34 @@ fn settled_overlay_fractional_offset_border_saturates() {
     expect("left", min_luma(39, 44, 60, 80));
     expect("right", min_luma(238, 243, 60, 80));
 
-    // Golden: pins the whole settled-overlay render (card corners, border,
-    // dark surround) against regression.
-    let golden = lumina::testing::GoldenTest::from_env("tests/golden")
-        .with_tolerance(2)
-        .with_adapter(ctx.adapter_info());
-    let result = golden
-        .compare("border_coverage/overlay_settled_offset", &px, W, H)
-        .expect("golden compare");
-    assert!(
-        result.matches,
-        "overlay_settled_offset regressed: {:.2}% of pixels differ",
-        result.diff_percentage()
-    );
+    let frame = Frame::new(px, W, H);
+    frame.capture("border_coverage/overlay_settled_offset");
+
+    // Away from the borders, the card at its snapped (21, 21), the box's fill
+    // and the surround hold their colours.
+    let rect = |left: f32, top: f32, width: f32, height: f32, radius: f32| {
+        move |x: u32, y: u32| {
+            let p = [
+                x as f32 + 0.5 - (left + width / 2.0),
+                y as f32 + 0.5 - (top + height / 2.0),
+            ];
+            sd_rounded_box(p, [width / 2.0, height / 2.0], [radius; 4])
+        }
+    };
+    let card_edge = rect(21.0, 21.0, 260.0, 180.0, 12.0);
+    let box_edge = rect(41.0, 41.0, 200.0, 60.0, 6.0);
+    let clear = |d: f32| d.abs() > 0.75;
+    frame.assert_stores(1, "the settled overlay's card, box and surround", |x, y| {
+        let (card, boxed) = (card_edge(x, y), box_edge(x, y));
+        if !clear(card) || !clear(boxed) || !clear(boxed + 1.0) {
+            return None;
+        }
+        Some(if card > 0.0 {
+            linear_rgb(Color::srgb(0.05, 0.05, 0.05))
+        } else if boxed > 0.0 {
+            [1.0; 3]
+        } else {
+            linear_rgb(fill)
+        })
+    });
 }
