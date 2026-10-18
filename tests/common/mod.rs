@@ -10,6 +10,7 @@
 pub mod blur;
 pub mod coverage;
 pub mod frame;
+pub mod gradient;
 pub mod silhouette;
 pub mod zorder;
 
