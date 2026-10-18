@@ -10,9 +10,9 @@
 //! the card's label inks it, and every label inks. Every scene also goes to
 //! review under its old golden's name.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb};
 use crate::common::rounded_rect::RoundedRect;
-use crate::common::silhouette::CLEAR_OF_EDGE;
 use lumina::api::{Color, GridPlacement, GridTrack, RepeatCount, TrackBound, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::CompositorTestHarness;

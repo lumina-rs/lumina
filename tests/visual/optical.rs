@@ -9,6 +9,7 @@
 //! goes to review (`lumina::testing::capture`), which is where a change to how
 //! an effect looks shows up.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb, over, stores};
 use lumina::api::{Color, Quad};
 use lumina::backend::buffers::QuadInstance;
@@ -16,12 +17,6 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
 use lumina::math::sdf::sd_rounded_box_smooth;
 use lumina::testing::{CompositorHarnessError, CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, Dropped, GlassVariant, LightingMode, Material, SurfaceEffect};
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
-/// centre and each ramps over a sixth of a pixel, so coverage is exact past
-/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// One headless target and the materials registered on it.
 struct Scene {

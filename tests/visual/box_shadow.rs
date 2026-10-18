@@ -9,6 +9,7 @@
 //! shadows. Colours composite in linear light. Every scene also goes to review
 //! (`lumina::testing::capture`) under its old name.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use lumina::math::sdf::{
     gaussian_coverage, rounded_box_shadow, sd_ellipse, sd_rounded_box, spread_corner_radius,
 };
@@ -16,12 +17,6 @@ use lumina::{Color, Material, QuadInstance, Shadow};
 
 use crate::common::GradientTestHarness;
 use crate::common::frame::{Frame, linear_rgb, over};
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
-/// centre and each ramps over a sixth of a pixel, so coverage is exact past
-/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// One level of rounding when the GPU's float result and the prediction
 /// straddle a byte boundary.

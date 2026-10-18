@@ -3,7 +3,8 @@
 //! glass at all, text beneath the glass shows through its frost, and text
 //! above the glass draws crisp on top.
 
-use crate::clipped_backdrop::{CLEAR_OF_EDGE, Rounded, assert_same_where, steepest_step};
+use crate::clipped_backdrop::{Rounded, assert_same_where, steepest_step};
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::Frame;
 use crate::common::pixel_luminance;
 use lumina::api::Color;

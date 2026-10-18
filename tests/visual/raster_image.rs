@@ -9,9 +9,9 @@
 //! is the fill behind the image. Every scene also goes to review under its
 //! old golden's name.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
 use crate::common::rounded_rect::RoundedRect;
-use crate::common::silhouette::CLEAR_OF_EDGE;
 use lumina::api::{Color, FlexDirection, ImageFit, View, srgb_u8_to_linear};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::ViewTree;

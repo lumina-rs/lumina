@@ -41,6 +41,7 @@
 //! pill, focus adds a glow outside it and nothing within, and gamma
 //! compositing keeps the translucent body saturated.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use lumina::api::{Color, Filter, Overflow, TextAlign, TextValign, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::math::sdf::sd_rounded_box;
@@ -55,11 +56,6 @@ const BTN_H: f32 = 1.75 * EM; // 84
 /// Canvas: the button plus room for the drop shadow (offset .375em + blur .5em).
 const W: u32 = 344;
 const H: u32 = 152;
-
-/// How far a pixel centre must sit from the pill's edge for the pill to cover
-/// it fully or not at all: the coverage estimator's reach, 0.64 px, and room
-/// for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// Signed distance from pixel `(x, y)`'s centre to the pill's edge, negative
 /// inside. The canvas centres the button, and its 1000 px radius scales to

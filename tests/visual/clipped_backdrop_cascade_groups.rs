@@ -3,9 +3,9 @@
 //! as the groups before it left it.
 
 use crate::clipped_backdrop::{
-    CLEAR_OF_EDGE, H, Rounded, W, assert_same_where, bare, checkerboard, glass, group, harness,
-    render,
+    H, Rounded, W, assert_same_where, bare, checkerboard, glass, group, harness, render,
 };
+use crate::common::area::CLEAR_OF_EDGE;
 use lumina::testing::{Fuzz, compare_renders};
 
 const LEFT: Rounded = Rounded {

@@ -13,10 +13,10 @@
 
 use std::f32::consts::{PI, TAU};
 
+use crate::common::area::{CLEAR_OF_EDGE, shoelace};
 use crate::common::frame::{Frame, linear_rgb, stores};
 use crate::common::silhouette::{
-    CLEAR_OF_EDGE, Placed, Region, area, assert_coverage_is_area, assert_silhouette, blend_of,
-    pixels, shoelace,
+    Placed, Region, area, assert_coverage_is_area, assert_silhouette, blend_of, pixels,
 };
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;

@@ -5,8 +5,8 @@
 //! and light ones coarsely, so each pixel is read from the render that stores
 //! it dark: either way the coverage is known to a fraction of a level.
 
+use super::area::CLEAR_OF_EDGE;
 use super::frame::Frame;
-use super::silhouette::CLEAR_OF_EDGE;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;

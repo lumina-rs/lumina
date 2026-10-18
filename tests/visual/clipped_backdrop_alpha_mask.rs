@@ -4,9 +4,9 @@
 //! the masked blit cuts the layer to the mask's shape.
 
 use crate::clipped_backdrop::{
-    CLEAR_OF_EDGE, PANEL, Rounded, assert_same_where, bare, checkerboard, glass, group, harness,
-    render,
+    PANEL, Rounded, assert_same_where, bare, checkerboard, glass, group, harness, render,
 };
+use crate::common::area::CLEAR_OF_EDGE;
 use lumina::api::Shape;
 use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup};
 

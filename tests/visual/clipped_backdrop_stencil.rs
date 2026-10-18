@@ -2,9 +2,10 @@
 //! stencil-tested, so the frost stays inside the clip shape.
 
 use crate::clipped_backdrop::{
-    CLEAR_OF_EDGE, H, PANEL, W, assert_close_where, assert_same_where, bare, checkerboard, glass,
-    group, harness, render,
+    H, PANEL, W, assert_close_where, assert_same_where, bare, checkerboard, glass, group, harness,
+    render,
 };
+use crate::common::area::CLEAR_OF_EDGE;
 use lumina::api::Shape;
 use lumina::layout::{ClipRegion, ClippedQuadGroup};
 use lumina::math::sdf::sd_ellipse;

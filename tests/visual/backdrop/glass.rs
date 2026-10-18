@@ -9,7 +9,8 @@
 //! (`math::sdf::rounded_box_shadow`). How the composed glass looks is the
 //! review's to judge.
 
-use super::{CLEAR_OF_EDGE, Frame, Panel, harness, render};
+use super::{Frame, Panel, harness, render};
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{linear_rgb, over, srgb_byte, stores};
 use lumina::api::{Color, Quad, Shape, Style};
 use lumina::backend::buffers::QuadInstance;

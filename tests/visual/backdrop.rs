@@ -13,6 +13,7 @@
 //! The displacement shapes are in `backdrop/displacement.rs`, the glass
 //! materials of the auto-backdrop path in `backdrop/glass.rs`.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte, stores};
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -27,12 +28,6 @@ mod glass;
 
 const W: u32 = 400;
 const H: u32 = 300;
-
-/// How far a pixel centre must sit from a region's edge for the region's mask
-/// to cover it all or not at all: the mask is the same 3×3 coverage estimate
-/// as a quad's edge, exact past 0.64 px, and the rest is room for the GPU's
-/// distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// An opaque rect of the scene on whole pixels, so the CPU rasterises exactly
 /// what the GPU draws.

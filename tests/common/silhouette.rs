@@ -7,18 +7,13 @@
 //! the fill or the background exactly; a pixel on the edge stores a blend of
 //! the two, and the blends, summed over the shape, make up its area.
 
+use super::area::{CLEAR_OF_EDGE, covered};
 use super::frame::{Frame, over};
 use lumina::api::{CapStyle, Shape};
 use lumina::math::normalize_corner_radii;
 use lumina::math::sdf::{
     sd_arc, sd_box_2d, sd_ellipse, sd_line, sd_polygon_rounded, sd_rounded_box,
 };
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
-/// centre and each ramps over a sixth of a pixel, so coverage is exact past
-/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
-pub const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// How far the coverage a silhouette's pixels add up to may stray from its
 /// area, per pixel on its edge, in px². The estimator integrates a straight
@@ -263,45 +258,22 @@ pub fn edge_pixels(region: Region, distance: impl Fn([f32; 2]) -> f32) -> usize 
         .count()
 }
 
-/// The area `distance` encloses within `region`, in px², by quadrature: a
-/// pixel more than a pixel from the edge counts whole or not at all, and the
-/// rest are sampled at 1024 points of the R2 low-discrepancy sequence. Unlike
-/// a regular grid, its points never line up with an edge of rational slope,
-/// which would count a diamond's or a diagonal line's edge in or out along
-/// its whole length.
+/// The area `distance` encloses within `region`, in px²: a pixel more than a
+/// pixel from the edge counts whole or not at all, and the rest are measured
+/// by quadrature ([`covered`]).
 pub fn area(region: Region, distance: impl Fn([f32; 2]) -> f32) -> f32 {
-    const SAMPLES: u32 = 1024;
-    // The plastic number's reciprocals, which spread the sequence's points
-    // most evenly over the square (Roberts, 2018).
-    const STEP: [f64; 2] = [0.754_877_666_246_692_7, 0.569_840_290_998_053_3];
     pixels(region)
         .map(|(x, y)| {
             let d = centre_distance(&distance, x, y);
             if d < -1.0 {
-                return 1.0;
+                1.0
+            } else if d > 1.0 {
+                0.0
+            } else {
+                covered(x, y, |p| distance(p) < 0.0)
             }
-            if d > 1.0 {
-                return 0.0;
-            }
-            let inside = (0..SAMPLES)
-                .filter(|&i| {
-                    let [u, v] = STEP.map(|step| (0.5 + step * f64::from(i)).fract() as f32);
-                    distance([x as f32 + u, y as f32 + v]) < 0.0
-                })
-                .count();
-            inside as f32 / SAMPLES as f32
         })
         .sum()
-}
-
-/// The area of a simple polygon, in px², by the shoelace formula.
-pub fn shoelace(vertices: &[[f32; 2]]) -> f32 {
-    let twice: f32 = vertices
-        .iter()
-        .zip(vertices.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-        .sum();
-    twice.abs() / 2.0
 }
 
 /// Asserts that the coverage of `region`, a blend of `fill` over

@@ -9,6 +9,7 @@
 //! the frame must be the bare checkerboard. The sibling `clipped_backdrop_*`
 //! modules share this module's scene.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::Frame;
 use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
@@ -26,11 +27,6 @@ pub(crate) const H: u32 = 300;
 /// the frost shows which cells lie under it, and a frost sampled from the
 /// wrong place, or from nothing, shows too.
 const CELL: f32 = 80.0;
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing: the coverage estimator is exact past 0.64 px, and the rest is
-/// room for the GPU's distance to differ from the CPU's.
-pub(crate) const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// A rounded rect: drawn from these numbers and measured with the CPU
 /// distance field, so the two cannot disagree on where it is.

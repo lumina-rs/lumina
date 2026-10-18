@@ -15,7 +15,7 @@
 //! the ring's coverage against a flat border's. Every scene also goes to
 //! review (`lumina::testing::capture`).
 
-use crate::common::area::{ESTIMATOR_ERROR, covered};
+use crate::common::area::{CLEAR_OF_EDGE, ESTIMATOR_ERROR, covered};
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
 use crate::common::gradient::{conic_t, sample};
 use lumina::Radius;
@@ -206,12 +206,6 @@ fn border_gradient_does_not_bleed_into_the_fill() {
 // clear; in the ring, the background, the border colour and the gradient laid
 // over one another in linear light (the gradient evaluated across the whole
 // border box, `common::gradient`); inside, the background.
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
-/// centre and each ramps over a sixth of a pixel, so coverage is exact past
-/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// One level of rounding when the GPU's float result and the prediction
 /// straddle a byte boundary.

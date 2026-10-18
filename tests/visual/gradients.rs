@@ -10,74 +10,18 @@
 //! (`lumina::testing::capture`) under its old name.
 
 use crate::common::GradientTestHarness;
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, over};
 use crate::common::gradient::{conic_t, radial_t, sample};
+use crate::common::rounded_rect::RoundedRect;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::gradients::{Gradient, GradientDefinition};
-use lumina::math::sdf::sd_rounded_box;
 use lumina::{Radius, Space};
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing. The coverage estimator's 3×3 cells lie within √2/3 px of the
-/// centre and each ramps over a sixth of a pixel, so coverage is exact past
-/// 0.64 px; the rest is room for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// One level of rounding when the GPU's float result and the prediction
 /// straddle a byte boundary.
 const ROUNDING: u8 = 1;
-
-/// A gradient-filled box. The quad is drawn from it and its distance field and
-/// box-normalised positions are evaluated from it, so the two cannot disagree
-/// on where the box is.
-#[derive(Debug, Clone, Copy)]
-struct Card {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    radius: f32,
-}
-
-impl Card {
-    const fn new(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-            radius,
-        }
-    }
-
-    fn quad(self, material: u32) -> QuadInstance {
-        QuadInstance::new()
-            .at(self.x, self.y)
-            .size(self.width, self.height)
-            .material(material)
-            .corner_radii([self.radius; 4])
-    }
-
-    /// Signed distance from pixel `(x, y)`'s centre to the box's edge,
-    /// negative inside.
-    fn distance(self, x: u32, y: u32) -> f32 {
-        let p = [
-            x as f32 + 0.5 - (self.x + self.width / 2.0),
-            y as f32 + 0.5 - (self.y + self.height / 2.0),
-        ];
-        sd_rounded_box(p, [self.width / 2.0, self.height / 2.0], [self.radius; 4])
-    }
-
-    /// Pixel `(x, y)`'s centre, box-normalised: `(0, 0)` at the top-left
-    /// corner and `(1, 1)` at the bottom-right.
-    fn uv(self, x: u32, y: u32) -> (f32, f32) {
-        (
-            (x as f32 + 0.5 - self.x) / self.width,
-            (y as f32 + 0.5 - self.y) / self.height,
-        )
-    }
-}
 
 /// Asserts that every pixel clear of every card's edge stores what the scene
 /// predicts: inside card `i`, `paint(i, u, v)` (straight alpha in linear light,
@@ -85,7 +29,7 @@ impl Card {
 /// them all, the white clear. Where `paint` gives `None` nothing is checked.
 fn assert_paints(
     frame: &Frame,
-    cards: &[Card],
+    cards: &[RoundedRect],
     what: &str,
     paint: impl Fn(usize, f32, f32) -> Option<[f32; 4]>,
 ) {
@@ -109,12 +53,12 @@ fn harness(width: u32, height: u32) -> GradientTestHarness {
 }
 
 /// Draws each card filled with its gradient over white and reads the frame back.
-fn draw(harness: &mut GradientTestHarness, cards: &[(Card, &GradientDefinition)]) -> Frame {
+fn draw(harness: &mut GradientTestHarness, cards: &[(RoundedRect, &GradientDefinition)]) -> Frame {
     let quads: Vec<QuadInstance> = cards
         .iter()
         .map(|(card, gradient)| {
             let id = harness.add_gradient((*gradient).clone());
-            card.quad(harness.add_material(id))
+            card.quad().material(harness.add_material(id))
         })
         .collect();
     harness
@@ -130,13 +74,13 @@ fn draw(harness: &mut GradientTestHarness, cards: &[(Card, &GradientDefinition)]
 }
 
 /// The 300 × 200 card at (50, 50) in a 400 × 300 frame that most scenes draw.
-const STANDARD: Card = Card::new(50.0, 50.0, 300.0, 200.0, 16.0);
+const STANDARD: RoundedRect = RoundedRect::uniform([50.0, 50.0, 300.0, 200.0], 16.0);
 
 /// The 300 × 250 card at (50, 25) the radial scenes draw.
-const RADIAL: Card = Card::new(50.0, 25.0, 300.0, 250.0, 16.0);
+const RADIAL: RoundedRect = RoundedRect::uniform([50.0, 25.0, 300.0, 250.0], 16.0);
 
 /// The 300 px circle at (50, 50) in a 400 × 400 frame the conic scenes draw.
-const WHEEL: Card = Card::new(50.0, 50.0, 300.0, 300.0, 150.0);
+const WHEEL: RoundedRect = RoundedRect::uniform([50.0, 50.0, 300.0, 300.0], 150.0);
 
 // =============================================================================
 // Linear
@@ -258,10 +202,10 @@ fn linear_gradients_run_corner_to_corner_at_every_angle() {
     const SIDE: f32 = 64.0;
     const PITCH: f32 = 72.0;
     let angles = [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
-    let cards: Vec<Card> = (0..angles.len())
+    let cards: Vec<RoundedRect> = (0..angles.len())
         .map(|i| {
             let (column, row) = ((i % 4) as f32, (i / 4) as f32);
-            Card::new(8.0 + column * PITCH, 8.0 + row * PITCH, SIDE, SIDE, 0.0)
+            RoundedRect::uniform([8.0 + column * PITCH, 8.0 + row * PITCH, SIDE, SIDE], 0.0)
         })
         .collect();
     let gradients: Vec<GradientDefinition> = angles
@@ -273,7 +217,8 @@ fn linear_gradients_run_corner_to_corner_at_every_angle() {
                 .build()
         })
         .collect();
-    let scene: Vec<(Card, &GradientDefinition)> = cards.iter().copied().zip(&gradients).collect();
+    let scene: Vec<(RoundedRect, &GradientDefinition)> =
+        cards.iter().copied().zip(&gradients).collect();
     let frame = draw(&mut harness(296, 152), &scene);
     frame.capture("gradients/linear_angles");
 
@@ -399,7 +344,7 @@ fn radial_gradient_repeats_in_rings() {
         .stop(Color::srgb(0.9, 0.9, 0.3), 0.25)
         .repeating()
         .build();
-    let card = Card::new(50.0, 50.0, 300.0, 300.0, 8.0);
+    let card = RoundedRect::uniform([50.0, 50.0, 300.0, 300.0], 8.0);
     let frame = draw(&mut harness(400, 400), &[(card, &gradient)]);
     frame.capture("gradients/radial_repeating");
 
@@ -426,7 +371,7 @@ fn radial_gradient_mirrors_in_rings() {
         .stop(Color::srgb(0.2, 0.2, 0.9), 0.25)
         .mirrored()
         .build();
-    let card = Card::new(50.0, 50.0, 300.0, 300.0, 8.0);
+    let card = RoundedRect::uniform([50.0, 50.0, 300.0, 300.0], 8.0);
     let frame = draw(&mut harness(400, 400), &[(card, &gradient)]);
     frame.capture("gradients/radial_mirrored");
 
@@ -505,7 +450,7 @@ fn a_repeating_gradient_tiles_its_stops() {
         .stop(Color::srgb(0.9, 0.9, 1.0), 0.2)
         .repeating()
         .build();
-    let card = Card::new(50.0, 50.0, 300.0, 200.0, 8.0);
+    let card = RoundedRect::uniform([50.0, 50.0, 300.0, 200.0], 8.0);
     let frame = draw(&mut harness(400, 300), &[(card, &gradient)]);
     frame.capture("gradients/linear_repeating");
 
@@ -529,7 +474,7 @@ fn a_mirrored_gradient_reflects_its_stops() {
         .stop(Color::srgb(0.2, 0.2, 0.9), 0.2)
         .mirrored()
         .build();
-    let card = Card::new(50.0, 50.0, 300.0, 200.0, 8.0);
+    let card = RoundedRect::uniform([50.0, 50.0, 300.0, 200.0], 8.0);
     let frame = draw(&mut harness(400, 300), &[(card, &gradient)]);
     frame.capture("gradients/linear_mirrored");
 
@@ -556,8 +501,8 @@ fn oklab_and_linear_light_mix_red_to_green_differently() {
     };
     let linear = stops(Gradient::linear(0.0)).in_srgb_linear().build();
     let oklab = stops(Gradient::linear(0.0)).in_oklab().build();
-    let top = Card::new(50.0, 30.0, 300.0, 100.0, 8.0);
-    let bottom = Card::new(50.0, 170.0, 300.0, 100.0, 8.0);
+    let top = RoundedRect::uniform([50.0, 30.0, 300.0, 100.0], 8.0);
+    let bottom = RoundedRect::uniform([50.0, 170.0, 300.0, 100.0], 8.0);
     let frame = draw(&mut harness(400, 300), &[(top, &linear), (bottom, &oklab)]);
     frame.capture("gradients/oklab_vs_srgb");
 
@@ -879,20 +824,17 @@ fn each_interpolation_space_mixes_through_the_style_api() {
     let scene = tree.generate_clipped_scene_uncached(&interaction, 0.0);
 
     // The strips as layout placed them: a centred column, 12 px apart.
-    let strips: Vec<Card> = scene
+    let strips: Vec<RoundedRect> = scene
         .quad_groups
         .iter()
         .flat_map(|group| &group.quads)
         .map(|quad| {
             let [x, y, _] = quad.position;
             let [width, height] = quad.size;
-            Card::new(x, y, width, height, 6.0)
+            RoundedRect::uniform([x, y, width, height], 6.0)
         })
         .collect();
-    let placed: Vec<[f32; 4]> = strips
-        .iter()
-        .map(|card| [card.x, card.y, card.width, card.height])
-        .collect();
+    let placed: Vec<[f32; 4]> = strips.iter().map(|card| card.rect).collect();
     assert_eq!(
         placed,
         [16.0, 76.0, 136.0].map(|y| [20.0, y, 320.0, 48.0]),

@@ -8,10 +8,9 @@
 
 use std::f32::consts::PI;
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
-use crate::common::silhouette::{
-    AREA_BUDGET_PER_EDGE_PIXEL, CLEAR_OF_EDGE, Placed, assert_clear_pixels, pixels,
-};
+use crate::common::silhouette::{AREA_BUDGET_PER_EDGE_PIXEL, Placed, assert_clear_pixels, pixels};
 use lumina::Radius;
 use lumina::api::{Color, Overflow, Quad, Shape, View};
 use lumina::layout::{ClipRegion, ClippedQuadGroup, InteractionContext, ViewTree};

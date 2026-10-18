@@ -21,6 +21,7 @@
 //! *with* it (plain + styled), is cache-folded, and stays correct across multiple
 //! filtered layers in one frame.
 
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::blur::gaussian_blur;
 use crate::common::frame::{Frame, linear_rgb, over};
 use lumina::api::{BlurRamp, Color, ColorMatrix, Filter, FilterChain, Quad};
@@ -49,11 +50,6 @@ const CLEAR: wgpu::Color = wgpu::Color {
 fn bg() -> Color {
     Color::srgb(0.0, 0.30, 0.40)
 }
-
-/// How far a pixel centre must sit from an edge for its coverage to be all or
-/// nothing: the coverage estimator is exact past 0.64 px, and the rest is room
-/// for the GPU's distance to differ from the CPU's.
-const CLEAR_OF_EDGE: f32 = 0.75;
 
 /// `(r, g, b, a)` bytes at `(x, y)` of an `Rgba8` readback row buffer.
 fn px(buf: &[u8], x: u32, y: u32) -> (u8, u8, u8, u8) {
