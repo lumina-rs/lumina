@@ -1584,8 +1584,9 @@ impl TextRenderer {
     /// Prepares text for rendering with letter spacing applied.
     ///
     /// Like [`prepare_buffer`](Self::prepare_buffer) but with an additional
-    /// `letter_spacing` parameter that offsets each glyph's x position by
-    /// `glyph_index * letter_spacing` (in logical pixels).
+    /// `letter_spacing` (in logical pixels): each glyph moves right by its
+    /// index in the line times the spacing, spaces counted, as layout
+    /// measures a spaced line.
     pub fn prepare_buffer_spaced(
         &mut self,
         buffer: &Buffer,
@@ -1601,8 +1602,7 @@ impl TextRenderer {
         let origin = snap_origin(position, scale).position;
 
         for run in buffer.layout_runs() {
-            let mut glyph_index: usize = 0;
-            for glyph in run.glyphs.iter() {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
                 let physical_glyph = place_on_grid(
                     glyph,
@@ -1632,7 +1632,6 @@ impl TextRenderer {
                     location.uv(),
                     color,
                 ));
-                glyph_index += 1;
             }
         }
 
@@ -1806,8 +1805,7 @@ impl TextRenderer {
         let origin = snap_origin(position, scale).position;
 
         for run in buffer.layout_runs() {
-            let mut glyph_index: usize = 0;
-            for glyph in run.glyphs.iter() {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
                 let physical_glyph = place_on_grid(
                     glyph,
@@ -1882,7 +1880,6 @@ impl TextRenderer {
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;
                 instances.push(instance);
-                glyph_index += 1;
             }
         }
 
@@ -3815,6 +3812,59 @@ mod tests {
         assert!(!plain.is_empty() && !styled.is_empty());
         assert_eq!(renderer.rasterizer.image_cache.len(), 0);
         assert_eq!(renderer.rasterizer.outline_command_cache.len(), 0);
+    }
+
+    /// Letter spacing moves each glyph by its index in the line, the space
+    /// between words counted as layout counts it, so spaced text fills the
+    /// box layout measured for it. Two whole pixels of spacing keep every
+    /// glyph in its subpixel bin, so its quad moves by exactly that much.
+    #[test]
+    fn letter_spacing_counts_the_spaces_between_words() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Sharp ness", 28.0, 33.6);
+        let position = [24.25, 40.5];
+        // The space at 5 draws nothing but is counted.
+        let indices = [0, 1, 2, 3, 4, 6, 7, 8, 9];
+
+        let mut plain = Vec::new();
+        let mut styled = Vec::new();
+        for spacing in [0.0, 2.0] {
+            let glyphs = renderer.prepare_buffer_spaced(
+                &buffer,
+                &mut atlas,
+                ctx.queue(),
+                position,
+                [1.0; 4],
+                spacing,
+            );
+            plain.push(glyphs.iter().map(|g| g.position).collect::<Vec<_>>());
+            let style = TextStyle::new()
+                .outline([0.0, 0.0, 0.0, 1.0], 1.0)
+                .letter_spacing(spacing);
+            let layers =
+                renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
+            // The rings come first, a glyph each, then the fills.
+            styled.push(layers[9..].iter().map(|g| g.position).collect::<Vec<_>>());
+        }
+
+        for (lane, runs) in [("plain", plain), ("styled", styled)] {
+            let (unspaced, spaced) = (&runs[0], &runs[1]);
+            assert_eq!(
+                (unspaced.len(), spaced.len()),
+                (9, 9),
+                "{lane}: nine letters draw, the space between them does not"
+            );
+            for ((before, after), index) in unspaced.iter().zip(spaced).zip(indices) {
+                assert!(
+                    (after[0] - before[0] - index as f32 * 2.0).abs() < 1e-3
+                        && after[1] == before[1],
+                    "{lane}: glyph {index} of the line moves {index} × 2 px right: from \
+                     {before:?} to {after:?}"
+                );
+            }
+        }
     }
 
     /// By default every arm that skews pivots each glyph on the baseline: its
