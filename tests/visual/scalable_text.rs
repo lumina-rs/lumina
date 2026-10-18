@@ -2,7 +2,8 @@
 //! (`compositor.text().scalable().queue()`), drawn through `Compositor::render`.
 //!
 //! They assert nothing: each render goes to review (`lumina::testing::capture`).
-//! The clipped path's SDF lane is checked in `scalable_view_text.rs`.
+//! The SDF lane is checked on the clipped path in `scalable_view_text.rs` and
+//! on the flat path in `features/text_lanes.rs`.
 
 #![cfg(feature = "text-sdf")]
 

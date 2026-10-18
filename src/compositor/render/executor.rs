@@ -831,6 +831,44 @@ impl Compositor {
                             is_first = false;
                         }
                     }
+                    #[cfg(feature = "text-sdf")]
+                    if let Some((start, count)) = batch_ref.sdf_range {
+                        if is_feedback_target {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            #[cfg(feature = "gpu-profiler")]
+                            let ts = self.gpu_timestamps.as_ref();
+                            feedback::render_sdf_text_instance_range_to_feedback_target(
+                                resources,
+                                device,
+                                encoder,
+                                target,
+                                super::InstanceRange { start, count },
+                                super::Viewport {
+                                    width,
+                                    height,
+                                    scale,
+                                },
+                                #[cfg(feature = "gpu-profiler")]
+                                ts,
+                            )?;
+                        } else {
+                            self.render_sdf_text_instance_range(
+                                device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                ctx.clear_color,
+                                is_first,
+                                width,
+                                height,
+                            )?;
+                        }
+                        is_first = false;
+                    }
                     *text_range_idx += 1;
                 }
                 #[cfg(feature = "text")]

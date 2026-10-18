@@ -2629,7 +2629,11 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let render_data = SortedRenderData::from_items(all_quads, all_text);
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let render_data = SortedRenderData::from_items(all_quads, all_text, sdf_ready);
 
             // Store global max_z for text rendering functions to use
             self.state.current_max_z = Some(render_data.max_z);
@@ -2773,6 +2777,21 @@ impl Compositor {
                                 start,
                                 count,
                                 GlyphSource::Frame,
+                                wgpu_clear_color,
+                                first_batch && first_clear,
+                                width,
+                                height,
+                            )?;
+                            first_batch = false;
+                        }
+                        #[cfg(feature = "text-sdf")]
+                        if let Some((start, count)) = ranges.sdf {
+                            self.render_sdf_text_instance_range(
+                                &device,
+                                encoder,
+                                target,
+                                start,
+                                count,
                                 wgpu_clear_color,
                                 first_batch && first_clear,
                                 width,
@@ -3084,6 +3103,117 @@ impl Compositor {
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         text_instance_buffer.draw(&mut render_pass, start..start + count);
+
+        drop(render_pass);
+
+        #[cfg(feature = "gpu-profiler")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
+
+        Ok(())
+    }
+
+    /// Renders a range of the frame's pre-uploaded scalable (SDF) text
+    /// instances, as `render_text_instance_range` does the raster ones:
+    /// clearing to `clear_color` first when `is_first`.
+    #[cfg(feature = "text-sdf")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_sdf_text_instance_range(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        start: u32,
+        count: u32,
+        clear_color: wgpu::Color,
+        is_first: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<(), CompositorError> {
+        if count == 0 {
+            return Ok(());
+        }
+
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let sdf_text_pipeline = resources
+            .sdf_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let sdf_atlas = resources
+            .sdf_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_generator = resources
+            .sdf_generator
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let sdf_instance_buffer = resources
+            .sdf_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+            [width as f32, height as f32],
+            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+            sdf_generator.range(),
+        )
+        .with_blend_space(crate::backend::BlendSpace::of_format(
+            resources.sdf_pipeline.surface_format(),
+        ));
+        let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
+        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
+
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(clear_color)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        #[cfg(feature = "gpu-profiler")]
+        let query = self
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| ts.begin_pass_query("sdf_text_instance_range", encoder));
+        #[cfg(feature = "gpu-profiler")]
+        let timestamp_writes = query
+            .as_ref()
+            .and_then(|q| q.render_pass_timestamp_writes());
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina SDF Text Instance Range Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: {
+                #[cfg(feature = "gpu-profiler")]
+                {
+                    timestamp_writes
+                }
+                #[cfg(not(feature = "gpu-profiler"))]
+                {
+                    None
+                }
+            },
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+        sdf_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -9481,7 +9611,13 @@ impl Compositor {
 
         // Build sorted render data
         #[cfg(feature = "text")]
-        let render_data = SortedRenderData::from_items(&quad_instances, queued_text);
+        let render_data = {
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            SortedRenderData::from_items(&quad_instances, queued_text, sdf_ready)
+        };
         #[cfg(not(feature = "text"))]
         let render_data = {
             crate::compositor::note_dropped_text(text.len());
@@ -9601,11 +9737,11 @@ impl Compositor {
                     is_first = false;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::Text { texts, .. } => {
-                    // texts is already Vec<QueuedText>, pass directly
+                RenderBatch::Text { lane, texts } => {
                     self.render_rtt_text_batch(
                         encoder,
                         target_index,
+                        *lane,
                         texts,
                         width,
                         height,
@@ -9634,65 +9770,44 @@ impl Compositor {
         Ok(target_index)
     }
 
-    /// Helper to render a text batch to an RTT target, splitting the batch
-    /// into its raster and SDF (scalable) lanes.
+    /// Renders a text batch, all of whose texts draw through `lane`, to an
+    /// RTT target.
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
     fn render_rtt_text_batch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target_index: usize,
+        lane: crate::compositor::state::TextLane,
         texts: &[crate::compositor::state::QueuedText],
         width: u32,
         height: u32,
         is_first: bool,
         max_z: f32,
     ) -> Result<(), CompositorError> {
-        if texts.is_empty() {
-            return Ok(());
-        }
+        use crate::compositor::state::TextLane;
 
-        #[cfg(feature = "text-sdf")]
-        {
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) =
-                texts.iter().partition(|t| t.draws_scalable(sdf_ready));
-            self.render_rtt_raster_text_batch(
+        let texts: Vec<&crate::compositor::state::QueuedText> = texts.iter().collect();
+        match lane {
+            #[cfg(feature = "text-sdf")]
+            TextLane::Scalable => self.render_rtt_sdf_text_batch(
                 encoder,
                 target_index,
-                &raster_texts,
+                &texts,
                 width,
                 height,
                 is_first,
                 max_z,
-            )?;
-            // The first pass into a fresh RTT clears it; if the raster lane
-            // had nothing to draw, that duty falls to the SDF lane.
-            self.render_rtt_sdf_text_batch(
+            ),
+            TextLane::Plain | TextLane::Styled => self.render_rtt_raster_text_batch(
                 encoder,
                 target_index,
-                &sdf_texts,
-                width,
-                height,
-                is_first && raster_texts.is_empty(),
-                max_z,
-            )
-        }
-        #[cfg(not(feature = "text-sdf"))]
-        {
-            let all: Vec<&crate::compositor::state::QueuedText> = texts.iter().collect();
-            self.render_rtt_raster_text_batch(
-                encoder,
-                target_index,
-                &all,
+                &texts,
                 width,
                 height,
                 is_first,
                 max_z,
-            )
+            ),
         }
     }
 

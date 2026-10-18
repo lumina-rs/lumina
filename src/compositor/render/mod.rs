@@ -722,7 +722,11 @@ impl Compositor {
 
             // Sort all items by z-index and group into batches
             // Vibrant text will be separated into VibrantText batches by from_items()
-            let render_data = SortedRenderData::from_items(&all_quads, all_text);
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
 
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
@@ -977,7 +981,11 @@ impl Compositor {
             };
 
             // Sort all items by z-index and group into batches
-            let render_data = SortedRenderData::from_items(&all_quads, all_text);
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
 
             // Store global z range for text rendering functions to use
             self.state.current_min_z = Some(render_data.min_z);
@@ -1271,7 +1279,11 @@ impl Compositor {
             all_quads.extend(edit_quads);
 
             // Create unified sorted render data
-            let render_data = SortedRenderData::from_items(&all_quads, all_text);
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
 
             let text_ranges = text_helpers::prepare_batch_text(
                 &mut self.state,
@@ -1666,7 +1678,11 @@ impl Compositor {
             all_quads.extend(edit_quads);
 
             // Create unified sorted render data
-            let render_data = SortedRenderData::from_items(&all_quads, all_text);
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
 
             // Store global z range
             self.state.current_min_z = Some(render_data.min_z);

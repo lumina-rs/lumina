@@ -893,18 +893,44 @@ impl CompositorTestHarness {
         width: u32,
         height: u32,
     ) -> Result<Self, CompositorHarnessError> {
+        Self::feedback_impl(width, height, false).await
+    }
+
+    /// Like [`new_with_feedback`](Self::new_with_feedback) but with text
+    /// rendering enabled, for feedback frames that draw text.
+    #[cfg(feature = "text")]
+    pub async fn new_with_feedback_and_text(
+        width: u32,
+        height: u32,
+    ) -> Result<Self, CompositorHarnessError> {
+        Self::feedback_impl(width, height, true).await
+    }
+
+    async fn feedback_impl(
+        width: u32,
+        height: u32,
+        enable_text: bool,
+    ) -> Result<Self, CompositorHarnessError> {
         let config = HeadlessConfig::new(width, height);
         let format = config.format;
 
         let ctx = HeadlessContext::new(config).await?;
 
-        let compositor = Compositor::builder()
+        let builder = Compositor::builder()
             .size(width, height)
             .scale(1.0)
             .prewarm(PipelineSet::rich().with(Pipeline::Blur))
             .max_backdrop_regions(16)
-            .with_feedback()
-            .build(ctx.device_arc(), ctx.queue_arc(), format)?;
+            .with_feedback();
+        #[cfg(feature = "text")]
+        let builder = if enable_text {
+            builder.with_text()
+        } else {
+            builder
+        };
+        #[cfg(not(feature = "text"))]
+        let _ = enable_text;
+        let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
         let golden = GoldenTest::from_env("tests/golden")
             .with_tolerance(2)

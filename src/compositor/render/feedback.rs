@@ -183,6 +183,73 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     Ok(())
 }
 
+/// Renders scalable (SDF) text instances to feedback target buffer.
+#[cfg(feature = "text-sdf")]
+pub(super) fn render_sdf_text_instance_range_to_feedback_target(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    range: InstanceRange,
+    viewport: Viewport,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
+) -> Result<(), CompositorError> {
+    let count = range.count;
+
+    if count == 0 {
+        return Ok(());
+    }
+
+    let sdf_text_pipeline = resources
+        .sdf_text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let sdf_atlas = resources
+        .sdf_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_generator = resources
+        .sdf_generator
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let sdf_instance_buffer = resources
+        .sdf_text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+
+    let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+        [viewport.width as f32, viewport.height as f32],
+        [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
+        sdf_generator.range(),
+    )
+    .with_blend_space(crate::backend::BlendSpace::of_format(
+        resources.sdf_pipeline.surface_format(),
+    ));
+    let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
+    let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
+
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback SDF Text Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_sdf_text",
+        |render_pass| {
+            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
+            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
+            sdf_instance_buffer.draw(render_pass, range.start..range.start + count);
+        },
+    );
+
+    Ok(())
+}
+
 /// Renders styled text instances to feedback target buffer.
 #[cfg(feature = "text")]
 pub(super) fn render_styled_text_instance_range_to_feedback_target(

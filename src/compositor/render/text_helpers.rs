@@ -16,6 +16,8 @@ use crate::backend::buffers::QuadInstance;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::TextBatchRange;
 use crate::compositor::resources::CompositorResources;
+#[cfg(feature = "text-sdf")]
+use crate::compositor::state::TextLane;
 use crate::compositor::state::{CompositorState, QueuedText};
 #[cfg(feature = "text")]
 use crate::compositor::state::{EditTextRecord, TextHitCache};
@@ -303,7 +305,7 @@ fn upload_text_instances(
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
     }
 
-    Ok(upload_glyphs(
+    let raster = upload_glyphs(
         resources.text_instance_buffer.as_mut(),
         device,
         queue,
@@ -318,7 +320,23 @@ fn upload_text_instances(
         device,
         queue,
         &state.scaled_vibrant_text_buffer,
-    )?)
+    )?;
+
+    #[cfg(feature = "text-sdf")]
+    {
+        for inst in &mut state.scaled_sdf_text_buffer {
+            inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+        }
+        Ok(raster
+            + upload_glyphs(
+                resources.sdf_text_instance_buffer.as_mut(),
+                device,
+                queue,
+                &state.scaled_sdf_text_buffer,
+            )?)
+    }
+    #[cfg(not(feature = "text-sdf"))]
+    Ok(raster)
 }
 
 /// Writes `instances` into `buffer` as far as they differ from what it holds,
@@ -534,7 +552,7 @@ pub(crate) fn create_sdf_text_buffer(
 
 /// Accumulates SDF (scalable) text instances into the state buffer.
 ///
-/// The clipped path's counterpart to [`accumulate_text_instances`]: instances
+/// The scalable lane's counterpart to [`accumulate_text_instances`]: instances
 /// land in `scaled_sdf_text_buffer` with subtree zoom, compositor scale,
 /// z-index, and physical clip rect applied, ready for the single per-frame
 /// upload. Only plain text reaches this lane — the partition keeps styled
@@ -778,12 +796,28 @@ pub(crate) fn prepare_batch_text(
     state.scaled_text_buffer.clear();
     state.scaled_styled_text_buffer.clear();
     state.scaled_vibrant_text_buffer.clear();
+    #[cfg(feature = "text-sdf")]
+    state.scaled_sdf_text_buffer.clear();
     state.text_instance_cache.advance_frame();
 
     let mut ranges = HashMap::new();
     for (index, batch) in render_data.batches.iter().enumerate() {
         let range = match batch {
             RenderBatch::Quads { .. } => continue,
+            #[cfg(feature = "text-sdf")]
+            RenderBatch::Text {
+                lane: TextLane::Scalable,
+                texts,
+            } => {
+                let start = state.scaled_sdf_text_buffer.len() as u32;
+                for text in texts {
+                    accumulate_sdf_text_instances(state, resources, queue, text, scale)?;
+                }
+                TextBatchRange {
+                    sdf: filled(start, state.scaled_sdf_text_buffer.len()),
+                    ..TextBatchRange::default()
+                }
+            }
             RenderBatch::Text { texts, .. } => {
                 let plain_start = state.scaled_text_buffer.len() as u32;
                 let styled_start = state.scaled_styled_text_buffer.len() as u32;

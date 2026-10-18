@@ -360,11 +360,13 @@ impl SortedRenderData {
     /// # Arguments
     /// * `quads` - Quad instances to include
     /// * `text` - All text items to include (both vibrant and non-vibrant)
+    /// * `sdf_ready` - Whether the compositor has SDF resources, so scalable
+    ///   text draws through the scalable lane
     ///
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
     #[cfg(feature = "text")]
-    pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>) -> Self {
+    pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>, sdf_ready: bool) -> Self {
         // =========================================================================
         // Debug validation: Check for layer/backdrop consistency
         // =========================================================================
@@ -515,7 +517,7 @@ impl SortedRenderData {
                             }),
                         }
                     } else {
-                        let lane = t.lane();
+                        let lane = t.lane(sdf_ready);
                         match batches.last_mut() {
                             Some(RenderBatch::Text {
                                 lane: batch_lane,
@@ -684,6 +686,8 @@ impl SortedRenderData {
                     text_range: ranges.plain,
                     styled_text_range: ranges.styled,
                     vibrant_range: ranges.vibrant,
+                    #[cfg(feature = "text-sdf")]
+                    sdf_range: ranges.sdf,
                 });
             }
         }
@@ -858,12 +862,23 @@ pub enum TextLane {
     Plain,
     /// Raster glyphs with a shadow, an outline or a transform.
     Styled,
+    /// Distance-field glyphs, sharp at any scale.
+    #[cfg(feature = "text-sdf")]
+    Scalable,
 }
 
 #[cfg(feature = "text")]
 impl QueuedText {
-    /// The lane this non-vibrant text draws through.
-    pub(crate) fn lane(&self) -> TextLane {
+    /// The lane this non-vibrant text draws through, given whether the
+    /// compositor has SDF resources.
+    pub(crate) fn lane(
+        &self,
+        #[cfg_attr(not(feature = "text-sdf"), allow(unused_variables))] sdf_ready: bool,
+    ) -> TextLane {
+        #[cfg(feature = "text-sdf")]
+        if self.draws_scalable(sdf_ready) {
+            return TextLane::Scalable;
+        }
         if self.style.is_some() {
             TextLane::Styled
         } else {
@@ -2025,7 +2040,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
         let text_ranges = HashMap::new();
 
         let selected = sorted
@@ -2081,7 +2096,7 @@ mod tests {
             edit_text_id: None,
             edit_info: None,
         }];
-        let sorted = SortedRenderData::from_items(&quads, text);
+        let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new();
 
         // z < 25 should include first quad batch only (no text batch, so no ranges needed)
@@ -2136,7 +2151,8 @@ mod tests {
             edit_text_id: None,
             edit_info: None,
         };
-        let sorted = SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)]);
+        let sorted =
+            SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)], false);
         let batches: Vec<_> = sorted
             .batches
             .iter()
@@ -2148,13 +2164,10 @@ mod tests {
         assert_eq!(batches, vec![(auto, 2), (blue, 1)]);
     }
 
-    /// Consecutive texts share a batch while they draw through one lane, and
-    /// a lane change starts a new one, so a styled label between plain ones
-    /// keeps its place in z order.
+    /// An unstyled, non-vibrant raster text at `z_index`.
     #[cfg(feature = "text")]
-    #[test]
-    fn texts_batch_by_lane() {
-        let text = |z_index, style| QueuedText {
+    fn lane_text(z_index: f32) -> QueuedText {
+        QueuedText {
             content: "lane".to_string(),
             position: [0.0, 0.0],
             z_index,
@@ -2163,7 +2176,7 @@ mod tests {
             color: Color::WHITE,
             max_width: None,
             scalable: false,
-            style,
+            style: None,
             clip_bounds: None,
             vibrant: None,
             render_layer: RenderLayer::Background,
@@ -2181,34 +2194,75 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
-        };
-        let shadowed = Some(crate::text::TextStyle::new().shadow([0.0, 0.0, 0.0, 1.0], [1.0, 1.0]));
-        let sorted = SortedRenderData::from_items(
-            &[],
-            vec![
-                text(4.0, None),
-                text(1.0, None),
-                text(2.0, None),
-                text(3.0, shadowed),
-            ],
-        );
-        let batches: Vec<_> = sorted
+        }
+    }
+
+    /// Each text batch's lane and how many texts it holds.
+    #[cfg(feature = "text")]
+    fn text_batches(sorted: &SortedRenderData) -> Vec<(TextLane, Vec<f32>)> {
+        sorted
             .batches
             .iter()
             .map(|batch| match batch {
                 RenderBatch::Text { lane, texts } => {
-                    (*lane, texts.iter().map(|t| t.z_index).collect::<Vec<_>>())
+                    (*lane, texts.iter().map(|t| t.z_index).collect())
                 }
-                _ => panic!("unstyled and styled texts batch as text"),
+                _ => panic!("non-vibrant texts batch as text"),
             })
-            .collect();
+            .collect()
+    }
+
+    /// Consecutive texts share a batch while they draw through one lane, and
+    /// a lane change starts a new one, so a styled label between plain ones
+    /// keeps its place in z order.
+    #[cfg(feature = "text")]
+    #[test]
+    fn texts_batch_by_lane() {
+        let shadowed = QueuedText {
+            style: Some(crate::text::TextStyle::new().shadow([0.0, 0.0, 0.0, 1.0], [1.0, 1.0])),
+            ..lane_text(3.0)
+        };
+        let sorted = SortedRenderData::from_items(
+            &[],
+            vec![lane_text(4.0), lane_text(1.0), lane_text(2.0), shadowed],
+            false,
+        );
         assert_eq!(
-            batches,
+            text_batches(&sorted),
             vec![
                 (TextLane::Plain, vec![1.0, 2.0]),
                 (TextLane::Styled, vec![3.0]),
                 (TextLane::Plain, vec![4.0]),
             ]
+        );
+    }
+
+    /// Scalable text batches apart from the raster text around it when the
+    /// compositor can draw it scalable, and with it when it cannot.
+    #[cfg(feature = "text-sdf")]
+    #[test]
+    fn scalable_texts_batch_apart_when_drawn_scalable() {
+        let texts = || {
+            vec![
+                lane_text(1.0),
+                QueuedText {
+                    scalable: true,
+                    ..lane_text(2.0)
+                },
+                lane_text(3.0),
+            ]
+        };
+        assert_eq!(
+            text_batches(&SortedRenderData::from_items(&[], texts(), true)),
+            vec![
+                (TextLane::Plain, vec![1.0]),
+                (TextLane::Scalable, vec![2.0]),
+                (TextLane::Plain, vec![3.0]),
+            ]
+        );
+        assert_eq!(
+            text_batches(&SortedRenderData::from_items(&[], texts(), false)),
+            vec![(TextLane::Plain, vec![1.0, 2.0, 3.0])]
         );
     }
 
@@ -2256,7 +2310,7 @@ mod tests {
             edit_text_id: None,
             edit_info: None,
         }];
-        let sorted = SortedRenderData::from_items(&quads, text);
+        let sorted = SortedRenderData::from_items(&quads, text, false);
 
         // Provide text_ranges for the text batch (index 1: z=10 quad, z=30 text, z=50 quad)
         let mut text_ranges = HashMap::new();
@@ -2264,8 +2318,7 @@ mod tests {
             1,
             TextBatchRange {
                 plain: Some((0, 5)), // 5 glyphs for "hello"
-                styled: None,
-                vibrant: None,
+                ..TextBatchRange::default()
             },
         );
 
@@ -2313,7 +2366,7 @@ mod tests {
             edit_text_id: None,
             edit_info: None,
         }];
-        let sorted = SortedRenderData::from_items(&quads, text);
+        let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new(); // No ranges provided
 
         // Should error because text batch has no ranges
@@ -2392,7 +2445,7 @@ mod tests {
                 .layer(RenderLayer::Foreground),
         ];
 
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
         let text_ranges = std::collections::HashMap::new();
 
         // The layer_z_threshold should be max_bg_z + 0.001 = 20.001
@@ -2434,7 +2487,7 @@ mod tests {
                 .layer(RenderLayer::Foreground),
         ];
 
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
 
         // Threshold should be 10.001 (max Background z + epsilon)
         // The z-offset adjustment adds RenderLayer::Foreground.base_offset() (50.0) to fg quads
@@ -2474,7 +2527,7 @@ mod tests {
             QuadInstance::new().z(50.0).layer(RenderLayer::Background),
             QuadInstance::new().z(5.0).layer(RenderLayer::Overlay),
         ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
 
         // Should have one batch with 4 quads
         assert_eq!(sorted.sorted_quads.len(), 4);
@@ -2521,7 +2574,7 @@ mod tests {
             QuadInstance::new().z(100.0).layer(RenderLayer::Background),
             QuadInstance::new().z(10.0).layer(RenderLayer::Foreground),
         ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
 
         // Threshold should be just above max Background z (100.0)
         let threshold = sorted.layer_z_threshold();
@@ -2539,7 +2592,7 @@ mod tests {
             QuadInstance::new().z(10.0).layer(RenderLayer::Foreground),
             QuadInstance::new().z(50.0).layer(RenderLayer::Foreground),
         ];
-        let sorted = SortedRenderData::from_items(&quads, vec![]);
+        let sorted = SortedRenderData::from_items(&quads, vec![], false);
 
         // No background quads, threshold should be 0.0
         let threshold = sorted.layer_z_threshold();
@@ -2783,7 +2836,7 @@ mod tests {
         ];
 
         let from_quads_result = SortedRenderData::from_quads(&quads);
-        let from_items_result = SortedRenderData::from_items(&quads, Vec::new());
+        let from_items_result = SortedRenderData::from_items(&quads, Vec::new(), false);
 
         // Same min/max z
         assert!(

@@ -810,8 +810,8 @@ const IMAGE_HEIGHT: f32 = 100.0;
 
 /// Four solid quadrants, a rounded half-transparent white bar across them,
 /// and labels: opaque fills, translucent antialiased edges, and glyphs plain,
-/// styled (shadow, outline, letter spacing) and vibrant, each over a quadrant
-/// so what lies behind it is the tree's own.
+/// styled (shadow, outline, letter spacing), vibrant and scalable, each over
+/// a quadrant so what lies behind it is the tree's own.
 fn image_fixture() -> ViewTree {
     let cell = |color: Color| {
         View::new().style(
@@ -872,6 +872,13 @@ fn image_fixture() -> ViewTree {
                 .text("Vibrant")
                 .text_vibrant_auto()
                 .style(Style::new().absolute().left(10.0).top(66.0)),
+        )
+        .child(
+            View::new()
+                .text("Scalable")
+                .text_scalable()
+                .text_color(Color::BLACK)
+                .style(Style::new().absolute().left(110.0).top(6.0)),
         );
     let mut tree = ViewTree::new(root).expect("fixture tree");
     tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
