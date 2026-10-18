@@ -436,7 +436,7 @@ colour pass stays straight and is untouched.
 variant (`PREMULTIPLIED_ALPHA_BLENDING` + a 4-channel mask multiply, ~60 lines) and the
 `Rgba16Float` premult RTT / ping-pong targets. **Reused unchanged:** the blur itself
 (`BlurPipeline` constructed for the float target — H/V passes), subtree render (extend
-`render_clipped_quad_groups_to_target` / `render_text_groups_to_target` for padding/origin
+`render_clipped_quad_groups_to_target` / `Compositor::draw_text_runs` for padding/origin
 only), rounded-clip mask (`blit.wgsl`), Gaussian weights (`math/blur.rs`), `ExpandedRect`
 3σ math.
 
@@ -688,7 +688,7 @@ boundary above. Two halves:
   positions into the layer's padded RTT-local space (so the existing accumulation scales them to
   physical RTT pixels), clips none (full-bleed — the ancestor clip applies at the composite), and
   accumulates them into the shared text buffers as per-group ranges hung on the `ClippedGroupRange` —
-  the same shape as the scroll phase. The arm draws those ranges via `render_text_ranges_to_rtt`
+  the same shape as the scroll phase. The arm draws those ranges via `draw_glyph_runs`
   between Pass 1 (quads) and Pass 2 (blur), so the text blurs with the layer. That helper is the
   general "draw these glyph ranges into this RTT at this viewport" primitive: it builds a *fresh
   uniform per layer* (the RTT viewport differs from the main pass; a shared one would clobber under
@@ -718,7 +718,7 @@ corner/edge; padding hides it in most UIs) and has **no current consumer**, so i
 than fixed under text-in-filter's momentum. Two ways to close it, to be chosen deliberately when a UI
 needs it:
 - **(A) RTT route** — route masked text into the alpha-mask RTT via the now-general
-  `render_text_ranges_to_rtt`, so the existing R8 mask composite clips it. Needs a *new* CPU
+  `draw_glyph_runs`, so the existing R8 mask composite clips it. Needs a *new* CPU
   association (text → mask by identity, plus the arm's group **coalescing**) and the same
   "don't-skip-empty-filtered/masked-group" handling. ≈ this task's size; isolated to the alpha-mask
   arm (low blast radius); handles arbitrary mask shapes + feather for free.

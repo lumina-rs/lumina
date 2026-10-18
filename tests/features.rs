@@ -106,6 +106,9 @@ mod text_caches;
 #[path = "features/text_hinting.rs"]
 mod text_hinting;
 
+#[path = "features/text_lane_order.rs"]
+mod text_lane_order;
+
 #[path = "features/material_table.rs"]
 mod material_table;
 #[path = "features/polygon_table.rs"]

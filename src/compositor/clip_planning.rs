@@ -76,37 +76,22 @@ pub(super) struct ClippedGroupRange {
     /// lower-z text. Always 0 when the frame has no cuts, and for overlay /
     /// screen-transition / scroll groups (those phases are not banded).
     pub(super) z_band: u32,
-    /// Filtered subtree's text, as `(clip_bounds, instance_start, instance_count)`
-    /// ranges into the shared plain/styled text instance buffers — the glyphs the
-    /// filter dispatch arm renders into this layer's RTT (after the quads, before
-    /// the chain) so they blur with the layer. Empty for every non-filtered group
-    /// and for a filtered group with no text. Positions are pre-shifted to
-    /// RTT-local space at accumulation time (see the filtered-text phase in
-    /// `render_clipped_quads`); the `clip_bounds` entry is unused by the layer
-    /// path (the subtree renders full-bleed) and kept only for shape parity with
-    /// the scroll text groups.
+    /// Filtered subtree's text, as glyph runs in draw order — the glyphs the
+    /// filter dispatch arm renders into this layer's RTT (after the quads,
+    /// before the chain) so they blur with the layer. Empty for every
+    /// non-filtered group and for a filtered group with no text. Positions are
+    /// pre-shifted to RTT-local space at accumulation time (see the
+    /// filtered-text phase in `render_clipped_quads`). Vibrant text never
+    /// enters a filter layer, so there are no vibrant runs to draw.
     #[cfg(feature = "text")]
-    pub(super) filter_text_plain: ClipGroups,
-    /// Styled (shadow/outline) counterpart to [`filter_text_plain`](Self::filter_text_plain).
-    #[cfg(feature = "text")]
-    pub(super) filter_text_styled: ClipGroups,
-    /// SDF (scalable) counterpart to [`filter_text_plain`](Self::filter_text_plain).
-    /// Always empty without the `text-sdf` feature.
-    #[cfg(feature = "text")]
-    pub(super) filter_text_sdf: ClipGroups,
+    pub(super) filter_text: Vec<GlyphRun>,
     /// An isolated layer's text, in the same shape and layer-local space as
-    /// [`filter_text_plain`](Self::filter_text_plain) — the glyphs the
-    /// isolation arm draws into the layer's target after its quads, so they
-    /// flatten with it and take the layer's weight in the sum. Empty for
-    /// every group without an [`isolated_layer`](Self::isolated_layer).
+    /// [`filter_text`](Self::filter_text) — the glyphs the isolation arm draws
+    /// into the layer's target after its quads, so they flatten with it and
+    /// take the layer's weight in the sum. Empty for every group without an
+    /// [`isolated_layer`](Self::isolated_layer).
     #[cfg(feature = "text")]
-    pub(super) layer_text_plain: ClipGroups,
-    /// Styled (shadow/outline) counterpart to [`layer_text_plain`](Self::layer_text_plain).
-    #[cfg(feature = "text")]
-    pub(super) layer_text_styled: ClipGroups,
-    /// SDF (scalable) counterpart to [`layer_text_plain`](Self::layer_text_plain).
-    #[cfg(feature = "text")]
-    pub(super) layer_text_sdf: ClipGroups,
+    pub(super) layer_text: Vec<GlyphRun>,
 }
 
 /// One stratum within a `ClippedGroupRange`. See `ClippedGroupRange::strata`
@@ -518,40 +503,132 @@ impl PhaseCuts {
     }
 }
 
-/// One phase/band's text draw ranges: each entry is (clip bounds, first
-/// instance, instance count) into the shared plain or styled text instance
-/// buffer.
-pub(super) type ClipGroups = Vec<(Option<[f32; 4]>, u32, u32)>;
-/// Vibrant text draw ranges: (first instance, instance count, config) into
-/// the shared vibrant text instance buffer.
-pub(super) type VibrantGroups = Vec<(u32, u32, crate::api::text_content::VibrantTextConfig)>;
+/// The pipeline a run of glyphs draws through, each with an instance buffer
+/// of its own.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GlyphLane {
+    /// Raster glyphs in one colour.
+    Plain,
+    /// Raster glyphs with shadows or outlines.
+    Styled,
+    /// Distance-field glyphs.
+    #[cfg(feature = "text-sdf")]
+    Scalable,
+}
 
-/// The frame's pre-accumulated text draw plan for the clipped path: instance
-/// ranges into the shared text buffers, grouped per phase and per z-band
-/// within each phase, ready for the interleaved quad/text draw loops in
+/// `count` instances from `start` in one lane's instance buffer, drawn in
+/// one pass. Each instance carries its own clip.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GlyphRun {
+    pub(super) lane: GlyphLane,
+    pub(super) start: u32,
+    pub(super) count: u32,
+}
+
+/// A run of a band's text that draws in one go.
+#[cfg(feature = "text")]
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum TextRun {
+    /// Glyphs any target can draw.
+    Glyphs(GlyphRun),
+    /// Vibrant lines, each `(first instance, count, config)` in the vibrant
+    /// instance buffer. Each line adapts to a copy of what lies beneath it,
+    /// so each draws on its own after the copy.
+    Vibrant(Vec<(u32, u32, crate::api::text_content::VibrantTextConfig)>),
+}
+
+/// A band's text as runs in draw order. Its lines arrive sorted by z
+/// (stably, so queue order holds at equal z) and a run is cut where the
+/// lane changes, so drawing the runs in order keeps every line in z order,
+/// whichever pipeline draws it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct BandText {
+    #[cfg(feature = "text")]
+    runs: Vec<TextRun>,
+}
+
+#[cfg(feature = "text")]
+impl GlyphLane {
+    /// The lane's name, for its render passes and profiler queries.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Lumina Plain Text",
+            Self::Styled => "Lumina Styled Text",
+            #[cfg(feature = "text-sdf")]
+            Self::Scalable => "Lumina Scalable Text",
+        }
+    }
+}
+
+#[cfg(feature = "text")]
+impl BandText {
+    /// The runs, in draw order.
+    pub(super) fn runs(&self) -> &[TextRun] {
+        &self.runs
+    }
+
+    /// The next line's `count` glyphs from `start` in `lane`'s buffer. A
+    /// line that continues the last run's lane and range joins it.
+    pub(super) fn push_glyphs(&mut self, lane: GlyphLane, start: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        if let Some(TextRun::Glyphs(run)) = self.runs.last_mut()
+            && run.lane == lane
+            && run.start + run.count == start
+        {
+            run.count += count;
+            return;
+        }
+        self.runs
+            .push(TextRun::Glyphs(GlyphRun { lane, start, count }));
+    }
+
+    /// The next line's `count` vibrant glyphs from `start`, in `config`.
+    pub(super) fn push_vibrant(
+        &mut self,
+        start: u32,
+        count: u32,
+        config: crate::api::text_content::VibrantTextConfig,
+    ) {
+        if count == 0 {
+            return;
+        }
+        if let Some(TextRun::Vibrant(lines)) = self.runs.last_mut() {
+            lines.push((start, count, config));
+            return;
+        }
+        self.runs
+            .push(TextRun::Vibrant(vec![(start, count, config)]));
+    }
+
+    /// The glyph runs, for a target no vibrant text reaches (a filter or
+    /// isolated layer, which carve vibrant text out).
+    pub(super) fn into_glyph_runs(self) -> Vec<GlyphRun> {
+        self.runs
+            .into_iter()
+            .filter_map(|run| match run {
+                TextRun::Glyphs(glyphs) => Some(glyphs),
+                TextRun::Vibrant(_) => None,
+            })
+            .collect()
+    }
+}
+
+/// The frame's pre-accumulated text draw plan for the clipped path: each
+/// phase's z-bands as runs of instance ranges into the shared text buffers,
+/// ready for the interleaved quad/text draw loops in
 /// `render_clipped_quads`. Built by `accumulate_clipped_text`; without the
-/// `text` feature every group list is empty and the quad passes run
-/// unchanged.
+/// `text` feature every band is empty and the quad passes run unchanged.
 pub(super) struct ClippedTextPlan {
-    /// Plain-text groups, indexed `[phase][band]` — phases in render order:
-    /// main, screen-transition layers, overlays.
-    pub(super) plain: Vec<Vec<ClipGroups>>,
-    /// Styled (shadow/outline) counterpart to [`plain`](Self::plain).
-    pub(super) styled: Vec<Vec<ClipGroups>>,
-    /// SDF (scalable) counterpart to [`plain`](Self::plain). One contiguous
-    /// range per phase band — SDF instances carry their clip in `clip_rect`,
-    /// so no per-clip grouping is needed. Always empty without the
-    /// `text-sdf` feature (scalable text falls back to the raster lanes).
-    pub(super) sdf: Vec<Vec<ClipGroups>>,
-    /// Vibrant-text counterpart to [`plain`](Self::plain).
-    pub(super) vibrant: Vec<Vec<VibrantGroups>>,
+    /// Each phase's bands, indexed `[phase][band]` — phases in render order:
+    /// main, screen-transition layers, shared elements, overlays.
+    pub(super) bands: Vec<Vec<BandText>>,
     /// Per-scroll-container text, rendered into that container's RTT:
-    /// (container key, per-band `(plain, styled, sdf, vibrant)` groups).
-    #[allow(clippy::type_complexity)]
-    pub(super) scroll: Vec<(
-        String,
-        Vec<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups)>,
-    )>,
+    /// (container key, its bands).
+    pub(super) scroll: Vec<(String, Vec<BandText>)>,
 }
 
 impl ClippedTextPlan {
@@ -561,10 +638,7 @@ impl ClippedTextPlan {
     #[cfg(not(feature = "text"))]
     pub(super) fn empty(num_phases: usize) -> Self {
         Self {
-            plain: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
-            styled: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
-            sdf: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
-            vibrant: (0..num_phases).map(|_| vec![Vec::new()]).collect(),
+            bands: (0..num_phases).map(|_| vec![BandText::default()]).collect(),
             scroll: Vec::new(),
         }
     }
@@ -1180,5 +1254,118 @@ mod tests {
 
         let image = group(Quad::new().size(40.0, 20.0).with_texture(TextureId(9), 1.0));
         assert!(key(&image).is_some(), "an owned image keeps its key");
+    }
+}
+
+#[cfg(all(test, feature = "text"))]
+mod band_text_tests {
+    use super::{BandText, GlyphLane, GlyphRun, TextRun};
+    use crate::api::text_content::VibrantTextConfig;
+
+    fn glyphs(lane: GlyphLane, start: u32, count: u32) -> TextRun {
+        TextRun::Glyphs(GlyphRun { lane, start, count })
+    }
+
+    #[test]
+    fn lines_of_one_lane_in_a_row_draw_as_one_run() {
+        let mut band = BandText::default();
+        band.push_glyphs(GlyphLane::Plain, 0, 4);
+        band.push_glyphs(GlyphLane::Plain, 4, 3);
+        assert_eq!(band.runs(), [glyphs(GlyphLane::Plain, 0, 7)]);
+    }
+
+    #[test]
+    fn a_line_of_another_lane_starts_a_run_and_the_lane_resumes_after_it() {
+        let mut band = BandText::default();
+        band.push_glyphs(GlyphLane::Plain, 0, 4);
+        band.push_glyphs(GlyphLane::Styled, 0, 9);
+        band.push_glyphs(GlyphLane::Plain, 4, 2);
+        assert_eq!(
+            band.runs(),
+            [
+                glyphs(GlyphLane::Plain, 0, 4),
+                glyphs(GlyphLane::Styled, 0, 9),
+                glyphs(GlyphLane::Plain, 4, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_does_not_continue_its_lanes_range_starts_a_run() {
+        let mut band = BandText::default();
+        band.push_glyphs(GlyphLane::Plain, 0, 4);
+        band.push_glyphs(GlyphLane::Plain, 10, 2);
+        assert_eq!(
+            band.runs(),
+            [
+                glyphs(GlyphLane::Plain, 0, 4),
+                glyphs(GlyphLane::Plain, 10, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn vibrant_lines_in_a_row_share_a_run_and_keep_their_own_ranges() {
+        let config = VibrantTextConfig::default();
+        let mut band = BandText::default();
+        band.push_vibrant(0, 3, config);
+        band.push_vibrant(3, 5, config);
+        band.push_glyphs(GlyphLane::Plain, 0, 1);
+        assert_eq!(
+            band.runs(),
+            [
+                TextRun::Vibrant(vec![(0, 3, config), (3, 5, config)]),
+                glyphs(GlyphLane::Plain, 0, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_vibrant_line_after_another_lane_starts_a_run() {
+        let config = VibrantTextConfig::default();
+        let mut band = BandText::default();
+        band.push_vibrant(0, 3, config);
+        band.push_glyphs(GlyphLane::Plain, 0, 1);
+        band.push_vibrant(3, 2, config);
+        assert_eq!(
+            band.runs(),
+            [
+                TextRun::Vibrant(vec![(0, 3, config)]),
+                glyphs(GlyphLane::Plain, 0, 1),
+                TextRun::Vibrant(vec![(3, 2, config)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_with_no_glyphs_leaves_the_runs_as_they_were() {
+        let mut band = BandText::default();
+        band.push_glyphs(GlyphLane::Plain, 0, 4);
+        band.push_glyphs(GlyphLane::Styled, 0, 0);
+        band.push_vibrant(0, 0, VibrantTextConfig::default());
+        band.push_glyphs(GlyphLane::Plain, 4, 1);
+        assert_eq!(band.runs(), [glyphs(GlyphLane::Plain, 0, 5)]);
+    }
+
+    #[test]
+    fn a_layer_without_vibrant_text_keeps_every_glyph_run() {
+        let mut band = BandText::default();
+        band.push_glyphs(GlyphLane::Styled, 0, 2);
+        band.push_glyphs(GlyphLane::Plain, 0, 4);
+        assert_eq!(
+            band.into_glyph_runs(),
+            [
+                GlyphRun {
+                    lane: GlyphLane::Styled,
+                    start: 0,
+                    count: 2
+                },
+                GlyphRun {
+                    lane: GlyphLane::Plain,
+                    start: 0,
+                    count: 4
+                },
+            ]
+        );
     }
 }

@@ -4542,19 +4542,11 @@ impl Compositor {
                 // Filled by the filtered-text phase below (matched to this group
                 // by filter identity); empty for non-filtered groups.
                 #[cfg(feature = "text")]
-                filter_text_plain: Vec::new(),
-                #[cfg(feature = "text")]
-                filter_text_styled: Vec::new(),
-                #[cfg(feature = "text")]
-                filter_text_sdf: Vec::new(),
+                filter_text: Vec::new(),
                 // Filled by the isolated-layer text phase below, matched to
                 // this group by layer identity.
                 #[cfg(feature = "text")]
-                layer_text_plain: Vec::new(),
-                #[cfg(feature = "text")]
-                layer_text_styled: Vec::new(),
-                #[cfg(feature = "text")]
-                layer_text_sdf: Vec::new(),
+                layer_text: Vec::new(),
             });
         }
 
@@ -5333,49 +5325,20 @@ impl Compositor {
                     rtt_cleared = true;
                 }
 
-                // This band's text, into the same RTT.
+                // This band's text, into the same RTT. Vibrant text adapts to
+                // the container's own content.
                 #[cfg(feature = "text")]
-                if let Some((pg, sg, sdfg, vg)) = container_text_bands.get(band) {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    render_text_groups_to_target(
-                        resources,
+                if let Some(band_text) = container_text_bands.get(band) {
+                    self.draw_text_runs(
                         &device,
+                        queue,
                         encoder,
                         &target.view,
-                        pg,
-                        sg,
-                        sdfg,
+                        band_text,
                         target.width,
                         target.height,
                         *origin,
                     )?;
-                    // Vibrant text adapts to what's behind it — here, the
-                    // container's own content. Copy the RTT to the scene
-                    // texture (a texture can't be sampled while it's the
-                    // render target) and run the vibrant pass into the RTT
-                    // with this container's origin.
-                    for &(start, count, ref config) in vg {
-                        if count == 0 {
-                            continue;
-                        }
-                        self.render_vibrant_text_instance_range(
-                            &device,
-                            queue,
-                            encoder,
-                            &target.view,
-                            start,
-                            count,
-                            GlyphSource::Frame,
-                            config,
-                            None,
-                            target.width,
-                            target.height,
-                            *origin,
-                        )?;
-                    }
                 }
             }
 
@@ -5471,10 +5434,7 @@ impl Compositor {
             &device,
             encoder,
             &scene_view,
-            &text_plan.plain[0][0],
-            &text_plan.styled[0][0],
-            &text_plan.sdf[0][0],
-            &text_plan.vibrant[0][0],
+            &text_plan.bands[0][0],
             width,
             height,
         )?;
@@ -5521,10 +5481,7 @@ impl Compositor {
                 &device,
                 encoder,
                 &scene_view,
-                &text_plan.plain[0][band],
-                &text_plan.styled[0][band],
-                &text_plan.sdf[0][band],
-                &text_plan.vibrant[0][band],
+                &text_plan.bands[0][band],
                 width,
                 height,
             )?;
@@ -5686,7 +5643,7 @@ impl Compositor {
 
             let layer_marker = composite.layer;
             let phase = 1 + layer_marker as usize;
-            let num_bands = text_plan.plain[phase].len();
+            let num_bands = text_plan.bands[phase].len();
             // The first band into this target clears it; later bands compose
             // over the earlier ones (and over any text band between them).
             let mut cleared = false;
@@ -5733,49 +5690,19 @@ impl Compositor {
                     cleared = true;
                 }
 
-                // This band's text, into the same target.
+                // This band's text, into the same target. Vibrant text adapts
+                // to the screen's own content.
                 #[cfg(feature = "text")]
-                {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    render_text_groups_to_target(
-                        resources,
-                        &device,
-                        encoder,
-                        &target.view,
-                        &text_plan.plain[phase][band],
-                        &text_plan.styled[phase][band],
-                        &text_plan.sdf[phase][band],
-                        tex_w,
-                        tex_h,
-                        origin,
-                    )?;
-                    // Vibrant text adapts to what's behind it — here, the
-                    // screen's own content. Copy the target to the scene
-                    // scratch texture (a texture can't be sampled while it is
-                    // the render target) and run the vibrant pass into it.
-                    for &(start, count, ref config) in &text_plan.vibrant[phase][band] {
-                        if count == 0 {
-                            continue;
-                        }
-                        self.render_vibrant_text_instance_range(
-                            &device,
-                            queue,
-                            encoder,
-                            &target.view,
-                            start,
-                            count,
-                            GlyphSource::Frame,
-                            config,
-                            None,
-                            tex_w,
-                            tex_h,
-                            origin,
-                        )?;
-                    }
-                }
+                self.draw_text_runs(
+                    &device,
+                    queue,
+                    encoder,
+                    &target.view,
+                    &text_plan.bands[phase][band],
+                    tex_w,
+                    tex_h,
+                    origin,
+                )?;
             }
 
             // A screen that advances with the clock is rendered fresh every
@@ -5807,7 +5734,7 @@ impl Compositor {
         // modal opened mid-morph still wins).
         if has_shared_phase {
             let phase = 1 + num_screen_layers;
-            let num_bands = text_plan.plain[phase].len();
+            let num_bands = text_plan.bands[phase].len();
             for band in 0..num_bands {
                 let band_marker = band as u32;
                 self.render_clipped_quad_groups(
@@ -5828,10 +5755,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.plain[phase][band],
-                    &text_plan.styled[phase][band],
-                    &text_plan.sdf[phase][band],
-                    &text_plan.vibrant[phase][band],
+                    &text_plan.bands[phase][band],
                     width,
                     height,
                 )?;
@@ -5842,7 +5766,7 @@ impl Compositor {
         // interleaved per z-band.
         for overlay_idx in 0..num_overlays {
             let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
-            let num_bands = text_plan.plain[phase].len();
+            let num_bands = text_plan.bands[phase].len();
             for band in 0..num_bands {
                 let band_marker = band as u32;
                 self.render_clipped_quad_groups(
@@ -5863,10 +5787,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.plain[phase][band],
-                    &text_plan.styled[phase][band],
-                    &text_plan.sdf[phase][band],
-                    &text_plan.vibrant[phase][band],
+                    &text_plan.bands[phase][band],
                     width,
                     height,
                 )?;
@@ -6077,10 +5998,7 @@ impl Compositor {
         // overlays — each indexed [phase][z_band] (band count varies per
         // phase).
         let num_phases = 1 + num_screen_layers + usize::from(has_shared_phase) + overlays.count();
-        let mut phase_plain_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
-        let mut phase_styled_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
-        let mut phase_sdf_groups: Vec<Vec<ClipGroups>> = Vec::with_capacity(num_phases);
-        let mut phase_vibrant_groups: Vec<Vec<VibrantGroups>> = Vec::with_capacity(num_phases);
+        let mut phase_bands: Vec<Vec<BandText>> = Vec::with_capacity(num_phases);
 
         self.state.scaled_text_buffer.clear();
         self.state.scaled_styled_text_buffer.clear();
@@ -6092,140 +6010,78 @@ impl Compositor {
         // Without this, hit/miss counters accumulate forever and stale entries are never cleaned up.
         self.state.text_instance_cache.advance_frame();
 
-        // Helper: accumulate text items for one phase, returning clip groups
-        // for plain and styled text.
+        // Accumulates one band's text, in z order, into the shared instance
+        // buffers, returning the runs that draw it.
         let accumulate_phase =
             |items: &[crate::compositor::state::QueuedText],
              state: &mut crate::compositor::state::CompositorState,
              resources: &mut crate::compositor::resources::CompositorResources,
              queue: &wgpu::Queue,
              scale: f32|
-             -> Result<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups), CompositorError> {
-                let mut plain_groups: ClipGroups = Vec::new();
-                let mut styled_groups: ClipGroups = Vec::new();
-                #[cfg_attr(not(feature = "text-sdf"), allow(unused_mut))]
-                let mut sdf_groups: ClipGroups = Vec::new();
-                let mut vibrant_groups: VibrantGroups = Vec::new();
+             -> Result<BandText, CompositorError> {
                 #[cfg(feature = "text-sdf")]
                 let sdf_ready = resources.has_sdf_text_support();
-                #[cfg(feature = "text-sdf")]
-                let sdf_start: u32 = state.scaled_sdf_text_buffer.len() as u32;
-                let mut current_plain_clip: Option<Option<[f32; 4]>> = None;
-                let mut current_styled_clip: Option<Option<[f32; 4]>> = None;
-                let mut plain_group_start: u32 = state.scaled_text_buffer.len() as u32;
-                let mut styled_group_start: u32 = state.scaled_styled_text_buffer.len() as u32;
+                // The lanes draw in passes of their own, so the runs, not the
+                // pipelines, must carry the band's paint order: by z, and in
+                // queue order at equal z, as the flat path sorts.
+                let mut in_z_order: Vec<&crate::compositor::state::QueuedText> =
+                    items.iter().collect();
+                in_z_order.sort_by(|a, b| a.z_index.total_cmp(&b.z_index));
+                let mut band = BandText::default();
 
-                for text in items {
+                for text in in_z_order {
+                    let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
                     if let Some(config) = text.vibrant {
-                        let vibrant_before = state.scaled_vibrant_text_buffer.len() as u32;
+                        let before = state.scaled_vibrant_text_buffer.len();
                         crate::compositor::render::text_helpers::accumulate_vibrant_text_instances(
                             state, resources, queue, text, scale,
                         )?;
-                        let vibrant_after = state.scaled_vibrant_text_buffer.len() as u32;
-                        if vibrant_after > vibrant_before {
-                            // Set per-instance clip_rect for fragment-shader clipping
-                            let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-                            for i in (vibrant_before as usize)..(vibrant_after as usize) {
-                                state.scaled_vibrant_text_buffer[i].clip_rect = phys_clip;
-                            }
-                            vibrant_groups.push((
-                                vibrant_before,
-                                vibrant_after - vibrant_before,
-                                config,
-                            ));
+                        let added = &mut state.scaled_vibrant_text_buffer[before..];
+                        for instance in added.iter_mut() {
+                            instance.clip_rect = phys_clip;
                         }
+                        band.push_vibrant(before as u32, added.len() as u32, config);
                         continue;
                     }
 
-                    // Scalable lane: SDF instances carry their clip in
-                    // clip_rect, so one contiguous range per phase band
-                    // suffices (finalized after the loop).
+                    // SDF instances take their clip from the text at
+                    // accumulation.
                     #[cfg(feature = "text-sdf")]
                     if text.draws_scalable(sdf_ready) {
+                        let before = state.scaled_sdf_text_buffer.len() as u32;
                         crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
                             state, resources, queue, text, scale,
                         )?;
+                        let after = state.scaled_sdf_text_buffer.len() as u32;
+                        band.push_glyphs(GlyphLane::Scalable, before, after - before);
                         continue;
                     }
 
-                    let plain_before = state.scaled_text_buffer.len() as u32;
-                    let styled_before = state.scaled_styled_text_buffer.len() as u32;
-
+                    let plain_before = state.scaled_text_buffer.len();
+                    let styled_before = state.scaled_styled_text_buffer.len();
                     crate::compositor::render::text_helpers::accumulate_text_instances(
                         state, resources, queue, text, scale,
                     )?;
-
-                    let plain_after = state.scaled_text_buffer.len() as u32;
-                    let styled_after = state.scaled_styled_text_buffer.len() as u32;
-
-                    // Set per-instance clip_rect for fragment-shader clipping
-                    let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-                    for i in (plain_before as usize)..(plain_after as usize) {
-                        state.scaled_text_buffer[i].clip_rect = phys_clip;
+                    let plain = &mut state.scaled_text_buffer[plain_before..];
+                    for instance in plain.iter_mut() {
+                        instance.clip_rect = phys_clip;
                     }
-                    for i in (styled_before as usize)..(styled_after as usize) {
-                        state.scaled_styled_text_buffer[i].clip_rect = phys_clip;
+                    band.push_glyphs(GlyphLane::Plain, plain_before as u32, plain.len() as u32);
+                    let styled = &mut state.scaled_styled_text_buffer[styled_before..];
+                    for instance in styled.iter_mut() {
+                        instance.clip_rect = phys_clip;
                     }
-
-                    // Track plain text clip groups
-                    if plain_after > plain_before && current_plain_clip != Some(text.clip_bounds) {
-                        if let Some(prev) = current_plain_clip {
-                            let count = plain_before - plain_group_start;
-                            if count > 0 {
-                                plain_groups.push((prev, plain_group_start, count));
-                            }
-                        }
-                        current_plain_clip = Some(text.clip_bounds);
-                        plain_group_start = plain_before;
-                    }
-
-                    // Track styled text clip groups
-                    if styled_after > styled_before && current_styled_clip != Some(text.clip_bounds)
-                    {
-                        if let Some(prev) = current_styled_clip {
-                            let count = styled_before - styled_group_start;
-                            if count > 0 {
-                                styled_groups.push((prev, styled_group_start, count));
-                            }
-                        }
-                        current_styled_clip = Some(text.clip_bounds);
-                        styled_group_start = styled_before;
-                    }
+                    band.push_glyphs(GlyphLane::Styled, styled_before as u32, styled.len() as u32);
                 }
 
-                // Finalize last groups
-                if let Some(bounds) = current_plain_clip {
-                    let count = state.scaled_text_buffer.len() as u32 - plain_group_start;
-                    if count > 0 {
-                        plain_groups.push((bounds, plain_group_start, count));
-                    }
-                }
-                if let Some(bounds) = current_styled_clip {
-                    let count = state.scaled_styled_text_buffer.len() as u32 - styled_group_start;
-                    if count > 0 {
-                        styled_groups.push((bounds, styled_group_start, count));
-                    }
-                }
-
-                #[cfg(feature = "text-sdf")]
-                {
-                    let sdf_end = state.scaled_sdf_text_buffer.len() as u32;
-                    if sdf_end > sdf_start {
-                        sdf_groups.push((None, sdf_start, sdf_end - sdf_start));
-                    }
-                }
-
-                Ok((plain_groups, styled_groups, sdf_groups, vibrant_groups))
+                Ok(band)
             };
 
         // Phase 0: main (non-scroll) text, one entry per z-band.
         {
-            let mut pg_bands = Vec::with_capacity(main_text_bands.len());
-            let mut sg_bands = Vec::with_capacity(main_text_bands.len());
-            let mut sdfg_bands = Vec::with_capacity(main_text_bands.len());
-            let mut vg_bands = Vec::with_capacity(main_text_bands.len());
+            let mut bands = Vec::with_capacity(main_text_bands.len());
             for band_text in &main_text_bands {
-                let (pg, sg, sdfg, vg) = accumulate_phase(
+                bands.push(accumulate_phase(
                     band_text,
                     &mut self.state,
                     self.resources
@@ -6233,24 +6089,14 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?,
                     queue,
                     scale,
-                )?;
-                pg_bands.push(pg);
-                sg_bands.push(sg);
-                sdfg_bands.push(sdfg);
-                vg_bands.push(vg);
+                )?);
             }
-            phase_plain_groups.push(pg_bands);
-            phase_styled_groups.push(sg_bands);
-            phase_sdf_groups.push(sdfg_bands);
-            phase_vibrant_groups.push(vg_bands);
+            phase_bands.push(bands);
         }
 
         // Accumulate scroll container text (per-key, per-band groups for RTT
         // rendering — each container is banded by its own cuts).
-        let mut scroll_text_phases: Vec<(
-            String,
-            Vec<(ClipGroups, ClipGroups, ClipGroups, VibrantGroups)>,
-        )> = Vec::new();
+        let mut scroll_text_phases: Vec<(String, Vec<BandText>)> = Vec::new();
         {
             // Group scroll text by container key
             let mut by_key: std::collections::HashMap<String, Vec<_>> =
@@ -6334,7 +6180,7 @@ impl Compositor {
                         t
                     })
                     .collect();
-                let (pg, sg, sdfg, _vg) = accumulate_phase(
+                let band = accumulate_phase(
                     &shifted,
                     &mut self.state,
                     self.resources
@@ -6356,9 +6202,7 @@ impl Compositor {
                     }
                     layer.cache_key = Some(h.finish());
                 }
-                group_ranges[gi].filter_text_plain = pg;
-                group_ranges[gi].filter_text_styled = sg;
-                group_ranges[gi].filter_text_sdf = sdfg;
+                group_ranges[gi].filter_text = band.into_glyph_runs();
             }
         }
 
@@ -6412,7 +6256,7 @@ impl Compositor {
                         t
                     })
                     .collect();
-                let (pg, sg, sdfg, _vg) = accumulate_phase(
+                group_ranges[gi].layer_text = accumulate_phase(
                     &shifted,
                     &mut self.state,
                     self.resources
@@ -6420,10 +6264,8 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?,
                     queue,
                     scale,
-                )?;
-                group_ranges[gi].layer_text_plain = pg;
-                group_ranges[gi].layer_text_styled = sg;
-                group_ranges[gi].layer_text_sdf = sdfg;
+                )?
+                .into_glyph_runs();
             }
         }
 
@@ -6444,12 +6286,9 @@ impl Compositor {
                 .get(layer)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut bands = Vec::with_capacity(cuts.len() + 1);
             for band_text in band_partition(this_text, cuts) {
-                let (pg, sg, sdfg, vg) = accumulate_phase(
+                bands.push(accumulate_phase(
                     &band_text,
                     &mut self.state,
                     self.resources
@@ -6457,28 +6296,18 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?,
                     queue,
                     scale,
-                )?;
-                pg_bands.push(pg);
-                sg_bands.push(sg);
-                sdfg_bands.push(sdfg);
-                vg_bands.push(vg);
+                )?);
             }
-            phase_plain_groups.push(pg_bands);
-            phase_styled_groups.push(sg_bands);
-            phase_sdf_groups.push(sdfg_bands);
-            phase_vibrant_groups.push(vg_bands);
+            phase_bands.push(bands);
         }
 
         // Shared-element phase text, banded by the shared cuts. Pushed after
         // the screen phases and before the overlays, matching the draw order.
         if has_shared_phase {
             let cuts = phase_cuts.shared.as_slice();
-            let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut bands = Vec::with_capacity(cuts.len() + 1);
             for band_text in band_partition(shared_text, cuts) {
-                let (pg, sg, sdfg, vg) = accumulate_phase(
+                bands.push(accumulate_phase(
                     &band_text,
                     &mut self.state,
                     self.resources
@@ -6486,16 +6315,9 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?,
                     queue,
                     scale,
-                )?;
-                pg_bands.push(pg);
-                sg_bands.push(sg);
-                sdfg_bands.push(sdfg);
-                vg_bands.push(vg);
+                )?);
             }
-            phase_plain_groups.push(pg_bands);
-            phase_styled_groups.push(sg_bands);
-            phase_sdf_groups.push(sdfg_bands);
-            phase_vibrant_groups.push(vg_bands);
+            phase_bands.push(bands);
         }
 
         // Phases after screen layers: per-overlay text, banded per overlay.
@@ -6518,12 +6340,9 @@ impl Compositor {
                 .get(overlay_idx)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let mut pg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut sdfg_bands = Vec::with_capacity(cuts.len() + 1);
-            let mut vg_bands = Vec::with_capacity(cuts.len() + 1);
+            let mut bands = Vec::with_capacity(cuts.len() + 1);
             for band_text in band_partition(this_text, cuts) {
-                let (pg, sg, sdfg, vg) = accumulate_phase(
+                bands.push(accumulate_phase(
                     &band_text,
                     &mut self.state,
                     self.resources
@@ -6531,16 +6350,9 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?,
                     queue,
                     scale,
-                )?;
-                pg_bands.push(pg);
-                sg_bands.push(sg);
-                sdfg_bands.push(sdfg);
-                vg_bands.push(vg);
+                )?);
             }
-            phase_plain_groups.push(pg_bands);
-            phase_styled_groups.push(sg_bands);
-            phase_sdf_groups.push(sdfg_bands);
-            phase_vibrant_groups.push(vg_bands);
+            phase_bands.push(bands);
         }
         // Text banded above every overlay this frame has no phase to draw in.
         self.state
@@ -6550,10 +6362,7 @@ impl Compositor {
         // The draw loops below index these as [main, screen layers, shared
         // elements, overlays] (each phase holding its z-bands) — accumulation
         // order must have produced exactly that.
-        debug_assert_eq!(phase_plain_groups.len(), num_phases);
-        debug_assert_eq!(phase_styled_groups.len(), num_phases);
-        debug_assert_eq!(phase_sdf_groups.len(), num_phases);
-        debug_assert_eq!(phase_vibrant_groups.len(), num_phases);
+        debug_assert_eq!(phase_bands.len(), num_phases);
 
         // =====================================================================
         // Z-NORMALIZE all accumulated instances once
@@ -6630,10 +6439,7 @@ impl Compositor {
         }
 
         Ok(ClippedTextPlan {
-            plain: phase_plain_groups,
-            styled: phase_styled_groups,
-            sdf: phase_sdf_groups,
-            vibrant: phase_vibrant_groups,
+            bands: phase_bands,
             scroll: scroll_text_phases,
         })
     }
@@ -7140,22 +6946,17 @@ impl Compositor {
                 }
 
                 #[cfg(feature = "text")]
-                if !gr.layer_text_plain.is_empty()
-                    || !gr.layer_text_styled.is_empty()
-                    || !gr.layer_text_sdf.is_empty()
-                {
+                if !gr.layer_text.is_empty() {
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    render_text_ranges_to_rtt(
+                    draw_glyph_runs(
                         resources,
                         &device,
                         encoder,
                         &scratch_view,
-                        &gr.layer_text_plain,
-                        &gr.layer_text_styled,
-                        &gr.layer_text_sdf,
+                        &gr.layer_text,
                         layer_w,
                         layer_h,
                     )?;
@@ -7566,22 +7367,17 @@ impl Compositor {
                     // Loads over the quad pass; uses a per-layer uniform so the RTT's
                     // viewport doesn't clobber the main text pass's (deferred writes).
                     #[cfg(feature = "text")]
-                    if !gr.filter_text_plain.is_empty()
-                        || !gr.filter_text_styled.is_empty()
-                        || !gr.filter_text_sdf.is_empty()
-                    {
+                    if !gr.filter_text.is_empty() {
                         let resources = self
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        render_text_ranges_to_rtt(
+                        draw_glyph_runs(
                             resources,
                             &device,
                             encoder,
                             &rtt_view,
-                            &gr.filter_text_plain,
-                            &gr.filter_text_styled,
-                            &gr.filter_text_sdf,
+                            &gr.filter_text,
                             rtt_w,
                             rtt_h,
                         )?;
@@ -8883,292 +8679,129 @@ impl Compositor {
     }
 
     /// No-`text` counterpart to the method below: nothing ever accumulates
-    /// into a [`ClippedTextPlan`] without the feature, so every phase's group
-    /// lists are empty and there is nothing to draw. Keeping the call valid
-    /// preserves the interleaved phase structure of `render_clipped_quads`
-    /// without a cfg island at each of its call sites.
+    /// into a [`ClippedTextPlan`] without the feature, so every band is
+    /// empty and there is nothing to draw. Keeping the call valid preserves
+    /// the interleaved phase structure of `render_clipped_quads` without a
+    /// cfg island at each of its call sites.
     #[cfg(not(feature = "text"))]
-    #[allow(clippy::too_many_arguments)]
     fn draw_clipped_text_phase(
         &mut self,
         _device: &wgpu::Device,
         _encoder: &mut wgpu::CommandEncoder,
         _target: &wgpu::TextureView,
-        _plain_groups: &[(Option<[f32; 4]>, u32, u32)],
-        _styled_groups: &[(Option<[f32; 4]>, u32, u32)],
-        _sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-        _vibrant_groups: &[(u32, u32, crate::api::text_content::VibrantTextConfig)],
+        _band: &BandText,
         _width: u32,
         _height: u32,
     ) -> Result<(), CompositorError> {
         Ok(())
     }
 
-    /// Draws pre-accumulated text instances for one phase of clipped rendering.
+    /// Draws one band of a clipped phase's pre-accumulated text into the
+    /// frame's target.
     ///
-    /// Text instances must already be in the GPU buffer (uploaded once for all phases).
-    /// Each phase's clip groups define scissor rects and instance ranges to draw.
+    /// Text instances must already be in the GPU buffers (uploaded once for
+    /// all phases).
     #[cfg(feature = "text")]
-    #[allow(clippy::too_many_arguments)]
     fn draw_clipped_text_phase(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        plain_groups: &[(Option<[f32; 4]>, u32, u32)],
-        styled_groups: &[(Option<[f32; 4]>, u32, u32)],
-        sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
-        vibrant_groups: &[(u32, u32, crate::api::text_content::VibrantTextConfig)],
+        band: &BandText,
         width: u32,
         height: u32,
     ) -> Result<(), CompositorError> {
-        #[cfg(not(feature = "text-sdf"))]
-        let _ = sdf_groups; // scalable text fell back to the raster lanes
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
         let queue = self
             .state
             .stored_queue
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-
-        // Draw plain text groups
-        if !plain_groups.is_empty() {
-            let text_pipeline = resources
-                .text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let glyph_atlas = resources
-                .glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let text_instance_buffer = resources
-                .text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            let text_uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-                .with_blend_space(crate::backend::BlendSpace::of_format(
-                    resources.sdf_pipeline.surface_format(),
-                ));
-            let text_uniform_bind_group =
-                text_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-            let atlas_bind_group =
-                text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-            #[cfg(feature = "gpu-profiler")]
-            let query = self
-                .gpu_timestamps
-                .as_ref()
-                .map(|ts| ts.begin_pass_query("clipped_text", encoder));
-            #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query
-                .as_ref()
-                .and_then(|q| q.render_pass_timestamp_writes());
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clipped Text Phase"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: {
-                    #[cfg(feature = "gpu-profiler")]
-                    {
-                        timestamp_writes
-                    }
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    {
-                        None
-                    }
-                },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-
-            for &(_clip_bounds, start, count) in plain_groups {
-                text_instance_buffer.draw(&mut render_pass, start..start + count);
-            }
-            drop(render_pass);
-
-            #[cfg(feature = "gpu-profiler")]
-            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                ts.end_query(encoder, query);
-            }
-        }
-
-        // Draw styled text groups
-        if !styled_groups.is_empty() {
-            let styled_pipeline = resources
-                .styled_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let glyph_atlas = resources
-                .glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let styled_instance_buffer = resources
-                .styled_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            let text_uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-                .with_blend_space(crate::backend::BlendSpace::of_format(
-                    resources.sdf_pipeline.surface_format(),
-                ));
-            let text_uniform_bind_group =
-                styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-            let atlas_bind_group =
-                styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-            #[cfg(feature = "gpu-profiler")]
-            let query = self
-                .gpu_timestamps
-                .as_ref()
-                .map(|ts| ts.begin_pass_query("clipped_styled_text", encoder));
-            #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query
-                .as_ref()
-                .and_then(|q| q.render_pass_timestamp_writes());
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clipped Styled Text Phase"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: {
-                    #[cfg(feature = "gpu-profiler")]
-                    {
-                        timestamp_writes
-                    }
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    {
-                        None
-                    }
-                },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-
-            for &(_clip_bounds, start, count) in styled_groups {
-                styled_instance_buffer.draw(&mut render_pass, start..start + count);
-            }
-            drop(render_pass);
-
-            #[cfg(feature = "gpu-profiler")]
-            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                ts.end_query(encoder, query);
-            }
-        }
-
-        // Draw SDF (scalable) text groups
-        #[cfg(feature = "text-sdf")]
-        if !sdf_groups.is_empty() {
-            let sdf_text_pipeline = resources
-                .sdf_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let sdf_atlas = resources
-                .sdf_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let sdf_instance_buffer = resources
-                .sdf_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-                [width as f32, height as f32],
-                [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-                4.0, // SDF range - should match generator config
-            )
-            .with_blend_space(crate::backend::BlendSpace::of_format(
-                resources.sdf_pipeline.surface_format(),
-            ));
-            let sdf_text_uniform_bind_group =
-                sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
-
-            let atlas_bind_group =
-                sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Clipped SDF Text Phase"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-
-            for &(_clip_bounds, start, count) in sdf_groups {
-                sdf_instance_buffer.draw(&mut render_pass, start..start + count);
-            }
-        }
-
-        // Draw vibrant text groups
-        for &(start, count, ref config) in vibrant_groups {
-            if count == 0 {
-                continue;
-            }
-
-            // Render vibrant text instances
-            self.render_vibrant_text_instance_range(
-                device,
-                &queue,
-                encoder,
-                target,
-                start,
-                count,
-                GlyphSource::Frame,
-                config,
-                None,
-                width,
-                height,
-                [0.0, 0.0],
-            )?;
-        }
-
+        self.draw_text_runs(
+            device,
+            &queue,
+            encoder,
+            target,
+            band,
+            width,
+            height,
+            [0.0, 0.0],
+        )?;
         self.finalize_frame_tracker();
+        Ok(())
+    }
+
+    /// Draws a band's text runs, in order, into `target`, projected onto
+    /// `width` × `height` with `viewport_offset` subtracted from positions.
+    /// A glyph run draws in a pass of its lane's pipeline; a vibrant line
+    /// draws after a copy of the target as it stands, so it adapts to all
+    /// that was drawn before it.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_runs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        band: &BandText,
+        width: u32,
+        height: u32,
+        viewport_offset: [f32; 2],
+    ) -> Result<(), CompositorError> {
+        for run in band.runs() {
+            match run {
+                TextRun::Glyphs(glyphs) => {
+                    #[cfg(feature = "gpu-profiler")]
+                    let query = self
+                        .gpu_timestamps
+                        .as_ref()
+                        .map(|ts| ts.begin_pass_query(glyphs.lane.label(), encoder));
+                    #[cfg(feature = "gpu-profiler")]
+                    let timestamp_writes = query
+                        .as_ref()
+                        .and_then(|q| q.render_pass_timestamp_writes());
+                    #[cfg(not(feature = "gpu-profiler"))]
+                    let timestamp_writes = None;
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    draw_glyph_run(
+                        resources,
+                        device,
+                        encoder,
+                        target,
+                        *glyphs,
+                        width,
+                        height,
+                        viewport_offset,
+                        timestamp_writes,
+                    )?;
+                    #[cfg(feature = "gpu-profiler")]
+                    if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                        ts.end_query(encoder, query);
+                    }
+                }
+                TextRun::Vibrant(lines) => {
+                    for &(start, count, ref config) in lines {
+                        self.render_vibrant_text_instance_range(
+                            device,
+                            queue,
+                            encoder,
+                            target,
+                            start,
+                            count,
+                            GlyphSource::Frame,
+                            config,
+                            None,
+                            width,
+                            height,
+                            viewport_offset,
+                        )?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -11768,189 +11401,112 @@ impl Compositor {
     }
 }
 
-/// Renders plain and styled text groups to an arbitrary target texture.
+/// Draws one run of glyphs into `target`, over what it holds, in a pass of
+/// the run's lane projected onto `width` × `height` with `viewport_offset`
+/// subtracted from glyph positions.
 ///
-/// Free function to avoid borrow conflicts when rendering text to RTT
-/// targets. Vibrant text is not handled here — it needs `&mut Compositor`
-/// to copy the target for backdrop sampling, so the Phase 0b caller runs it
-/// directly after this.
+/// The pass binds uniforms of its own (`create_uniform_bind_group`): targets
+/// differ in size and a frame has no bound on them, so they cannot take the
+/// pipelines' fixed per-frame slots. A free function, so a caller can draw
+/// while it holds other parts of the compositor.
 #[cfg(feature = "text")]
 #[allow(clippy::too_many_arguments)]
-fn render_text_groups_to_target(
+fn draw_glyph_run(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
-    plain_groups: &[(Option<[f32; 4]>, u32, u32)],
-    styled_groups: &[(Option<[f32; 4]>, u32, u32)],
-    sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
+    run: GlyphRun,
     width: u32,
     height: u32,
     viewport_offset: [f32; 2],
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> Result<(), CompositorError> {
-    #[cfg(not(feature = "text-sdf"))]
-    let _ = sdf_groups; // scalable text fell back to the raster lanes
-    // Plain text
-    if !plain_groups.is_empty() {
-        let text_pipeline = resources
-            .text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources
-            .text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let text_uniforms =
-            crate::TextUniforms::new([width as f32, height as f32], viewport_offset)
-                .with_blend_space(crate::backend::BlendSpace::of_format(
-                    resources.sdf_pipeline.surface_format(),
-                ));
-        let text_uniform_bind_group =
-            text_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Content Layer Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip_bounds, start, count) in plain_groups {
-            text_instance_buffer.draw(&mut render_pass, start..start + count);
+    let viewport = [width as f32, height as f32];
+    let blend_space =
+        crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format());
+    let instances = run.start..run.start + run.count;
+    let label = run.lane.label();
+    match run.lane {
+        GlyphLane::Plain => {
+            let pipeline = resources
+                .text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let buffer = resources
+                .text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms =
+                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            pass.set_pipeline(pipeline.pipeline());
+            pass.set_bind_group(0, &uniform_bind_group, &[]);
+            pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+            buffer.draw(&mut pass, instances);
+        }
+        GlyphLane::Styled => {
+            let pipeline = resources
+                .styled_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let buffer = resources
+                .styled_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms =
+                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            pass.set_pipeline(pipeline.pipeline());
+            pass.set_bind_group(0, &uniform_bind_group, &[]);
+            pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+            buffer.draw(&mut pass, instances);
+        }
+        #[cfg(feature = "text-sdf")]
+        GlyphLane::Scalable => {
+            let pipeline = resources
+                .sdf_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .sdf_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let buffer = resources
+                .sdf_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+                viewport,
+                [atlas.size() as f32, atlas.size() as f32],
+                4.0, // SDF range - should match generator config
+            )
+            .with_blend_space(blend_space)
+            .with_viewport_offset(viewport_offset);
+            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            pass.set_pipeline(pipeline.pipeline());
+            pass.set_bind_group(0, &uniform_bind_group, &[]);
+            pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+            buffer.draw(&mut pass, instances);
         }
     }
-
-    // Styled text
-    if !styled_groups.is_empty() {
-        let styled_pipeline = resources
-            .styled_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let styled_instance_buffer = resources
-            .styled_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let text_uniforms =
-            crate::TextUniforms::new([width as f32, height as f32], viewport_offset)
-                .with_blend_space(crate::backend::BlendSpace::of_format(
-                    resources.sdf_pipeline.surface_format(),
-                ));
-        let text_uniform_bind_group =
-            styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Content Layer Styled Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip_bounds, start, count) in styled_groups {
-            styled_instance_buffer.draw(&mut render_pass, start..start + count);
-        }
-    }
-
-    // SDF (scalable) text
-    #[cfg(feature = "text-sdf")]
-    if !sdf_groups.is_empty() {
-        let sdf_text_pipeline = resources
-            .sdf_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let sdf_atlas = resources
-            .sdf_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_instance_buffer = resources
-            .sdf_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-            [width as f32, height as f32],
-            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-            4.0, // SDF range - should match generator config
-        )
-        .with_blend_space(crate::backend::BlendSpace::of_format(
-            resources.sdf_pipeline.surface_format(),
-        ))
-        .with_viewport_offset(viewport_offset);
-        let sdf_text_uniform_bind_group =
-            sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
-
-        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Content Layer SDF Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip_bounds, start, count) in sdf_groups {
-            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
-        }
-    }
-
     Ok(())
 }
 
@@ -12008,190 +11564,63 @@ fn clear_to_transparent(
     });
 }
 
-/// Renders pre-accumulated glyph runs into an offscreen RTT in RTT-local space.
-///
-/// The text-into-a-subtree-RTT primitive: `plain_groups`/`styled_groups` are
-/// `(clip, start, count)` ranges into the shared text instance buffers whose
-/// positions were already shifted into the target's local space, and
-/// `(width, height)` is the RTT's size, used as the projection viewport. Draws
-/// with `LoadOp::Load`, so it composites over content already in the target (the
-/// layer's quad pass).
-///
-/// Each pass binds uniforms of its own (`create_uniform_bind_group`): a
-/// layer's viewport differs from the main pass's, and a frame has no bound on
-/// its layers, so they cannot take the pipelines' fixed per-frame slots.
-///
-/// The layer-filter arm is the first caller; the alpha-mask arm (whose RTT text
-/// is the analogous follow-up) can adopt it unchanged — only its CPU-side text
-/// association and mask-clip semantics differ.
+/// A pass over `target`, loading what it holds, whose viewport is the
+/// `viewport` (width, height) at its top-left.
 #[cfg(feature = "text")]
-#[allow(clippy::too_many_arguments)]
-fn render_text_ranges_to_rtt(
+fn glyph_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    label: &'static str,
+    viewport: [f32; 2],
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_viewport(0.0, 0.0, viewport[0], viewport[1], 0.0, 1.0);
+    pass
+}
+
+/// Draws glyph runs, in order, into an offscreen layer in its local space,
+/// over what the layer holds (its quad pass). `(width, height)` is the
+/// layer's size, its projection viewport; positions were shifted into its
+/// space at accumulation, so the viewport offset is zero.
+#[cfg(feature = "text")]
+fn draw_glyph_runs(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
-    plain_groups: &[(Option<[f32; 4]>, u32, u32)],
-    styled_groups: &[(Option<[f32; 4]>, u32, u32)],
-    sdf_groups: &[(Option<[f32; 4]>, u32, u32)],
+    runs: &[GlyphRun],
     width: u32,
     height: u32,
 ) -> Result<(), CompositorError> {
-    #[cfg(not(feature = "text-sdf"))]
-    let _ = sdf_groups; // scalable text fell back to the raster lanes
-    let uniforms = crate::TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-        .with_blend_space(crate::backend::BlendSpace::of_format(
-            resources.sdf_pipeline.surface_format(),
-        ));
-
-    // Plain text.
-    if !plain_groups.is_empty() {
-        let text_pipeline = resources
-            .text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources
-            .text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
-
-        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Layer Filter Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip, start, count) in plain_groups {
-            text_instance_buffer.draw(&mut render_pass, start..start + count);
-        }
+    for &run in runs {
+        draw_glyph_run(
+            resources,
+            device,
+            encoder,
+            target,
+            run,
+            width,
+            height,
+            [0.0, 0.0],
+            None,
+        )?;
     }
-
-    // Styled text (shadow / outline).
-    if !styled_groups.is_empty() {
-        let styled_pipeline = resources
-            .styled_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let styled_instance_buffer = resources
-            .styled_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &uniforms);
-
-        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Layer Filter Styled Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip, start, count) in styled_groups {
-            styled_instance_buffer.draw(&mut render_pass, start..start + count);
-        }
-    }
-
-    // SDF (scalable) text. Positions were pre-shifted to RTT-local space, so
-    // the viewport offset stays zero (matching the raster passes above).
-    #[cfg(feature = "text-sdf")]
-    if !sdf_groups.is_empty() {
-        let sdf_text_pipeline = resources
-            .sdf_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let sdf_atlas = resources
-            .sdf_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_instance_buffer = resources
-            .sdf_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-            [width as f32, height as f32],
-            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-            4.0, // SDF range - should match generator config
-        )
-        .with_blend_space(crate::backend::BlendSpace::of_format(
-            resources.sdf_pipeline.surface_format(),
-        ));
-        let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
-
-        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Layer Filter SDF Text RTT"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-
-        for &(_clip, start, count) in sdf_groups {
-            sdf_instance_buffer.draw(&mut render_pass, start..start + count);
-        }
-    }
-
     Ok(())
 }
 
