@@ -20,6 +20,8 @@ use crate::compositor::state::{CompositorState, QueuedText};
 #[cfg(feature = "text")]
 use crate::compositor::state::{EditTextRecord, TextHitCache};
 #[cfg(feature = "text")]
+use crate::compositor::state::{RenderBatch, SortedRenderData};
+#[cfg(feature = "text")]
 use crate::text::instance_cache::{CachedInstances, ContentHashParams, compute_content_hash};
 use crate::text::snap::snap_origin;
 
@@ -280,7 +282,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
 /// whose bytes match what it last uploaded writes nothing, so a frame of
 /// unchanged text costs no upload.
 #[cfg(feature = "text")]
-pub(crate) fn upload_text_instances(
+fn upload_text_instances(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
     device: &wgpu::Device,
@@ -757,40 +759,84 @@ pub(crate) fn generate_edit_decoration_quads(
     quads
 }
 
-/// Converts old-style batch ranges to the unified TextBatchRange format.
+/// Readies a z-sorted frame's text for drawing: accumulates every text
+/// batch's glyphs into the frame's instance buffers, uploads them with z
+/// normalised over the frame's range, and returns each text batch's ranges
+/// by batch index.
 ///
-/// The old format uses separate vectors for text and vibrant text ranges:
-/// - `text_batch_ranges`: `Vec<(batch_idx, plain_start, plain_count, styled_start, styled_count)>`
-/// - `vibrant_batch_ranges`: `Vec<(batch_idx, start, count, config)>`
-///
-/// This function merges them into a single `HashMap<batch_idx, TextBatchRange>`.
+/// Every text batch gets an entry, even one whose text draws no glyph (an
+/// empty or all-space label): whoever draws the batches looks each one up.
 #[cfg(feature = "text")]
-pub(crate) fn convert_batch_ranges(
-    text_batch_ranges: &[(usize, u32, u32, u32, u32)],
-    vibrant_batch_ranges: &[(usize, u32, u32, crate::api::text_content::VibrantTextConfig)],
-) -> HashMap<usize, TextBatchRange> {
-    let mut result: HashMap<usize, TextBatchRange> = HashMap::new();
+pub(crate) fn prepare_batch_text(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    render_data: &SortedRenderData,
+    scale: f32,
+) -> Result<HashMap<usize, TextBatchRange>, CompositorError> {
+    state.scaled_text_buffer.clear();
+    state.scaled_styled_text_buffer.clear();
+    state.scaled_vibrant_text_buffer.clear();
+    state.text_instance_cache.advance_frame();
 
-    // Add text batch ranges
-    for &(batch_idx, plain_start, plain_count, styled_start, styled_count) in text_batch_ranges {
-        let entry = result.entry(batch_idx).or_default();
-        if plain_count > 0 {
-            entry.plain = Some((plain_start, plain_count));
-        }
-        if styled_count > 0 {
-            entry.styled = Some((styled_start, styled_count));
-        }
+    let mut ranges = HashMap::new();
+    for (index, batch) in render_data.batches.iter().enumerate() {
+        let range = match batch {
+            RenderBatch::Quads { .. } => continue,
+            RenderBatch::Text(texts) => {
+                let plain_start = state.scaled_text_buffer.len() as u32;
+                let styled_start = state.scaled_styled_text_buffer.len() as u32;
+                for text in texts {
+                    accumulate_text_instances(state, resources, queue, text, scale)?;
+                }
+                TextBatchRange {
+                    plain: filled(plain_start, state.scaled_text_buffer.len()),
+                    styled: filled(styled_start, state.scaled_styled_text_buffer.len()),
+                    ..TextBatchRange::default()
+                }
+            }
+            RenderBatch::VibrantText { texts, .. } => {
+                let start = state.scaled_vibrant_text_buffer.len() as u32;
+                for text in texts {
+                    accumulate_vibrant_text_instances(state, resources, queue, text, scale)?;
+                }
+                TextBatchRange {
+                    vibrant: filled(start, state.scaled_vibrant_text_buffer.len()),
+                    ..TextBatchRange::default()
+                }
+            }
+        };
+        ranges.insert(index, range);
     }
 
-    // Add vibrant batch ranges
-    for &(batch_idx, start, count, _config) in vibrant_batch_ranges {
-        let entry = result.entry(batch_idx).or_default();
-        if count > 0 {
-            entry.vibrant = Some((start, count));
-        }
-    }
+    let bytes_uploaded = upload_text_instances(
+        state,
+        resources,
+        device,
+        queue,
+        render_data.min_z,
+        render_data.max_z,
+    )?;
+    let cache_stats = state.text_instance_cache.frame_stats();
+    tracing::debug!(
+        hits = cache_stats.hits,
+        misses = cache_stats.misses,
+        stale = cache_stats.stale_misses,
+        new = cache_stats.misses - cache_stats.stale_misses,
+        entries = cache_stats.entries,
+        bytes_uploaded,
+        "text cache"
+    );
+    Ok(ranges)
+}
 
-    result
+/// The instances a batch appended from `start` to a buffer now `len` long,
+/// as `(start, count)`, or `None` when it appended none.
+#[cfg(feature = "text")]
+fn filled(start: u32, len: usize) -> Option<(u32, u32)> {
+    let count = len as u32 - start;
+    (count > 0).then_some((start, count))
 }
 
 /// Truncate a string for logging — show first 40 chars.

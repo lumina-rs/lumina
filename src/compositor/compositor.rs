@@ -2700,12 +2700,6 @@ impl Compositor {
                 }
             }
 
-            // =========================================================================
-            // PRE-PASS: Accumulate ALL text glyph instances BEFORE any render passes
-            // =========================================================================
-            // This is critical because buffer writes are immediate but render passes
-            // are deferred. Without this pre-pass, each text batch would overwrite the
-            // previous batch's data in the instance buffer.
             let device = self
                 .state
                 .stored_device
@@ -2717,288 +2711,19 @@ impl Compositor {
                 .clone()
                 .ok_or(CompositorError::NotInitialized)?;
 
-            // Collect text batch ranges: (batch_index, plain_start, plain_count, styled_start, styled_count)
-            // A batch may have both plain and styled text, tracked separately
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            // Collect vibrant text batch ranges: (batch_index, start, count, config)
-            let mut vibrant_batch_ranges: Vec<(
-                usize,
-                u32,
-                u32,
-                crate::api::text_content::VibrantTextConfig,
-            )> = Vec::new();
-            self.state.scaled_text_buffer.clear();
-            self.state.scaled_styled_text_buffer.clear();
-            self.state.scaled_vibrant_text_buffer.clear();
-
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(text_items) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-
-                        // Accumulate glyph instances for this batch, separating plain from styled
-                        for text in text_items {
-                            let resources = self
-                                .resources
-                                .as_mut()
-                                .ok_or(CompositorError::NotInitialized)?;
-                            let text_renderer = resources
-                                .text_renderer
-                                .as_mut()
-                                .ok_or(CompositorError::TextNotEnabled)?;
-                            let glyph_atlas = resources
-                                .glyph_atlas
-                                .as_mut()
-                                .ok_or(CompositorError::TextNotEnabled)?;
-
-                            let buffer =
-                                crate::compositor::render::text_helpers::create_text_buffer(
-                                    text_renderer,
-                                    text,
-                                );
-
-                            let z = text.z_index;
-
-                            // Subtree scale: scale glyph quads relative to text origin
-                            let ts = text.text_scale;
-                            let has_ts = (ts - 1.0).abs() >= 0.001;
-                            let origin = text.position;
-
-                            if let Some(mut style) = text.style {
-                                // Styled text - uses different buffer and pipeline
-                                style.letter_spacing = text.letter_spacing;
-                                let instances = text_renderer.prepare_buffer_styled(
-                                    &buffer,
-                                    glyph_atlas,
-                                    &queue,
-                                    text.position,
-                                    style,
-                                );
-
-                                if (scale - 1.0).abs() >= 0.001 {
-                                    self.state.scaled_styled_text_buffer.extend(
-                                        instances.iter().map(|i| {
-                                            let base = if has_ts {
-                                                crate::compositor::render::text::scale_styled_glyph(
-                                                    i, ts, origin,
-                                                )
-                                            } else {
-                                                *i
-                                            };
-                                            let mut scaled = base.scaled(scale);
-                                            scaled.z_index[0] = z;
-                                            scaled
-                                        }),
-                                    );
-                                } else {
-                                    self.state
-                                        .scaled_styled_text_buffer
-                                        .extend(instances.into_iter().map(|mut i| {
-                                        if has_ts {
-                                            i = crate::compositor::render::text::scale_styled_glyph(
-                                                &i, ts, origin,
-                                            );
-                                        }
-                                        i.z_index[0] = z;
-                                        i
-                                    }));
-                                }
-                            } else {
-                                // Plain text
-                                let instances = text_renderer.prepare_buffer_spaced(
-                                    &buffer,
-                                    glyph_atlas,
-                                    &queue,
-                                    text.position,
-                                    text.color.into(),
-                                    text.letter_spacing,
-                                );
-
-                                if (scale - 1.0).abs() >= 0.001 {
-                                    self.state.scaled_text_buffer.extend(instances.iter().map(
-                                        |i| {
-                                            let base = if has_ts {
-                                                crate::compositor::render::text::scale_plain_glyph(
-                                                    i, ts, origin,
-                                                )
-                                            } else {
-                                                *i
-                                            };
-                                            let mut scaled = base.scaled(scale);
-                                            scaled.z_index[0] = z;
-                                            scaled
-                                        },
-                                    ));
-                                } else {
-                                    self.state
-                                        .scaled_text_buffer
-                                        .extend(instances.into_iter().map(|mut i| {
-                                        if has_ts {
-                                            i = crate::compositor::render::text::scale_plain_glyph(
-                                                &i, ts, origin,
-                                            );
-                                        }
-                                        i.z_index[0] = z;
-                                        i
-                                    }));
-                                }
-                            }
-                        }
-
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count =
-                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((
-                                batch_idx,
-                                plain_start,
-                                plain_count,
-                                styled_start,
-                                styled_count,
-                            ));
-                        }
-                    }
-                    RenderBatch::VibrantText {
-                        config,
-                        texts: text_items,
-                    } => {
-                        let vibrant_start = self.state.scaled_vibrant_text_buffer.len() as u32;
-
-                        for text in text_items {
-                            let resources = self
-                                .resources
-                                .as_mut()
-                                .ok_or(CompositorError::NotInitialized)?;
-                            let text_renderer = resources
-                                .text_renderer
-                                .as_mut()
-                                .ok_or(CompositorError::TextNotEnabled)?;
-                            let glyph_atlas = resources
-                                .glyph_atlas
-                                .as_mut()
-                                .ok_or(CompositorError::TextNotEnabled)?;
-
-                            let buffer =
-                                crate::compositor::render::text_helpers::create_text_buffer(
-                                    text_renderer,
-                                    text,
-                                );
-
-                            let instances = text_renderer.prepare_buffer_spaced(
-                                &buffer,
-                                glyph_atlas,
-                                &queue,
-                                text.position,
-                                text.color.into(),
-                                text.letter_spacing,
-                            );
-
-                            let ts = text.text_scale;
-                            let has_ts = (ts - 1.0).abs() >= 0.001;
-                            let origin = text.position;
-                            let z = text.z_index;
-                            if (scale - 1.0).abs() >= 0.001 {
-                                self.state
-                                    .scaled_vibrant_text_buffer
-                                    .extend(instances.iter().map(|i| {
-                                        let base = if has_ts {
-                                            crate::compositor::render::text::scale_plain_glyph(
-                                                i, ts, origin,
-                                            )
-                                        } else {
-                                            *i
-                                        };
-                                        let mut scaled = base.scaled(scale);
-                                        scaled.z_index[0] = z;
-                                        scaled
-                                    }));
-                            } else {
-                                self.state.scaled_vibrant_text_buffer.extend(
-                                    instances.into_iter().map(|mut i| {
-                                        if has_ts {
-                                            i = crate::compositor::render::text::scale_plain_glyph(
-                                                &i, ts, origin,
-                                            );
-                                        }
-                                        i.z_index[0] = z;
-                                        i
-                                    }),
-                                );
-                            }
-                        }
-
-                        let vibrant_count =
-                            self.state.scaled_vibrant_text_buffer.len() as u32 - vibrant_start;
-                        if vibrant_count > 0 {
-                            vibrant_batch_ranges.push((
-                                batch_idx,
-                                vibrant_start,
-                                vibrant_count,
-                                *config,
-                            ));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {
-                        // Quads are handled separately - already uploaded to GPU
-                    }
-                }
-            }
-
-            // Normalize z_index values and upload ALL text instances ONCE
-            let max_z = render_data.max_z;
-            let z_scale = if max_z > 0.0 { 0.999 / max_z } else { 1.0 };
-
-            // Upload plain text instances
-            if !self.state.scaled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_text_buffer {
-                    inst.z_index[0] *= z_scale;
-                }
-
-                trace_text_upload(self.state.scaled_text_buffer.len() as u32, "plain");
+            // Every batch's glyphs are written before any pass is recorded:
+            // buffer writes are immediate and passes deferred, so glyphs
+            // written between passes would clobber the batch before them.
+            let text_ranges = crate::compositor::render::text_helpers::prepare_batch_text(
+                &mut self.state,
                 self.resources
                     .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?
-                    .text_instance_buffer
-                    .as_mut()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .upload(&device, &queue, &self.state.scaled_text_buffer);
-            }
-
-            // Upload styled text instances
-            if !self.state.scaled_styled_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_styled_text_buffer {
-                    inst.z_index[0] *= z_scale;
-                }
-
-                trace_text_upload(self.state.scaled_styled_text_buffer.len() as u32, "styled");
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?
-                    .styled_text_instance_buffer
-                    .as_mut()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .upload(&device, &queue, &self.state.scaled_styled_text_buffer);
-            }
-
-            // Upload vibrant text instances
-            if !self.state.scaled_vibrant_text_buffer.is_empty() {
-                for inst in &mut self.state.scaled_vibrant_text_buffer {
-                    inst.z_index[0] *= z_scale;
-                }
-
-                trace_text_upload(
-                    self.state.scaled_vibrant_text_buffer.len() as u32,
-                    "vibrant",
-                );
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?
-                    .vibrant_text_instance_buffer
-                    .as_mut()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .upload(&device, &queue, &self.state.scaled_vibrant_text_buffer);
-            }
+                    .ok_or(CompositorError::NotInitialized)?,
+                &device,
+                &queue,
+                &render_data,
+                scale,
+            )?;
 
             // =========================================================================
             // RENDER PASS: Interleave quad, text, and vibrant text batches in z-order
@@ -3007,10 +2732,9 @@ impl Compositor {
             // a clear color at all: `None` draws over what the target holds.
             let mut first_batch = true;
             let first_clear = clear_color.is_some();
-            let mut text_range_idx = 0;
-            let mut vibrant_range_idx = 0;
 
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
+                let ranges = text_ranges.get(&batch_idx).cloned().unwrap_or_default();
                 match batch {
                     RenderBatch::Quads { start, count } => {
                         self.render_quad_batch_to_view(
@@ -3027,75 +2751,53 @@ impl Compositor {
                         first_batch = false;
                     }
                     RenderBatch::Text(_) => {
-                        // Find the pre-computed ranges for this text batch
-                        if text_range_idx < text_batch_ranges.len() {
-                            let (
-                                range_batch_idx,
-                                plain_start,
-                                plain_count,
-                                styled_start,
-                                styled_count,
-                            ) = text_batch_ranges[text_range_idx];
-                            if range_batch_idx == batch_idx {
-                                // Render plain text instances
-                                if plain_count > 0 {
-                                    self.render_text_instance_range(
-                                        &device,
-                                        encoder,
-                                        target,
-                                        plain_start,
-                                        plain_count,
-                                        wgpu_clear_color,
-                                        first_batch && first_clear,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                                // Render styled text instances
-                                if styled_count > 0 {
-                                    self.render_styled_text_instance_range(
-                                        &device,
-                                        encoder,
-                                        target,
-                                        styled_start,
-                                        styled_count,
-                                        GlyphSource::Frame,
-                                        wgpu_clear_color,
-                                        first_batch && first_clear,
-                                        width,
-                                        height,
-                                    )?;
-                                    first_batch = false;
-                                }
-                            }
-                            text_range_idx += 1;
+                        if let Some((start, count)) = ranges.plain {
+                            self.render_text_instance_range(
+                                &device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                wgpu_clear_color,
+                                first_batch && first_clear,
+                                width,
+                                height,
+                            )?;
+                            first_batch = false;
+                        }
+                        if let Some((start, count)) = ranges.styled {
+                            self.render_styled_text_instance_range(
+                                &device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                GlyphSource::Frame,
+                                wgpu_clear_color,
+                                first_batch && first_clear,
+                                width,
+                                height,
+                            )?;
+                            first_batch = false;
                         }
                     }
-                    RenderBatch::VibrantText { .. } => {
-                        // Find the pre-computed ranges for this vibrant text batch
-                        if vibrant_range_idx < vibrant_batch_ranges.len() {
-                            let (range_batch_idx, start, count, config) =
-                                vibrant_batch_ranges[vibrant_range_idx];
-                            if range_batch_idx == batch_idx && count > 0 {
-                                // Render vibrant text instances from pre-accumulated buffer
-                                self.render_vibrant_text_instance_range(
-                                    &device,
-                                    &queue,
-                                    encoder,
-                                    target,
-                                    start,
-                                    count,
-                                    GlyphSource::Frame,
-                                    &config,
-                                    (first_batch && first_clear).then_some(wgpu_clear_color),
-                                    width,
-                                    height,
-                                    [0.0, 0.0],
-                                )?;
-                                first_batch = false;
-                            }
-                            vibrant_range_idx += 1;
+                    RenderBatch::VibrantText { config, .. } => {
+                        if let Some((start, count)) = ranges.vibrant {
+                            self.render_vibrant_text_instance_range(
+                                &device,
+                                &queue,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                GlyphSource::Frame,
+                                config,
+                                (first_batch && first_clear).then_some(wgpu_clear_color),
+                                width,
+                                height,
+                                [0.0, 0.0],
+                            )?;
+                            first_batch = false;
                         }
                     }
                 }

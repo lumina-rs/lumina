@@ -700,7 +700,7 @@ impl Compositor {
         // =========================================================================
         #[cfg(feature = "text")]
         {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
+            use crate::compositor::state::SortedRenderData;
 
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
@@ -770,108 +770,16 @@ impl Compositor {
                 }
             }
 
-            // =========================================================================
-            // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
-            // =========================================================================
-            self.state.scaled_text_buffer.clear();
-            self.state.scaled_styled_text_buffer.clear();
-            self.state.scaled_vibrant_text_buffer.clear();
-            self.state.text_instance_cache.advance_frame();
-
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(
-                usize,
-                u32,
-                u32,
-                crate::api::text_content::VibrantTextConfig,
-            )> = Vec::new();
-
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(texts) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count =
-                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((
-                                batch_idx,
-                                plain_start,
-                                plain_count,
-                                styled_start,
-                                styled_count,
-                            ));
-                        }
-                    }
-                    RenderBatch::VibrantText { config, texts } => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                }
-            }
-
-            let text_bytes_uploaded = text_helpers::upload_text_instances(
+            let text_ranges = text_helpers::prepare_batch_text(
                 &mut self.state,
                 self.resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?,
                 device,
                 queue,
-                render_data.min_z,
-                render_data.max_z,
+                &render_data,
+                scale,
             )?;
-
-            // =========================================================================
-            // EXECUTE PLAN: Use unified executor for rendering
-            // =========================================================================
-
-            // Convert batch ranges to executor format
-            {
-                let cache_stats = self.state.text_instance_cache.frame_stats();
-                tracing::debug!(
-                    hits = cache_stats.hits,
-                    misses = cache_stats.misses,
-                    stale = cache_stats.stale_misses,
-                    new = cache_stats.misses - cache_stats.stale_misses,
-                    entries = cache_stats.entries,
-                    bytes_uploaded = text_bytes_uploaded,
-                    "text cache"
-                );
-            }
-
-            let text_ranges =
-                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             // Build occlusion tracker from sorted quads
             let occlusion = if self.occlusion_culling_enabled() {
@@ -1048,7 +956,7 @@ impl Compositor {
         // =========================================================================
         #[cfg(feature = "text")]
         let (render_data, text_ranges) = {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
+            use crate::compositor::state::SortedRenderData;
 
             // Include ALL text (vibrant and non-vibrant) in z-sorted batches
             let all_text = std::mem::take(&mut self.state.queued_text);
@@ -1117,101 +1025,16 @@ impl Compositor {
                 }
             }
 
-            // PRE-PASS: Accumulate ALL text glyph instances using shared helpers
-            self.state.scaled_text_buffer.clear();
-            self.state.scaled_styled_text_buffer.clear();
-            self.state.scaled_vibrant_text_buffer.clear();
-            self.state.text_instance_cache.advance_frame();
-
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(
-                usize,
-                u32,
-                u32,
-                crate::api::text_content::VibrantTextConfig,
-            )> = Vec::new();
-
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(texts) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count =
-                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((
-                                batch_idx,
-                                plain_start,
-                                plain_count,
-                                styled_start,
-                                styled_count,
-                            ));
-                        }
-                    }
-                    RenderBatch::VibrantText { config, texts } => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                }
-            }
-
-            let text_bytes_uploaded = text_helpers::upload_text_instances(
+            let text_ranges = text_helpers::prepare_batch_text(
                 &mut self.state,
                 self.resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?,
                 device,
                 queue,
-                render_data.min_z,
-                render_data.max_z,
+                &render_data,
+                scale,
             )?;
-
-            {
-                let cache_stats = self.state.text_instance_cache.frame_stats();
-                tracing::debug!(
-                    hits = cache_stats.hits,
-                    misses = cache_stats.misses,
-                    stale = cache_stats.stale_misses,
-                    new = cache_stats.misses - cache_stats.stale_misses,
-                    entries = cache_stats.entries,
-                    bytes_uploaded = text_bytes_uploaded,
-                    "text cache"
-                );
-            }
-
-            let text_ranges =
-                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
             (render_data, text_ranges)
         };
 
@@ -1429,7 +1252,7 @@ impl Compositor {
         // offset to keep them cleanly separated from Background. Nothing to do here.
         #[cfg(feature = "text")]
         let (render_data, text_ranges) = {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
+            use crate::compositor::state::SortedRenderData;
 
             // Combine all quads - layer-based z-adjustment happens in from_items()
             let mut all_quads = instances.to_vec();
@@ -1450,99 +1273,16 @@ impl Compositor {
             // Create unified sorted render data
             let render_data = SortedRenderData::from_items(&all_quads, all_text);
 
-            // Clear text buffers and accumulate ALL text instances
-            self.state.scaled_text_buffer.clear();
-            self.state.scaled_styled_text_buffer.clear();
-            self.state.scaled_vibrant_text_buffer.clear();
-            self.state.text_instance_cache.advance_frame();
-
-            let scale = self.state.scale_factor;
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-
-            // Track text ranges per batch for executor
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(
-                usize,
-                u32,
-                u32,
-                crate::api::text_content::VibrantTextConfig,
-            )> = Vec::new();
-
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(texts) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        for text in texts {
-                            text_helpers::accumulate_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count =
-                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        text_batch_ranges.push((
-                            batch_idx,
-                            plain_start,
-                            plain_count,
-                            styled_start,
-                            styled_count,
-                        ));
-                    }
-                    RenderBatch::VibrantText { config, texts } => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                }
-            }
-
-            let text_bytes_uploaded = text_helpers::upload_text_instances(
+            let text_ranges = text_helpers::prepare_batch_text(
                 &mut self.state,
                 self.resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?,
                 device,
                 queue,
-                render_data.min_z,
-                render_data.max_z,
+                &render_data,
+                scale,
             )?;
-
-            // Convert to executor text_ranges format
-            {
-                let cache_stats = self.state.text_instance_cache.frame_stats();
-                tracing::debug!(
-                    hits = cache_stats.hits,
-                    misses = cache_stats.misses,
-                    stale = cache_stats.stale_misses,
-                    new = cache_stats.misses - cache_stats.stale_misses,
-                    entries = cache_stats.entries,
-                    bytes_uploaded = text_bytes_uploaded,
-                    "text cache"
-                );
-            }
-
-            let text_ranges =
-                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
 
             (render_data, text_ranges)
         };
@@ -1907,7 +1647,7 @@ impl Compositor {
         // offset to keep them cleanly separated from Background. Nothing to do here.
         #[cfg(feature = "text")]
         let (render_data, text_ranges) = {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
+            use crate::compositor::state::SortedRenderData;
 
             // Combine all quads - layer-based z-adjustment happens in from_items()
             let mut all_quads = instances.to_vec();
@@ -1996,101 +1736,16 @@ impl Compositor {
                 }
             }
 
-            // Accumulate text using shared helpers
-            self.state.scaled_text_buffer.clear();
-            self.state.scaled_styled_text_buffer.clear();
-            self.state.scaled_vibrant_text_buffer.clear();
-            self.state.text_instance_cache.advance_frame();
-
-            let mut text_batch_ranges: Vec<(usize, u32, u32, u32, u32)> = Vec::new();
-            let mut vibrant_batch_ranges: Vec<(
-                usize,
-                u32,
-                u32,
-                crate::api::text_content::VibrantTextConfig,
-            )> = Vec::new();
-
-            for (batch_idx, batch) in render_data.batches.iter().enumerate() {
-                match batch {
-                    RenderBatch::Text(texts) => {
-                        let plain_start = self.state.scaled_text_buffer.len() as u32;
-                        let styled_start = self.state.scaled_styled_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let plain_count = self.state.scaled_text_buffer.len() as u32 - plain_start;
-                        let styled_count =
-                            self.state.scaled_styled_text_buffer.len() as u32 - styled_start;
-                        if plain_count > 0 || styled_count > 0 {
-                            text_batch_ranges.push((
-                                batch_idx,
-                                plain_start,
-                                plain_count,
-                                styled_start,
-                                styled_count,
-                            ));
-                        }
-                    }
-                    RenderBatch::VibrantText { config, texts } => {
-                        let start = self.state.scaled_vibrant_text_buffer.len() as u32;
-                        let resources = self
-                            .resources
-                            .as_mut()
-                            .ok_or(CompositorError::NotInitialized)?;
-                        for text in texts {
-                            text_helpers::accumulate_vibrant_text_instances(
-                                &mut self.state,
-                                resources,
-                                queue,
-                                text,
-                                scale,
-                            )?;
-                        }
-                        let count = self.state.scaled_vibrant_text_buffer.len() as u32 - start;
-                        if count > 0 {
-                            vibrant_batch_ranges.push((batch_idx, start, count, *config));
-                        }
-                    }
-                    RenderBatch::Quads { .. } => {}
-                }
-            }
-
-            let text_bytes_uploaded = text_helpers::upload_text_instances(
+            let text_ranges = text_helpers::prepare_batch_text(
                 &mut self.state,
                 self.resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?,
                 device,
                 queue,
-                render_data.min_z,
-                render_data.max_z,
+                &render_data,
+                scale,
             )?;
-
-            {
-                let cache_stats = self.state.text_instance_cache.frame_stats();
-                tracing::debug!(
-                    hits = cache_stats.hits,
-                    misses = cache_stats.misses,
-                    stale = cache_stats.stale_misses,
-                    new = cache_stats.misses - cache_stats.stale_misses,
-                    entries = cache_stats.entries,
-                    bytes_uploaded = text_bytes_uploaded,
-                    "text cache"
-                );
-            }
-
-            let text_ranges =
-                text_helpers::convert_batch_ranges(&text_batch_ranges, &vibrant_batch_ranges);
             (render_data, text_ranges)
         };
 
