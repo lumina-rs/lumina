@@ -1288,6 +1288,49 @@ fn filter_text_change_invalidates_cache() {
     assert_ne!(f2, f3, "changed text must re-blur to a different result");
 }
 
+/// The layer cache folds in the lane a label draws in: the same label made
+/// scalable draws other glyphs, so the layer misses and re-blurs them, where
+/// without the lane in the key it would show the raster glyphs it cached.
+#[cfg(feature = "text-sdf")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_text_lane_change_invalidates_cache() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
+    let bounds = [12.0, 12.0, 116.0, 48.0];
+    let region = FilterRegion::new(FilterChain::new(Filter::Blur(3.0)), bounds);
+    let frame = |h: &mut CompositorTestHarness, scalable: bool| {
+        let mut text = label("Alpha", 24.0, 16.0, Some(&region));
+        text.scalable = scalable;
+        h.compositor_mut().queue_positioned_text(vec![text]);
+        h.render_clipped_groups(
+            &[
+                text_surface(),
+                filtered_text_layer(bounds, FilterChain::new(Filter::Blur(3.0))),
+            ],
+            CLEAR,
+        )
+        .expect("render")
+    };
+
+    let raster = frame(&mut harness, false);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first frame misses"
+    );
+    let scalable = frame(&mut harness, true);
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "the label made scalable misses"
+    );
+    assert_ne!(
+        raster, scalable,
+        "the scalable glyphs re-blur to another result"
+    );
+}
+
 /// A white label inside `filter: blur(2)` blurs as a Gaussian of its glyphs'
 /// coverage: every pixel stores white over the surface at the label's own
 /// coverage — read off the label drawn alone, sharp — blurred by σ 2. Text

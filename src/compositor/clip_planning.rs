@@ -782,8 +782,8 @@ pub(super) fn compute_phase_cuts(
 /// key translation-invariant, exactly as the quad fingerprint above does, so a
 /// pure move of a static filtered layer still reuses its cached blur. Covers
 /// everything that changes the rasterized, blurred text — the string, position,
-/// metrics, colour, font selection, overflow and clip, and the shadow/outline
-/// style.
+/// metrics, colour, font selection, overflow and clip, the lane it draws in,
+/// and the style: shadow, outline and transform.
 #[cfg(feature = "text")]
 pub(super) fn hash_filtered_text(
     t: &crate::compositor::state::QueuedText,
@@ -807,7 +807,9 @@ pub(super) fn hash_filtered_text(
     t.max_width.map(f32::to_bits).hash(hasher);
     t.letter_spacing.to_bits().hash(hasher);
     t.text_scale.to_bits().hash(hasher);
+    t.scalable.hash(hasher);
     if let Some(s) = &t.style {
+        let transform = &s.transform;
         for v in s
             .fill
             .iter()
@@ -815,14 +817,79 @@ pub(super) fn hash_filtered_text(
             .chain(&s.shadow_color)
             .chain(&s.shadow_offset)
             .chain(&[s.outline_width, s.shadow_blur])
+            .chain(&[
+                transform.skew,
+                transform.rotation,
+                transform.scale.0,
+                transform.scale.1,
+            ])
         {
             v.to_bits().hash(hasher);
         }
+        transform
+            .origin
+            .map(|(x, y)| (x.to_bits(), y.to_bits()))
+            .hash(hasher);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "text")]
+    mod filtered_text_hash {
+        use super::super::hash_filtered_text;
+        use crate::compositor::Compositor;
+        use crate::compositor::state::QueuedText;
+        use std::hash::Hasher;
+
+        fn queued(build: impl FnOnce(&mut Compositor)) -> QueuedText {
+            let mut compositor = Compositor::create_empty(200, 100, 1.0);
+            build(&mut compositor);
+            compositor.state.queued_text.remove(0)
+        }
+
+        /// A way to queue the label, and what it varies.
+        type Variant = (&'static str, fn(&mut Compositor));
+
+        fn hash(text: &QueuedText) -> u64 {
+            let mut hasher = crate::hash::FastHasher::default();
+            hash_filtered_text(text, &mut hasher);
+            hasher.finish()
+        }
+
+        /// A filtered label's lane and its style's transform each change
+        /// its glyphs, so each changes the layer's key.
+        #[test]
+        fn a_filtered_label_s_lane_and_transform_are_in_its_key() {
+            let base = queued(|c| c.text("Blur").size(36.0).italic(-0.2).queue());
+            let scalable = queued(|c| c.text("Blur").size(36.0).italic(-0.2).scalable().queue());
+            assert_ne!(hash(&base), hash(&scalable), "the lane");
+            let variants: [Variant; 4] = [
+                ("skew", |c| c.text("Blur").size(36.0).italic(-0.3).queue()),
+                ("rotation", |c| {
+                    c.text("Blur").size(36.0).italic(-0.2).rotation(0.1).queue();
+                }),
+                ("scale", |c| {
+                    c.text("Blur")
+                        .size(36.0)
+                        .italic(-0.2)
+                        .scale(1.0, 1.5)
+                        .queue();
+                }),
+                ("origin", |c| {
+                    c.text("Blur")
+                        .size(36.0)
+                        .italic(-0.2)
+                        .transform_origin(2.0, 3.0)
+                        .queue();
+                }),
+            ];
+            for (what, build) in variants {
+                assert_ne!(hash(&base), hash(&queued(build)), "the transform's {what}");
+            }
+        }
+    }
+
     #[cfg(feature = "text")]
     mod container_cuts {
         use crate::api::{Color, Quad, Style};
