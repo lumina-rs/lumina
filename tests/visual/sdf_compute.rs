@@ -1099,6 +1099,18 @@ fn make_polygon_rounded_case(
 fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
     let square: Vec<[f32; 2]> = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
     let triangle: Vec<[f32; 2]> = vec![[0.0, -50.0], [43.3, 25.0], [-43.3, 25.0]];
+    // A 150 × 100 bottom callout with 8 px corners and a 10 × 12 pointer
+    // whose tip is rounded by 4 px, centred on the pointer's tip at (0, 0).
+    let pointer: Vec<[f32; 2]> = vec![
+        [-75.0, -100.0],
+        [75.0, -100.0],
+        [75.0, -12.0],
+        [5.0, -12.0],
+        [0.0, 0.0],
+        [-5.0, -12.0],
+        [-75.0, -12.0],
+    ];
+    let pointer_radii = [8.0, 8.0, 8.0, 0.0, 4.0, 0.0, 8.0];
 
     let cases = vec![
         // Zero radii (should match sd_polygon_general)
@@ -1113,6 +1125,12 @@ fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
         // Triangle with rounding
         make_polygon_rounded_case([0.0, 0.0], &triangle, &[8.0; 3], 3),
         make_polygon_rounded_case([0.0, -50.0], &triangle, &[8.0; 3], 3), // vertex
+        // A callout's pointer: a rounded tip between two sharp base vertices
+        // takes the whole of each edge, not half, so its 4 px radius fits
+        // where half an edge would clamp it to 2.7 px.
+        make_polygon_rounded_case([0.0, -5.0], &pointer, &pointer_radii, 7), // past the arc
+        make_polygon_rounded_case([0.0, -8.0], &pointer, &pointer_radii, 7), // inside it
+        make_polygon_rounded_case([1.0, -6.5], &pointer, &pointer_radii, 7),
     ];
 
     let refs: Vec<f32> = cases

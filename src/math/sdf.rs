@@ -436,9 +436,20 @@ pub fn sd_polygon_rounded(p: [f32; 2], v: &[[f32; 2]], r: &[f32], n: usize) -> f
         }
         let cos_half = ((1.0 + cos_theta) * 0.5).max(0.0).sqrt().max(1e-6);
 
-        // Clamp radius so tangent points don't exceed half of either adjacent edge.
-        // tangent_offset = ri * cos_half / sin_half, must be <= min(lp, ln) * 0.5
-        let max_tangent = lp.min(ln) * 0.5;
+        // Clamp the radius so the tangent points stay on the vertex's share of
+        // each adjacent edge: the edge split between its two endpoints in
+        // proportion to their radii, so two equal corners take half each and
+        // a sharp neighbour (a callout's pointer base) leaves the whole edge
+        // to this one. tangent_offset = ri * cos_half / sin_half.
+        let share = |length: f32, neighbour: f32| {
+            let neighbour = neighbour.max(0.0);
+            if r[i] + neighbour > 0.0 {
+                length * r[i] / (r[i] + neighbour)
+            } else {
+                length * 0.5
+            }
+        };
+        let max_tangent = share(lp, r[prev]).min(share(ln, r[next]));
         let ri = r[i].min(max_tangent * sin_half / cos_half);
 
         // Arc center: vertex offset inward along the angle bisector
@@ -1708,9 +1719,23 @@ mod tests {
         assert_inside(d, "rounded square center");
     }
 
-    // ====================================================================
-    // sd_polygon_rounded property tests
-    // ====================================================================
+    /// A rounded vertex between two sharp ones takes the whole of each edge:
+    /// a 10 × 12 pointer's tip, rounded by 4 px, needs 9.6 px of edges 13 px
+    /// long, so it keeps its radius, where half of each edge would clamp it
+    /// to 2.7 px. The rounded tip ends r/sin(α) − r short of the sharp one.
+    #[test]
+    fn polygon_rounded_vertex_beside_sharp_ones_takes_the_whole_edge() {
+        let v = [[-5.0, -12.0], [5.0, -12.0], [0.0, 0.0]];
+        let r = [0.0, 0.0, 4.0];
+        let sin_half = (5.0_f32 / 13.0).asin().sin();
+        let end = -(4.0 / sin_half - 4.0);
+        assert_approx(
+            sd_polygon_rounded([0.0, end], &v, &r, 3),
+            0.0,
+            1e-3,
+            "rounded tip ends at its full radius",
+        );
+    }
 }
 
 /// Build a 7-vertex callout polygon (Edge::Bottom) in element-local coords
