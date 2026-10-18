@@ -1,13 +1,41 @@
-//! Golden image tests for overflow:hidden + corner_radius stencil clipping.
+//! overflow:hidden clips: stencil clips cut whole pixels by their centres,
+//! a rounded ViewTree clip promotes to an anti-aliased alpha mask, and a
+//! square one is a scissor.
 //!
-//! Verifies that children of a container with `overflow: Hidden` and non-zero
-//! `corner_radii` are clipped to the parent's rounded rectangle boundary.
-//! This matches CSS `overflow: hidden` + `border-radius` behavior.
+//! Each clip is held to the CPU copy of the shader's distance field
+//! (`common::silhouette`), which says which pixels it keeps. Every scene goes
+//! to review (`lumina::testing::capture`).
 
+use std::f32::consts::PI;
+
+use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
+use crate::common::silhouette::{
+    AREA_BUDGET_PER_EDGE_PIXEL, CLEAR_OF_EDGE, Placed, assert_clear_pixels, pixels,
+};
 use lumina::Radius;
 use lumina::api::{Color, Overflow, Quad, Shape, View};
 use lumina::layout::{ClipRegion, ClippedQuadGroup, InteractionContext, ViewTree};
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
+
+const BLACK: [f32; 3] = [0.0; 3];
+
+/// Draws `groups` over black in a fresh `width × height` frame.
+fn render(width: u32, height: u32, groups: &[ClippedQuadGroup]) -> Frame {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(width, height)).expect("harness");
+    let pixels = harness
+        .render_clipped_groups(groups, wgpu::Color::BLACK)
+        .expect("frame renders");
+    Frame::new(pixels, width, height)
+}
+
+/// The quad groups a `width × height` ViewTree of `root` generates.
+fn scene(width: u32, height: u32, root: View) -> Vec<ClippedQuadGroup> {
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(width as f32, height as f32).unwrap();
+    tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0)
+        .quad_groups
+}
 
 // ==========================================================================
 // Direct compositor path: hand-built ClippedQuadGroups with stencil clips
@@ -39,105 +67,72 @@ fn stencil_group(
     }
 }
 
-/// Red rectangle clipped to a rounded rect — corners should be cut.
+/// Draws a quad filling `bounds` in `color`, stencil-clipped to `shape` in
+/// those bounds, and asserts that every pixel whose centre lies inside the
+/// shape stores the colour and every other pixel black: a stencil passes or
+/// fails a pixel whole, by its centre. Centres within 0.05 px of the edge,
+/// where the GPU's distance and the CPU's may round to either side, go
+/// unchecked.
+fn assert_stencil_cuts((width, height): (u32, u32), clip: Placed, color: Color, capture: &str) {
+    let [x, y, w, h] = clip.rect;
+    let child = Quad::new().at(x, y).size(w, h).color(color);
+    let frame = render(
+        width,
+        height,
+        &[stencil_group(
+            clip.shape,
+            clip.rect,
+            clip.radii,
+            vec![child],
+        )],
+    );
+    frame.capture(capture);
+
+    let fill = linear_rgb(color);
+    frame.assert_stores(1, capture, |x, y| {
+        let d = clip.at_pixel(x, y);
+        if d.abs() < 0.05 {
+            None
+        } else {
+            Some(if d < 0.0 { fill } else { BLACK })
+        }
+    });
+}
+
+/// A red square stencil-clipped to a rounded rect: its corners are cut.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_stencil_rounded_rect() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
-
-    let groups = vec![stencil_group(
-        Shape::RoundedRect,
-        [10.0, 10.0, 180.0, 180.0],
-        [24.0; 4],
-        vec![
-            Quad::new()
-                .at(10.0, 10.0)
-                .size(180.0, 180.0)
-                .color(Color::srgb(0.9, 0.2, 0.2)),
-        ],
-    )];
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "overflow_clip/stencil_rounded_rect",
-            &groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+fn stencil_clip_cuts_rounded_corners() {
+    assert_stencil_cuts(
+        (200, 200),
+        Placed::rounded([10.0, 10.0, 180.0, 180.0], [24.0; 4]),
+        Color::rgb(230, 51, 51),
+        "overflow_clip/stencil_rounded_rect",
     );
 }
 
-/// Ellipse stencil clip — circle cutout on a blue square.
+/// A blue square stencil-clipped to an ellipse: a circle is left.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_stencil_ellipse() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
-
-    let groups = vec![stencil_group(
-        Shape::Ellipse,
-        [10.0, 10.0, 180.0, 180.0],
-        [0.0; 4],
-        vec![
-            Quad::new()
-                .at(10.0, 10.0)
-                .size(180.0, 180.0)
-                .color(Color::srgb(0.2, 0.4, 0.9)),
-        ],
-    )];
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "overflow_clip/stencil_ellipse",
-            &groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+fn stencil_clip_cuts_an_ellipse() {
+    assert_stencil_cuts(
+        (200, 200),
+        Placed::new(Shape::Ellipse, [10.0, 10.0, 180.0, 180.0]),
+        Color::rgb(51, 102, 230),
+        "overflow_clip/stencil_ellipse",
     );
 }
 
-/// Asymmetric corner radii — different radius per corner.
+/// Each corner of a stencil clip takes its own radius, in the order top-left,
+/// top-right, bottom-right, bottom-left.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_stencil_asymmetric_radii() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(300, 200)).expect("Failed to create harness");
-
-    let groups = vec![stencil_group(
-        Shape::RoundedRect,
-        [10.0, 10.0, 280.0, 180.0],
-        [40.0, 8.0, 40.0, 8.0], // big TL, small TR, big BR, small BL
-        vec![
-            Quad::new()
-                .at(10.0, 10.0)
-                .size(280.0, 180.0)
-                .color(Color::srgb(0.2, 0.8, 0.4)),
-        ],
-    )];
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "overflow_clip/stencil_asymmetric_radii",
-            &groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+fn stencil_clip_takes_each_corner_radius() {
+    assert_stencil_cuts(
+        (300, 200),
+        Placed::rounded([10.0, 10.0, 280.0, 180.0], [40.0, 8.0, 40.0, 8.0]),
+        Color::rgb(51, 204, 102),
+        "overflow_clip/stencil_asymmetric_radii",
     );
 }
 
@@ -145,30 +140,28 @@ fn golden_stencil_asymmetric_radii() {
 // ViewTree path: overflow:hidden + corner_radius auto-promotion
 // ==========================================================================
 
-/// End-to-end: ViewTree with overflow:hidden + corner_radius auto-promotes
-/// to stencil clipping. Red child fills a rounded blue container.
+/// A ViewTree container with overflow:hidden and a 24 px radius clips its
+/// child to its rounded rect, anti-aliased, through an alpha mask.
+///
+/// The container draws its own background first, along the same edge, so an
+/// edge pixel the shape covers by `c` keeps `c(1 − c)` of that background
+/// under the child: each layer's edge composites its own coverage, and the
+/// background shows as a faint fringe around the clipped child.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_viewtree_overflow_rounded() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
-
-    let child = View::new().with_style(|s| {
-        s.width_percent(100.0)
-            .height_percent(100.0)
-            .background(Color::srgb(0.9, 0.2, 0.2))
-    });
-
+fn rounded_overflow_clips_its_child_with_anti_aliasing() {
+    let (red, blue) = (Color::rgb(230, 51, 51), Color::rgb(51, 102, 230));
+    let child =
+        View::new().with_style(|s| s.width_percent(100.0).height_percent(100.0).background(red));
     let container = View::new()
         .with_style(|s| {
             s.width(180.0)
                 .height(180.0)
                 .overflow(Overflow::Hidden)
                 .corner_radius(Radius::Px(24.0))
-                .background(Color::srgb(0.2, 0.4, 0.9))
+                .background(blue)
         })
         .child(child);
-
     let root = View::new()
         .with_style(|s| {
             s.width(200.0)
@@ -177,27 +170,54 @@ fn golden_viewtree_overflow_rounded() {
                 .background(Color::BLACK)
         })
         .child(container);
+    let frame = render(200, 200, &scene(200, 200, root));
+    frame.capture("overflow_clip/viewtree_overflow_rounded");
 
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(200.0, 200.0).unwrap();
+    let clip = Placed::rounded([10.0, 10.0, 180.0, 180.0], [24.0; 4]);
+    let (red, blue) = (linear_rgb(red), linear_rgb(blue));
+    let distance = |p| clip.distance(p);
+    assert_clear_pixels(&frame, [0, 0, 200, 200], distance, red, BLACK, "the clip");
 
-    let interaction = InteractionContext::new();
-    let groups = tree
-        .generate_clipped_scene_uncached(&interaction, 0.0)
-        .quad_groups;
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "overflow_clip/viewtree_overflow_rounded",
-            &groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("Render failed");
-
+    // What a pixel the shape covers by `c` stores: the child over the
+    // container's background, each drawn at that coverage over black.
+    let conflated = |c: f32| over(over(BLACK, blue, c), red, c);
+    // The coverage whose blend lies nearest the pixel, on all three channels:
+    // near full coverage red saturates and the fringe is read from blue.
+    let coverage_of = |x: u32, y: u32| {
+        let pixel = frame.at(x, y);
+        let off = |c: f32| -> f32 {
+            let blend = conflated(c).map(srgb_byte);
+            (0..3)
+                .map(|i| f32::from(blend[i].abs_diff(pixel[i])).powi(2))
+                .sum()
+        };
+        let coarse = (0..=200)
+            .map(|i| i as f32 / 200.0)
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        let coarse = coarse.unwrap_or(0.0);
+        (-50..=50)
+            .map(|i| (coarse + i as f32 / 10_000.0).clamp(0.0, 1.0))
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+            .unwrap_or(coarse)
+    };
+    frame.assert_stores(
+        2,
+        "edge pixels: the child over its container's background",
+        |x, y| (clip.at_pixel(x, y).abs() <= CLEAR_OF_EDGE).then(|| conflated(coverage_of(x, y))),
+    );
+    let edge = pixels([0, 0, 200, 200])
+        .filter(|&(x, y)| clip.at_pixel(x, y).abs() <= CLEAR_OF_EDGE)
+        .collect::<Vec<_>>();
+    let inside = pixels([0, 0, 200, 200])
+        .filter(|&(x, y)| clip.at_pixel(x, y) < -CLEAR_OF_EDGE)
+        .count();
+    let covered = inside as f32 + edge.iter().map(|&(x, y)| coverage_of(x, y)).sum::<f32>();
+    let area = 180.0 * 180.0 - (4.0 - PI) * 24.0 * 24.0;
+    let budget = AREA_BUDGET_PER_EDGE_PIXEL * edge.len() as f32;
     assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
+        (covered - area).abs() <= budget,
+        "the clip covers {covered:.2} px², where its rounded rect's area is {area:.2} \
+         (budget {budget:.2})"
     );
 }
 
@@ -260,60 +280,52 @@ fn rounded_overflow_clip_as_the_first_draw_keeps_the_clear() {
     );
 }
 
-/// Overflow:hidden WITHOUT corner_radius should clip rectangularly (no stencil).
-/// Child extends beyond parent bounds — should be cut at the rect edge.
+/// overflow:hidden without a radius clips by scissor: the oversized child is
+/// cut square at the container's edges, exactly as a plain view that size
+/// draws.
 #[test]
 #[ignore = "requires GPU backend"]
-fn golden_viewtree_overflow_rect_only() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(200, 200)).expect("Failed to create harness");
-
-    let child = View::new().with_style(|s| {
-        s.width(300.0)
-            .height(300.0)
-            .background(Color::srgb(0.9, 0.6, 0.1))
-    });
-
+fn square_overflow_scissors_its_child() {
+    let orange = Color::rgb(230, 153, 26);
+    let child = View::new().with_style(|s| s.width(300.0).height(300.0).background(orange));
     let container = View::new()
         .with_style(|s| {
             s.width(140.0)
                 .height(140.0)
                 .overflow(Overflow::Hidden)
-                // No corner_radius — should use scissor only
-                .background(Color::srgb(0.2, 0.2, 0.3))
+                .background(Color::rgb(51, 51, 77))
         })
         .child(child);
+    let root = |content: View| {
+        View::new()
+            .with_style(|s| {
+                s.width(200.0)
+                    .height(200.0)
+                    .center()
+                    .background(Color::BLACK)
+            })
+            .child(content)
+    };
+    let frame = render(200, 200, &scene(200, 200, root(container)));
+    frame.capture("overflow_clip/viewtree_overflow_rect_only");
 
-    let root = View::new()
-        .with_style(|s| {
-            s.width(200.0)
-                .height(200.0)
-                .center()
-                .background(Color::BLACK)
-        })
-        .child(container);
+    let fill = linear_rgb(orange);
+    frame.assert_stores(1, "the scissored child", |x, y| {
+        let inside = (30..170).contains(&x) && (30..170).contains(&y);
+        Some(if inside { fill } else { BLACK })
+    });
 
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(200.0, 200.0).unwrap();
-
-    let interaction = InteractionContext::new();
-    let groups = tree
-        .generate_clipped_scene_uncached(&interaction, 0.0)
-        .quad_groups;
-
-    let result = harness
-        .render_clipped_groups_and_compare(
-            "overflow_clip/viewtree_overflow_rect_only",
-            &groups,
-            wgpu::Color::BLACK,
-        )
-        .expect("Render failed");
-
-    assert!(
-        result.matches,
-        "Visual regression: {:.2}% different",
-        result.diff_percentage()
-    );
+    let plain = View::new().with_style(|s| s.width(140.0).height(140.0).background(orange));
+    let reference = render(200, 200, &scene(200, 200, root(plain)));
+    compare_renders(
+        "overflow_clip/viewtree_overflow_rect_only",
+        &reference.pixels,
+        &frame.pixels,
+        200,
+        200,
+        Fuzz::EXACT,
+    )
+    .unwrap_or_else(|mismatch| panic!("{mismatch}"));
 }
 
 /// Text inside an overflow:hidden rounded container must flow through the
