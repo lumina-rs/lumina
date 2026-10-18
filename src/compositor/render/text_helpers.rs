@@ -784,7 +784,7 @@ pub(crate) fn prepare_batch_text(
     for (index, batch) in render_data.batches.iter().enumerate() {
         let range = match batch {
             RenderBatch::Quads { .. } => continue,
-            RenderBatch::Text(texts) => {
+            RenderBatch::Text { texts, .. } => {
                 let plain_start = state.scaled_text_buffer.len() as u32;
                 let styled_start = state.scaled_styled_text_buffer.len() as u32;
                 for text in texts {

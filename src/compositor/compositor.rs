@@ -2750,7 +2750,7 @@ impl Compositor {
                         )?;
                         first_batch = false;
                     }
-                    RenderBatch::Text(_) => {
+                    RenderBatch::Text { .. } => {
                         if let Some((start, count)) = ranges.plain {
                             self.render_text_instance_range(
                                 &device,
@@ -9601,7 +9601,7 @@ impl Compositor {
                     is_first = false;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::Text(texts) => {
+                RenderBatch::Text { texts, .. } => {
                     // texts is already Vec<QueuedText>, pass directly
                     self.render_rtt_text_batch(
                         encoder,

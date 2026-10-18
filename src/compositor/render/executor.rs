@@ -749,7 +749,7 @@ impl Compositor {
                     is_first = false;
                 }
                 #[cfg(feature = "text")]
-                RenderBatch::Text(_) => {
+                RenderBatch::Text { .. } => {
                     if let Some(range) = &batch_ref.text_range {
                         let (start, count) = *range;
                         if count > 0 {

@@ -192,9 +192,15 @@ pub enum RenderBatch {
         /// Number of quads in this batch.
         count: u32,
     },
-    /// A batch of consecutive non-vibrant text items.
+    /// A batch of consecutive non-vibrant text items that draw through one
+    /// lane, so batches drawn in z order draw every lane in z order.
     #[cfg(feature = "text")]
-    Text(Vec<QueuedText>),
+    Text {
+        /// The lane every text in the batch draws through.
+        lane: TextLane,
+        /// The texts, in draw order.
+        texts: Vec<QueuedText>,
+    },
     /// A batch of consecutive vibrant (backdrop-adaptive) text items that
     /// share one config.
     ///
@@ -345,9 +351,11 @@ impl SortedRenderData {
     /// All quads are collected into a single sorted buffer for efficient GPU upload,
     /// with batches referencing ranges into that buffer.
     ///
-    /// Text items are sorted into `Text` (plain/styled) or `VibrantText` batches
-    /// based on whether they have vibrant configuration. Vibrant text requires
-    /// special handling (scene texture blit before each batch).
+    /// Consecutive text items share a `Text` batch while they draw through one
+    /// [`TextLane`], and a `VibrantText` batch while they share a vibrant
+    /// config (vibrant text copies its backdrop before each batch). A batch
+    /// draws in one go, so a lane change breaks it and every lane keeps its
+    /// place in z order.
     ///
     /// # Arguments
     /// * `quads` - Quad instances to include
@@ -507,11 +515,16 @@ impl SortedRenderData {
                             }),
                         }
                     } else {
-                        // Plain/styled text
-                        if let Some(RenderBatch::Text(texts)) = batches.last_mut() {
-                            texts.push(t);
-                        } else {
-                            batches.push(RenderBatch::Text(vec![t]));
+                        let lane = t.lane();
+                        match batches.last_mut() {
+                            Some(RenderBatch::Text {
+                                lane: batch_lane,
+                                texts,
+                            }) if *batch_lane == lane => texts.push(t),
+                            _ => batches.push(RenderBatch::Text {
+                                lane,
+                                texts: vec![t],
+                            }),
                         }
                     }
                 }
@@ -537,7 +550,7 @@ impl SortedRenderData {
                 .map(|q| q.position[2])
                 .unwrap_or(f32::MAX),
             #[cfg(feature = "text")]
-            RenderBatch::Text(texts) | RenderBatch::VibrantText { texts, .. } => {
+            RenderBatch::Text { texts, .. } | RenderBatch::VibrantText { texts, .. } => {
                 texts.first().map(|t| t.z_index).unwrap_or(f32::MAX)
             }
         }
@@ -648,7 +661,7 @@ impl SortedRenderData {
                 // For text batches, require an entry in text_ranges
                 // For quad batches, use default (empty) ranges
                 let ranges = match batch {
-                    RenderBatch::Text(_) => {
+                    RenderBatch::Text { .. } => {
                         text_ranges.get(&idx).cloned().ok_or(TextRangeError {
                             batch_index: idx,
                             batch_type: "Text",
@@ -837,8 +850,27 @@ pub struct QueuedText {
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
 }
 
+/// The pipeline a non-vibrant text draws through.
+#[cfg(feature = "text")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextLane {
+    /// Raster glyphs in the text's colour.
+    Plain,
+    /// Raster glyphs with a shadow, an outline or a transform.
+    Styled,
+}
+
 #[cfg(feature = "text")]
 impl QueuedText {
+    /// The lane this non-vibrant text draws through.
+    pub(crate) fn lane(&self) -> TextLane {
+        if self.style.is_some() {
+            TextLane::Styled
+        } else {
+            TextLane::Plain
+        }
+    }
+
     /// Whether this text draws in the scalable (SDF) lane, given whether the
     /// compositor has SDF resources: it asked to be scalable and is not
     /// vibrant, which has its own lane. Every render path routes by this.
@@ -2114,6 +2146,70 @@ mod tests {
             })
             .collect();
         assert_eq!(batches, vec![(auto, 2), (blue, 1)]);
+    }
+
+    /// Consecutive texts share a batch while they draw through one lane, and
+    /// a lane change starts a new one, so a styled label between plain ones
+    /// keeps its place in z order.
+    #[cfg(feature = "text")]
+    #[test]
+    fn texts_batch_by_lane() {
+        let text = |z_index, style| QueuedText {
+            content: "lane".to_string(),
+            position: [0.0, 0.0],
+            z_index,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: Color::WHITE,
+            max_width: None,
+            scalable: false,
+            style,
+            clip_bounds: None,
+            vibrant: None,
+            render_layer: RenderLayer::Background,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            text_scale: 1.0,
+            overflow: crate::api::TextOverflow::Clip,
+            scroll_container_key: None,
+            filter_layer: None,
+            isolated_layer: None,
+            screen_layer: None,
+            view_key: None,
+            edit_text_id: None,
+            edit_info: None,
+        };
+        let shadowed = Some(crate::text::TextStyle::new().shadow([0.0, 0.0, 0.0, 1.0], [1.0, 1.0]));
+        let sorted = SortedRenderData::from_items(
+            &[],
+            vec![
+                text(4.0, None),
+                text(1.0, None),
+                text(2.0, None),
+                text(3.0, shadowed),
+            ],
+        );
+        let batches: Vec<_> = sorted
+            .batches
+            .iter()
+            .map(|batch| match batch {
+                RenderBatch::Text { lane, texts } => {
+                    (*lane, texts.iter().map(|t| t.z_index).collect::<Vec<_>>())
+                }
+                _ => panic!("unstyled and styled texts batch as text"),
+            })
+            .collect();
+        assert_eq!(
+            batches,
+            vec![
+                (TextLane::Plain, vec![1.0, 2.0]),
+                (TextLane::Styled, vec![3.0]),
+                (TextLane::Plain, vec![4.0]),
+            ]
+        );
     }
 
     #[cfg(feature = "text")]
