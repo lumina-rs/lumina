@@ -6127,12 +6127,9 @@ impl Compositor {
 
                     // Scalable lane: SDF instances carry their clip in
                     // clip_rect, so one contiguous range per phase band
-                    // suffices (finalized after the loop). Falls through to
-                    // the raster lanes when SDF resources are unavailable —
-                    // and for styled (shadow/outline) text, whose raster
-                    // stroke is exact where the true-SDF stroke is not.
+                    // suffices (finalized after the loop).
                     #[cfg(feature = "text-sdf")]
-                    if sdf_ready && text.scalable && text.style.is_none() {
+                    if text.draws_scalable(sdf_ready) {
                         crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
                             state, resources, queue, text, scale,
                         )?;
@@ -10314,9 +10311,8 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
-            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) = texts
-                .iter()
-                .partition(|t| sdf_ready && t.scalable && t.style.is_none());
+            let (sdf_texts, raster_texts): (Vec<_>, Vec<_>) =
+                texts.iter().partition(|t| t.draws_scalable(sdf_ready));
             self.render_rtt_raster_text_batch(
                 encoder,
                 target_index,

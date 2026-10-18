@@ -837,6 +837,18 @@ pub struct QueuedText {
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
 }
 
+#[cfg(feature = "text")]
+impl QueuedText {
+    /// Whether this text draws in the scalable (SDF) lane, given whether the
+    /// compositor has SDF resources: it asked to be scalable and is not
+    /// vibrant, which has its own lane. Every render path routes by this.
+    /// Styled text draws raster: the SDF lane draws no blurred shadows.
+    #[cfg(feature = "text-sdf")]
+    pub(crate) fn draws_scalable(&self, sdf_ready: bool) -> bool {
+        sdf_ready && self.scalable && self.vibrant.is_none() && self.style.is_none()
+    }
+}
+
 /// The laid-out grapheme boundaries of an edited text, for hit testing and
 /// caret placement.
 ///
