@@ -161,7 +161,8 @@ pub fn mask(ctx: &mut HeadlessContext, text: &PositionedText) -> Frame {
     Frame::new(ctx.read_pixels().expect("read mask"), width, height)
 }
 
-/// One line of unstyled text in the box `[x, y, width, height]`.
+/// One line of unstyled text in the box `[x, y, width, height]`, its lines
+/// 1.2 times its size apart.
 pub fn label(
     text: &str,
     rect: [f32; 4],
@@ -179,7 +180,7 @@ pub fn label(
         width,
         height,
         font_size,
-        line_height: 1.2,
+        line_height: font_size * 1.2,
         color,
         overflow: TextOverflow::Clip,
         clip_bounds: None,

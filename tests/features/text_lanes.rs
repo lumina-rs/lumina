@@ -5,7 +5,7 @@
 //! by batch, then draws the batches in order between the quads.
 
 use crate::common::frame::Frame;
-use crate::common::zorder::{Fill, Layer, Scene, mask};
+use crate::common::zorder::{Fill, Layer, Scene, label, mask};
 use lumina::api::{Color, Quad, Style, TextOutline};
 use lumina::backend::buffers::{QuadInstance, RenderLayer};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
@@ -30,15 +30,6 @@ const CARD: Fill = Fill {
     z: 1.0,
     color: Color::rgb(51, 64, 89),
 };
-
-/// One line of unstyled text in the box `[x, y, width, height]`, its lines
-/// 1.2 times its size apart.
-fn label(text: &str, rect: [f32; 4], font_size: f32, z: f32, color: [f32; 4]) -> PositionedText {
-    PositionedText {
-        line_height: font_size * 1.2,
-        ..crate::common::zorder::label(text, rect, font_size, z, color)
-    }
-}
 
 fn context() -> HeadlessContext {
     pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
