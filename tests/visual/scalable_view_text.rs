@@ -282,3 +282,83 @@ fn scalable_text_survives_a_scroll_container_s_texture() {
     )
     .expect("the scroll container draws its label as the main phase does");
 }
+
+/// Renders `text` on the clipped path at display `scale` into a `width` ×
+/// `height` physical frame over black.
+fn at_scale(text: Vec<PositionedText>, scale: f32, width: u32, height: u32) -> Frame {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(width, height)).expect("harness");
+    harness.compositor_mut().set_scale_factor(scale);
+    harness.compositor_mut().queue_positioned_text(text);
+    Frame::new(
+        harness
+            .render_clipped_groups(&[], wgpu::Color::BLACK)
+            .expect("render"),
+        width,
+        height,
+    )
+}
+
+/// At a display scale of 2, scalable text is the picture the same label
+/// draws at 1 with its size and place doubled: the field's span on screen
+/// grows with the scale, so an edge ramps over one physical pixel, not two.
+#[test]
+#[ignore = "requires GPU backend"]
+fn scalable_text_at_2x_is_the_label_drawn_twice_as_large() {
+    let at_2x = at_scale(vec![label(Color::WHITE, None, true)], 2.0, 2 * W, 2 * H);
+    at_2x.capture("scalable_view_text/at_2x");
+    let mut doubled = label(Color::WHITE, None, true);
+    doubled.x *= 2.0;
+    doubled.y *= 2.0;
+    doubled.width *= 2.0;
+    doubled.height *= 2.0;
+    doubled.font_size *= 2.0;
+    doubled.line_height *= 2.0;
+    let doubled = at_scale(vec![doubled], 1.0, 2 * W, 2 * H);
+    compare_renders(
+        "scalable_view_text/at_2x",
+        &doubled.pixels,
+        &at_2x.pixels,
+        2 * W,
+        2 * H,
+        Fuzz::EXACT,
+    )
+    .expect("scalable text at 2x is the label drawn twice as large at 1x");
+
+    // A vertical stem's edge: no more than one pixel on each side of the
+    // capital I's bar is part covered.
+    let bar = |colour: Color| {
+        let mut text = label(colour, None, true);
+        text.text = "I".to_string();
+        text.font_size = 40.0;
+        text.line_height = 48.0;
+        text
+    };
+    let on_black = at_scale(vec![bar(Color::WHITE)], 2.0, 2 * W, 2 * H);
+    let mut white_ground =
+        pollster::block_on(CompositorTestHarness::new_with_text(2 * W, 2 * H)).expect("harness");
+    white_ground.compositor_mut().set_scale_factor(2.0);
+    white_ground
+        .compositor_mut()
+        .queue_positioned_text(vec![bar(Color::BLACK)]);
+    let on_white = Frame::new(
+        white_ground
+            .render_clipped_groups(&[], wgpu::Color::WHITE)
+            .expect("render"),
+        2 * W,
+        2 * H,
+    );
+    let bar = Coverage::new(on_black, on_white);
+    let rows: Vec<i64> = (0..i64::from(2 * H))
+        .filter(|&y| (0..i64::from(2 * W)).any(|x| bar.at(x, y) > 0.99))
+        .collect();
+    let middle = rows[rows.len() / 2];
+    let part_covered = (0..i64::from(2 * W))
+        .filter(|&x| (0.03..0.97).contains(&bar.at(x, middle)))
+        .count();
+    assert!(
+        (1..=2).contains(&part_covered),
+        "the bar's two edges each ramp over one physical pixel at 2x: {part_covered} pixels of \
+         row {middle} are part covered"
+    );
+}

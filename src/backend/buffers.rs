@@ -1636,11 +1636,11 @@ impl CompactInstance {
 /// # SDF Rendering
 ///
 /// Unlike rasterized text, SDF text is rendered at any scale without blur.
-/// The `screen_px_range` ensures consistent anti-aliasing thickness:
-/// - Larger values = sharper edges (for small text)
-/// - Smaller values = softer edges (for large text)
-///
-/// Formula: `screen_px_range = target_size / sdf_size * sdf_range`
+/// `screen_px_range` is the number of target pixels the field's whole
+/// distance span (`2 * sdf_range` atlas texels at the generation size)
+/// covers, `target_size / sdf_size * sdf_range * 2`: the shader turns
+/// distances into target pixels with it, so every edge ramps over one target
+/// pixel whatever the glyph's size.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct SdfTextInstance {
@@ -1661,7 +1661,7 @@ pub struct SdfTextInstance {
     /// Outline/stroke color [r, g, b, a]
     pub outline_color: [f32; 4],
     /// Outline parameters [width, _, _, _]
-    /// - width: Outline thickness in SDF distance units
+    /// - width: Outline thickness in target pixels
     pub outline_params: [f32; 4],
     /// Shadow color [r, g, b, a]
     pub shadow_color: [f32; 4],
@@ -1895,7 +1895,12 @@ impl SdfTextInstance {
         self
     }
 
-    /// Returns a new SdfTextInstance with position, size, and origin scaled.
+    /// This instance in physical pixels at display `scale`: everything
+    /// measured in target pixels scales, the field's span on screen
+    /// (`screen_px_range`) and the outline width included, so edges stay a
+    /// physical pixel wide and outlines keep their logical width. The shadow
+    /// offset is in atlas texels, which the glyph's larger quad already
+    /// spreads over more pixels.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -1907,18 +1912,18 @@ impl SdfTextInstance {
             origin: [
                 self.origin[0] * scale,
                 self.origin[1] * scale,
-                self.origin[2], // screen_px_range doesn't scale (already accounts for size)
+                self.origin[2] * scale,
                 0.0,
             ],
             outline_color: self.outline_color,
-            outline_params: self.outline_params, // outline width in SDF units, not pixels
-            shadow_color: self.shadow_color,
-            shadow_params: [
-                self.shadow_params[0] * scale,
-                self.shadow_params[1] * scale,
-                0.0,
-                0.0,
+            outline_params: [
+                self.outline_params[0] * scale,
+                self.outline_params[1],
+                self.outline_params[2],
+                self.outline_params[3],
             ],
+            shadow_color: self.shadow_color,
+            shadow_params: self.shadow_params,
             glyph_uv_bounds: self.glyph_uv_bounds,
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
@@ -2449,6 +2454,24 @@ mod tests {
         assert_eq!(scaled.position, [200.0, 400.0]);
         assert_eq!(scaled.size, [100.0, 100.0]);
         assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
+    }
+
+    #[test]
+    fn sdf_text_instance_scaled_keeps_target_pixel_widths() {
+        let instance = SdfTextInstance::new([10.0, 20.0], [30.0, 40.0], [0.0; 4], [1.0; 4], 4.0)
+            .outline([0.0; 4], 1.5)
+            .shadow([0.0; 4], [3.0, -2.0]);
+        let scaled = instance.scaled(2.0);
+        assert_eq!(scaled.origin[2], 8.0, "the field spans twice the pixels");
+        assert_eq!(
+            scaled.outline_params[0], 3.0,
+            "the outline keeps its logical width"
+        );
+        assert_eq!(
+            [scaled.shadow_params[0], scaled.shadow_params[1]],
+            [3.0, -2.0],
+            "the shadow offset is in atlas texels"
+        );
     }
 
     #[test]
