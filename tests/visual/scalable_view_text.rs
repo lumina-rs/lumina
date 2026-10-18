@@ -362,3 +362,33 @@ fn scalable_text_at_2x_is_the_label_drawn_twice_as_large() {
          row {middle} are part covered"
     );
 }
+
+/// The clipped path hands scalable text its letter spacing: the line's last
+/// glyph stands the sixteen gaps between its seventeen characters times the
+/// spacing right of where it stands unspaced.
+#[test]
+#[ignore = "requires GPU backend"]
+fn scalable_text_takes_its_letter_spacing() {
+    let mut harness = harness();
+    let mut spaced = label(Color::WHITE, None, true);
+    spaced.letter_spacing = 3.0;
+    let tracked = clipped(&mut harness, &[], vec![spaced], Color::BLACK);
+    tracked.capture("scalable_view_text/letter_spacing");
+    let plain = clipped(
+        &mut harness,
+        &[],
+        vec![label(Color::WHITE, None, true)],
+        Color::BLACK,
+    );
+    let right_edge = |frame: &Frame| {
+        (0..W)
+            .rev()
+            .find(|&x| (0..H).any(|y| frame.at(x, y)[0] > 0))
+            .expect("ink")
+    };
+    let moved = right_edge(&tracked) as f32 - right_edge(&plain) as f32;
+    assert!(
+        (moved - 48.0).abs() <= 1.0,
+        "the line's end moves 16 × 3 px right: it moved {moved} px"
+    );
+}

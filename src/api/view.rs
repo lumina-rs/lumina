@@ -1756,8 +1756,6 @@ impl View {
     ///   the raster styled pipeline, whose stroke is exact — the true-SDF
     ///   stroke displaces edges by a fraction of a pixel at typical atlas
     ///   resolutions and is not yet at parity.
-    /// - **Letter spacing is not applied** to scalable text yet; the SDF
-    ///   shaping path has no tracking support.
     ///
     /// # Feature Requirement
     ///

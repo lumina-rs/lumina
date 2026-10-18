@@ -593,6 +593,7 @@ pub(crate) fn accumulate_sdf_text_instances(
         text.position,
         text.color.into(),
         text.font_size,
+        text.letter_spacing,
     );
 
     // Clip bounds live in logical content space; the fragment shader
@@ -1036,6 +1037,7 @@ mod sdf_placement_tests {
             text.position,
             [1.0; 4],
             text.font_size,
+            text.letter_spacing,
         );
 
         let raster = create_text_buffer(&mut renderer, &text);
@@ -1067,6 +1069,80 @@ mod sdf_placement_tests {
                 "an SDF glyph's corner is at {:?}, where the raster layout puts it at {want:?}",
                 glyph.position
             );
+        }
+    }
+
+    /// Letter spacing tracks every glyph of a line, the space included, as
+    /// layout measures it (a run is its characters' advances plus the
+    /// spacing between each pair): each glyph stands its index in the line
+    /// times the spacing right of where the unspaced line puts it, plain or
+    /// styled.
+    #[test]
+    fn scalable_glyphs_take_the_text_s_letter_spacing() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for the SDF atlas");
+        let mut renderer = TextRenderer::new();
+        let mut atlas = SdfAtlas::new(ctx.device(), 512, 2048);
+        let generator = SdfGenerator::new();
+        let mut compositor = Compositor::create_empty(400, 200, 1.0);
+        compositor
+            .text("Sharp ness")
+            .at(24.25, 40.5)
+            .size(28.0)
+            .line_height(33.6)
+            .scalable()
+            .queue();
+        let text = compositor.state.queued_text[0].clone();
+        let buffer = create_sdf_text_buffer(&mut renderer, &text);
+        // The space at 5 draws nothing but is tracked.
+        let indices = [0, 1, 2, 3, 4, 6, 7, 8, 9];
+
+        let mut plain = |spacing: f32| {
+            renderer.prepare_buffer_sdf(
+                &buffer,
+                &mut atlas,
+                &generator,
+                ctx.queue(),
+                text.position,
+                [1.0; 4],
+                text.font_size,
+                spacing,
+            )
+        };
+        let plain = [plain(0.0), plain(1.5)];
+        let mut styled = |spacing: f32| {
+            let style = crate::text::TextStyle::new()
+                .outline([0.0, 0.0, 0.0, 1.0], 1.0)
+                .letter_spacing(spacing);
+            renderer.prepare_buffer_sdf_styled(
+                &buffer,
+                &mut atlas,
+                &generator,
+                ctx.queue(),
+                text.position,
+                style,
+                text.font_size,
+            )
+        };
+        // An outline's rings come first, a glyph each, then the fills.
+        let styled = [styled(0.0), styled(1.5)].map(|layers| layers[9..].to_vec());
+
+        for (lane, [unspaced, spaced]) in [("plain", plain), ("styled", styled)] {
+            assert_eq!(
+                (unspaced.len(), spaced.len()),
+                (9, 9),
+                "{lane}: nine letters draw, the space between them does not"
+            );
+            for ((before, after), index) in unspaced.iter().zip(&spaced).zip(indices) {
+                assert!(
+                    (after.position[0] - before.position[0] - index as f32 * 1.5).abs() < 0.001
+                        && after.position[1] == before.position[1],
+                    "{lane}: glyph {index} of the line moves {index} × 1.5 px right: from {:?} \
+                     to {:?}",
+                    before.position,
+                    after.position
+                );
+            }
         }
     }
 }

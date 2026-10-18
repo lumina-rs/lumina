@@ -2720,6 +2720,8 @@ impl TextRenderer {
     /// * `position` - Base position [x, y] in logical pixels
     /// * `color` - Text color [r, g, b, a]
     /// * `target_size` - Desired display font size in logical pixels
+    /// * `letter_spacing` - Tracking after every glyph, spaces included, in
+    ///   logical pixels at `target_size`
     ///
     /// # Returns
     /// Vector of SDF text instances ready for rendering, or empty if generation fails.
@@ -2732,7 +2734,7 @@ impl TextRenderer {
     /// // Render at dynamic size (e.g., animated 48px)
     /// let instances = text_renderer.prepare_buffer_sdf(
     ///     &buffer, &mut sdf_atlas, &sdf_generator, &queue,
-    ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0,
+    ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0, 0.0,
     /// );
     /// ```
     #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
@@ -2745,6 +2747,7 @@ impl TextRenderer {
         position: [f32; 2],
         color: [f32; 4],
         target_size: f32,
+        letter_spacing: f32,
     ) -> Vec<SdfTextInstance> {
         let mut instances = Vec::new();
         let scale = self.scale_factor;
@@ -2763,7 +2766,7 @@ impl TextRenderer {
         let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
 
         for run in buffer.layout_runs() {
-            for glyph in run.glyphs.iter() {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 // Create SDF cache key (font_id + glyph_id, size-independent)
                 let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
 
@@ -2824,6 +2827,7 @@ impl TextRenderer {
                 //   glyph_y = baseline_y - plane_bounds.top * target_size
 
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
+                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
 
                 // Position using plane_bounds (em units * target_size = pixels)
                 let pb = &metrics.plane_bounds;
@@ -2884,7 +2888,7 @@ impl TextRenderer {
         let (scale_x, scale_y) = transform.scale;
 
         for run in buffer.layout_runs() {
-            for glyph in run.glyphs.iter() {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
 
                 let location = match sdf_atlas.get(&sdf_key) {
@@ -2931,6 +2935,7 @@ impl TextRenderer {
                 // See prepare_buffer_sdf for detailed explanation.
 
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
+                let pen_x = pen_x + glyph_index as f32 * style.letter_spacing;
 
                 // Position using plane_bounds (em units * target_size = pixels)
                 let pb = &metrics.plane_bounds;

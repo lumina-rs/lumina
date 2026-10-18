@@ -10269,6 +10269,7 @@ impl Compositor {
                 text.position,
                 text.color.into(),
                 text.font_size,
+                text.letter_spacing,
             );
 
             // Clip bounds arrive already translated to RTT-local space, in
