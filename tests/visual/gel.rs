@@ -77,7 +77,7 @@ fn pill_distance(x: u32, y: u32) -> f32 {
 /// those it does not reach.
 fn keep(pixels: &[u8], inside: bool) -> Vec<u8> {
     let mut kept = pixels.to_vec();
-    for (i, pixel) in kept.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in kept.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let d = pill_distance(i as u32 % W, i as u32 / W);
         let keeps = if inside {
             d < -CLEAR_OF_EDGE

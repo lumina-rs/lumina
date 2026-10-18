@@ -865,8 +865,10 @@ fn animated_surface_effects_run_on_speed_times_time() {
         let later = fixture.render(&mut scene, Some((fixture.speed, fixture.time + 0.25)));
         let moved = frame
             .pixels
-            .chunks_exact(4)
-            .zip(later.pixels.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(later.pixels.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
         assert!(
