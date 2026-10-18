@@ -402,7 +402,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   and the capacity is kept. The table grows to what one storage binding holds (a million rows in
   the 128 MiB lumina asks for); a quad whose appearance is past that is not drawn and counts as
   `Dropped::TableFull`, keeping its place so the draw ranges hold
-- **Tested by:** `golden_many_overlapping_quads`,
+- **Tested by:** `many_translucent_quads_accumulate_in_draw_order`,
   `a_full_table_drops_new_appearances_and_keeps_their_place`,
   `quads_past_a_full_table_are_dropped_and_reported`
 
