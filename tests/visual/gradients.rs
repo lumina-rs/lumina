@@ -356,12 +356,7 @@ fn radial_gradient_repeats_in_rings() {
 
 /// A mirrored radial gradient runs its stops outward, then back, ring after
 /// ring (SVG `spreadMethod="reflect"`), so it has no seams.
-///
-/// Fails today: `gradient_apply_tile_mode` (sdf.wgsl) doubles `t` before
-/// reflecting, so each ring runs out and back within one stop period, at
-/// twice the documented rate.
 #[test]
-#[should_panic(expected = "reflects its stops on alternate rings")]
 #[ignore = "requires GPU backend"]
 fn radial_gradient_mirrors_in_rings() {
     let gradient = Gradient::radial()
@@ -462,11 +457,7 @@ fn a_repeating_gradient_tiles_its_stops() {
 /// A mirrored gradient runs its stops' run forward, then backward (SVG
 /// `spreadMethod="reflect"`): stops over 0.2 of a 300 px box give 60 px of red
 /// to blue, 60 px of blue to red, and so on.
-///
-/// Fails today: `gradient_apply_tile_mode` (sdf.wgsl) doubles `t` before
-/// reflecting, so blue arrives at 30 px and the pattern repeats every 60.
 #[test]
-#[should_panic(expected = "reflects its stops on alternate periods")]
 #[ignore = "requires GPU backend"]
 fn a_mirrored_gradient_reflects_its_stops() {
     let gradient = Gradient::linear(0.0)

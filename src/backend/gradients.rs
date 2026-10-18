@@ -85,7 +85,8 @@ pub enum GradientTile {
     /// Repeat the gradient pattern.
     Repeat = 1,
 
-    /// Mirror/reflect at boundaries.
+    /// Repeat the gradient pattern, every other repeat backward (SVG
+    /// `spreadMethod="reflect"`).
     Mirror = 2,
 }
 

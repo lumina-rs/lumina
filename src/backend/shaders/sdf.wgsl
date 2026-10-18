@@ -1753,13 +1753,9 @@ fn gradient_apply_tile_mode(t: f32, mode: u32) -> f32 {
     } else if mode == TILE_REPEAT {
         return fract(t);
     } else { // TILE_MIRROR
-        let t2 = t * 2.0;
-        let cycle = floor(t2);
-        let frac = fract(t2);
-        if (u32(cycle) & 1u) == 1u {
-            return 1.0 - frac;
-        }
-        return frac;
+        // SVG `reflect`: forward over even periods, backward over odd ones, a
+        // triangle wave of period 2 that is symmetric about 0 for negative t.
+        return abs(t - 2.0 * round(t * 0.5));
     }
 }
 
