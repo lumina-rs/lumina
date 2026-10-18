@@ -812,7 +812,7 @@ const IMAGE_HEIGHT: f32 = 100.0;
 /// and labels: opaque fills, translucent antialiased edges, and glyphs plain,
 /// styled (shadow, outline, letter spacing), vibrant and scalable, each over
 /// a quadrant so what lies behind it is the tree's own.
-fn image_fixture() -> ViewTree {
+fn image_fixture(ctx: &mut HeadlessContext) -> ViewTree {
     let cell = |color: Color| {
         View::new().style(
             Style::new()
@@ -880,15 +880,25 @@ fn image_fixture() -> ViewTree {
                 .text_color(Color::BLACK)
                 .style(Style::new().absolute().left(110.0).top(6.0)),
         );
+    fixture_layout(ctx, root)
+}
+
+/// `root` laid out at the fixture's size with its text measured by `ctx`'s
+/// renderer, so each label's box holds its lines.
+fn fixture_layout(ctx: &mut HeadlessContext, root: View) -> ViewTree {
     let mut tree = ViewTree::new(root).expect("fixture tree");
-    tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
+    let text_renderer = ctx
+        .compositor_mut()
+        .text_renderer_mut()
+        .expect("text renderer");
+    tree.compute_layout_with_text(IMAGE_WIDTH, IMAGE_HEIGHT, text_renderer)
         .expect("fixture layout");
     tree
 }
 
 /// The fixture drawn as one image whose transform changes nothing else.
-fn image_of_fixture() -> ViewTree {
-    let mut tree = image_fixture();
+fn image_of_fixture(ctx: &mut HeadlessContext) -> ViewTree {
+    let mut tree = image_fixture(ctx);
     tree.set_transform(RenderTransform {
         force_rtt: true,
         ..RenderTransform::new()
@@ -942,24 +952,21 @@ fn a_trees_image_draws_the_tree_on_the_flat_path_at_every_scale() {
     for scale in [1.0, 1.5, 2.0] {
         let mut ctx = context_at(scale, None);
         let width = ctx.dimensions().0;
+        let (fixture, image_tree) = (image_fixture(&mut ctx), image_of_fixture(&mut ctx));
         let direct = ctx
             .frame(CLEAR)
-            .animated_view_tree(&image_fixture())
+            .animated_view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
-            .animated_view_tree(&image_of_fixture())
+            .animated_view_tree(&image_tree)
             .render()
             .expect("image");
         assert_same_render(&format!("frame path at {scale}x"), &direct, &image, width);
 
-        let direct = ctx
-            .render_view_tree(&image_fixture(), CLEAR)
-            .expect("direct");
-        let image = ctx
-            .render_view_tree(&image_of_fixture(), CLEAR)
-            .expect("image");
+        let direct = ctx.render_view_tree(&fixture, CLEAR).expect("direct");
+        let image = ctx.render_view_tree(&image_tree, CLEAR).expect("image");
         assert_same_render(&format!("mixed path at {scale}x"), &direct, &image, width);
     }
 }
@@ -978,16 +985,17 @@ fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
     for scale in [1.0, 1.5, 2.0] {
         let mut ctx = context_at(scale, None);
         let width = ctx.dimensions().0;
+        let (fixture, image_tree) = (image_fixture(&mut ctx), image_of_fixture(&mut ctx));
         let direct = ctx
             .frame(CLEAR)
             .animated_clipped_view_tree(&backdrop(), 0.0)
-            .view_tree(&image_fixture())
+            .view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
             .animated_clipped_view_tree(&backdrop(), 0.0)
-            .view_tree(&image_of_fixture())
+            .view_tree(&image_tree)
             .render()
             .expect("image");
         assert_same_render(
@@ -1002,7 +1010,7 @@ fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
 /// Quadrants under a scalable label with a blurred shadow, an outline and
 /// letter spacing, and a plain scalable one.
 #[cfg(feature = "text-sdf")]
-fn scalable_image_fixture() -> ViewTree {
+fn scalable_image_fixture(ctx: &mut HeadlessContext) -> ViewTree {
     let cell = |color: Color| {
         View::new().style(
             Style::new()
@@ -1046,10 +1054,7 @@ fn scalable_image_fixture() -> ViewTree {
                 .font_size(20.0)
                 .style(Style::new().absolute().left(110.0).top(66.0)),
         );
-    let mut tree = ViewTree::new(root).expect("fixture tree");
-    tree.compute_layout(IMAGE_WIDTH, IMAGE_HEIGHT)
-        .expect("fixture layout");
-    tree
+    fixture_layout(ctx, root)
 }
 
 /// A tree drawn as one image draws its scalable text, styled and plain, as
@@ -1067,27 +1072,25 @@ fn a_trees_image_draws_its_scalable_text_at_every_scale() {
             .expect("backdrop layout");
         tree
     };
-    let image = || {
-        let mut tree = scalable_image_fixture();
-        tree.set_transform(RenderTransform {
-            force_rtt: true,
-            ..RenderTransform::new()
-        });
-        tree
-    };
     for scale in [1.0, 1.5, 2.0] {
         let mut ctx = context_at(scale, None);
         let width = ctx.dimensions().0;
+        let fixture = scalable_image_fixture(&mut ctx);
+        let mut image_tree = scalable_image_fixture(&mut ctx);
+        image_tree.set_transform(RenderTransform {
+            force_rtt: true,
+            ..RenderTransform::new()
+        });
         let direct = ctx
             .frame(CLEAR)
             .animated_clipped_view_tree(&backdrop(), 0.0)
-            .view_tree(&scalable_image_fixture())
+            .view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
             .animated_clipped_view_tree(&backdrop(), 0.0)
-            .view_tree(&image())
+            .view_tree(&image_tree)
             .render()
             .expect("image");
         if scale == 2.0 {
@@ -1108,14 +1111,15 @@ fn a_trees_image_draws_the_tree_on_a_raw_target() {
     for scale in [1.0, 2.0] {
         let mut ctx = context_at(scale, Some(wgpu::TextureFormat::Rgba8Unorm));
         let width = ctx.dimensions().0;
+        let (fixture, image_tree) = (image_fixture(&mut ctx), image_of_fixture(&mut ctx));
         let direct = ctx
             .frame(CLEAR)
-            .animated_view_tree(&image_fixture())
+            .animated_view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
-            .animated_view_tree(&image_of_fixture())
+            .animated_view_tree(&image_tree)
             .render()
             .expect("image");
         assert_same_render(&format!("raw target at {scale}x"), &direct, &image, width);
