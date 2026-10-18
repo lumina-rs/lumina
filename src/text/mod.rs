@@ -68,6 +68,7 @@ mod clipboard;
 mod commands;
 mod fallback;
 mod field;
+mod hinting;
 pub(crate) mod instance_cache;
 mod renderer;
 mod selection;
@@ -102,6 +103,7 @@ pub use fallback::{
     FontSliceManifest,
 };
 pub use field::TextField;
+pub use hinting::GlyphHinting;
 pub use instance_cache::TextInstanceCacheStats;
 pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{

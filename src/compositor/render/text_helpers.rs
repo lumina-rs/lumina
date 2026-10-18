@@ -62,6 +62,7 @@ pub(crate) fn accumulate_text_instances(
         letter_spacing: text.letter_spacing,
         overflow: text.overflow,
         scale_factor,
+        hinting: text_renderer.glyph_hinting(),
         style: text.style.as_ref(),
     });
 
@@ -205,6 +206,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         letter_spacing: text.letter_spacing,
         overflow: text.overflow,
         scale_factor,
+        hinting: text_renderer.glyph_hinting(),
         style: text.style.as_ref(),
     });
 

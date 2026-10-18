@@ -506,7 +506,7 @@ use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
 use super::snap::snap_origin;
-use super::{AtlasGlyph, GlyphAtlas, TextStyle, TextTransform};
+use super::{AtlasGlyph, GlyphAtlas, GlyphHinting, TextStyle, TextTransform};
 
 #[cfg(feature = "text-sdf")]
 use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
@@ -555,6 +555,8 @@ pub struct TextRenderer {
     rasterizer: SwashCache,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
+    /// Whether raster glyphs are fitted to the pixel grid.
+    glyph_hinting: GlyphHinting,
     /// Shaped text buffers, one per run, each re-laid-out in place when a
     /// different width is asked for. A drag-resize therefore costs line
     /// breaking per run per frame, never shaping.
@@ -704,6 +706,7 @@ impl TextRenderer {
             font_system,
             rasterizer: SwashCache::new(),
             scale_factor: 1.0,
+            glyph_hinting: GlyphHinting::default(),
             buffer_cache: HashMap::new(),
             unused_buffer_budget: UNUSED_BUFFER_BUDGET,
             current_frame: 0,
@@ -1151,6 +1154,18 @@ impl TextRenderer {
         self.scale_factor
     }
 
+    /// Sets whether raster glyphs are fitted to the pixel grid. Takes effect
+    /// on the next frame: a glyph's hinting is part of the key its raster is
+    /// kept under, so both kinds can be in the atlas at once.
+    pub fn set_glyph_hinting(&mut self, hinting: GlyphHinting) {
+        self.glyph_hinting = hinting;
+    }
+
+    /// Returns whether raster glyphs are fitted to the pixel grid.
+    pub fn glyph_hinting(&self) -> GlyphHinting {
+        self.glyph_hinting
+    }
+
     /// Creates a new text buffer for rendering.
     ///
     /// Font size and line height are in **logical pixels**. They will be
@@ -1589,7 +1604,14 @@ impl TextRenderer {
             let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
-                let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
+                let physical_glyph = place_on_grid(
+                    glyph,
+                    &run,
+                    origin,
+                    spacing_offset,
+                    scale,
+                    self.glyph_hinting,
+                );
                 let cache_key = physical_glyph.cache_key;
 
                 let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
@@ -1657,7 +1679,8 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
-                let physical_glyph = place_on_grid(glyph, &run, origin, 0.0, scale);
+                let physical_glyph =
+                    place_on_grid(glyph, &run, origin, 0.0, scale, self.glyph_hinting);
                 let cache_key = physical_glyph.cache_key;
 
                 let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
@@ -1786,7 +1809,14 @@ impl TextRenderer {
             let mut glyph_index: usize = 0;
             for glyph in run.glyphs.iter() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
-                let physical_glyph = place_on_grid(glyph, &run, origin, spacing_offset, scale);
+                let physical_glyph = place_on_grid(
+                    glyph,
+                    &run,
+                    origin,
+                    spacing_offset,
+                    scale,
+                    self.glyph_hinting,
+                );
                 let cache_key = physical_glyph.cache_key;
 
                 let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
@@ -3026,20 +3056,25 @@ fn sdf_pen(
 /// shifts the raster instead of the quad. The result's `x`/`y` are absolute
 /// physical pixels. Passing a zero offset and adding the origin afterwards
 /// would put whole-pixel rasters on fractional quads and blur every glyph.
+/// The key also carries the renderer's hinting, which the rasterizer reads
+/// from it.
 fn place_on_grid(
     glyph: &cosmic_text::LayoutGlyph,
     run: &cosmic_text::LayoutRun<'_>,
     origin: [f32; 2],
     spacing_offset: f32,
     scale: f32,
+    hinting: GlyphHinting,
 ) -> cosmic_text::PhysicalGlyph {
-    glyph.physical(
+    let mut physical = glyph.physical(
         (
             (origin[0] + spacing_offset) * scale,
             origin[1] * scale + run.line_y,
         ),
         1.0,
-    )
+    );
+    physical.cache_key.flags |= hinting.cache_key_flags();
+    physical
 }
 
 #[cfg(test)]
@@ -3792,7 +3827,8 @@ mod tests {
         let run = buffer.layout_runs().next().expect("one line");
 
         let origin = snap_origin(position, 1.0).position;
-        let baseline = place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0).y as f32;
+        let baseline =
+            place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0, GlyphHinting::Hinted).y as f32;
         let raster_baseline = origin[1] + (baseline - origin[1]) * scale_y;
         let plain = renderer.prepare_buffer_with_transform(
             &buffer,
@@ -3895,7 +3931,7 @@ mod tests {
             .flat_map(|run| {
                 run.glyphs
                     .iter()
-                    .map(|glyph| place_on_grid(glyph, &run, origin, 0.0, 1.0))
+                    .map(|glyph| place_on_grid(glyph, &run, origin, 0.0, 1.0, GlyphHinting::Hinted))
                     .collect::<Vec<_>>()
             })
             .filter_map(|physical| {

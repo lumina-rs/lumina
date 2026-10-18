@@ -102,6 +102,10 @@ pub struct HeadlessConfig {
     /// The glyph atlas's starting and largest side, in texels; `None` keeps
     /// [`CompositorBuilder`]'s. See [`glyph_atlas`](Self::glyph_atlas).
     pub glyph_atlas: Option<(u32, u32)>,
+    /// Whether raster glyphs are fitted to the pixel grid. See
+    /// [`glyph_hinting`](Self::glyph_hinting).
+    #[cfg(feature = "text")]
+    pub glyph_hinting: crate::text::GlyphHinting,
     /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
     /// mapping) on readback for a display of this encoding, the way the
     /// windowed renderer presents.
@@ -129,6 +133,8 @@ impl Default for HeadlessConfig {
             with_text: false,
             with_vibrant_text: false,
             glyph_atlas: None,
+            #[cfg(feature = "text")]
+            glyph_hinting: crate::text::GlyphHinting::default(),
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
@@ -237,6 +243,14 @@ impl HeadlessConfig {
     /// text.
     pub fn glyph_atlas(mut self, size: u32, max_size: u32) -> Self {
         self.glyph_atlas = Some((size, max_size));
+        self
+    }
+
+    /// Sets whether raster glyphs are fitted to the pixel grid, as
+    /// [`CompositorBuilder::glyph_hinting`] does.
+    #[cfg(feature = "text")]
+    pub fn glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
+        self.glyph_hinting = hinting;
         self
     }
 
@@ -484,6 +498,10 @@ impl HeadlessContext {
 
         if config.with_text {
             builder = builder.with_text();
+        }
+        #[cfg(feature = "text")]
+        {
+            builder = builder.glyph_hinting(config.glyph_hinting);
         }
         if let Some((size, max_size)) = config.glyph_atlas {
             builder = builder

@@ -1352,6 +1352,18 @@ impl Compositor {
         self.state.scale_factor
     }
 
+    /// Sets whether raster glyphs are fitted to the pixel grid (see
+    /// [`GlyphHinting`](crate::text::GlyphHinting)). Takes effect on the next
+    /// frame; does nothing without text support.
+    #[cfg(feature = "text")]
+    pub fn set_glyph_hinting(&mut self, hinting: crate::text::GlyphHinting) {
+        if let Some(ref mut resources) = self.resources
+            && let Some(ref mut text_renderer) = resources.text_renderer
+        {
+            text_renderer.set_glyph_hinting(hinting);
+        }
+    }
+
     /// Registers a callback that is invoked after each frame render with
     /// a [`FrameCapture`](crate::compositor::frame_capture::FrameCapture)
     /// containing structured metadata about the frame.

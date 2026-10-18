@@ -67,6 +67,9 @@ pub struct CompositorBuilder {
     /// BCP-47 shaping locale; `None` = platform default (system locale on
     /// native, `navigator.language` on WASM).
     locale: Option<String>,
+    /// Whether raster glyphs are fitted to the pixel grid.
+    #[cfg(feature = "text")]
+    glyph_hinting: crate::text::GlyphHinting,
     /// Initial size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
     /// Whether the user explicitly set the glyph atlas size.
@@ -107,6 +110,8 @@ impl CompositorBuilder {
             max_backdrop_regions: None,
             enable_text: false,
             locale: None,
+            #[cfg(feature = "text")]
+            glyph_hinting: crate::text::GlyphHinting::default(),
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
@@ -374,6 +379,15 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets whether raster glyphs are fitted to the pixel grid. Default:
+    /// [`GlyphHinting::Hinted`](crate::text::GlyphHinting::Hinted).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
+        self.glyph_hinting = hinting;
+        self
+    }
+
     /// Enables feedback effects (trails, tunnels, warp distortions).
     ///
     /// When enabled, you can use `compositor.enable_feedback(config)` to
@@ -435,7 +449,8 @@ impl CompositorBuilder {
     ) -> Result<Compositor, CompositorError> {
         let glyph_atlas_size = self.effective_glyph_atlas_size();
 
-        let compositor = Compositor::new_with_options(
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
+        let mut compositor = Compositor::new_with_options(
             device,
             queue,
             self.width,
@@ -452,6 +467,8 @@ impl CompositorBuilder {
             self.sdf_atlas_max_size,
             self.enable_feedback,
         )?;
+        #[cfg(feature = "text")]
+        compositor.set_glyph_hinting(self.glyph_hinting);
 
         Ok(compositor)
     }
