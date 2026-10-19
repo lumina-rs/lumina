@@ -328,6 +328,7 @@ fn zero_width_outline_is_byte_identical() {
 /// a one-pixel ramp, `clamp(distance from the pixel's centre to the edge +
 /// 0.5)`, so a stem's first and last covered pixels place its edges exactly:
 /// the left at `x + 1 - c`, the right at `x + c`, for coverage `c`.
+#[cfg(feature = "text-sdf")]
 fn stems(profile: &[f32]) -> Vec<[f32; 2]> {
     let mut stems = Vec::new();
     let mut x = 0;
@@ -348,6 +349,7 @@ fn stems(profile: &[f32]) -> Vec<[f32; 2]> {
 }
 
 /// The alpha a row of `stems` stores at `x`.
+#[cfg(feature = "text-sdf")]
 fn stem_alpha(stems: &[[f32; 2]], x: usize) -> f32 {
     let x = x as f32;
     stems
@@ -361,6 +363,8 @@ fn stem_alpha(stems: &[[f32; 2]], x: usize) -> f32 {
 /// dilated exactly: the true SDF grows each edge of the "H"'s stems by the
 /// width, and its one-pixel ramp moves with it, every pixel of the row to
 /// within a level of the stems the plain glyph's row places, grown by 0.6 px.
+/// Without `text-sdf` scalable text draws raster, which this does not describe.
+#[cfg(feature = "text-sdf")]
 #[test]
 #[ignore = "requires GPU backend"]
 fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
