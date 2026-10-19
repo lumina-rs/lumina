@@ -11,6 +11,7 @@
 //! (`lumina::testing::capture`).
 
 use crate::common::coverage::Coverage;
+use crate::common::filter::{UNORM8_RESULT, weight_error};
 use crate::common::frame::{Frame, linear_rgb, over};
 use crate::common::zorder::label;
 use lumina::TextBuilder;
@@ -604,6 +605,23 @@ fn leading_edge(c: &Coverage, y: i64) -> Option<f32> {
 
 const SKEW: f32 = -0.2;
 
+/// How far the glyph shader's filtered read of the 8-bit atlas, between taps
+/// spanning `spread` along `axes` axes, can sit from the exact sample: its
+/// weights' error and the format's rounding. Equal taps read exactly.
+fn atlas_filter_error(spread: f32, axes: u32) -> f32 {
+    if spread > 0.0 {
+        weight_error(spread, axes) + UNORM8_RESULT
+    } else {
+        0.0
+    }
+}
+
+/// How far, in texels, a sheared glyph's samples can sit from where its quad's
+/// corners put them: the corners land on tenths of a pixel, and a rasterizer
+/// with 8 bits of sub-pixel precision places them to 1/256 px, moving a sample
+/// by up to half that.
+const SNAPPED_CORNER: f32 = 1.0 / 512.0;
+
 /// `.italic(skew)` shears the glyphs: each row moves right by −skew per pixel
 /// it sits above another, so a stem's edge leans at that slope.
 #[test]
@@ -697,6 +715,8 @@ fn italic_leans_about_the_baseline() {
 /// the upright row moved by −skew × its height above the baseline and read
 /// between pixels by the filter, out to the half texel the filter reaches
 /// past each glyph's bitmap. A skew of −0.2 leaves no row on whole pixels.
+/// Each pixel is predicted to within what the filter, the snapped corners and
+/// reading the upright run allow.
 #[test]
 #[ignore = "requires GPU backend"]
 fn italic_keeps_its_anti_aliased_edges() {
@@ -705,18 +725,24 @@ fn italic_keeps_its_anti_aliased_edges() {
     let upright = coverage_of(&mut ctx, label);
     let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
     let base = baseline(&upright) as f32;
-    italic
-        .on_black
-        .assert_stores(2, "italic text keeps its anti-aliased edges", |x, y| {
+    italic.on_black.assert_stores_within(
+        ROUNDING,
+        "italic text keeps its anti-aliased edges",
+        |x, y| {
             // Rows keep their texel rows, so the filter's sample is a linear
             // one along the row, at the shift's fraction.
             let shift = -SKEW * (base - (y as f32 + 0.5));
             let source = x as f32 - shift;
             let (left, t) = (source.floor() as i64, source.fract());
             let row = i64::from(y);
-            let c = upright.at(left, row) * (1.0 - t) + upright.at(left + 1, row) * t;
-            Some([c; 3])
-        });
+            let (a, b) = (upright.at(left, row), upright.at(left + 1, row));
+            let spread = (b - a).abs();
+            let allowance = atlas_filter_error(spread, 1)
+                + spread * SNAPPED_CORNER
+                + upright.slack(left, row).max(upright.slack(left + 1, row));
+            Some(([a * (1.0 - t) + b * t; 3], allowance))
+        },
+    );
 }
 
 /// Text drawn at a text scale is its glyphs resampled: every pixel is the
@@ -783,7 +809,8 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
     scaled.on_black.capture("styled_text/scaled_edges");
 
     // The upright coverage at the pixel's centre carried back through the
-    // scale, as a position among the upright pixels' centres.
+    // scale, as a position among the upright pixels' centres, and how far a
+    // GPU's sample of the atlas and the upright run's reading can sit from it.
     let resampled = |x: u32, y: u32| {
         let source = [
             origin[0] + (x as f32 + 0.5 - origin[0]) / SCALE - 0.5,
@@ -791,34 +818,56 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
         ];
         let (left, top) = (source[0].floor() as i64, source[1].floor() as i64);
         let (tx, ty) = (source[0].fract(), source[1].fract());
+        let taps = [
+            (left, top),
+            (left + 1, top),
+            (left, top + 1),
+            (left + 1, top + 1),
+        ];
+        let (low, high, slack) = taps.iter().fold(
+            (f32::INFINITY, f32::NEG_INFINITY, 0.0f32),
+            |(low, high, slack), &(x, y)| {
+                let c = upright.at(x, y);
+                (low.min(c), high.max(c), slack.max(upright.slack(x, y)))
+            },
+        );
         let row = |y| upright.at(left, y) * (1.0 - tx) + upright.at(left + 1, y) * tx;
-        row(top) * (1.0 - ty) + row(top + 1) * ty
+        let c = row(top) * (1.0 - ty) + row(top + 1) * ty;
+        (c, atlas_filter_error(high - low, 2) + slack)
     };
-    scaled
-        .on_black
-        .assert_stores(2, "scaled text keeps its anti-aliased edges", |x, y| {
-            Some([resampled(x, y); 3])
-        });
-    styled.assert_stores(
-        2,
-        "scaled styled text keeps its anti-aliased edges",
-        |x, y| Some([resampled(x, y); 3]),
+    scaled.on_black.assert_stores_within(
+        ROUNDING,
+        "scaled text keeps its anti-aliased edges",
+        |x, y| {
+            let (c, allowance) = resampled(x, y);
+            Some(([c; 3], allowance))
+        },
     );
-    vibrant.assert_stores(
-        2,
+    styled.assert_stores_within(
+        ROUNDING,
+        "scaled styled text keeps its anti-aliased edges",
+        |x, y| {
+            let (c, allowance) = resampled(x, y);
+            Some(([c; 3], allowance))
+        },
+    );
+    vibrant.assert_stores_within(
+        ROUNDING,
         "scaled vibrant text keeps its anti-aliased edges",
         |x, y| {
-            let c = resampled(x, y);
+            let (c, allowance) = resampled(x, y);
             // Too near the threshold to tell which side the shader saw.
-            if (c - DISCARDED).abs() < 0.002 {
+            if (c - DISCARDED).abs() < 0.002 + allowance {
                 return None;
             }
-            let alpha = if c < DISCARDED {
-                0.0
-            } else {
-                c * config.primary_color[3]
-            };
-            Some([0, 1, 2].map(|i| config.primary_color[i] * alpha))
+            if c < DISCARDED {
+                return Some(([0.0; 3], 0.0));
+            }
+            let alpha = c * config.primary_color[3];
+            Some((
+                [0, 1, 2].map(|i| config.primary_color[i] * alpha),
+                allowance,
+            ))
         },
     );
 }
