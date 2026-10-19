@@ -69,6 +69,21 @@ impl Frame {
         });
     }
 
+    /// Like [`assert_stores`](Self::assert_stores) for a prediction of a
+    /// linear colour and how far, in linear light, the pixel may sit from it.
+    pub fn assert_stores_within(
+        &self,
+        tolerance: u8,
+        what: &str,
+        expected: impl Fn(u32, u32) -> Option<([f32; 3], f32)>,
+    ) {
+        self.assert_stores_between(tolerance, what, |x, y| {
+            expected(x, y).map(|(colour, allowance)| {
+                (colour.map(|c| c - allowance), colour.map(|c| c + allowance))
+            })
+        });
+    }
+
     /// Like [`assert_stores`](Self::assert_stores) for a prediction that knows
     /// a pixel only to a range of linear colours, lowest and highest per
     /// channel: each pixel stores a colour within it, to within `tolerance`

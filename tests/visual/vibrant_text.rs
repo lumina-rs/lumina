@@ -231,7 +231,11 @@ impl Scene {
         );
         frame.assert_stores_between(ROUNDING, name, |px, py| {
             let coverage = c.at(i64::from(px), i64::from(py));
-            lines[owner(lines, py)].over(behind.linear(px, py), coverage, c.slack(px, py))
+            lines[owner(lines, py)].over(
+                behind.linear(px, py),
+                coverage,
+                c.slack(px.into(), py.into()),
+            )
         });
 
         for (index, line) in lines.iter().enumerate() {
@@ -405,7 +409,13 @@ fn vibrant_text_alone_adapts_to_the_clear_colour() {
         frame.assert_stores_between(
             ROUNDING,
             &format!("vibrant text alone over the clear colour through {path}"),
-            |x, y| lines[0].over(ground, c.at(i64::from(x), i64::from(y)), c.slack(x, y)),
+            |x, y| {
+                lines[0].over(
+                    ground,
+                    c.at(i64::from(x), i64::from(y)),
+                    c.slack(x.into(), y.into()),
+                )
+            },
         );
     }
 }
@@ -506,7 +516,7 @@ fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
             &config,
             behind.linear(x, y),
             c.at(i64::from(x), i64::from(y)),
-            c.slack(x, y),
+            c.slack(x.into(), y.into()),
         )
     });
     for (side, xs) in [("dark", 40..120), ("light", 120..200)] {

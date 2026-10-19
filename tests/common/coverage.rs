@@ -90,8 +90,15 @@ fn readback_slack(byte: u8) -> f32 {
 
 impl Coverage {
     /// How far the coverage read at `(x, y)` can sit from the coverage drawn:
-    /// half a level of the byte it was read from, in linear light.
-    pub fn slack(&self, x: u32, y: u32) -> f32 {
+    /// half a level of the byte it was read from, in linear light; none off
+    /// the frame, where nothing is drawn.
+    pub fn slack(&self, x: i64, y: i64) -> f32 {
+        let inside = (0..i64::from(self.on_black.width)).contains(&x)
+            && (0..i64::from(self.on_black.height)).contains(&y);
+        if !inside {
+            return 0.0;
+        }
+        let (x, y) = (x as u32, y as u32);
         let lit = self.on_black.linear(x, y)[0];
         if lit < 0.5 {
             readback_slack(self.on_black.at(x, y)[0])
@@ -104,7 +111,10 @@ impl Coverage {
     /// the coverage drawn there.
     pub fn sum(&self, pixels: impl IntoIterator<Item = (u32, u32)>) -> (f32, f32) {
         pixels.into_iter().fold((0.0, 0.0), |(sum, slack), (x, y)| {
-            (sum + self.at(x.into(), y.into()), slack + self.slack(x, y))
+            (
+                sum + self.at(x.into(), y.into()),
+                slack + self.slack(x.into(), y.into()),
+            )
         })
     }
 

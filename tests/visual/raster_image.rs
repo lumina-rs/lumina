@@ -10,7 +10,8 @@
 //! old golden's name.
 
 use crate::common::area::CLEAR_OF_EDGE;
-use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
+use crate::common::filter::weight_error;
+use crate::common::frame::{Frame, linear_rgb, over};
 use crate::common::rounded_rect::RoundedRect;
 use lumina::api::{Color, FlexDirection, ImageFit, View, srgb_u8_to_linear};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
@@ -51,12 +52,8 @@ impl Texture {
     }
 
     /// The bilinear sample at `(u, v)`, in texels (texel `i` spans `i..i +
-    /// 1`), clamped to the edge, and how far a GPU's sample can sit from it.
-    ///
-    /// A texture unit weighs the taps with 8 fractional bits per axis, so
-    /// each weight can be off by up to 1/256 and the sample by 1/128 of the
-    /// spread between its taps. A pixel whose centre lands on texel centres
-    /// has whole weights and no error.
+    /// 1`), clamped to the edge, and how far a GPU's sample can sit from it
+    /// ([`weight_error`] along both axes).
     fn sample(&self, u: f32, v: f32) -> ([f32; 3], f32) {
         let (x, y) = (u - 0.5, v - 0.5);
         let (x0, y0) = (x.floor(), y.floor());
@@ -84,7 +81,7 @@ impl Texture {
                 hi - lo
             })
             .fold(0.0, f32::max);
-        (color, if exact { 0.0 } else { spread / 128.0 })
+        (color, if exact { 0.0 } else { weight_error(spread, 2) })
     }
 }
 
@@ -120,41 +117,6 @@ fn drawn(
             (cy - y) * texture.height as f32 / height,
         )
     })
-}
-
-/// Asserts each pixel `predict` gives a linear colour and an allowance for
-/// stores that colour: its byte lies between those of the colour less and
-/// plus the allowance, give or take a level of rounding.
-fn assert_draws(frame: &Frame, what: &str, predict: impl Fn(u32, u32) -> Option<([f32; 3], f32)>) {
-    let (mut checked, mut wrong, mut worst) = (0usize, 0usize, None);
-    for (x, y) in frame.coordinates() {
-        let Some((color, allowance)) = predict(x, y) else {
-            continue;
-        };
-        checked += 1;
-        let got = frame.at(x, y);
-        let off = (0..3)
-            .map(|c| {
-                let lo = srgb_byte(color[c] - allowance).saturating_sub(1);
-                let hi = srgb_byte(color[c] + allowance).saturating_add(1);
-                lo.saturating_sub(got[c]).max(got[c].saturating_sub(hi))
-            })
-            .max()
-            .unwrap_or(0);
-        if off > 0 {
-            wrong += 1;
-            if worst.is_none_or(|(_, _, _, _, worst_off)| off > worst_off) {
-                worst = Some((x, y, got, color.map(srgb_byte), off));
-            }
-        }
-    }
-    assert!(checked > 0, "{what}: the prediction covers no pixel");
-    if let Some((x, y, got, want, off)) = worst {
-        panic!(
-            "{what}: {wrong} of {checked} pixels differ from the prediction; worst ({x}, {y}) \
-             stores {got:?} where {want:?} belongs ({off} levels past its allowance)"
-        );
-    }
 }
 
 fn context(width: u32, height: u32) -> HeadlessContext {
@@ -204,7 +166,7 @@ fn a_decoded_png_draws_as_its_texels() {
     let texture = Texture::fixture();
     let rect = [16.0, 16.0, 192.0, 128.0];
     let clip = RoundedRect::uniform(rect, 12.0);
-    assert_draws(&frame, "a decoded PNG at 2×", |x, y| {
+    frame.assert_stores_within(1, "a decoded PNG at 2×", |x, y| {
         let d = clip.distance(x, y);
         if d < -CLEAR_OF_EDGE {
             drawn(&texture, rect, x, y)
@@ -280,7 +242,7 @@ fn every_image_fit_places_the_image_as_css_does() {
                 .map(move |(i, fit)| (fit, [12.0 + i as f32 * (w + 12.0), y, w, h]))
         })
         .collect();
-    assert_draws(&frame, "image fit", |x, y| {
+    frame.assert_stores_within(1, "image fit", |x, y| {
         let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
         let Some(&(fit, rect)) = boxes.iter().find(|(_, [bx, by, bw, bh])| {
             (*bx..bx + bw).contains(&cx) && (*by..by + bh).contains(&cy)
@@ -361,24 +323,20 @@ fn raster_image_fades_under_every_opacity_channel() {
         let (bx, by) = origin(i);
         texture.texel(i64::from(x - bx), i64::from(y - by))
     };
-    assert_draws(
-        &frame,
-        "the unfaded image and the blue around it",
-        |x, y| {
-            if in_box(0, x, y) {
-                Some((texel(0, x, y), 0.0))
-            } else {
-                (!(1..5).any(|i| in_box(i, x, y))).then_some((linear_rgb(blue), 0.0))
-            }
-        },
-    );
+    frame.assert_stores_within(1, "the unfaded image and the blue around it", |x, y| {
+        if in_box(0, x, y) {
+            Some((texel(0, x, y), 0.0))
+        } else {
+            (!(1..5).any(|i| in_box(i, x, y))).then_some((linear_rgb(blue), 0.0))
+        }
+    });
     for (i, route) in [
         (1, "Style::opacity"),
         (2, "subtree_opacity"),
         (3, "a NodeTransform on the clipped arm"),
         (4, "a NodeTransform on the flattened arm"),
     ] {
-        assert_draws(&frame, &format!("the image faded by {route}"), |x, y| {
+        frame.assert_stores_within(1, &format!("the image faded by {route}"), |x, y| {
             in_box(i, x, y).then(|| (over(linear_rgb(blue), texel(i, x, y), 0.5), 0.0))
         });
     }

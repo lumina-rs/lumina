@@ -10,6 +10,7 @@
 pub mod area;
 pub mod blur;
 pub mod coverage;
+pub mod filter;
 pub mod frame;
 pub mod gradient;
 pub mod rounded_rect;
