@@ -19,6 +19,8 @@
 //! covered by a unit test in `compositor/render/text.rs`). The harness pins
 //! scale to 1.0, so widths here are physical pixels.
 
+#[cfg(feature = "text-sdf")]
+use crate::common::scalable::{field_step, filter_step};
 use lumina::api::Color;
 use lumina::compositor::TextBuilder;
 use lumina::testing::CompositorTestHarness;
@@ -361,14 +363,18 @@ fn stem_alpha(stems: &[[f32; 2]], x: usize) -> f32 {
 
 /// A same-colour opaque sub-pixel outline on scalable text is the glyph
 /// dilated exactly: the true SDF grows each edge of the "H"'s stems by the
-/// width, and its one-pixel ramp moves with it, every pixel of the row to
-/// within a level of the stems the plain glyph's row places, grown by 0.6 px.
+/// width, and its one-pixel ramp moves with it, every pixel of the row
+/// matching the stems the plain glyph's row places, grown by 0.6 px. Matching
+/// is to within what the field and the GPU's filtering of it let the two
+/// renders differ by, plus a level and a half of reading both edges and the
+/// pixel; the translucent ring this guards against misses by tens of levels.
 /// Without `text-sdf` scalable text draws raster, which this does not describe.
 #[cfg(feature = "text-sdf")]
 #[test]
 #[ignore = "requires GPU backend"]
 fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
     const WIDTH: f32 = 0.6;
+    const SIZE: f32 = 64.0;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
     let render = |harness: &mut CompositorTestHarness, outline: bool| {
@@ -376,7 +382,7 @@ fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
             .compositor_mut()
             .text("H")
             .at(48.0, 16.0)
-            .size(64.0)
+            .size(SIZE)
             .color(Color::BLACK)
             .scalable();
         let builder = if outline {
@@ -401,12 +407,13 @@ fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
         .iter()
         .map(|[left, right]| [left - WIDTH, right + WIDTH])
         .collect();
+    let tolerance = (field_step(SIZE) + filter_step(SIZE)) * 255.0 + 1.5;
     for (x, &alpha) in stroked.iter().enumerate() {
         let expected = stem_alpha(&grown, x);
         assert!(
-            (alpha - expected).abs() <= 1.5,
+            (alpha - expected).abs() <= tolerance,
             "x={x}: the outlined stems store alpha {alpha} where the plain stems grown by {WIDTH} \
-             px store {expected:.1}"
+             px store {expected:.1} ({tolerance:.1} allowed)"
         );
     }
 }
