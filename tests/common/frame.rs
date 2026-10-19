@@ -64,27 +64,54 @@ impl Frame {
         what: &str,
         expected: impl Fn(u32, u32) -> Option<[f32; 3]>,
     ) {
+        self.assert_stores_between(tolerance, what, |x, y| {
+            expected(x, y).map(|want| (want, want))
+        });
+    }
+
+    /// Like [`assert_stores`](Self::assert_stores) for a prediction that knows
+    /// a pixel only to a range of linear colours, lowest and highest per
+    /// channel: each pixel stores a colour within it, to within `tolerance`
+    /// levels per channel.
+    pub fn assert_stores_between(
+        &self,
+        tolerance: u8,
+        what: &str,
+        expected: impl Fn(u32, u32) -> Option<([f32; 3], [f32; 3])>,
+    ) {
         let (mut checked, mut wrong, mut worst) = (0usize, 0usize, None);
         for (x, y) in self.coordinates() {
-            let Some(want) = expected(x, y) else {
+            let Some((low, high)) = expected(x, y) else {
                 continue;
             };
             checked += 1;
             let got = self.at(x, y);
-            let want = want.map(srgb_byte);
-            let off = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap_or(0);
+            let (low, high) = (low.map(srgb_byte), high.map(srgb_byte));
+            let off = (0..3)
+                .map(|c| {
+                    low[c]
+                        .saturating_sub(got[c])
+                        .max(got[c].saturating_sub(high[c]))
+                })
+                .max()
+                .unwrap_or(0);
             if off > tolerance {
                 wrong += 1;
-                if worst.is_none_or(|(_, _, _, _, worst_off)| off > worst_off) {
-                    worst = Some((x, y, got, want, off));
+                if worst.is_none_or(|(_, _, _, _, _, worst_off)| off > worst_off) {
+                    worst = Some((x, y, got, low, high, off));
                 }
             }
         }
         assert!(checked > 0, "{what}: the prediction covers no pixel");
-        if let Some((x, y, got, want, off)) = worst {
+        if let Some((x, y, got, low, high, off)) = worst {
+            let belongs = if low == high {
+                format!("{low:?}")
+            } else {
+                format!("{low:?}..={high:?}")
+            };
             panic!(
                 "{what}: {wrong} of {checked} pixels differ from the prediction by more than \
-                 {tolerance} levels; worst ({x}, {y}) stores {got:?} where {want:?} belongs \
+                 {tolerance} levels; worst ({x}, {y}) stores {got:?} where {belongs} belongs \
                  ({off} levels off)"
             );
         }

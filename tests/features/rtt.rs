@@ -291,16 +291,19 @@ impl Layer {
         (color, alpha)
     }
 
-    /// What pixel `(x, y)` stores with the layer drawn as one image by
-    /// `transform` over `under`, or `None` within a pixel of the image's
-    /// edge, where the image quad's own coverage is partial. The image is
-    /// the tree's bounds scaled about their centre, then moved by the offset.
+    /// The range pixel `(x, y)` stores, lowest and highest per channel, with
+    /// the layer drawn as one image by `transform` over `under`, or `None`
+    /// within a pixel of the image's edge, where the image quad's own coverage
+    /// is partial. The image is the tree's bounds scaled about their centre,
+    /// then moved by the offset. A range because the GPU places its sample to
+    /// [`SUBTEXEL`]: the composite is bilinear between texel centres, so over
+    /// that box it takes its extremes on [`subtexel_extremes`] of each axis.
     fn composite(
         &self,
         transform: RenderTransform,
         under: [f32; 3],
         (x, y): (u32, u32),
-    ) -> Option<[f32; 3]> {
+    ) -> Option<([f32; 3], [f32; 3])> {
         assert!(
             transform.pivot.is_none(),
             "the scenes scale about the centre"
@@ -321,18 +324,46 @@ impl Layer {
         let margin = |low: f32, extent: f32, at: f32| (at - low).min(low + extent - at);
         let inset = margin(dest.x, dest.width, px).min(margin(dest.y, dest.height, py));
         if inset < -1.0 {
-            return Some(under);
+            return Some((under, under));
         }
         if inset < 1.0 {
             return None;
         }
-        let (color, alpha) = self.sample(
+        let (u, v) = (
             (px - dest.x) / dest.width * self.bounds.width,
             (py - dest.y) / dest.height * self.bounds.height,
         );
         let opacity = transform.opacity;
-        Some([0, 1, 2].map(|c| under[c] * (1.0 - alpha * opacity) + color[c] * opacity))
+        let mut range = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for su in subtexel_extremes(u) {
+            for sv in subtexel_extremes(v) {
+                let (color, alpha) = self.sample(su, sv);
+                for c in 0..3 {
+                    let stored = under[c] * (1.0 - alpha * opacity) + color[c] * opacity;
+                    range.0[c] = range.0[c].min(stored);
+                    range.1[c] = range.1[c].max(stored);
+                }
+            }
+        }
+        Some(range)
     }
+}
+
+/// How far, in texels, the GPU's bilinear filter may sample from where a
+/// prediction does: hardware keeps a sample's position within its texel to
+/// eight bits of fraction, rounding or truncating by vendor.
+const SUBTEXEL: f32 = 1.0 / 256.0;
+
+/// The positions along one axis among which a bilinear filter takes its
+/// extremes over `at ± SUBTEXEL`: the two ends, and the texel centre between
+/// them, where its slope turns (or an end again, when none lies between).
+fn subtexel_extremes(at: f32) -> [f32; 3] {
+    let centre = (at - 0.5).round() + 0.5;
+    [
+        at - SUBTEXEL,
+        centre.clamp(at - SUBTEXEL, at + SUBTEXEL),
+        at + SUBTEXEL,
+    ]
 }
 
 /// Pixels of white ink — every channel past 200 — in `frame`. On these
@@ -375,10 +406,9 @@ fn centring(child: View) -> View {
         .child(child)
 }
 
-/// Levels a frame may stray from its prediction: a level of rounding in the
-/// reference the prediction reads and one in the image's own 8-bit target, and
-/// the GPU's filter weights, which hardware keeps to 8 bits of fraction or
-/// fewer.
+/// Levels a frame may stray from its predicted range: a level of rounding in
+/// the reference the prediction reads and one in the image's own 8-bit target.
+/// Where the GPU's filter places its samples is in the range itself.
 const IMAGE_TOLERANCE: u8 = 2;
 
 /// A button with text under scale 0.98 and opacity 0.95, the start of a
@@ -410,7 +440,7 @@ fn a_scaled_trees_image_is_its_content_resampled_and_faded() {
     let pixels = ctx.render_view_tree(&tree, wgpu::Color::BLACK).unwrap();
     let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
     frame.capture("rtt/scaled_button");
-    frame.assert_stores(IMAGE_TOLERANCE, "the button's image", |x, y| {
+    frame.assert_stores_between(IMAGE_TOLERANCE, "the button's image", |x, y| {
         layer.composite(transform, [0.0; 3], (x, y))
     });
 }
@@ -479,7 +509,7 @@ fn a_trees_image_composites_at_the_trees_z() {
         let dimmed = over(main.linear(x, y), [0.0; 3], 0.5);
         layer.composite(transform, dimmed, (x, y))
     };
-    frame.assert_stores(
+    frame.assert_stores_between(
         IMAGE_TOLERANCE,
         "the modal's image over the scrim over the main UI",
         expected,
@@ -547,7 +577,7 @@ fn trees_with_and_without_a_transform_share_a_frame() {
     frame.capture("rtt/mixed_trees");
 
     let expected = |x, y| layer.composite(transform, under.linear(x, y), (x, y));
-    frame.assert_stores(IMAGE_TOLERANCE, "a direct tree beside an image", expected);
+    frame.assert_stores_between(IMAGE_TOLERANCE, "a direct tree beside an image", expected);
 }
 
 /// Deterministic check that RTT opacity actually composites over a NON-black
@@ -694,7 +724,7 @@ fn an_opacity_only_transform_fades_the_tree_as_one_image() {
     frame.capture("rtt/opacity_only");
 
     let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
-    frame.assert_stores(IMAGE_TOLERANCE, "the card faded as one image", |x, y| {
+    frame.assert_stores_between(IMAGE_TOLERANCE, "the card faded as one image", |x, y| {
         layer.composite(transform, ground, (x, y))
     });
 }
@@ -738,7 +768,7 @@ fn vibrant_text_fades_with_its_trees_image() {
         "over the dark card the label draws in its light colour"
     );
     let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
-    frame.assert_stores(
+    frame.assert_stores_between(
         IMAGE_TOLERANCE,
         "the vibrant label faded with its card",
         |x, y| layer.composite(transform, ground, (x, y)),
@@ -789,7 +819,7 @@ fn styled_text_fades_with_its_trees_image() {
     frame.capture("rtt/styled_text");
 
     let ground = [CLEAR.r, CLEAR.g, CLEAR.b].map(|c| c as f32);
-    frame.assert_stores(
+    frame.assert_stores_between(
         IMAGE_TOLERANCE,
         "the styled label faded with its card",
         |x, y| layer.composite(transform, ground, (x, y)),
