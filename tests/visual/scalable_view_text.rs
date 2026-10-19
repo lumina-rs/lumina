@@ -11,6 +11,7 @@
 
 use crate::common::coverage::Coverage;
 use crate::common::frame::{Frame, over};
+use crate::common::scalable::{field_step, filter_step};
 use lumina::TextOverflow;
 use lumina::api::{Color, Quad, View};
 use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
@@ -19,6 +20,8 @@ use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 const W: u32 = 400;
 const H: u32 = 150;
 const TEXT: &str = "Sharp at any size";
+/// The label's size, in px.
+const SIZE: f32 = 28.0;
 
 /// A label at (24, 40), 28 px on a 34 px line, as `PositionedText`.
 fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> PositionedText {
@@ -30,7 +33,7 @@ fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> Positione
         z_index: 1.0,
         width: 352.0,
         height: 60.0,
-        font_size: 28.0,
+        font_size: SIZE,
         line_height: 34.0,
         color: colour.into(),
         overflow: TextOverflow::Clip,
@@ -213,10 +216,18 @@ fn scalable_text_draws_through_the_sdf_lane() {
 
 /// Scalable text in a scroll container is baked into the container's texture
 /// through the SDF lane and blitted intact: the bytes the same label draws in
-/// the main phase, clipped to the container.
+/// the main phase, clipped to the container, except where the two sample the
+/// field apart. In the texture the glyphs sit 16 px nearer its origin, so
+/// their sample points differ from the main phase's by float rounding, which
+/// a texture unit can turn into a step: each sample within a filter step per
+/// axis and half a field step of the exact one, so the two within a field step
+/// and four filter steps of each other. That reaches only pixels within a
+/// pixel of the label's partly covered ones; elsewhere the card, the
+/// background and the glyphs' interiors are drawn exactly.
 #[test]
 #[ignore = "requires GPU backend"]
 fn scalable_text_survives_a_scroll_container_s_texture() {
+    const CARD: [u8; 3] = [26, 26, 46];
     let key = "sdf_scroll".to_string();
     let bounds = [16.0, 16.0, 368.0, 118.0];
     let groups = |scroll_container_key: Option<String>| {
@@ -229,7 +240,7 @@ fn scalable_text_survives_a_scroll_container_s_texture() {
                         .at(16.0, 16.0)
                         .z(0.5)
                         .size(368.0, 118.0)
-                        .color(Color::rgb(26, 26, 46)),
+                        .color(Color::rgb(CARD[0], CARD[1], CARD[2])),
                 ],
                 scroll_container_key,
                 ..Default::default()
@@ -263,24 +274,42 @@ fn scalable_text_survives_a_scroll_container_s_texture() {
             true,
         )
         .expect("render");
-    Frame::new(scrolled.clone(), W, H).capture("scalable_view_text/scroll_rtt");
+    let scrolled = Frame::new(scrolled, W, H);
+    scrolled.capture("scalable_view_text/scroll_rtt");
     let direct = clipped(&mut harness, &groups(None), text(None), Color::BLACK);
-    compare_renders(
-        "scalable_view_text/scroll_rtt",
-        &direct.pixels,
-        &scrolled,
-        W,
-        H,
-        // In the texture the glyphs sit 16 px nearer its origin, where their
-        // fractional positions round differently in f32, so a few of the
-        // label's edge pixels land a level apart. With the container at the
-        // frame's origin the two are byte-identical.
-        Fuzz {
-            max_difference: 1,
-            max_pixels: 40,
-        },
-    )
-    .expect("the scroll container draws its label as the main phase does");
+
+    let partly_covered: Vec<bool> = direct
+        .coordinates()
+        .map(|(x, y)| {
+            let stored = &direct.at(x, y)[..3];
+            stored != CARD && stored != [255, 255, 255] && {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                (bounds[0]..bounds[0] + bounds[2]).contains(&x)
+                    && (bounds[1]..bounds[1] + bounds[3]).contains(&y)
+            }
+        })
+        .collect();
+    let near_an_edge = |x: u32, y: u32| {
+        (-1..=1).any(|dy: i64| {
+            (-1..=1).any(|dx: i64| {
+                let (x, y) = (i64::from(x) + dx, i64::from(y) + dy);
+                (0..i64::from(W)).contains(&x)
+                    && (0..i64::from(H)).contains(&y)
+                    && partly_covered[(y * i64::from(W) + x) as usize]
+            })
+        })
+    };
+    scrolled.assert_stores(
+        0,
+        "the scroll container draws as the main phase away from the label's edges",
+        |x, y| (!near_an_edge(x, y)).then(|| direct.linear(x, y)),
+    );
+    let apart = field_step(SIZE) + 4.0 * filter_step(SIZE);
+    scrolled.assert_stores_within(
+        1,
+        "the scroll container's label edges sample the field as the main phase's do",
+        |x, y| near_an_edge(x, y).then(|| (direct.linear(x, y), apart)),
+    );
 }
 
 /// Renders `text` on the clipped path at display `scale` into a `width` ×
