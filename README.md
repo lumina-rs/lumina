@@ -466,7 +466,7 @@ cargo test --features testing --lib   # Full: includes test harness
 cargo test --features testing         # All: includes integration tests
 
 # Visual tests (GPU required)
-cargo test --features testing -- --ignored           # Run visual tests
+cargo test --features testing,hdr,text-sdf,svg -- --ignored   # Run visual tests
 scripts/review_renders.sh                             # Scenes your branch moved, side by side
 
 # Run examples

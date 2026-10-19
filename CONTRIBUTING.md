@@ -231,7 +231,7 @@ cargo test --lib
 cargo test
 
 # Visual tests (GPU required)
-cargo test --features testing -- --ignored
+cargo test --features testing,hdr,text-sdf,svg -- --ignored
 
 # Every rendered scene your branch changed, side by side
 scripts/review_renders.sh
