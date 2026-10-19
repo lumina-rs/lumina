@@ -46,9 +46,10 @@ const CLEAR: wgpu::Color = wgpu::Color {
 
 /// Background fill (opaque teal): every channel is below white, so a blurred white
 /// halo over it can only *brighten* it — a dark fringe would dip a channel below
-/// these values. Read back as `Rgba8UnormSrgb`, so the bytes echo these sRGB inputs.
+/// these values. Read back as `Rgba8UnormSrgb`, so the bytes echo these sRGB inputs;
+/// given as bytes because a float on half a level rounds either way by GPU.
 fn bg() -> Color {
-    Color::srgb(0.0, 0.30, 0.40)
+    Color::rgb(0, 77, 102)
 }
 
 /// `(r, g, b, a)` bytes at `(x, y)` of an `Rgba8` readback row buffer.
