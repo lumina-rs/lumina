@@ -18,8 +18,9 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::compositor::{Compositor, RenderRequest};
 use lumina::{Quad, VibrantTextConfig};
 
-/// A prediction from coverages read back through 8 bits rounds once more
-/// than the GPU's single blend, so a pixel lands a level either side.
+/// A prediction from a backdrop read back through 8 bits rounds once more
+/// than the GPU's single blend, so a pixel lands a level either side. The
+/// coverage's own rounding is in the predicted range ([`across`]).
 const ROUNDING: u8 = 1;
 
 /// The shader discards a glyph's pixels below this coverage.
@@ -44,18 +45,38 @@ fn ink(config: &VibrantTextConfig, behind: [f32; 3]) -> ([f32; 3], f32) {
     ([r, g, b], a * boost)
 }
 
-/// The pixel vibrant text of coverage `c` leaves over `behind`; `None` where
-/// the coverage is too near the discard threshold for a readback to tell
-/// which side of it the shader saw.
-fn vibrant_over(config: &VibrantTextConfig, behind: [f32; 3], c: f32) -> Option<[f32; 3]> {
+/// The range of pixels text leaves, lowest and highest per channel, where
+/// its coverage is `c` read to within `slack` and `pixel` is what coverage
+/// leaves: monotone in coverage, so the ends of `c ± slack` bound it. Where a
+/// boost drives the ink toward black, a near-black byte is a fraction of the
+/// coverage's own level, and a single coverage would miss by several.
+fn across(c: f32, slack: f32, pixel: impl Fn(f32) -> [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let (low, high) = (pixel((c - slack).max(0.0)), pixel((c + slack).min(1.0)));
+    (
+        [0, 1, 2].map(|i| low[i].min(high[i])),
+        [0, 1, 2].map(|i| low[i].max(high[i])),
+    )
+}
+
+/// The pixels vibrant text of coverage `c`, read to within `slack`, leaves
+/// over `behind`; `None` where the coverage is too near the discard threshold
+/// for a readback to tell which side of it the shader saw.
+fn vibrant_over(
+    config: &VibrantTextConfig,
+    behind: [f32; 3],
+    c: f32,
+    slack: f32,
+) -> Option<([f32; 3], [f32; 3])> {
     if (c - DISCARDED).abs() < 0.002 {
         return None;
     }
     if c < DISCARDED {
-        return Some(behind);
+        return Some((behind, behind));
     }
     let (colour, alpha) = ink(config, behind);
-    Some(over(behind, colour, (c * alpha).min(1.0)))
+    Some(across(c, slack, |c| {
+        over(behind, colour, (c * alpha).min(1.0))
+    }))
 }
 
 /// How a line of a scene draws.
@@ -74,11 +95,14 @@ struct Line {
 }
 
 impl Line {
-    /// The pixel this line's text of coverage `c` leaves over `behind`.
-    fn over(&self, behind: [f32; 3], c: f32) -> Option<[f32; 3]> {
+    /// The pixels this line's text of coverage `c`, read to within `slack`,
+    /// leaves over `behind`.
+    fn over(&self, behind: [f32; 3], c: f32, slack: f32) -> Option<([f32; 3], [f32; 3])> {
         match self.ink {
-            Ink::Plain(colour) => Some(over(behind, [colour.r, colour.g, colour.b], c)),
-            Ink::Vibrant(config) => vibrant_over(&config, behind, c),
+            Ink::Plain(colour) => Some(across(c, slack, |c| {
+                over(behind, [colour.r, colour.g, colour.b], c)
+            })),
+            Ink::Vibrant(config) => vibrant_over(&config, behind, c, slack),
         }
     }
 }
@@ -205,9 +229,9 @@ impl Scene {
             self.render(&[], Color::BLACK, lines, x, Some(Color::WHITE)),
             self.render(&[], Color::WHITE, lines, x, Some(Color::BLACK)),
         );
-        frame.assert_stores(ROUNDING, name, |px, py| {
+        frame.assert_stores_between(ROUNDING, name, |px, py| {
             let coverage = c.at(i64::from(px), i64::from(py));
-            lines[owner(lines, py)].over(behind.linear(px, py), coverage)
+            lines[owner(lines, py)].over(behind.linear(px, py), coverage, c.slack(px, py))
         });
 
         for (index, line) in lines.iter().enumerate() {
@@ -378,10 +402,10 @@ fn vibrant_text_alone_adapts_to_the_clear_colour() {
         ("Compositor::render", &rendered),
         ("render_to_view", &to_view),
     ] {
-        frame.assert_stores(
+        frame.assert_stores_between(
             ROUNDING,
             &format!("vibrant text alone over the clear colour through {path}"),
-            |x, y| lines[0].over(ground, c.at(i64::from(x), i64::from(y))),
+            |x, y| lines[0].over(ground, c.at(i64::from(x), i64::from(y)), c.slack(x, y)),
         );
     }
 }
@@ -477,11 +501,12 @@ fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
         W,
         H,
     );
-    frame.assert_stores(ROUNDING, "the label over both halves", |x, y| {
+    frame.assert_stores_between(ROUNDING, "the label over both halves", |x, y| {
         vibrant_over(
             &config,
             behind.linear(x, y),
             c.at(i64::from(x), i64::from(y)),
+            c.slack(x, y),
         )
     });
     for (side, xs) in [("dark", 40..120), ("light", 120..200)] {
