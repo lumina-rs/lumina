@@ -247,11 +247,8 @@ fn render_gel(gel: Gel) -> Vec<u8> {
 /// the reference screenshot was captured under.
 fn render_gel_in(gel: Gel, format: wgpu::TextureFormat) -> Vec<u8> {
     let config = lumina::backend::headless::HeadlessConfig::new(W, H).format(format);
-    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(
-        config,
-        "tests/golden",
-    ))
-    .expect("create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(config))
+        .expect("create harness");
 
     // body { background: repeating-linear-gradient(#F0F0F0 0 4px, #FFF 4px 8px) }
     // — an 8px pattern with hard stops, repeated down the canvas.

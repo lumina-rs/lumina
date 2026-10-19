@@ -26,7 +26,6 @@ const BLACK: wgpu::Color = wgpu::Color {
 fn hdr10_harness() -> CompositorTestHarness {
     pollster::block_on(CompositorTestHarness::with_config_and_text(
         HeadlessConfig::new(W, H).hdr10(),
-        "tests/golden",
     ))
     .expect("HDR10 headless harness")
 }

@@ -343,32 +343,37 @@ TextStyle::new()
 
 ## Testing Strategy
 
-### Per-Effect Golden Tests
+### Per-Effect Visual Tests
 
-Each effect should have isolated golden tests:
+Each effect gets isolated visual tests that store no images. A test asserts
+what the effect's geometry lets it state (a glow falls off from the glyph's
+edge, an emboss lights the side its light direction names, a specular peak sits
+where the normal faces the light), or compares against a simpler route that
+draws the same picture (`testing::compare_renders`). Each scene also goes to
+review through `testing::capture`, under these names:
 
 ```
-tests/golden/text_effects/
+text_effects/
 ├── glow/
-│   ├── outer_glow_basic.png
-│   ├── outer_glow_hdr.png
-│   ├── inner_glow.png
-│   └── glow_clipping.png
+│   ├── outer_glow_basic
+│   ├── outer_glow_hdr
+│   ├── inner_glow
+│   └── glow_clipping
 ├── emboss/
-│   ├── emboss_basic.png
-│   ├── engrave_basic.png
-│   ├── bevel_basic.png
-│   ├── pillow_emboss.png
-│   └── light_directions.png
+│   ├── emboss_basic
+│   ├── engrave_basic
+│   ├── bevel_basic
+│   ├── pillow_emboss
+│   └── light_directions
 ├── specular/
-│   ├── specular_basic.png
-│   ├── specular_shininess.png
-│   └── matcap.png
+│   ├── specular_basic
+│   ├── specular_shininess
+│   └── matcap
 └── combinations/
-    ├── neon_sign.png
-    ├── metallic_badge.png
-    ├── carved_stone.png
-    └── holographic.png
+    ├── neon_sign
+    ├── metallic_badge
+    ├── carved_stone
+    └── holographic
 ```
 
 ### Visual Demo

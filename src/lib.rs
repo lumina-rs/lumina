@@ -397,9 +397,5 @@ pub use tools::{
     SpringSnapshot, StyleCache, StyleDef, ThemeFile, TimelineConfig, TimelineHit, TimelineOverlay,
 };
 
-// Testing utilities re-exports (requires testing feature)
-#[cfg(feature = "testing")]
-pub use testing::{ComparisonResult, GoldenTest, GoldenTestError, HeadlessTestHarness};
-
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

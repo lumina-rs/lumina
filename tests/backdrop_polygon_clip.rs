@@ -59,10 +59,9 @@ fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
 
 #[test]
 fn polygon_backdrop_composites_on_the_clipped_path() {
-    let mut harness = pollster::block_on(CompositorTestHarness::with_config(
-        HeadlessConfig::new(W, H),
-        "tests/golden",
-    ))
+    let mut harness = pollster::block_on(CompositorTestHarness::with_config(HeadlessConfig::new(
+        W, H,
+    )))
     .expect("harness");
     let auto = harness
         .render_auto_backdrop(&scene(), wgpu::Color::BLACK, 0.0)

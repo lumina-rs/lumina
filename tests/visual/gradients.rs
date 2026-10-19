@@ -539,7 +539,6 @@ fn every_stop_of_a_many_stop_gradient_draws() {
     let reversed_id = harness.add_gradient(bands(&reversed));
     let forward_mat = harness.add_material(forward_id);
     let reversed_mat = harness.add_material(reversed_id);
-    harness.sync().expect("sync failed");
 
     let row = |y: u32, mat: u32| {
         QuadInstance::new()

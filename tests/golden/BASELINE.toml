@@ -1,6 +1,0 @@
-# The GPU that rendered the baselines in this directory.
-# Written by UPDATE_GOLDEN=1; compared before any pixels are.
-adapter = "NVIDIA GeForce RTX 5090"
-backend = "Vulkan"
-driver = "NVIDIA"
-driver_info = "615.78.08"

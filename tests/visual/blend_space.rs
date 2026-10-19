@@ -68,8 +68,7 @@ const SHINE_SRC: [f64; 4] = [1.0, 1.0, 1.0, 0.3];
 fn render_center(format: wgpu::TextureFormat, quads: &[QuadInstance]) -> [u8; 4] {
     let config = HeadlessConfig::new(W, H).format(format);
     let mut harness =
-        pollster::block_on(CompositorTestHarness::with_config(config, "tests/golden"))
-            .expect("create harness");
+        pollster::block_on(CompositorTestHarness::with_config(config)).expect("create harness");
     let pixels = harness
         .render_simple(quads, wgpu::Color::WHITE)
         .expect("render");
@@ -174,11 +173,8 @@ fn render_blend_space_fixture(format: wgpu::TextureFormat) -> Frame {
     use lumina::{BlendSpace, FilterChain};
 
     let config = HeadlessConfig::new(FIXTURE_WIDTH, FIXTURE_HEIGHT).format(format);
-    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(
-        config,
-        "tests/golden",
-    ))
-    .expect("create harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(config))
+        .expect("create harness");
 
     // Card: the gel body blue with a 30% white shine bar and a label —
     // the stacked-translucency case the two spaces disagree on hardest.
@@ -394,8 +390,7 @@ fn dark_clear_displays_the_same_in_both_blend_spaces() {
     ] {
         let config = HeadlessConfig::new(W, H).format(format);
         let mut harness =
-            pollster::block_on(CompositorTestHarness::with_config(config, "tests/golden"))
-                .expect("create harness");
+            pollster::block_on(CompositorTestHarness::with_config(config)).expect("create harness");
 
         let flat = harness.render_simple(&[], dark).expect("render flat");
         let flat = pixel_at(&flat, W / 2, H / 2, W).expect("center in bounds");

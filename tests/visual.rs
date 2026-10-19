@@ -15,9 +15,6 @@
 //! # Every scene the branch moved, against its merge-base, side by side
 //! scripts/review_renders.sh
 //! ```
-//!
-//! Categories not yet moved off stored reference images still compare
-//! against `tests/golden/<category>/` (see `GoldenTest`).
 
 mod common;
 

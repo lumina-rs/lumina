@@ -77,7 +77,6 @@ fn interior_fill_opaque_card_with_shadow() {
     let material = Material::new().shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]);
 
     let mat_id = harness.add_custom_material(material);
-    harness.sync().expect("sync");
 
     let srgb = [0.9f32, 0.3, 0.2];
     let fill = Color::srgb(srgb[0], srgb[1], srgb[2]);
@@ -120,7 +119,6 @@ fn interior_fill_transparent_shadow_is_outside_only() {
     let material = Material::new().shadow(12.0, Color::srgba(0.0, 0.0, 0.0, 0.8), [0.0, 0.0]);
 
     let mat_id = harness.add_custom_material(material);
-    harness.sync().expect("sync");
 
     // Semi-transparent blue over a white background. Card spans (80,80)–(380,280).
     let fill = Color::srgba(0.0, 0.4, 0.9, 0.5);
@@ -177,7 +175,6 @@ fn interior_fill_card_with_specular_not_elided() {
         .unwrap();
 
     let mat_id = harness.add_custom_material(material);
-    harness.sync().expect("sync");
 
     let quads = [QuadInstance::new()
         .at(50.0, 50.0)

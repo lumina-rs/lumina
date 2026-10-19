@@ -126,7 +126,6 @@ fn glass_colour_stage_is_independent_of_the_target_format() {
     ] {
         let mut harness = pollster::block_on(CompositorTestHarness::with_config(
             HeadlessConfig::new(w, h).format(format),
-            "tests/golden",
         ))
         .expect("harness");
         let auto = harness

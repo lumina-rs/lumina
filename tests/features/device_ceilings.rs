@@ -35,11 +35,7 @@ fn config(side: Option<u32>) -> HeadlessConfig {
 }
 
 fn harness(side: Option<u32>) -> CompositorTestHarness {
-    pollster::block_on(CompositorTestHarness::with_config_and_text(
-        config(side),
-        "tests/golden",
-    ))
-    .expect("harness")
+    pollster::block_on(CompositorTestHarness::with_config_and_text(config(side))).expect("harness")
 }
 
 /// Rows of labelled stripes, 25 px each, in a cached scroller `height` tall.

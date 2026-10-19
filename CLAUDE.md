@@ -178,7 +178,7 @@ Web is a first-class target. All code must work on `wasm32-unknown-unknown`. Web
 
 None of these are checked natively — naga compiles its uniformity analysis out
 (`DISABLE_UNIFORMITY_REQ_FOR_FRAGMENT_STAGE`), so a violation ships green
-through every native test and golden, then fails WGSL validation on *every*
+through every native test, then fails WGSL validation on *every*
 WebGPU browser. `cargo test --test wgsl_web_validation -- --ignored` compiles
 each shader in headless Chrome and is the only gate that catches them; CI runs
 it in the `wasm` job. Run it after touching any `.wgsl`.
@@ -371,32 +371,15 @@ on any GPU. A test also passes its render to `testing::capture`, so a person can
 see it: `scripts/review_renders.sh` renders every scene at the merge-base and on
 the working tree on this machine, and writes `target/review/index.html` with
 each scene that moved. Run it before calling visual work done and look at what
-moved. A replacement for a stored image has to fail when the bug it guards is
-put back.
+moved. A visual test has to fail when the bug it guards is put back.
 
-Stored images are being retired family by family
-(`docs/analyses/GOLDEN_INVENTORY_2026-10-16.md` says what each needs). Until a
-family has moved, its `GoldenTest` comparisons work as follows.
-`UPDATE_GOLDEN=1 cargo test --features testing -- --ignored` rewrites them.
 Headless rendering pins its GPU deterministically (`HeadlessAdapter`: the
-discrete GPU on a primary backend, like the windowed `Renderer`) and prints the
-choice on every golden failure. Override with `LUMINA_ADAPTER=<name substring>`.
-
-Baselines carry their provenance: `UPDATE_GOLDEN=1` writes
-`tests/golden/BASELINE.toml` naming the GPU that rendered them, and a comparison
-on any other GPU is refused before pixels are compared
-(`GoldenTestError::AdapterMismatch`, whose message says what to do). Two GPUs
-never agree bit-for-bit — edges, blur dither, and blend rounding drift by a few
-levels — so exact comparison only means something on the recorded GPU. To
-compare across rasterizers deliberately (CI on a software adapter against
-baselines from a workstation), set `GOLDEN_MAX_DIFF_PERCENT=1`: each golden then
-passes within that pixel budget, and blur-dominated goldens (marked with
-`with_blur_criterion()` / `with_mean_error_budget`) pass on mean channel error
-instead, since blur grain moves most pixels by a level while a real defect moves
-the mean. Build harnesses with `GoldenTest::from_env(root)` plus
-`.with_adapter(ctx.adapter_info())`; subdirectories are `with_subdir`, so one
-record covers the tree. When you regenerate on a different GPU, the record
-changes too — say so in the commit.
+discrete GPU on a primary backend, like the windowed `Renderer`); override with
+`LUMINA_ADAPTER=<name substring>`. Two GPUs never agree bit-for-bit — edges,
+blur dither, and blend rounding drift by a level or two — so an assertion
+states its tolerance and why, and a fixture colour an assertion reads exactly
+is given in sRGB bytes (`Color::rgb`), never a float that lands on half a level.
+A test written on one GPU is not done until it has passed on another.
 
 **Look at what you render.** A visual feature without visual tests is
 incomplete, and passing assertions are not the same as looking right: open the

@@ -7,20 +7,20 @@
 //! # Example
 //!
 //! ```ignore
-//! use lumina::testing::CompositorTestHarness;
-//! use lumina::compositor::{BackdropConfig, BackdropRegion};
+//! use lumina::testing::{CompositorTestHarness, TestSceneBuilder, capture};
+//! use lumina::compositor::BackdropRegion;
 //!
 //! let mut harness = pollster::block_on(CompositorTestHarness::new(800, 600))?;
+//! let scene = TestSceneBuilder::new(800, 600);
 //!
 //! // Render with backdrop blur
-//! let background = harness.scene().solid_rect(0.0, 0.0, 800.0, 600.0, Color::BLACK);
+//! let background = scene.checkerboard(20.0, Color::BLACK, Color::WHITE);
 //! let regions = [BackdropRegion::frosted_glass(100.0, 100.0, 200.0, 150.0)];
-//! let foreground = harness.scene().solid_rect(100.0, 100.0, 200.0, 150.0, Color::WHITE.with_alpha(0.3));
+//! let foreground = [scene.solid_rect(100.0, 100.0, 200.0, 150.0, Color::WHITE.with_alpha(0.3))];
 //!
-//! harness.render_with_backdrop(&background, &regions, &foreground)?;
-//!
-//! let result = harness.compare_golden("frosted_glass")?;
-//! assert!(result.matches, "Visual regression: {:.2}% different", result.diff_percentage());
+//! let pixels = harness.render_with_backdrop(&background, &regions, &foreground, wgpu::Color::BLACK)?;
+//! // Assert what the frost does to the pixels, then pass the render on for review.
+//! capture("frosted_glass", &pixels, 800, 600)?;
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,6 @@ use crate::compositor::{
     BackdropRegion, Compositor, CompositorError, DropPolicy, Dropped, FeedbackConfig,
     FidelityReport, InstanceBackdropRequest, InstanceRenderRequest,
 };
-use crate::testing::golden::{ComparisonResult, GoldenTest, GoldenTestError};
 
 /// Backdrop-region budget the harness builds with by default: the maximum, so
 /// multi-region visual tests are never limited by the cap.
@@ -45,8 +44,8 @@ pub enum CompositorHarnessError {
     Headless(HeadlessError),
     /// Compositor creation or rendering failed
     Compositor(CompositorError),
-    /// Golden image comparison failed
-    Golden(GoldenTestError),
+    /// Writing a frame to disk failed
+    Save(image::ImageError),
     /// The frame drew less than its scene asked for; see
     /// [`CompositorTestHarness::allow_dropped`].
     ContentDropped(FidelityReport),
@@ -57,7 +56,7 @@ impl std::fmt::Display for CompositorHarnessError {
         match self {
             Self::Headless(e) => write!(f, "headless error: {}", e),
             Self::Compositor(e) => write!(f, "compositor error: {}", e),
-            Self::Golden(e) => write!(f, "golden test error: {}", e),
+            Self::Save(e) => write!(f, "saving a frame failed: {}", e),
             Self::ContentDropped(report) => write!(
                 f,
                 "the frame dropped content: {report}. If the test drives this past its \
@@ -81,12 +80,6 @@ impl From<CompositorError> for CompositorHarnessError {
     }
 }
 
-impl From<GoldenTestError> for CompositorHarnessError {
-    fn from(e: GoldenTestError) -> Self {
-        Self::Golden(e)
-    }
-}
-
 /// High-level test harness for compositor testing.
 ///
 /// Provides convenient methods for testing compositor features including
@@ -95,12 +88,10 @@ impl From<GoldenTestError> for CompositorHarnessError {
 /// This harness manages:
 /// - Headless GPU context
 /// - Compositor with standard pipeline set
-/// - Golden image comparison
 /// - Pixel readback for analysis
 pub struct CompositorTestHarness {
     ctx: HeadlessContext,
     compositor: Compositor,
-    golden: GoldenTest,
     width: u32,
     height: u32,
     /// Which drops a frame may have and still return its pixels.
@@ -111,18 +102,13 @@ pub struct CompositorTestHarness {
 
 impl CompositorTestHarness {
     /// Creates a new compositor test harness with the given dimensions.
-    ///
-    /// Uses the default golden directory (`tests/golden/`).
     pub async fn new(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
-        Self::with_config(HeadlessConfig::new(width, height), "tests/golden").await
+        Self::with_config(HeadlessConfig::new(width, height)).await
     }
 
     /// Creates a new compositor test harness with custom configuration.
-    pub async fn with_config(
-        config: HeadlessConfig,
-        golden_dir: impl AsRef<Path>,
-    ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, golden_dir, false, DEFAULT_HARNESS_REGIONS).await
+    pub async fn with_config(config: HeadlessConfig) -> Result<Self, CompositorHarnessError> {
+        Self::with_config_impl(config, false, DEFAULT_HARNESS_REGIONS).await
     }
 
     /// Like [`new`](Self::new) but with an explicit backdrop-region budget.
@@ -136,13 +122,7 @@ impl CompositorTestHarness {
         height: u32,
         max_regions: usize,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(
-            HeadlessConfig::new(width, height),
-            "tests/golden",
-            false,
-            max_regions,
-        )
-        .await
+        Self::with_config_impl(HeadlessConfig::new(width, height), false, max_regions).await
     }
 
     /// Like [`new`](Self::new) but with text rendering enabled, for tests that
@@ -153,7 +133,6 @@ impl CompositorTestHarness {
     pub async fn new_with_text(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
         Self::with_config_impl(
             HeadlessConfig::new(width, height),
-            "tests/golden",
             true,
             DEFAULT_HARNESS_REGIONS,
         )
@@ -166,14 +145,12 @@ impl CompositorTestHarness {
     #[cfg(feature = "text")]
     pub async fn with_config_and_text(
         config: HeadlessConfig,
-        golden_dir: impl AsRef<Path>,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, golden_dir, true, DEFAULT_HARNESS_REGIONS).await
+        Self::with_config_impl(config, true, DEFAULT_HARNESS_REGIONS).await
     }
 
     async fn with_config_impl(
         config: HeadlessConfig,
-        golden_dir: impl AsRef<Path>,
         enable_text: bool,
         max_backdrop_regions: usize,
     ) -> Result<Self, CompositorHarnessError> {
@@ -201,14 +178,9 @@ impl CompositorTestHarness {
         let _ = enable_text;
         let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
-        let golden = GoldenTest::from_env(golden_dir)
-            .with_tolerance(2)
-            .with_adapter(ctx.adapter_info());
-
         Ok(Self {
             ctx,
             compositor,
-            golden,
             width,
             height,
             drop_policy: DropPolicy::default(),
@@ -277,23 +249,6 @@ impl CompositorTestHarness {
     #[inline]
     pub fn context(&self) -> &HeadlessContext {
         &self.ctx
-    }
-
-    /// Sets the golden image tolerance (per-channel, 0-255).
-    pub fn with_tolerance(mut self, tolerance: u8) -> Self {
-        self.golden = self.golden.clone().with_tolerance(tolerance);
-        self
-    }
-
-    /// Marks this harness's goldens as blur-dominated: in cross-rasterizer
-    /// mode they match on mean channel error
-    /// ([`GoldenTest::BLUR_MEAN_ERROR`]) instead of the pixel budget.
-    pub fn with_blur_criterion(mut self) -> Self {
-        self.golden = self
-            .golden
-            .clone()
-            .with_mean_error_budget(GoldenTest::BLUR_MEAN_ERROR);
-        self
     }
 
     /// Renders quads without backdrop effects and returns the pixels.
@@ -412,24 +367,12 @@ impl CompositorTestHarness {
             .expect("Failed to read pixels from GPU")
     }
 
-    /// Compares pixels against a golden image.
-    pub fn compare_golden(
-        &self,
-        name: &str,
-        pixels: &[u8],
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        Ok(self.golden.compare(name, pixels, self.width, self.height)?)
-    }
-
-    /// Saves pixels as a new golden image.
-    pub fn save_golden(&self, name: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
-        Ok(self
-            .golden
-            .update_golden(name, pixels, self.width, self.height)?)
-    }
-
     /// Saves pixels to an arbitrary path (useful for debugging).
-    pub fn save_png(&self, path: &str, pixels: &[u8]) -> Result<(), CompositorHarnessError> {
+    pub fn save_png(
+        &self,
+        path: impl AsRef<Path>,
+        pixels: &[u8],
+    ) -> Result<(), CompositorHarnessError> {
         image::save_buffer(
             path,
             pixels,
@@ -437,20 +380,7 @@ impl CompositorTestHarness {
             self.height,
             image::ColorType::Rgba8,
         )
-        .map_err(|e| CompositorHarnessError::Golden(GoldenTestError::ImageError(e.to_string())))
-    }
-
-    /// Renders, compares to golden, and returns the comparison result.
-    ///
-    /// Convenience method that combines render_simple with golden comparison.
-    pub fn render_and_compare(
-        &mut self,
-        name: &str,
-        quads: &[QuadInstance],
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        let pixels = self.render_simple(quads, clear_color)?;
-        self.compare_golden(name, &pixels)
+        .map_err(CompositorHarnessError::Save)
     }
 
     /// Renders high-level Quads with automatic material registration.
@@ -477,20 +407,6 @@ impl CompositorTestHarness {
             .collect();
 
         self.render_simple(&instances, clear_color)
-    }
-
-    /// Renders high-level Quads and compares to golden.
-    ///
-    /// Convenience method that combines render_quads with golden comparison.
-    /// Use this for testing ViewTree output or other high-level Quad sources.
-    pub fn render_quads_and_compare(
-        &mut self,
-        name: &str,
-        quads: &[crate::api::Quad],
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        let pixels = self.render_quads(quads, clear_color)?;
-        self.compare_golden(name, &pixels)
     }
 
     /// Renders clipped quad groups (with scissor, stencil, and alpha mask support).
@@ -589,30 +505,6 @@ impl CompositorTestHarness {
         Ok(self.read_pixels())
     }
 
-    /// Renders clipped quad groups and compares to golden.
-    pub fn render_clipped_groups_and_compare(
-        &mut self,
-        name: &str,
-        groups: &[crate::layout::ClippedQuadGroup],
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        let pixels = self.render_clipped_groups(groups, clear_color)?;
-        self.compare_golden(name, &pixels)
-    }
-
-    /// Renders with backdrop, compares to golden, and returns the comparison result.
-    pub fn render_backdrop_and_compare(
-        &mut self,
-        name: &str,
-        background: &[QuadInstance],
-        regions: &[BackdropRegion],
-        foreground: &[QuadInstance],
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        let pixels = self.render_with_backdrop(background, regions, foreground, clear_color)?;
-        self.compare_golden(name, &pixels)
-    }
-
     /// Renders using auto-backdrop detection (like the Renderer API).
     ///
     /// This method uses `render_with_auto_backdrop` which automatically detects
@@ -658,18 +550,6 @@ impl CompositorTestHarness {
         self.settle_fidelity()?;
 
         Ok(self.read_pixels())
-    }
-
-    /// Renders with auto-backdrop, compares to golden, and returns the comparison result.
-    pub fn render_auto_backdrop_and_compare(
-        &mut self,
-        name: &str,
-        quads: &[crate::Quad],
-        clear_color: wgpu::Color,
-        time: f64,
-    ) -> Result<ComparisonResult, CompositorHarnessError> {
-        let pixels = self.render_auto_backdrop(quads, clear_color, time)?;
-        self.compare_golden(name, &pixels)
     }
 
     /// Returns a mutable reference to the compositor's material cache.
@@ -764,24 +644,6 @@ impl CompositorTestHarness {
         }
         Ok(pixels)
     }
-
-    /// Renders with feedback, compares to golden, and returns the result.
-    ///
-    /// This renders the specified number of frames with feedback enabled,
-    /// then compares the final frame against the golden image.
-    pub fn render_feedback_and_compare<F>(
-        &mut self,
-        name: &str,
-        frame_count: usize,
-        quads_per_frame: F,
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, CompositorHarnessError>
-    where
-        F: FnMut(usize) -> Vec<QuadInstance>,
-    {
-        let pixels = self.render_feedback_frames(frame_count, quads_per_frame, clear_color)?;
-        self.compare_golden(name, &pixels)
-    }
 }
 
 impl CompositorTestHarness {
@@ -826,7 +688,8 @@ impl CompositorTestHarness {
         F: FnMut(usize, f32) -> Vec<QuadInstance>,
     {
         let dir = output_dir.as_ref();
-        std::fs::create_dir_all(dir).map_err(GoldenTestError::from)?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CompositorHarnessError::Save(image::ImageError::IoError(e)))?;
 
         let dt = 1.0 / fps;
         let mut paths = Vec::with_capacity(frame_count);
@@ -838,7 +701,7 @@ impl CompositorTestHarness {
             self.render_simple(&instances, clear_color)?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
-            self.save_png(path.to_str().unwrap_or("frame.png"), &self.read_pixels())?;
+            self.save_png(&path, &self.read_pixels())?;
 
             paths.push(path);
         }
@@ -864,7 +727,8 @@ impl CompositorTestHarness {
         F: FnMut(usize, f32) -> Vec<crate::api::Quad>,
     {
         let dir = output_dir.as_ref();
-        std::fs::create_dir_all(dir).map_err(GoldenTestError::from)?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CompositorHarnessError::Save(image::ImageError::IoError(e)))?;
 
         let dt = 1.0 / fps;
         let mut paths = Vec::with_capacity(frame_count);
@@ -876,7 +740,7 @@ impl CompositorTestHarness {
             let pixels = self.render_quads(&quads, clear_color)?;
 
             let path = dir.join(format!("{name}_{frame:03}.png"));
-            self.save_png(path.to_str().unwrap_or("frame.png"), &pixels)?;
+            self.save_png(&path, &pixels)?;
 
             paths.push(path);
         }
@@ -932,14 +796,9 @@ impl CompositorTestHarness {
         let _ = enable_text;
         let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
 
-        let golden = GoldenTest::from_env("tests/golden")
-            .with_tolerance(2)
-            .with_adapter(ctx.adapter_info());
-
         Ok(Self {
             ctx,
             compositor,
-            golden,
             width,
             height,
             drop_policy: DropPolicy::default(),

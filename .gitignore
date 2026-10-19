@@ -23,10 +23,7 @@ Cargo.lock
 # Test outputs
 *.png
 !examples/assets/*.png
-!tests/golden/**/*.png
 !tests/fixtures/**/*.png
-tests/golden/**/*_actual.png
-tests/golden/**/*_diff.png
 
 # Profiling
 perf.data

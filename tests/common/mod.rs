@@ -20,7 +20,6 @@ use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::materials::Material;
-use lumina::testing::{ComparisonResult, GoldenTest};
 
 /// Asserts two renders of one `(width, height)` frame agree to within
 /// `tolerance` levels on every channel. When they do not, both are saved under
@@ -108,25 +107,20 @@ pub fn save_png(path: &str, pixels: &[u8], width: u32, height: u32) {
 /// Use this when tests need to render with gradients or custom materials.
 pub struct GradientTestHarness {
     pub context: HeadlessContext,
-    pub golden: GoldenTest,
 }
 
 impl GradientTestHarness {
     pub async fn new(width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
         let config = HeadlessConfig::new(width, height);
         let context = HeadlessContext::new(config).await?;
-        // Captured by the test harness and shown only on failure, so a golden
-        // mismatch names the GPU that rendered it.
+        // Captured by the test harness and shown only on failure, so a failing
+        // assertion names the GPU that rendered it.
         let gpu = context.adapter_info();
         eprintln!(
             "headless adapter: {} ({:?}, {:?}, {} {})",
             gpu.name, gpu.backend, gpu.device_type, gpu.driver, gpu.driver_info
         );
-        let golden = GoldenTest::from_env("tests/golden")
-            .with_tolerance(2)
-            .with_adapter(context.adapter_info());
-
-        Ok(Self { context, golden })
+        Ok(Self { context })
     }
 
     pub fn add_gradient(&mut self, gradient: lumina::GradientDefinition) -> u32 {
@@ -160,46 +154,6 @@ impl GradientTestHarness {
             .materials_mut()
             .expect("compositor initialized")
             .get_or_insert(material)
-    }
-
-    /// Syncs materials and gradients to GPU.
-    ///
-    /// Note: This is now a no-op since the compositor handles syncing
-    /// automatically during render(). Kept for backward compatibility.
-    pub fn sync(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-
-    pub fn render_and_compare(
-        &mut self,
-        name: &str,
-        instances: &[QuadInstance],
-        clear_color: wgpu::Color,
-    ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
-        self.context
-            .render(instances, clear_color)
-            .expect("frame renders");
-        let pixels = self.context.read_pixels()?;
-        let (width, height) = self.context.dimensions();
-        let result = self.golden.compare(name, &pixels, width, height)?;
-        Ok(result)
-    }
-
-    /// Render and compare at a specific time for animated effects.
-    pub fn render_and_compare_at_time(
-        &mut self,
-        name: &str,
-        instances: &[QuadInstance],
-        clear_color: wgpu::Color,
-        time: f64,
-    ) -> Result<ComparisonResult, Box<dyn std::error::Error>> {
-        self.context
-            .render_at_time(instances, clear_color, time)
-            .expect("frame renders");
-        let pixels = self.context.read_pixels()?;
-        let (width, height) = self.context.dimensions();
-        let result = self.golden.compare(name, &pixels, width, height)?;
-        Ok(result)
     }
 }
 

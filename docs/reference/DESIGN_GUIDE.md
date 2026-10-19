@@ -201,9 +201,9 @@ overlay content are the only ones that should spend it.
 Write the shortest program that puts a screen up, and look at it. Not what
 a careful author can achieve with the full vocabulary; what the laziest
 possible call produces. `examples/basics/starter.rs` is that program kept
-honest: a complete screen with no measured value in it, under the golden
-`starter/screen`, so a change to a default that would leave it looking
-wrong fails a test instead of shipping.
+honest: a complete screen with no measured value in it, rendered into every
+review as `starter/screen`, so a change to a default shows up beside the
+screen it changed before it ships.
 
 A guide binds only the people already paying attention. A default is a
 decision made for everyone, and where the two disagree the default wins.
