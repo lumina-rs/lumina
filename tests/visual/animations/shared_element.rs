@@ -783,9 +783,21 @@ fn shared_element_casts_one_interpolated_shadow() {
 }
 
 /// An isolated sum whose layers hold one content and weigh 1 between them is
-/// that content, byte for byte: a label both ends of a cross-fade share holds
-/// still through it. The ramp spans every level of each channel, and the
-/// weights include an uneven split a flight passes through.
+/// that content, to within a level: a label both ends of a cross-fade share
+/// holds still through it. The ramp spans every level of each channel, and
+/// the weights include an uneven split a flight passes through.
+///
+/// Not byte for byte: each layer flattens into 8-bit sRGB scratch that the
+/// GPU reads back to within half a level (`common::filter::srgb_read_error`),
+/// and the half-float sum rounds by under a thirtieth of a level per layer.
+/// That keeps even ten layers within 0.9 of a level of the content's byte,
+/// which an encode good to 0.6 of a level stores as the byte or one beside
+/// it. A read on the edge of its byte's interval lands either side: an RTX
+/// 5090 reads byte 251 as the very value its encode splits 250 from 251 at.
+///
+/// The sums of three and of ten layers are what an 8-bit sum fails: it
+/// rounds again after every layer it adds, which two layers keep within a
+/// level but three take to two levels and ten to six.
 #[test]
 #[ignore = "requires GPU backend"]
 fn an_isolated_sum_of_one_content_is_that_content() {
@@ -823,16 +835,32 @@ fn an_isolated_sum_of_one_content_is_that_content() {
         }),
         ..Default::default()
     };
-    for weight in [0.1, 0.25, 0.381_203_1, 0.5, 0.75] {
+    let two_layers =
+        [0.1, 0.25, 0.381_203_1, 0.5, 0.75].map(|weight: f32| vec![weight, 1.0 - weight]);
+    let more_layers = [vec![1.0 / 3.0; 3], vec![0.1; 10]];
+    for weights in two_layers.into_iter().chain(more_layers) {
+        let last = weights.len() - 1;
+        let layers: Vec<_> = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &weight)| layer(i as u64 + 1, weight, i == last))
+            .collect();
         let summed = harness
-            .render_clipped_groups(
-                &[layer(1, weight, false), layer(2, 1.0 - weight, true)],
-                wgpu::Color::BLACK,
-            )
+            .render_clipped_groups(&layers, wgpu::Color::BLACK)
             .expect("render");
-        let name = format!("animations/isolated_sum_of_one_content_{weight}");
+        let name = match weights.as_slice() {
+            [first, _] => format!("animations/isolated_sum_of_one_content_{first}"),
+            _ => format!(
+                "animations/isolated_sum_of_{}_layers_of_one_content",
+                weights.len()
+            ),
+        };
         capture(&name, &summed, W, H).expect("capture");
-        compare_renders(&name, &plain, &summed, W, H, Fuzz::EXACT)
+        let within_a_level = Fuzz {
+            max_difference: 1,
+            max_pixels: (W * H) as usize,
+        };
+        compare_renders(&name, &plain, &summed, W, H, within_a_level)
             .expect("a sum of one content is that content");
     }
 }
