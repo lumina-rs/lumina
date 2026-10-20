@@ -318,10 +318,13 @@ fn an_identity_chain_leaves_a_frosted_card_as_it_was() {
         W,
         H,
         // The layer holds the card premultiplied at 8 bits, so a partly
-        // covered pixel on its rim rounds once more on the way back: a level,
-        // on at most the rim's 340-odd pixels.
+        // covered pixel on its rim rounds once more on the way back, and the
+        // GPU reads that byte to within half a level of it
+        // (`common::filter::srgb_read_error`): two levels, on at most the
+        // rim's 340-odd pixels. An opaque pixel's byte reads back as itself,
+        // so inside the card the two routes agree exactly.
         Fuzz {
-            max_difference: 1,
+            max_difference: 2,
             max_pixels: 340,
         },
     )
