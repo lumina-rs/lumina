@@ -83,6 +83,7 @@ pub use a11y::{AccessibilityAttrs, Live, Role};
 
 // Core API re-exports (always available)
 pub use api::{
+    AlignContent,
     AlignItems,
     BlendMode,
     BlurRamp,

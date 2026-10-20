@@ -32,8 +32,9 @@
 
 use crate::api::design::{Radius, Space};
 use crate::api::{
-    AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
-    JustifyContent, Key, Overflow, Position, Quad, Shape, Style, View, ViewId,
+    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow,
+    GridPlacement, GridTrack, JustifyContent, Key, Overflow, Position, Quad, Shape, Style, View,
+    ViewId,
 };
 use crate::backend::buffers::RenderLayer;
 use crate::layout::{PositionedText, Rect, TextMeasurer, ViewTree};
@@ -121,6 +122,8 @@ pub struct InspectorData {
     pub justify_content: JustifyContent,
     /// Align items
     pub align_items: AlignItems,
+    /// Align content
+    pub align_content: AlignContent,
     /// Gap between children (if non-zero)
     pub gap: Option<f32>,
     /// Row gap override (if set)
@@ -349,6 +352,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         flex_direction: style.flex_direction,
         justify_content: style.justify_content,
         align_items: style.align_items,
+        align_content: style.align_content,
         gap,
         row_gap: style.row_gap_step().map(|_| style.row_gap_px()),
         column_gap: style.column_gap_step().map(|_| style.column_gap_px()),
@@ -387,6 +391,7 @@ struct InspectorDataStyle {
     flex_direction: FlexDirection,
     justify_content: JustifyContent,
     align_items: AlignItems,
+    align_content: AlignContent,
     gap: Option<f32>,
     row_gap: Option<f32>,
     column_gap: Option<f32>,
@@ -726,6 +731,7 @@ impl Inspector {
             flex_direction: sd.flex_direction,
             justify_content: sd.justify_content,
             align_items: sd.align_items,
+            align_content: sd.align_content,
             gap: sd.gap,
             row_gap: sd.row_gap,
             column_gap: sd.column_gap,
@@ -1302,6 +1308,9 @@ impl Inspector {
         if data.align_items != AlignItems::Stretch {
             props.push(("Align".into(), format!("{:?}", data.align_items)));
         }
+        if data.align_content != AlignContent::Stretch {
+            props.push(("Align content".into(), format!("{:?}", data.align_content)));
+        }
         if data.position != Position::Relative {
             props.push(("Position".into(), format!("{:?}", data.position)));
         }
@@ -1670,6 +1679,7 @@ mod tests {
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
+            align_content: AlignContent::Stretch,
             gap: None,
             row_gap: None,
             column_gap: None,

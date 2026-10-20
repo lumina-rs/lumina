@@ -209,6 +209,32 @@ pub enum AlignItems {
     Center,
 }
 
+/// How a container distributes free cross-axis space among its lines: a
+/// grid's rows, or a wrapping flex container's lines (CSS `align-content`).
+///
+/// Only free space is distributed, so it shows when the container is taller
+/// than its content needs, as when it fills a window or grows in a flex row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum AlignContent {
+    /// Auto-sized lines grow to share the free space (CSS `normal`).
+    #[default]
+    Stretch,
+    /// Lines keep their size and pack at the start.
+    Start,
+    /// Lines keep their size and pack at the end.
+    End,
+    /// Lines keep their size and are centered.
+    Center,
+    /// Lines keep their size; the free space goes between them.
+    SpaceBetween,
+    /// Lines keep their size; each gets equal space on either side.
+    SpaceAround,
+    /// Lines keep their size; every gap, edges included, is equal.
+    SpaceEvenly,
+}
+
 /// Dimension value (fixed, percentage, or auto).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

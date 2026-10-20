@@ -5,8 +5,8 @@
 use taffy::prelude::*;
 
 use crate::api::{
-    AlignItems, DeferredShape, Dimension, Edge, FlexDirection, GridTrack, JustifyContent, Overflow,
-    Position, TrackBound,
+    AlignContent, AlignItems, DeferredShape, Dimension, Edge, FlexDirection, GridTrack,
+    JustifyContent, Overflow, Position, TrackBound,
 };
 
 /// Converts a Lumina Style to a Taffy Style.
@@ -51,6 +51,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         flex_direction: convert_flex_direction(style.flex_direction),
         justify_content: Some(convert_justify_content(style.justify_content)),
         align_items: Some(convert_align_items(style.align_items)),
+        align_content: Some(convert_align_content(style.align_content)),
         flex_grow: style.flex_grow,
         flex_shrink,
         flex_basis: convert_dimension(style.flex_basis),
@@ -320,6 +321,19 @@ pub fn convert_align_items(ai: AlignItems) -> taffy::AlignItems {
         AlignItems::Start => taffy::AlignItems::START,
         AlignItems::End => taffy::AlignItems::END,
         AlignItems::Center => taffy::AlignItems::CENTER,
+    }
+}
+
+/// Converts Lumina AlignContent to Taffy AlignContent.
+pub fn convert_align_content(ac: AlignContent) -> taffy::AlignContent {
+    match ac {
+        AlignContent::Stretch => taffy::AlignContent::STRETCH,
+        AlignContent::Start => taffy::AlignContent::START,
+        AlignContent::End => taffy::AlignContent::END,
+        AlignContent::Center => taffy::AlignContent::CENTER,
+        AlignContent::SpaceBetween => taffy::AlignContent::SPACE_BETWEEN,
+        AlignContent::SpaceAround => taffy::AlignContent::SPACE_AROUND,
+        AlignContent::SpaceEvenly => taffy::AlignContent::SPACE_EVENLY,
     }
 }
 
@@ -904,6 +918,40 @@ mod tests {
             })
             .collect();
         (rects, *tree.layout(root).unwrap())
+    }
+
+    /// Two 20 px items in a 300 px grid with auto rows.
+    fn rows_in_a_tall_grid(align: AlignContent) -> Vec<(f32, f32, f32, f32)> {
+        let container = ApiStyle::new()
+            .size(100.0, 300.0)
+            .grid_columns([GridTrack::Fr(1.0)])
+            .gap(Space::Px(0.0))
+            .align_content(align);
+        let item = || ApiStyle::new().height(20.0);
+        compute_grid(container, vec![item(), item()], Overflow::Visible).0
+    }
+
+    /// Lumina's default is taffy's own (`unwrap_or(STRETCH)` in both the
+    /// grid and flex algorithms), so exposing the property moves no layout:
+    /// the auto rows split the free height between them.
+    #[test]
+    fn taffy_auto_rows_share_a_tall_grids_free_space() {
+        assert_eq!(
+            convert_align_content(AlignContent::default()),
+            taffy::AlignContent::STRETCH
+        );
+        let rows = rows_in_a_tall_grid(AlignContent::Stretch);
+        assert_eq!(rows[0].1, 0.0);
+        assert_eq!(rows[1].1, 150.0, "each auto row takes half of 300 px");
+    }
+
+    /// `Start` keeps every row at its content's height, packed at the top:
+    /// the free space stays below the last row, as in a form.
+    #[test]
+    fn align_content_start_keeps_a_tall_grids_rows_at_content_height() {
+        let rows = rows_in_a_tall_grid(AlignContent::Start);
+        assert_eq!(rows[0].1, 0.0);
+        assert_eq!(rows[1].1, 20.0, "the second row follows the first");
     }
 
     fn auto_fill_cards(container_width: f32, count: usize) -> Vec<(f32, f32, f32, f32)> {

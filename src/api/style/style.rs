@@ -7,8 +7,8 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignItems, Dimension, Display, FlexDirection, ImageFit, JustifyContent, Overflow, Position,
-    TextureId,
+    AlignContent, AlignItems, Dimension, Display, FlexDirection, ImageFit, JustifyContent,
+    Overflow, Position, TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
@@ -54,6 +54,9 @@ pub struct Style {
     pub justify_content: JustifyContent,
     /// Cross axis alignment.
     pub align_items: AlignItems,
+    /// How free cross-axis space is shared among lines (grid rows, wrapped
+    /// flex lines).
+    pub align_content: AlignContent,
     /// Flex grow factor.
     pub flex_grow: f32,
     /// Flex shrink factor.
@@ -601,6 +604,7 @@ impl Style {
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
+            align_content: AlignContent::Stretch,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,
@@ -962,6 +966,15 @@ impl Style {
     #[inline]
     pub const fn align(mut self, align: AlignItems) -> Self {
         self.align_items = align;
+        self
+    }
+
+    /// Sets how free cross-axis space is shared among lines (align-content).
+    /// [`AlignContent::Start`] keeps a grid's rows at their own height when
+    /// the grid is taller than its content.
+    #[inline]
+    pub const fn align_content(mut self, align: AlignContent) -> Self {
+        self.align_content = align;
         self
     }
 
@@ -3094,6 +3107,7 @@ impl Style {
         discriminant(&self.flex_direction).hash(hasher);
         discriminant(&self.justify_content).hash(hasher);
         discriminant(&self.align_items).hash(hasher);
+        discriminant(&self.align_content).hash(hasher);
         self.flex_grow.to_bits().hash(hasher);
         self.flex_shrink.to_bits().hash(hasher);
         self.flex_basis.layout_hash(hasher);
@@ -3304,6 +3318,7 @@ impl Style {
         discriminant(&self.flex_direction).hash(&mut hasher);
         discriminant(&self.justify_content).hash(&mut hasher);
         discriminant(&self.align_items).hash(&mut hasher);
+        discriminant(&self.align_content).hash(&mut hasher);
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.flex_basis.layout_hash(&mut hasher);

@@ -57,8 +57,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::design::{Radius, Space};
 use crate::api::{
-    AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement, GridTrack,
-    JustifyContent, RepeatCount, Style, TextureId, TrackBound,
+    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow,
+    GridPlacement, GridTrack, JustifyContent, RepeatCount, Style, TextureId, TrackBound,
 };
 use crate::backend::materials::Shadow;
 
@@ -261,6 +261,10 @@ pub struct StyleDef {
     /// Cross axis alignment: `"stretch"`, `"start"`, `"end"`, `"center"`
     pub align_items: Option<String>,
 
+    /// How free cross-axis space is shared among lines: `"stretch"`, `"start"`,
+    /// `"end"`, `"center"`, `"space-between"`, `"space-around"`, `"space-evenly"`
+    pub align_content: Option<String>,
+
     /// Flex grow factor.
     pub flex_grow: Option<f32>,
 
@@ -444,6 +448,9 @@ impl StyleDef {
         }
         if let Some(ai) = &self.align_items {
             style.align_items = parse_align_items(ai);
+        }
+        if let Some(ac) = &self.align_content {
+            style.align_content = parse_align_content(ac);
         }
         if let Some(fg) = self.flex_grow {
             style.flex_grow = fg;
@@ -912,6 +919,20 @@ fn parse_align_items(s: &str) -> AlignItems {
     }
 }
 
+/// Parses an align-content string; CSS `normal` is stretch.
+fn parse_align_content(s: &str) -> AlignContent {
+    match s.trim().to_lowercase().replace(['-', '_'], "").as_str() {
+        "stretch" | "normal" => AlignContent::Stretch,
+        "start" | "flexstart" => AlignContent::Start,
+        "end" | "flexend" => AlignContent::End,
+        "center" => AlignContent::Center,
+        "spacebetween" => AlignContent::SpaceBetween,
+        "spacearound" => AlignContent::SpaceAround,
+        "spaceevenly" => AlignContent::SpaceEvenly,
+        _ => AlignContent::Stretch,
+    }
+}
+
 /// Parses a display string: `"grid"` selects grid layout, anything else flex.
 fn parse_display(s: &str) -> Display {
     match s.trim().to_lowercase().as_str() {
@@ -1364,6 +1385,27 @@ mod tests {
         assert!(matches!(parse_align_items("start"), AlignItems::Start));
         assert!(matches!(parse_align_items("end"), AlignItems::End));
         assert!(matches!(parse_align_items("center"), AlignItems::Center));
+    }
+
+    #[test]
+    fn test_parse_align_content_variants() {
+        assert_eq!(parse_align_content("stretch"), AlignContent::Stretch);
+        assert_eq!(parse_align_content("normal"), AlignContent::Stretch);
+        assert_eq!(parse_align_content("start"), AlignContent::Start);
+        assert_eq!(parse_align_content("flex-end"), AlignContent::End);
+        assert_eq!(parse_align_content("center"), AlignContent::Center);
+        assert_eq!(
+            parse_align_content("space-between"),
+            AlignContent::SpaceBetween
+        );
+        assert_eq!(
+            parse_align_content("space-around"),
+            AlignContent::SpaceAround
+        );
+        assert_eq!(
+            parse_align_content("space-evenly"),
+            AlignContent::SpaceEvenly
+        );
     }
 
     // ==================== Grid Parsing Tests ====================

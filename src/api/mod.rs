@@ -99,9 +99,9 @@ pub use shape::{
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
 pub use style::{
-    AlignItems, BlendMode, Dimension, Display, FlexDirection, GridAutoFlow, GridPlacement,
-    GridTrack, ImageFit, JustifyContent, Overflow, Position, RepeatCount, Style, StyleOverride,
-    TextureId, TrackBound,
+    AlignContent, AlignItems, BlendMode, Dimension, Display, FlexDirection, GridAutoFlow,
+    GridPlacement, GridTrack, ImageFit, JustifyContent, Overflow, Position, RepeatCount, Style,
+    StyleOverride, TextureId, TrackBound,
 };
 pub use text_content::{
     CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
