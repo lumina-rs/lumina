@@ -6,7 +6,7 @@
 //! it dark: either way the coverage is known to a fraction of a level.
 
 use super::area::CLEAR_OF_EDGE;
-use super::frame::Frame;
+use super::frame::{Frame, half_level};
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
@@ -68,26 +68,6 @@ pub const CORNER_OVER: f32 = 1.0 / 36.0;
 /// ramped to nothing: 0.0214 of a cell, a ninth of that of the pixel.
 pub const CORNER_UNDER: f32 = 0.0214 / 9.0;
 
-/// The linear value an sRGB target's byte `level` stores, for any real level
-/// in 0–255, so a byte's rounding interval can be decoded.
-fn decode(level: f32) -> f32 {
-    let c = level / 255.0;
-    if c <= 0.040_45 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// How far the linear value read from `byte` can sit from the value that was
-/// stored as it: the wider half of the byte's rounding interval.
-fn readback_slack(byte: u8) -> f32 {
-    let level = f32::from(byte);
-    let below = decode(level) - decode((level - 0.5).max(0.0));
-    let above = decode((level + 0.5).min(255.0)) - decode(level);
-    below.max(above)
-}
-
 impl Coverage {
     /// How far the coverage read at `(x, y)` can sit from the coverage drawn:
     /// half a level of the byte it was read from, in linear light; none off
@@ -101,9 +81,9 @@ impl Coverage {
         let (x, y) = (x as u32, y as u32);
         let lit = self.on_black.linear(x, y)[0];
         if lit < 0.5 {
-            readback_slack(self.on_black.at(x, y)[0])
+            half_level(self.on_black.at(x, y)[0])
         } else {
-            readback_slack(self.on_white.at(x, y)[0])
+            half_level(self.on_white.at(x, y)[0])
         }
     }
 

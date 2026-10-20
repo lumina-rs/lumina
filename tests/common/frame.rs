@@ -144,6 +144,27 @@ pub fn srgb_byte(linear: f32) -> u8 {
     (encoded * 255.0).round() as u8
 }
 
+/// The linear value an sRGB target's byte `level` stores, for any real level
+/// in 0–255, so a byte's rounding interval can be decoded.
+fn decode(level: f32) -> f32 {
+    let c = level / 255.0;
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Half a level of `byte`, in linear light: the wider half of the byte's
+/// rounding interval, so the furthest a value that stores as `byte` can sit
+/// from the byte's decode.
+pub fn half_level(byte: u8) -> f32 {
+    let level = f32::from(byte);
+    let below = decode(level) - decode((level - 0.5).max(0.0));
+    let above = decode((level + 0.5).min(255.0)) - decode(level);
+    below.max(above)
+}
+
 /// Whether `pixel` stores the linear colour `expected`, to within a level of
 /// rounding per channel.
 pub fn stores(pixel: [u8; 4], expected: [f32; 3]) -> bool {

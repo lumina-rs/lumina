@@ -5,14 +5,17 @@
 //! Each scene is predicted from simpler renders in the same run: the backdrop
 //! drawn alone, and the text drawn plain, whose coverage the vibrant shader
 //! reads too (`common::coverage`). [`ink`] copies the shader's choice of colour
-//! from the backdrop's luminance, so every pixel is predicted to within a level
-//! of rounding on any GPU; the scenes go to review (`lumina::testing::capture`).
+//! from the backdrop's luminance, over every luminance the GPU's read of the
+//! backdrop can give ([`luminances_read`]), so every pixel is predicted to
+//! within a level of rounding on any GPU; the scenes go to review
+//! (`lumina::testing::capture`).
 //!
 //! The vibrant pipeline is not prewarmed here: it is created on first use, and
 //! these renders are also the check that first use works.
 
 use crate::common::coverage::Coverage;
-use crate::common::frame::{Frame, over};
+use crate::common::filter::srgb_read_error;
+use crate::common::frame::{Frame, over, srgb_byte};
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::compositor::{Compositor, RenderRequest};
@@ -29,11 +32,23 @@ const DISCARDED: f32 = 0.01;
 const LIGHT: Color = Color::rgb(230, 230, 230);
 const DARK: Color = Color::rgb(38, 38, 38);
 
-/// What the vibrant shader draws over a backdrop of linear colour `behind`:
+/// The luminance vibrant_text.wgsl computes from a backdrop's linear colour.
+fn luminance_of(colour: [f32; 3]) -> f32 {
+    0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+}
+
+/// The lowest and highest luminance the shader can compute over a backdrop
+/// of linear colour `behind`: it samples the backdrop's bytes, each channel
+/// to within [`srgb_read_error`] of its byte's decode.
+fn luminances_read(behind: [f32; 3]) -> (f32, f32) {
+    let error = luminance_of(behind.map(|c| srgb_read_error(srgb_byte(c))));
+    (luminance_of(behind) - error, luminance_of(behind) + error)
+}
+
+/// What the vibrant shader draws over a backdrop it reads at `luminance`:
 /// its ink, and the alpha a fully covered pixel takes, its contrast boost
 /// included (vibrant_text.wgsl's `fs_main`).
-fn ink(config: &VibrantTextConfig, behind: [f32; 3]) -> ([f32; 3], f32) {
-    let luminance = 0.2126 * behind[0] + 0.7152 * behind[1] + 0.0722 * behind[2];
+fn ink(config: &VibrantTextConfig, luminance: f32) -> ([f32; 3], f32) {
     let range = (config.lum_max - config.lum_min).max(0.001);
     let t = ((luminance - config.lum_min) / range).clamp(0.0, 1.0);
     let toward_secondary = t * t * (3.0 - 2.0 * t);
@@ -73,10 +88,27 @@ fn vibrant_over(
     if c < DISCARDED {
         return Some((behind, behind));
     }
-    let (colour, alpha) = ink(config, behind);
-    Some(across(c, slack, |c| {
-        over(behind, colour, (c * alpha).min(1.0))
-    }))
+    let pixels = |read| {
+        let (colour, alpha) = ink(config, read);
+        across(c, slack, |c| over(behind, colour, (c * alpha).min(1.0)))
+    };
+    // Across a read this narrow the ink moves monotonically between the
+    // shader's breakpoints (its clamps at `lum_min` and `lum_max`, and the
+    // boost's peak at 0.5), so those and the read's ends bound it.
+    let (dimmest, brightest) = luminances_read(behind);
+    let reads = [brightest, config.lum_min, config.lum_max, 0.5]
+        .map(|read: f32| read.clamp(dimmest, brightest));
+    Some(
+        reads
+            .into_iter()
+            .fold(pixels(dimmest), |(low, high), read| {
+                let (low_at, high_at) = pixels(read);
+                (
+                    [0, 1, 2].map(|i| low[i].min(low_at[i])),
+                    [0, 1, 2].map(|i| high[i].max(high_at[i])),
+                )
+            }),
+    )
 }
 
 /// How a line of a scene draws.
