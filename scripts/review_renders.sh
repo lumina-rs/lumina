@@ -3,30 +3,50 @@
 #
 # Usage: scripts/review_renders.sh [base-ref]     (default: origin/main)
 #
-# Runs the visual tests on this machine with LUMINA_RENDER_DIR set, so each
-# test writes its renders instead of only asserting on them: once on the
-# working tree, and once at the merge-base of HEAD and base-ref. Then it
-# compares the two sets image by image and writes target/review/index.html:
-# every scene that moved, with the base, the branch and a diff side by side.
-# One GPU renders both runs, so an unchanged scene is byte-identical and no
-# tolerance is involved; any GPU will do.
+# Reviews the checkout it is run in: lumina, or a crate whose tests collect
+# renders with lumina::testing::capture. REVIEW_FEATURES and REVIEW_TESTS give
+# the features and the `cargo test` arguments that run its rendering tests;
+# they default to lumina's visual tests, and lumina-ui's review sets them and
+# runs this script.
 #
-# The base's renders are kept in target/review/cache and reused while the
-# merge-base, Cargo.lock, the features, the GPU and its driver and the OS
-# release all stay the same, so a branch under review renders only its own
-# side. Otherwise the base builds in a detached worktree beside this checkout,
-# ../<checkout>-review-base (a sibling, because lumina finds ../fontdf by
-# relative path), without incremental caches: the base moves only with main,
-# and the caches would add half again to its size.
+# Runs those tests on this machine with LUMINA_RENDER_DIR set, so each test
+# writes its renders instead of only asserting on them: once on the working
+# tree, and once at the merge-base of HEAD and base-ref. Then it compares the
+# two sets image by image and writes target/review/index.html: every scene
+# that moved, with the base, the branch and a diff side by side. One GPU
+# renders both runs, so an unchanged scene is byte-identical and no tolerance
+# is involved; any GPU will do.
+#
+# The base builds in a detached worktree beside the repository's main
+# checkout, ../<repository>-review-base (a sibling, because path dependencies
+# such as ../fontdf and ../lumina are found by relative path), without
+# incremental caches: the base moves only with main, and the caches would add
+# half again to its size. Every checkout of the repository shares it, so a
+# branch's worktree reuses its build instead of making its own; run one review
+# at a time per repository. Its renders are kept in its target/review and
+# reused while the merge-base, Cargo.lock, the features, the tests, the path
+# dependencies' checkouts, the GPU and its driver and the OS release all stay
+# the same, so a branch under review renders only its own side.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
 base_ref=${1:-origin/main}
 base=$(git -C "$root" merge-base HEAD "$base_ref")
-base_tree="$(dirname "$root")/$(basename "$root")-review-base"
+main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
+base_tree="$(dirname "$main")/$(basename "$main")-review-base"
 out="$root/target/review"
-cache="$out/cache/$base"
-features=testing,hdr,text-sdf,svg
+cache="$base_tree/target/review/$base"
+features=${REVIEW_FEATURES:-testing,hdr,text-sdf,svg}
+tests=${REVIEW_TESTS:---test visual --test features -- --ignored}
+generator="$(cd "$(dirname "$0")" && pwd)/review_renders/Cargo.toml"
+
+# The checkouts of the path dependencies, other than this one. The base
+# builds against these same checkouts, so its renders are only as current as
+# they are. A package cargo tree has printed before ends in "(*)" instead, so
+# each is read from its first line.
+packages=$(cd "$root" && cargo tree --quiet --prefix none --format '{p}' \
+    --features "$features" --edges normal,build,dev)
+deps=$(printf '%s\n' "$packages" | sed -n 's/^[^(]* (\(\/[^)]*\))$/\1/p' | sort -u | grep -vxF "$root" || true)
 
 # <checkout> <label> <render dir> [NAME=value ...]: renders into the dir with
 # the extra environment, logging to $out/<label>.log, and reports the tests
@@ -36,8 +56,9 @@ render() {
     checkout=$1 label=$2 dir=$3
     shift 3
     echo "rendering $label ($(git -C "$checkout" rev-parse --short HEAD)$( [ "$label" = head ] && ! git -C "$checkout" diff --quiet HEAD && echo ' + working tree'))"
-    (cd "$checkout" && env "$@" LUMINA_RENDER_DIR="$dir" cargo test --features "$features" \
-        --test visual --test features --no-fail-fast -- --ignored) > "$out/$label.log" 2>&1 || true
+    # $tests is a list of arguments, split on purpose.
+    (cd "$checkout" && env "$@" LUMINA_RENDER_DIR="$dir" cargo test --no-fail-fast \
+        --features "$features" $tests) > "$out/$label.log" 2>&1 || true
     grep -E '^test .* FAILED$|^error(\[|:)' "$out/$label.log" | sed "s/^/  $label: /" || true
 }
 
@@ -45,11 +66,22 @@ common_dir() {
     git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true
 }
 
+# What a checkout holds: its commit, its changes to tracked files, and its
+# untracked files by name and content.
+checkout_state() {
+    git -C "$1" rev-parse HEAD
+    git -C "$1" diff HEAD | cksum
+    (cd "$1" && git ls-files -z --others --exclude-standard | xargs -0 cksum)
+}
+
 # What the base's renders depend on besides the GPU, which the run records
 # beside them (lumina's testing::RENDERER_FILE). Metal reports no driver
 # version, so the OS release stands in for it.
 key() {
-    printf '%s\n' "$base" "$(cksum < "$root/Cargo.lock")" "$features" "$(uname -sr)"
+    printf '%s\n' "$base" "$(cksum < "$root/Cargo.lock")" "$features" "$tests" "$(uname -sr)"
+    printf '%s\n' "$deps" | while IFS= read -r dep; do
+        [ -z "$dep" ] || { echo "$dep"; checkout_state "$dep"; }
+    done
 }
 
 start=$(date +%s)
@@ -92,10 +124,10 @@ else
     fi
 fi
 # Renders of earlier merge-bases are of no further use.
-for dir in "$out"/cache/*; do
+for dir in "$base_tree"/target/review/*; do
     [ "$dir" = "$cache" ] || rm -rf "$dir"
 done
 cp -R "$cache" "$out/base"
 
-cargo run --quiet --release --manifest-path "$root/scripts/review_renders/Cargo.toml" -- "$out"
+cargo run --quiet --release --manifest-path "$generator" -- "$out"
 echo "($(( $(date +%s) - start )) s)"

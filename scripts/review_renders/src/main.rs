@@ -4,11 +4,12 @@
 //! Usage: `review-renders <review dir>`
 //!
 //! `<review dir>/base` and `<review dir>/head` each hold one run's renders,
-//! written by lumina's visual tests with `LUMINA_RENDER_DIR` set. Both runs
-//! render on one machine, so an unchanged scene is byte-identical and any
-//! difference at all counts. The page is `<review dir>/index.html`, with diff
-//! images under `<review dir>/diff`; `scripts/review_renders.sh` drives the
-//! whole review.
+//! written by tests that collect them with `lumina::testing::capture` while
+//! `LUMINA_RENDER_DIR` is set: lumina's visual tests, or the tests of a crate
+//! built on lumina. Both runs render on one machine, so an unchanged scene is
+//! byte-identical and any difference at all counts. The page is
+//! `<review dir>/index.html`, with diff images under `<review dir>/diff`;
+//! `scripts/review_renders.sh` drives the whole review.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
