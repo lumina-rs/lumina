@@ -9,7 +9,8 @@
 //! - [`compare_renders`]: a reftest, two renders of one picture compared in
 //!   the run that made them
 //! - [`capture`]: collects a render for review when `LUMINA_RENDER_DIR` is
-//!   set (`scripts/review_renders.sh` compares two runs)
+//!   set, and [`write_review_page`] shows what changed between two runs
+//!   (`scripts/review_renders.sh` makes both and calls it)
 //! - [`GoldenTest`]: stored-image comparison, which lumina's own tests no
 //!   longer use; lumina-ui's still do
 //! - [`TestSceneBuilder`]: Factory for creating common test scenes
@@ -60,6 +61,7 @@ pub use probe::{Probe, ProbeImage};
 pub use probe_render::{ElementRect, PixelRect, ProbeGeometry, ProbeRenderError, ProbeRenderer};
 pub use reftest::{Fuzz, RenderDiff, RenderMismatch, compare_renders};
 pub use review::{
-    CaptureError, RENDER_DIR_VAR, RENDERER_FILE, capture, record_renderer, render_dir,
+    CaptureError, RENDER_DIR_VAR, RENDERER_FILE, RenderReview, ReviewError, capture,
+    record_renderer, render_dir, write_review_page,
 };
 pub use scene_builder::TestSceneBuilder;

@@ -8,8 +8,8 @@
 //! set, it writes the render to `<dir>/<name>.png`. Two such runs on one
 //! machine, one at the merge-base and one on a branch, then agree byte for
 //! byte wherever the branch changed nothing, so every scene it moved can be
-//! shown side by side: `scripts/review_renders.sh` runs both and writes that
-//! page.
+//! shown side by side: [`write_review_page`] writes that page, and
+//! `scripts/review_renders.sh` runs both and calls it.
 
 use std::fs::OpenOptions;
 use std::io::BufWriter;
@@ -17,6 +17,10 @@ use std::path::{Component, Path, PathBuf};
 
 use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
+
+mod page;
+
+pub use page::{RenderReview, ReviewError, write_review_page};
 
 /// The environment variable naming the directory renders are collected in.
 pub const RENDER_DIR_VAR: &str = "LUMINA_RENDER_DIR";

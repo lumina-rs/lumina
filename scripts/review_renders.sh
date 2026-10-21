@@ -3,19 +3,14 @@
 #
 # Usage: scripts/review_renders.sh [base-ref]     (default: origin/main)
 #
-# Reviews the checkout it is run in: lumina, or a crate whose tests collect
-# renders with lumina::testing::capture. REVIEW_FEATURES and REVIEW_TESTS give
-# the features and the `cargo test` arguments that run its rendering tests;
-# they default to lumina's visual tests, and lumina-ui's review sets them and
-# runs this script.
-#
-# Runs those tests on this machine with LUMINA_RENDER_DIR set, so each test
-# writes its renders instead of only asserting on them: once on the working
-# tree, and once at the merge-base of HEAD and base-ref. Then it compares the
-# two sets image by image and writes target/review/index.html: every scene
-# that moved, with the base, the branch and a diff side by side. One GPU
-# renders both runs, so an unchanged scene is byte-identical and no tolerance
-# is involved; any GPU will do.
+# Runs the visual tests on this machine with LUMINA_RENDER_DIR set, so each
+# test writes its renders instead of only asserting on them: once on the
+# working tree, and once at the merge-base of HEAD and base-ref. Then the
+# review_page example (lumina::testing::write_review_page) compares the two
+# sets image by image and writes target/review/index.html: every scene that
+# moved, with the base, the branch and a diff side by side. One GPU renders
+# both runs, so an unchanged scene is byte-identical and no tolerance is
+# involved; any GPU will do.
 #
 # The base builds in a detached worktree beside the repository's main
 # checkout, ../<repository>-review-base (a sibling, because path dependencies
@@ -27,6 +22,9 @@
 # reused while the merge-base, Cargo.lock, the features, the tests, the path
 # dependencies' checkouts, the GPU and its driver and the OS release all stay
 # the same, so a branch under review renders only its own side.
+#
+# lumina-ui's scripts/review_renders.sh is this script with lumina-ui's
+# features and tests: a fix to one belongs in both.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -36,9 +34,8 @@ main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-d
 base_tree="$(dirname "$main")/$(basename "$main")-review-base"
 out="$root/target/review"
 cache="$base_tree/target/review/$base"
-features=${REVIEW_FEATURES:-testing,hdr,text-sdf,svg}
-tests=${REVIEW_TESTS:---test visual --test features -- --ignored}
-generator="$(cd "$(dirname "$0")" && pwd)/review_renders/Cargo.toml"
+features=testing,hdr,text-sdf,svg
+tests='--test visual --test features -- --ignored'
 
 # The checkouts of the path dependencies, other than this one. The base
 # builds against these same checkouts, so its renders are only as current as
@@ -129,5 +126,6 @@ for dir in "$base_tree"/target/review/*; do
 done
 cp -R "$cache" "$out/base"
 
-cargo run --quiet --release --manifest-path "$generator" -- "$out"
+# The tests' features, so the example links the library they built.
+(cd "$root" && cargo run --quiet --features "$features" --example review_page -- "$out")
 echo "($(( $(date +%s) - start )) s)"

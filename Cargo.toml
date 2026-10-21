@@ -593,6 +593,12 @@ name = "hdr_demo"
 path = "examples/effects/hdr_demo.rs"
 required-features = ["hdr"]
 
+# --- Testing ---
+[[example]]
+name = "review_page"
+path = "examples/testing/review_page.rs"
+required-features = ["testing"]
+
 # === Feature-gated tests ===
 
 [[test]]
