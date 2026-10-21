@@ -85,6 +85,27 @@ impl Modifier {
             Modifier::Cmd => "⌘",
         }
     }
+
+    /// Where this modifier sits in a shortcut's label. Both conventions put
+    /// Control first, then Alt (Option), then Shift: Apple's style guide, as
+    /// macOS menus draw them, ends with Command, and Microsoft's guidelines
+    /// order Ctrl, Alt, Shift. So only the primary modifier moves, to the
+    /// place of the key it is on each platform.
+    fn label_rank(self) -> u8 {
+        match self {
+            Modifier::Ctrl => 0,
+            Modifier::Alt => 1,
+            Modifier::Shift => 2,
+            Modifier::Cmd => 3,
+            Modifier::Primary => {
+                if crate::platform::mac_keyboard_conventions() {
+                    3
+                } else {
+                    0
+                }
+            }
+        }
+    }
 }
 
 /// A physical keyboard key.
@@ -586,12 +607,17 @@ impl Shortcut {
 
     /// Get the display string for this shortcut.
     ///
-    /// Returns a platform-appropriate string representation:
-    /// - macOS: Uses symbols (⌘, ⇧, ⌥, ⌃)
-    /// - Other platforms: Uses text (Ctrl, Shift, Alt)
+    /// Returns a platform-appropriate string representation, its modifiers
+    /// in the platform's order whatever order they were declared in:
+    /// - macOS: symbols, Control, Option, Shift, Command (`⌃⌥⇧⌘Z`)
+    /// - Other platforms: words joined by `+`, Ctrl, Alt, Shift (`Ctrl+Alt+Shift+Z`)
     pub fn display(&self) -> String {
-        let mut parts: Vec<String> = self
-            .modifiers
+        let mut modifiers = self.modifiers.clone();
+        modifiers.sort_by_key(|modifier| modifier.label_rank());
+        // The primary modifier is Ctrl or Command, so it can name a key
+        // already declared; the label names each key once.
+        modifiers.dedup_by_key(|modifier| modifier.display());
+        let mut parts: Vec<String> = modifiers
             .iter()
             .map(|modifier| modifier.display().to_string())
             .collect();
@@ -981,43 +1007,49 @@ mod tests {
 
     // Display tests
 
-    #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn test_shortcut_display_non_mac() {
-        let shortcut = Shortcut::save();
-        let display = shortcut.display();
-        assert!(display.contains("Ctrl"));
-        assert!(display.contains("S"));
-        assert!(display.contains("+"));
+    /// The labels `shortcuts` display under macOS conventions or not; the
+    /// override is per thread, so tests cannot see each other's.
+    fn labels(mac: bool, shortcuts: &[Shortcut]) -> Vec<String> {
+        crate::platform::set_mac_keyboard_conventions(Some(mac));
+        let labels = shortcuts.iter().map(Shortcut::display).collect();
+        crate::platform::set_mac_keyboard_conventions(None);
+        labels
     }
 
+    /// Modifiers display in the platform's order however they were
+    /// declared: macOS writes ⌃⌥⇧⌘, as its menus do, and Windows and Linux
+    /// Ctrl, Alt, Shift.
     #[test]
-    #[cfg(target_os = "macos")]
-    fn test_shortcut_display_mac() {
-        let shortcut = Shortcut::save();
-        let display = shortcut.display();
-        assert!(display.contains("⌘"));
-        assert!(display.contains("S"));
-        // macOS uses no separator
-        assert!(!display.contains("+"));
-    }
-
-    #[test]
-    fn test_shortcut_display_multi_modifier() {
-        let shortcut = Shortcut::redo();
-        let display = shortcut.display();
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert!(display.contains("Ctrl"));
-            assert!(display.contains("Shift"));
-            assert!(display.contains("Z"));
-        }
-        #[cfg(target_os = "macos")]
-        {
-            assert!(display.contains("⌘"));
-            assert!(display.contains("⇧"));
-            assert!(display.contains("Z"));
-        }
+    fn modifiers_display_in_the_platform_order() {
+        let shortcuts = [
+            Shortcut::save(),
+            Shortcut::redo(),
+            Shortcut::with_modifiers([Modifier::Primary, Modifier::Alt], Key::T),
+            Shortcut::with_modifiers(
+                [
+                    Modifier::Shift,
+                    Modifier::Primary,
+                    Modifier::Alt,
+                    Modifier::Ctrl,
+                ],
+                Key::K,
+            ),
+            Shortcut::with_modifiers([], Key::F5),
+        ];
+        assert_eq!(
+            labels(true, &shortcuts),
+            ["⌘S", "⇧⌘Z", "⌥⌘T", "⌃⌥⇧⌘K", "F5"]
+        );
+        assert_eq!(
+            labels(false, &shortcuts),
+            [
+                "Ctrl+S",
+                "Ctrl+Shift+Z",
+                "Ctrl+Alt+T",
+                "Ctrl+Alt+Shift+K",
+                "F5"
+            ]
+        );
     }
 
     // Registry tests
