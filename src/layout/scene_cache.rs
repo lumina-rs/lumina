@@ -80,6 +80,8 @@ pub(super) struct CachedSceneFragment {
     pub context_hash: u64,
     /// Hash of interaction state when this fragment was cached.
     pub interaction_hash: u64,
+    /// The regions the keyed view inherited from its ancestors.
+    pub inherited: InheritedRegions,
     /// Freshness stamp assigned by [`SceneCache::insert`] from the cache's
     /// monotonic write counter — the single write point, so a larger stamp
     /// always means later content. Consumers that clone fragments across
@@ -89,6 +91,26 @@ pub(super) struct CachedSceneFragment {
     /// this is a cross-frame, consumer-side freshness ledger — order-
     /// independent of where in the frame the consumer samples.
     pub generation: u64,
+}
+
+/// The regions a keyed subtree inherits at its root, from views outside it.
+///
+/// Every primitive in the subtree draws under these, narrowed or replaced by
+/// the regions the subtree's own views add. A frozen copy of the subtree (an
+/// exit ghost) moving away from where it was laid out tells the two apart:
+/// its ancestors still stand where they were, so what they add stays, while
+/// what its own views add moves with it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct InheritedRegions {
+    /// The clip rect.
+    pub clip: Option<[f32; 4]>,
+    /// How many clip shapes, from the bottom of a primitive's stack, are
+    /// inherited.
+    pub clip_shapes: usize,
+    /// The alpha mask.
+    pub alpha_mask: Option<AlphaMaskRegion>,
+    /// The filter layer.
+    pub filter: Option<FilterRegion>,
 }
 
 /// Hashes the incoming traversal context that produces a keyed subtree's
@@ -650,6 +672,7 @@ mod tests {
             context_hash: 0,
             interaction_hash: 0,
             generation: 0,
+            inherited: InheritedRegions::default(),
         }
     }
 

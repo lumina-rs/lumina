@@ -2059,6 +2059,7 @@ mod tests {
             context_hash: 0,
             interaction_hash: 0,
             generation: 0,
+            inherited: Default::default(),
         };
         let frozen = FrozenFragment::from_cached(&fragment);
         assert!(frozen.quads[0].style.box_shadows.is_empty());

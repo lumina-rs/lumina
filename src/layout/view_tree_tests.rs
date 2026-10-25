@@ -12675,48 +12675,274 @@ fn presence_ghost_slides_toward_the_away_state() {
     );
 }
 
+/// Asserts two `[x, y, w, h]` rects agree to float noise.
+fn assert_rect_near(actual: [f32; 4], expected: [f32; 4], what: &str) {
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| (a - e).abs() < 1e-3),
+        "{what}: {actual:?}, expected {expected:?}"
+    );
+}
+
+/// Removes `b` from the presence list `list` builds (its children exiting
+/// with `slide(Right, 40)`) and ticks the ghost six frames into its exit.
+/// Returns the scene before the removal, the scene mid-exit, and how far
+/// the ghost has slid.
+fn ghost_mid_slide(
+    list: impl Fn(&[&str]) -> View,
+) -> (crate::layout::SceneOutput, crate::layout::SceneOutput, f32) {
+    let mut tree = ViewTree::new(list(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let live = tree.generate_clipped_scene(&state, 0.0);
+
+    tree.set_root(list(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    for _ in 0..6 {
+        tree.update_presence_ghosts(PRESENCE_DT);
+    }
+    let slid = 40.0 * (1.0 - tree.presence_ghost_progress("b").unwrap());
+    assert!(slid > 1.0, "the ghost is mid-slide, {slid} px out");
+    let ghost = tree.generate_clipped_scene(&state, 0.0);
+    (live, ghost, slid)
+}
+
+/// The group drawing the first quad `pred` matches.
+fn group_of(
+    scene: &crate::layout::SceneOutput,
+    pred: impl Fn(&crate::api::Quad) -> bool,
+) -> crate::layout::ClippedQuadGroup {
+    scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(&pred))
+        .cloned()
+        .expect("a group draws the quad")
+}
+
 #[test]
-fn presence_ghost_keeps_ancestor_clip_frozen_while_sliding() {
-    // Same list, but the container clips its children. The exiting ghost must
-    // slide *within* the container's frozen clip, not drag the clip along.
+fn presence_ghost_slides_within_its_ancestors_clip() {
+    // The container clips its children and stays where it is, so it cuts the
+    // exiting ghost where it stands rather than sliding with it. The ghost's
+    // frozen rect, moved with it, cuts nothing its last frame showed.
     let clipped = |keys: &[&str]| {
         let mut v = presence_list_with(ChildAnimation::slide(crate::api::Edge::Right, 40.0), keys);
         v.style.overflow = Overflow::Hidden;
         v
     };
-    let mut tree = ViewTree::new(clipped(&["a", "b"])).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-    let mut state = InteractionContext::new();
-    state.reconcile_presence(&tree, MotionPreference::NoPreference);
-    settle_presence(&mut state, &mut tree);
-    let scene = tree.generate_clipped_scene(&state, 0.0);
-    let live_clip = scene
-        .quad_groups
-        .iter()
-        .find(|g| g.quads.iter().any(is_blue))
-        .expect("live b group")
+    let (live, ghost, slid) = ghost_mid_slide(clipped);
+    let [x, y, w, h] = group_of(&live, is_blue)
         .clip_rect
         .expect("children are clipped");
 
-    tree.set_root(clipped(&["a"])).unwrap();
-    tree.compute_layout(800.0, 600.0).unwrap();
-    for _ in 0..6 {
-        tree.update_presence_ghosts(PRESENCE_DT);
-    }
-
-    let scene = tree.generate_clipped_scene(&state, 0.0);
-    let ghost_group = scene
-        .quad_groups
-        .iter()
-        .find(|g| g.quads.iter().any(is_blue))
-        .expect("ghost group");
-    assert_eq!(
-        ghost_group.clip_rect,
-        Some(live_clip),
-        "the container's clip stays where the live container is"
+    let ghost_group = group_of(&ghost, is_blue);
+    assert_rect_near(
+        ghost_group.clip_rect.expect("the ghost is clipped"),
+        [x + slid, y, w - slid, h],
+        "the container's clip where it stands, cut by its copy slid with the ghost",
     );
-    let ghost = ghost_group.quads.iter().find(|q| is_blue(q)).unwrap();
-    assert!(ghost.position[0] > 100.0, "the quad itself slid right");
+    let quad = ghost_group.quads.iter().find(|q| is_blue(q)).unwrap();
+    assert!(
+        (quad.position[0] - (100.0 + slid)).abs() < 1e-3,
+        "the quad itself slid right"
+    );
+}
+
+#[test]
+fn presence_ghost_moves_the_clips_its_own_views_add() {
+    use crate::api::Shape;
+
+    // A 200-wide container clipping to a rect and an ellipse (stencil) holds
+    // cards that clip their content to their rounded box (an alpha mask),
+    // each around an ellipse-clipped well holding a blue chip. The chip draws
+    // under every kind of clip, half inherited from the container and half
+    // its card's own.
+    let cards = |keys: &[&str]| {
+        View::new()
+            .key("list")
+            .animate_children(ChildAnimation::slide(crate::api::Edge::Right, 40.0))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(100.0)
+                    .gap(Space::Px(0.0))
+                    .overflow(Overflow::Hidden)
+                    .clip_shape(Shape::Ellipse),
+            )
+            .children(keys.iter().map(|k| {
+                View::new()
+                    .key(Cow::Owned((*k).to_owned()))
+                    .style(
+                        Style::new()
+                            .width(100.0)
+                            .height(50.0)
+                            .overflow(Overflow::Hidden)
+                            .corner_radius(Radius::Px(8.0)),
+                    )
+                    .child(
+                        View::new()
+                            .style(
+                                Style::new()
+                                    .width(80.0)
+                                    .height(40.0)
+                                    .clip_shape(Shape::Ellipse),
+                            )
+                            .child(
+                                View::new().style(
+                                    Style::new()
+                                        .width(60.0)
+                                        .height(30.0)
+                                        .background(Color::BLUE),
+                                ),
+                            ),
+                    )
+            }))
+    };
+    let (live, ghost, slid) = ghost_mid_slide(cards);
+    let b_chip = |q: &crate::api::Quad| is_blue(q) && q.position[0] > 50.0;
+    let live = group_of(&live, b_chip);
+    let ghost = group_of(&ghost, b_chip);
+
+    // The card's box, moved with the ghost, where the container's edge at
+    // x = 200 still cuts it.
+    let [x, y, w, h] = live.clip_rect.expect("the card clips the chip");
+    assert_rect_near(
+        ghost.clip_rect.expect("the ghost's chip is clipped"),
+        [x + slid, y, w - slid, h],
+        "clip rect",
+    );
+
+    assert_eq!(ghost.clip_shapes.len(), 2);
+    assert_eq!(
+        ghost.clip_shapes[0].bounds, live.clip_shapes[0].bounds,
+        "the container's ellipse stays where the container is"
+    );
+    let [x, y, w, h] = live.clip_shapes[1].bounds;
+    assert_rect_near(
+        ghost.clip_shapes[1].bounds,
+        [x + slid, y, w, h],
+        "the well's ellipse moves with the ghost",
+    );
+
+    let [x, y, w, h] = live.alpha_mask.expect("the card's corners mask").bounds;
+    assert_rect_near(
+        ghost.alpha_mask.expect("the ghost keeps its mask").bounds,
+        [x + slid, y, w, h],
+        "the card's rounded mask moves with the ghost",
+    );
+}
+
+#[test]
+fn presence_ghost_moves_its_own_filter_layer() {
+    use crate::api::Filter;
+
+    // A greyscale container holds red cards, each with a blurred blue chip:
+    // the card draws in the container's layer, the chip in its own.
+    let cards = |keys: &[&str]| {
+        View::new()
+            .key("list")
+            .animate_children(ChildAnimation::slide(crate::api::Edge::Right, 40.0))
+            .style(
+                Style::new()
+                    .width(600.0)
+                    .height(100.0)
+                    .gap(Space::Px(0.0))
+                    .filter(Filter::Grayscale(1.0)),
+            )
+            .children(keys.iter().map(|k| {
+                View::new()
+                    .key(Cow::Owned((*k).to_owned()))
+                    .style(
+                        Style::new()
+                            .width(100.0)
+                            .height(50.0)
+                            .background(Color::RED),
+                    )
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(60.0)
+                                .height(30.0)
+                                .background(Color::BLUE)
+                                .filter(Filter::Blur(3.0)),
+                        ),
+                    )
+            }))
+    };
+    let (live, ghost, slid) = ghost_mid_slide(cards);
+    let b_card = |q: &crate::api::Quad| q.style.background.r > 0.5 && q.position[0] > 50.0;
+    let b_chip = |q: &crate::api::Quad| is_blue(q) && q.position[0] > 50.0;
+
+    assert_eq!(
+        group_of(&ghost, b_card).filter,
+        group_of(&live, b_card).filter,
+        "the card stays in the container's layer, where the container is"
+    );
+
+    let live = group_of(&live, b_chip).filter.expect("the chip is blurred");
+    let ghost = group_of(&ghost, b_chip)
+        .filter
+        .expect("the ghost keeps its blur");
+    let [x, y, w, h] = live.bounds;
+    assert_rect_near(ghost.bounds, [x + slid, y, w, h], "the chip's layer moves");
+    let [x, y, w, h] = live.element;
+    assert_rect_near(ghost.element, [x + slid, y, w, h], "the chip's box moves");
+    assert_eq!(
+        ghost.identity(),
+        live.identity(),
+        "the layer keeps the identity its text routes by"
+    );
+}
+
+#[cfg(feature = "text")]
+#[test]
+fn presence_ghost_text_clip_slides_with_its_label() {
+    // lumina-ui's dismissed toast: a label cut to its own box (a truncated
+    // run) is the exiting view's own clip, so it slides with the text. Left
+    // where the label was, it cut the sliding text to its first letter.
+    let labels = |keys: &[&str]| {
+        View::new()
+            .key("list")
+            .animate_children(ChildAnimation::slide(crate::api::Edge::Right, 40.0))
+            .style(
+                Style::new()
+                    .width(600.0)
+                    .height(100.0)
+                    .gap(Space::Px(0.0))
+                    .overflow(Overflow::Hidden),
+            )
+            .children(keys.iter().map(|k| {
+                View::new()
+                    .key(Cow::Owned((*k).to_owned()))
+                    .text(format!("Undo {k}"))
+                    .text_overflow(crate::api::TextOverflow::Ellipsis)
+                    .style(Style::new().width(100.0).height(50.0))
+            }))
+    };
+    let (live, ghost, slid) = ghost_mid_slide(labels);
+    let label = |scene: &crate::layout::SceneOutput| {
+        scene
+            .text
+            .iter()
+            .find(|t| t.text == "Undo b")
+            .cloned()
+            .expect("b's label renders")
+    };
+    let (live, ghost) = (label(&live), label(&ghost));
+
+    assert!((ghost.x - (live.x + slid)).abs() < 1e-3, "the text slid");
+    let [x, y, w, h] = live
+        .clip_bounds
+        .expect("a truncated label is cut to its box");
+    assert_rect_near(
+        ghost.clip_bounds.expect("the ghost's label is still cut"),
+        [x + slid, y, w, h],
+        "the label's clip slides with it",
+    );
 }
 
 #[test]
@@ -12766,6 +12992,7 @@ fn presence_ghost_strips_scroll_and_view_keys() {
         context_hash: 0,
         interaction_hash: 0,
         generation: 0,
+        inherited: Default::default(),
     };
 
     let mut tree = ViewTree::new(View::new()).unwrap();

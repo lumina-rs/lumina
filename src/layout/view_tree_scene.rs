@@ -213,18 +213,19 @@ fn walk(
     // Exit ghosts: frozen primitives of presence-managed views whose keys left
     // the tree, transformed by their exit springs. Appended after the live
     // walk so the stable z-sort keeps a ghost on top of live content in its
-    // own band. Ancestor clips are live views that still exist, so the frozen
-    // clip/mask data stays in place — the ghost slides out *within* its old
-    // container's bounds. The scroll key is dropped: ghosts change every
-    // frame, so baking them into a scroll container's cached content layer
-    // would replay stale frames.
+    // own band. Its ancestors are live views that still stand where they
+    // were, so the ghost slides out *within* their clips, while the regions
+    // its own views add travel with it (`Ghost::place_clip`). The scroll key
+    // is dropped: ghosts change every frame, so baking them into a scroll
+    // container's cached content layer would replay stale frames.
     //
     // A fading ghost takes the live side's fork (`capture_fade_subtree`): its
     // frozen content, at full alpha, is tagged with a fade region when every
-    // frozen quad shares one clip, so a toast fades identically in and out.
-    // Otherwise, and for an opaque (pure-slide) ghost, the fade premultiplies.
-    // A flat walk applies none of the frozen clip state and always
-    // premultiplies, as it does for live content.
+    // frozen quad shares one clip, so a toast fades identically in and out;
+    // placing is a function of the frozen regions, so quads that shared them
+    // share them placed. Otherwise, and for an opaque (pure-slide) ghost, the
+    // fade premultiplies. A flat walk drops the quads' frozen clip state and
+    // always premultiplies, as it does for live content.
     for ghost in &tree.presence_ghosts {
         let xform = ghost.layer_transform();
         let shared_clip = ghost.quads.first().map(|f| (f.clip, f.alpha_mask.clone()));
@@ -257,10 +258,10 @@ fn walk(
             } else {
                 (
                     quad.position[2],
-                    frozen.clip,
-                    frozen.clip_shapes.clone(),
-                    frozen.alpha_mask.clone(),
-                    frozen.filter.clone(),
+                    ghost.place_clip(frozen.clip, &xform),
+                    ghost.place_clip_shapes(&frozen.clip_shapes, &xform),
+                    ghost.place_alpha_mask(&frozen.alpha_mask, &xform),
+                    ghost.place_filter(&frozen.filter, &xform),
                     quad,
                     None,
                 )
@@ -269,13 +270,8 @@ fn walk(
         let mut ghost_text = Vec::with_capacity(ghost.text.len());
         for frozen in &ghost.text {
             let mut text = frozen.clone();
-            let clip_bounds = text.clip_bounds;
             content_xform.apply_text(&mut text);
-            // apply_text drags clip_bounds along with the layer (right for
-            // overlays, whose containers move too); ghost clips come from live
-            // ancestors that aren't moving, so they stay frozen like the quad
-            // clips above.
-            text.clip_bounds = clip_bounds;
+            text.clip_bounds = ghost.place_clip(frozen.clip_bounds, &xform);
             // Same caching rationale as the quad scroll key — and the view key
             // must not collide with a re-entered live view in the text
             // hit-test cache (a ghost is render-only, never hit).
@@ -288,7 +284,9 @@ fn walk(
         }
 
         if flattenable {
-            let (clip, mask) = shared_clip.unwrap_or((None, None));
+            let (clip, mask) = ghost_quads
+                .first()
+                .map_or((None, None), |placed| (placed.1, placed.3.clone()));
             let Some(region) = fade_region(
                 &ghost_quads,
                 &ghost_text,
@@ -1617,6 +1615,12 @@ fn generate_clipped_scene_recursive(
                 size: (base_width, base_height),
                 context_hash,
                 interaction_hash,
+                inherited: super::scene_cache::InheritedRegions {
+                    clip: current_clip,
+                    clip_shapes: current_clip_shapes.len(),
+                    alpha_mask: current_alpha_mask.cloned(),
+                    filter: current_filter.cloned(),
+                },
                 generation: 0,
             },
         );

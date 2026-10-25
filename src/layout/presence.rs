@@ -30,9 +30,12 @@ use crate::math::{Spring, Spring1D, anchored_scale_offset};
 
 use super::interaction_state::InteractionContext;
 use super::layer_transform::LayerTransform;
-use super::scene_cache::{CachedRawQuad, CachedSceneFragment};
-use super::types::{NodeTransform, PositionedText, Rect};
+use super::scene_cache::{CachedRawQuad, CachedSceneFragment, InheritedRegions};
+use super::types::{
+    AlphaMaskRegion, ClipRegion, FilterRegion, NodeTransform, PositionedText, Rect,
+};
 use super::view_tree::ViewTree;
+use super::view_tree_render::{alpha_masks_match, intersect_clip_rects};
 
 /// Layout-space move below this (logical px, per axis) is not a FLIP.
 const MOVE_EPSILON: f32 = 0.5;
@@ -251,6 +254,9 @@ pub(crate) struct Ghost {
     pub(crate) quads: Vec<CachedRawQuad>,
     /// Frozen text from the last live frame.
     pub(crate) text: Vec<PositionedText>,
+    /// The regions the exiting view inherited from its ancestors: what stays
+    /// where it was while the ghost moves.
+    inherited: InheritedRegions,
     /// The last laid-out box (slide basis + scale anchor for the exit transform).
     pub(crate) anchor_bounds: Rect,
     /// Resolved exit away-state the spring interpolates toward.
@@ -284,6 +290,7 @@ impl Ghost {
             key,
             quads: fragment.raw_quads.clone(),
             text: fragment.text.clone(),
+            inherited: fragment.inherited.clone(),
             anchor_bounds: Rect::new(
                 fragment.position.0,
                 fragment.position.1,
@@ -314,6 +321,65 @@ impl Ghost {
             opacity: opacity * self.captured_opacity,
             z_offset: 0.0,
         }
+    }
+
+    // A ghost is its last live frame moving away inside ancestors that still
+    // stand where they were. Each clip shape, alpha mask and filter layer it
+    // froze was either inherited, and stays, or added by one of its own views,
+    // and moves with it. The clip rect alone is kept only as the intersection
+    // of both, so it is cut twice: by the inherited rect where it stands, and
+    // by the frozen rect moved with the ghost. That shows everything the last
+    // frame showed and nothing it hid.
+
+    /// Where a frozen clip rect — a quad's, or a text run's bounds — cuts
+    /// under the ghost's `xform`.
+    pub(super) fn place_clip(
+        &self,
+        clip: Option<[f32; 4]>,
+        xform: &LayerTransform,
+    ) -> Option<[f32; 4]> {
+        clip.map(|rect| intersect_clip_rects(self.inherited.clip, xform.apply_rect(rect)))
+    }
+
+    /// A frozen clip shape stack under the ghost's `xform`.
+    pub(super) fn place_clip_shapes(
+        &self,
+        shapes: &[ClipRegion],
+        xform: &LayerTransform,
+    ) -> Vec<ClipRegion> {
+        let mut placed = shapes.to_vec();
+        for shape in placed.iter_mut().skip(self.inherited.clip_shapes) {
+            shape.bounds = xform.apply_rect(shape.bounds);
+        }
+        placed
+    }
+
+    /// A frozen alpha mask under the ghost's `xform`.
+    pub(super) fn place_alpha_mask(
+        &self,
+        mask: &Option<AlphaMaskRegion>,
+        xform: &LayerTransform,
+    ) -> Option<AlphaMaskRegion> {
+        let mut placed = mask.clone()?;
+        if !alpha_masks_match(mask, &self.inherited.alpha_mask) {
+            placed.bounds = xform.apply_rect(placed.bounds);
+        }
+        Some(placed)
+    }
+
+    /// A frozen filter layer under the ghost's `xform`. Its identity is kept:
+    /// the ghost's text, moved separately, still routes to it.
+    pub(super) fn place_filter(
+        &self,
+        filter: &Option<FilterRegion>,
+        xform: &LayerTransform,
+    ) -> Option<FilterRegion> {
+        let mut placed = filter.clone()?;
+        if *filter != self.inherited.filter {
+            placed.bounds = xform.apply_rect(placed.bounds);
+            placed.element = xform.apply_rect(placed.element);
+        }
+        Some(placed)
     }
 
     /// Advances the exit spring. Returns true while the ghost is still alive.
