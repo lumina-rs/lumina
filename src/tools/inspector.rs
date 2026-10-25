@@ -124,6 +124,8 @@ pub struct InspectorData {
     pub align_items: AlignItems,
     /// Align content
     pub align_content: AlignContent,
+    /// Align self, if it overrides the parent's align items
+    pub align_self: Option<AlignItems>,
     /// Gap between children (if non-zero)
     pub gap: Option<f32>,
     /// Row gap override (if set)
@@ -353,6 +355,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         justify_content: style.justify_content,
         align_items: style.align_items,
         align_content: style.align_content,
+        align_self: style.align_self,
         gap,
         row_gap: style.row_gap_step().map(|_| style.row_gap_px()),
         column_gap: style.column_gap_step().map(|_| style.column_gap_px()),
@@ -392,6 +395,7 @@ struct InspectorDataStyle {
     justify_content: JustifyContent,
     align_items: AlignItems,
     align_content: AlignContent,
+    align_self: Option<AlignItems>,
     gap: Option<f32>,
     row_gap: Option<f32>,
     column_gap: Option<f32>,
@@ -732,6 +736,7 @@ impl Inspector {
             justify_content: sd.justify_content,
             align_items: sd.align_items,
             align_content: sd.align_content,
+            align_self: sd.align_self,
             gap: sd.gap,
             row_gap: sd.row_gap,
             column_gap: sd.column_gap,
@@ -1311,6 +1316,9 @@ impl Inspector {
         if data.align_content != AlignContent::Stretch {
             props.push(("Align content".into(), format!("{:?}", data.align_content)));
         }
+        if let Some(align) = data.align_self {
+            props.push(("Align self".into(), format!("{align:?}")));
+        }
         if data.position != Position::Relative {
             props.push(("Position".into(), format!("{:?}", data.position)));
         }
@@ -1680,6 +1688,7 @@ mod tests {
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             align_content: AlignContent::Stretch,
+            align_self: None,
             gap: None,
             row_gap: None,
             column_gap: None,

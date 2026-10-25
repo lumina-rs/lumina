@@ -1362,6 +1362,16 @@ fn layout_hash_align_items_changes_hash() {
 }
 
 #[test]
+fn layout_hash_align_self_changes_hash() {
+    use crate::api::AlignItems;
+    let auto = Style::new();
+    let stretch = Style::new().align_self(AlignItems::Stretch);
+    let center = Style::new().align_self(AlignItems::Center);
+    assert_ne!(auto.layout_hash(), stretch.layout_hash());
+    assert_ne!(stretch.layout_hash(), center.layout_hash());
+}
+
+#[test]
 fn layout_hash_flex_grow_changes_hash() {
     let mut base = Style::new();
     base.flex_grow = 0.0;

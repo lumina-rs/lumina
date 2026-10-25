@@ -57,6 +57,9 @@ pub struct Style {
     /// How free cross-axis space is shared among lines (grid rows, wrapped
     /// flex lines).
     pub align_content: AlignContent,
+    /// This view's own cross-axis alignment in its parent, overriding the
+    /// parent's `align_items`; `None` follows it (CSS `align-self: auto`).
+    pub align_self: Option<AlignItems>,
     /// Flex grow factor.
     pub flex_grow: f32,
     /// Flex shrink factor.
@@ -605,6 +608,7 @@ impl Style {
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             align_content: AlignContent::Stretch,
+            align_self: None,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,
@@ -975,6 +979,15 @@ impl Style {
     #[inline]
     pub const fn align_content(mut self, align: AlignContent) -> Self {
         self.align_content = align;
+        self
+    }
+
+    /// Sets this view's own cross-axis alignment in its parent
+    /// (align-self), whatever the parent's `align_items`:
+    /// [`AlignItems::Stretch`] fills a row's height or a column's width.
+    #[inline]
+    pub const fn align_self(mut self, align: AlignItems) -> Self {
+        self.align_self = Some(align);
         self
     }
 
@@ -3108,6 +3121,7 @@ impl Style {
         discriminant(&self.justify_content).hash(hasher);
         discriminant(&self.align_items).hash(hasher);
         discriminant(&self.align_content).hash(hasher);
+        self.align_self.map(|a| discriminant(&a)).hash(hasher);
         self.flex_grow.to_bits().hash(hasher);
         self.flex_shrink.to_bits().hash(hasher);
         self.flex_basis.layout_hash(hasher);
@@ -3319,6 +3333,7 @@ impl Style {
         discriminant(&self.justify_content).hash(&mut hasher);
         discriminant(&self.align_items).hash(&mut hasher);
         discriminant(&self.align_content).hash(&mut hasher);
+        self.align_self.map(|a| discriminant(&a)).hash(&mut hasher);
         self.flex_grow.to_bits().hash(&mut hasher);
         self.flex_shrink.to_bits().hash(&mut hasher);
         self.flex_basis.layout_hash(&mut hasher);

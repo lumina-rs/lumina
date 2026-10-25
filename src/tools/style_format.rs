@@ -265,6 +265,10 @@ pub struct StyleDef {
     /// `"end"`, `"center"`, `"space-between"`, `"space-around"`, `"space-evenly"`
     pub align_content: Option<String>,
 
+    /// This view's own cross-axis alignment: `"auto"` (follow the parent),
+    /// `"stretch"`, `"start"`, `"end"`, `"center"`
+    pub align_self: Option<String>,
+
     /// Flex grow factor.
     pub flex_grow: Option<f32>,
 
@@ -451,6 +455,9 @@ impl StyleDef {
         }
         if let Some(ac) = &self.align_content {
             style.align_content = parse_align_content(ac);
+        }
+        if let Some(a) = &self.align_self {
+            style.align_self = parse_align_self(a);
         }
         if let Some(fg) = self.flex_grow {
             style.flex_grow = fg;
@@ -919,6 +926,11 @@ fn parse_align_items(s: &str) -> AlignItems {
     }
 }
 
+/// Parses an align-self string; `auto` follows the parent's align-items.
+fn parse_align_self(s: &str) -> Option<AlignItems> {
+    (s.trim().to_lowercase() != "auto").then(|| parse_align_items(s))
+}
+
 /// Parses an align-content string; CSS `normal` is stretch.
 fn parse_align_content(s: &str) -> AlignContent {
     match s.trim().to_lowercase().replace(['-', '_'], "").as_str() {
@@ -1385,6 +1397,14 @@ mod tests {
         assert!(matches!(parse_align_items("start"), AlignItems::Start));
         assert!(matches!(parse_align_items("end"), AlignItems::End));
         assert!(matches!(parse_align_items("center"), AlignItems::Center));
+    }
+
+    #[test]
+    fn test_parse_align_self_variants() {
+        assert_eq!(parse_align_self("auto"), None);
+        assert_eq!(parse_align_self("stretch"), Some(AlignItems::Stretch));
+        assert_eq!(parse_align_self("flex-end"), Some(AlignItems::End));
+        assert_eq!(parse_align_self("center"), Some(AlignItems::Center));
     }
 
     #[test]

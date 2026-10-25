@@ -52,6 +52,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         justify_content: Some(convert_justify_content(style.justify_content)),
         align_items: Some(convert_align_items(style.align_items)),
         align_content: Some(convert_align_content(style.align_content)),
+        align_self: style.align_self.map(convert_align_items),
         flex_grow: style.flex_grow,
         flex_shrink,
         flex_basis: convert_dimension(style.flex_basis),
@@ -952,6 +953,46 @@ mod tests {
         let rows = rows_in_a_tall_grid(AlignContent::Start);
         assert_eq!(rows[0].1, 0.0);
         assert_eq!(rows[1].1, 20.0, "the second row follows the first");
+    }
+
+    /// A 20 px tall item in a 100 px row that centres its items, aligning
+    /// itself by `align`.
+    fn item_in_a_centring_row(align: Option<AlignItems>) -> (f32, f32, f32, f32) {
+        let container = ApiStyle::new().size(300.0, 100.0).align(AlignItems::Center);
+        let mut item = ApiStyle::new().width(20.0);
+        item.align_self = align;
+        compute_grid(container, vec![item], Overflow::Visible).0[0]
+    }
+
+    /// With no `align_self` an item follows its row: centred, its height its
+    /// content's.
+    #[test]
+    fn an_item_follows_its_rows_alignment_by_default() {
+        let (_, y, _, height) = item_in_a_centring_row(None);
+        assert_eq!((y, height), (50.0, 0.0));
+    }
+
+    /// `align_self: Stretch` fills the row's height whatever the row's
+    /// `align_items`, as a sidebar beside centred content does.
+    #[test]
+    fn align_self_stretch_fills_a_centring_rows_height() {
+        let (_, y, _, height) = item_in_a_centring_row(Some(AlignItems::Stretch));
+        assert_eq!((y, height), (0.0, 100.0));
+    }
+
+    /// `align_self` overrides a stretching parent the other way too.
+    #[test]
+    fn align_self_end_packs_an_item_at_a_columns_end() {
+        let container = ApiStyle::new()
+            .size(300.0, 100.0)
+            .column()
+            .align(AlignItems::Stretch);
+        let item = ApiStyle::new()
+            .height(20.0)
+            .width(40.0)
+            .align_self(AlignItems::End);
+        let (x, _, width, _) = compute_grid(container, vec![item], Overflow::Visible).0[0];
+        assert_eq!((x, width), (260.0, 40.0));
     }
 
     fn auto_fill_cards(container_width: f32, count: usize) -> Vec<(f32, f32, f32, f32)> {
