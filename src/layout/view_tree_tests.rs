@@ -9937,19 +9937,24 @@ fn scene_text_gets_scroll_container_key() {
 }
 
 #[test]
-fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
-    // The cached scene walk tags a `cache_scroll_content` container's quads with
-    // its scroll key, so the compositor can route them through content-layer
-    // caching. The uncached walk — used for transient/secondary trees (overlays,
-    // screen-transition screens, headless frames) — strips those quad scroll
-    // keys, because such trees never join the main tree's scroll cache. Text
-    // scroll keys are kept by both walks.
-    let child = View::new().key("item").text("inside").style(
-        Style::new()
-            .width(200.0)
-            .height(40.0)
-            .background(Color::srgb(0.2, 0.4, 0.6)),
-    );
+fn a_caching_scroll_container_draws_inline_where_no_layer_serves_it() {
+    // The layered walk tags a `cache_scroll_content` container's content with
+    // its key and clips it to the layer's coverage window, which the blit
+    // cuts back to the viewport. Overlays, transition screens and headless
+    // frames have no content layers, so their walks draw the content inline:
+    // keyless, and clipped to the viewport itself, where five 40 px rows in a
+    // 100 px viewport would otherwise reach a coverage window below it.
+    let rows = (0..5).map(|i| {
+        View::new()
+            .key(format!("row-{i}"))
+            .text(format!("row {i}"))
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .background(Color::srgb(0.2, 0.4, 0.6)),
+            )
+    });
     let scroller = View::new()
         .key("scroller")
         .style(
@@ -9960,7 +9965,7 @@ fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
                 .overflow(Overflow::Scroll)
                 .cache_scroll_content(true),
         )
-        .child(child);
+        .children(rows.collect::<Vec<_>>());
     let root = View::new()
         .style(Style::new().width(400.0).height(400.0))
         .child(scroller);
@@ -9968,35 +9973,62 @@ fn uncached_scene_strips_quad_scroll_keys_but_keeps_text_scroll_keys() {
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(400.0, 400.0).unwrap();
     let state = InteractionContext::new();
+    let viewport = [0.0, 0.0, 200.0, 100.0];
 
-    // Cached walk: the scroll container's child quad carries the scroll key.
-    let cached = tree.generate_clipped_scene(&state, 0.0);
+    let layered = tree.generate_clipped_scene(&state, 0.0);
+    let keyed: Vec<_> = layered
+        .quad_groups
+        .iter()
+        .filter(|g| g.scroll_container_key.as_deref() == Some("scroller"))
+        .collect();
     assert!(
-        cached
-            .quad_groups
+        !keyed.is_empty(),
+        "the layered walk tags the content for its layer"
+    );
+    assert!(
+        keyed
             .iter()
-            .any(|g| g.scroll_container_key.as_deref() == Some("scroller")),
-        "cached scene must tag scroll-container quads for content-layer caching"
+            .any(|g| g.clip_rect.is_some_and(|c| c[3] > viewport[3])),
+        "and clips it to the layer's coverage window, past the viewport"
     );
 
-    // Uncached walk: no quad group carries a scroll key.
-    let uncached = tree.generate_clipped_scene_uncached(&state, 0.0);
-    assert!(
-        uncached
-            .quad_groups
-            .iter()
-            .all(|g| g.scroll_container_key.is_none()),
-        "uncached scene must strip quad scroll keys (transient trees don't scroll-cache)"
-    );
-
-    // Text scroll keys are preserved.
-    assert!(
-        uncached
-            .text
-            .iter()
-            .any(|t| t.scroll_container_key.as_deref() == Some("scroller")),
-        "uncached scene must keep text scroll keys"
-    );
+    let within = |clip: Option<[f32; 4]>| {
+        clip.is_some_and(|[x, y, w, h]| {
+            x >= viewport[0] && y >= viewport[1] && x + w <= viewport[2] && y + h <= viewport[3]
+        })
+    };
+    let overlay = tree.generate_clipped_scene_for_overlay(&state, 0.0);
+    for (walk, scene) in [
+        (
+            "uncached",
+            tree.generate_clipped_scene_uncached(&state, 0.0),
+        ),
+        ("overlay", overlay),
+    ] {
+        for group in &scene.quad_groups {
+            assert!(
+                group.scroll_container_key.is_none(),
+                "the {walk} walk keys no group"
+            );
+            if group.quads.iter().any(|q| q.position[1] >= 40.0) {
+                assert!(
+                    within(group.clip_rect),
+                    "the {walk} walk clips rows to the viewport"
+                );
+            }
+        }
+        for text in &scene.text {
+            assert!(
+                text.scroll_container_key.is_none(),
+                "the {walk} walk keys no text"
+            );
+            assert!(
+                within(text.clip_bounds),
+                "the {walk} walk clips {} to the viewport",
+                text.text
+            );
+        }
+    }
 }
 
 #[test]

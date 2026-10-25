@@ -124,6 +124,17 @@ mod tests {
             .text
     }
 
+    /// The text a window's main tree draws, its caching scroll containers'
+    /// text keyed to their content layers.
+    fn layered_text(tree: &mut ViewTree) -> Vec<PositionedText> {
+        tree.generate_clipped_scene_with_cache(
+            &InteractionContext::new(),
+            1.0,
+            &std::collections::HashSet::new(),
+        )
+        .text
+    }
+
     fn make_tree_with_text(root: View, viewport_w: f32, viewport_h: f32) -> ViewTree {
         let mut tree = ViewTree::new(root).expect("tree creation");
         let mut measurer = MockMeasurer;
@@ -1148,8 +1159,8 @@ mod tests {
         let root = View::new()
             .style(Style::new().width(400.0).height(400.0))
             .child(scroller);
-        let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = clipped_text(&tree, None, 1.0);
+        let mut tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = layered_text(&mut tree);
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0].scroll_container_key.as_deref(),
@@ -1185,8 +1196,8 @@ mod tests {
             .style(Style::new().width(400.0).height(400.0).column())
             .child(header)
             .child(scroller);
-        let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = clipped_text(&tree, None, 1.0);
+        let mut tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = layered_text(&mut tree);
         assert_eq!(items.len(), 2);
         let header_text = items.iter().find(|t| t.text == "Header").unwrap();
         let scrolled_text = items.iter().find(|t| t.text == "Scrolled").unwrap();
@@ -1268,8 +1279,8 @@ mod tests {
         let root = View::new()
             .style(Style::new().width(400.0).height(400.0))
             .child(outer);
-        let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = clipped_text(&tree, None, 1.0);
+        let mut tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = layered_text(&mut tree);
         assert_eq!(items.len(), 1);
         assert_eq!(
             items[0].scroll_container_key.as_deref(),
@@ -1310,8 +1321,8 @@ mod tests {
         let root = View::new()
             .style(Style::new().width(400.0).height(400.0))
             .child(outer);
-        let tree = make_tree_with_text(root, 400.0, 400.0);
-        let items = clipped_text(&tree, None, 1.0);
+        let mut tree = make_tree_with_text(root, 400.0, 400.0);
+        let items = layered_text(&mut tree);
         assert_eq!(items.len(), 1);
         // Inner scroll container gets auto-key "__0/0" (path: root→outer→inner)
         // and text is assigned to that container, not the outer one.

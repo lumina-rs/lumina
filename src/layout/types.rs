@@ -1467,6 +1467,23 @@ pub struct TraversalContext<'a> {
     /// no clips, masks, filters or layers: none are applied, and a fade
     /// folds into the opacity of what it fades.
     pub flat: bool,
+    /// How the content of a scroll container that caches it draws.
+    pub scroll_content: ScrollContent,
+}
+
+/// How a walk draws the content of a scroll container that caches it
+/// (`cache_scroll_content`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollContent {
+    /// Into the container's content layer, which the compositor blits into
+    /// the viewport through the container's clip: the walk clips the content
+    /// to the layer's coverage window and tags it with the container's key.
+    Layered,
+    /// In place, with everything else: the walk clips the content to the
+    /// container's viewport, as any scroll container's. The walk of a tree
+    /// no content layer serves: an overlay, a transition screen, a headless
+    /// frame.
+    Inline,
 }
 
 /// Traversal state for group-opacity capture (see [`FilterRegion::fade`]).

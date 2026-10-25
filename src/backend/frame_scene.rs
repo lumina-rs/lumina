@@ -19,7 +19,7 @@ use crate::compositor::{
 };
 use crate::layout::{
     ClippedQuadGroup, FocusedIme, InteractionContext, LayerTransform, OverlayLayer, PositionedText,
-    Rect, SceneDrops, SceneOutput, ScrollContainerInfo, ViewTree,
+    Rect, SceneDrops, ScrollContainerInfo, ViewTree,
 };
 
 /// The z distance between overlays: overlay `i` draws from
@@ -292,13 +292,17 @@ impl<'r> FrameScene<'r> {
                 (&*tree, scene, poses, overlay_scenes, quiescent)
             }
             ClippedTree::Uncached { tree, alpha } => {
-                let scene = uncached_scene(tree, interaction, alpha);
+                let scene = tree.generate_clipped_scene_uncached(interaction, alpha);
                 let poses = crate::layout::overlay_poses(tree, viewport, OVERLAY_Z_STEP);
                 let overlay_scenes: Vec<_> = tree
                     .overlays()
                     .zip(&poses)
                     .map(|(overlay, pose)| {
-                        draws(pose).then(|| uncached_scene(&overlay.tree, interaction, 1.0))
+                        draws(pose).then(|| {
+                            overlay
+                                .tree
+                                .generate_clipped_scene_uncached(interaction, 1.0)
+                        })
                     })
                     .collect();
                 (tree, scene, poses, overlay_scenes, false)
@@ -616,15 +620,6 @@ fn queue_text(compositor: &mut Compositor, text: Vec<PositionedText>, layer: Opt
         crate::compositor::note_dropped_text(text.len());
         compositor.note_dropped(Dropped::TextFeature, text.len());
     }
-}
-
-/// `tree`'s clipped scene walked in full, with every scroll-container key
-/// removed so scroll content draws inline rather than waiting on a content
-/// layer.
-fn uncached_scene(tree: &ViewTree, interaction: &InteractionContext, alpha: f32) -> SceneOutput {
-    let mut scene = tree.generate_clipped_scene_uncached(interaction, alpha);
-    crate::layout::strip_all_scroll_keys(&mut scene);
-    scene
 }
 
 /// Whether an overlay posed by `pose` draws anything.

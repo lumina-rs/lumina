@@ -98,6 +98,10 @@ pub(super) struct CachedSceneFragment {
 /// masks, and scale-adjusted quad sizes. If any of those inputs differ at
 /// replay time vs cache time, the cached quads are stale regardless of whether
 /// the keyed view itself is dirty.
+// Each argument is one inherited input a cached fragment bakes in; the scale
+// and opacity are the node's own, not its context's, so the context itself
+// can't stand in for the list.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hash_traversal_context(
     current_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
@@ -106,6 +110,7 @@ pub(super) fn hash_traversal_context(
     accumulated_scale: f32,
     accumulated_opacity: f32,
     camera: Option<crate::api::PerspectiveCamera>,
+    scroll_content: super::types::ScrollContent,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -174,6 +179,12 @@ pub(super) fn hash_traversal_context(
     // (same position/size/scale → no other key shifts). 1.0 for all unfaded
     // content, so steady-state hashes are unchanged.
     accumulated_opacity.to_bits().hash(&mut hasher);
+
+    // A fragment inside a caching scroll container bakes in how that content
+    // draws: clipped to its layer's coverage window and keyed to the layer,
+    // or clipped to the viewport inline. A tree walked both ways must not
+    // replay one walk's fragment in the other.
+    scroll_content.hash(&mut hasher);
 
     hasher.finish()
 }
@@ -649,8 +660,9 @@ mod tests {
     #[test]
     fn context_hash_tracks_inherited_camera() {
         use crate::api::PerspectiveCamera;
+        use crate::layout::types::ScrollContent::Layered;
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None);
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered);
         let cam_a = hash_traversal_context(
             None,
             &[],
@@ -662,6 +674,7 @@ mod tests {
                 distance: 800.0,
                 vanishing_point: [200.0, 150.0],
             }),
+            Layered,
         );
         let cam_b = hash_traversal_context(
             None,
@@ -674,6 +687,7 @@ mod tests {
                 distance: 800.0,
                 vanishing_point: [200.0, 300.0],
             }),
+            Layered,
         );
         // A cached fragment bakes the camera its quads were emitted under;
         // declaring, moving, or removing an ancestor camera must miss.
@@ -684,13 +698,16 @@ mod tests {
     #[test]
     fn context_hash_tracks_inherited_filter() {
         use crate::api::Filter;
+        use crate::layout::types::ScrollContent::Layered;
 
         let region_a = FilterRegion::new(Filter::Blur(2.0).into(), [0.0, 0.0, 10.0, 10.0]);
         let region_b = FilterRegion::new(Filter::Blur(4.0).into(), [0.0, 0.0, 10.0, 10.0]);
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None);
-        let with_a = hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None);
-        let with_b = hash_traversal_context(None, &[], None, Some(&region_b), 1.0, 1.0, None);
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered);
+        let with_a =
+            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None, Layered);
+        let with_b =
+            hash_traversal_context(None, &[], None, Some(&region_b), 1.0, 1.0, None, Layered);
 
         // Gaining a filter, and changing its chain, both shift the hash — so a
         // keyed subtree under an animating filter ancestor re-renders instead of
@@ -699,9 +716,31 @@ mod tests {
         assert_ne!(with_a, with_b, "a different blur radius changes the hash");
         assert_eq!(
             with_a,
-            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None),
+            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None, Layered),
             "stable for an unchanged region"
         );
+    }
+
+    // =========================================================================
+    /// A fragment walked with its scroll content layered bakes in layer
+    /// clips and keys an inline walk must not replay.
+    #[test]
+    fn context_hash_tracks_how_scroll_content_draws() {
+        use crate::layout::types::ScrollContent;
+
+        let layered = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            1.0,
+            None,
+            ScrollContent::Layered,
+        );
+        let inline =
+            hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, ScrollContent::Inline);
+        assert_ne!(layered, inline);
     }
 
     // =========================================================================

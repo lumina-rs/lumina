@@ -109,7 +109,6 @@ pub use types::{
 pub use view_tree::ViewTree;
 pub(crate) use view_tree_render::intersect_clip_rects;
 pub use view_tree_render::{RasterImageRequest, SvgImageRequest};
-pub(crate) use view_tree_scene::strip_all_scroll_keys;
 pub use view_tree_winit::{EventResponse, FocusedIme};
 
 #[cfg(test)]

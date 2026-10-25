@@ -11,10 +11,10 @@ use std::f32::consts::PI;
 use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
 use crate::common::silhouette::{AREA_BUDGET_PER_EDGE_PIXEL, Placed, assert_clear_pixels, pixels};
-use lumina::Radius;
 use lumina::api::{Color, Overflow, Quad, Shape, View};
 use lumina::layout::{ClipRegion, ClippedQuadGroup, InteractionContext, ViewTree};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
+use lumina::{Radius, Space};
 
 const BLACK: [f32; 3] = [0.0; 3];
 
@@ -318,6 +318,56 @@ fn square_overflow_scissors_its_child() {
     let reference = render(200, 200, &scene(200, 200, root(plain)));
     compare_renders(
         "overflow_clip/viewtree_overflow_rect_only",
+        &reference.pixels,
+        &frame.pixels,
+        200,
+        200,
+        Fuzz::EXACT,
+    )
+    .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+}
+
+/// A scroll container that caches its content draws it into a content layer
+/// only in a frame that has one. A headless frame, an overlay and a
+/// transition screen have none and draw it in place, and there it stops at
+/// the viewport as any scroll container's does: five 40 px rows in a 100 px
+/// viewport leave the frame below it clear, exactly as one 100 px block.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cached_scroll_content_stops_at_its_viewport_drawn_inline() {
+    let orange = Color::rgb(230, 153, 26);
+    let rows = (0..5)
+        .map(|_| View::new().with_style(move |s| s.width(140.0).height(40.0).background(orange)))
+        .collect::<Vec<_>>();
+    let scroller = View::new()
+        .key("scroller")
+        .with_style(|s| {
+            s.width(140.0)
+                .height(100.0)
+                .column()
+                .gap(Space::Px(0.0))
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .children(rows);
+    let root = |content: View| {
+        View::new()
+            .with_style(|s| s.width(200.0).height(200.0).center())
+            .child(content)
+    };
+    let frame = render(200, 200, &scene(200, 200, root(scroller)));
+    frame.capture("overflow_clip/cached_scroll_content_inline");
+
+    let fill = linear_rgb(orange);
+    frame.assert_stores(1, "the scroll content", |x, y| {
+        let inside = (30..170).contains(&x) && (50..150).contains(&y);
+        Some(if inside { fill } else { BLACK })
+    });
+
+    let plain = View::new().with_style(|s| s.width(140.0).height(100.0).background(orange));
+    let reference = render(200, 200, &scene(200, 200, root(plain)));
+    compare_renders(
+        "overflow_clip/cached_scroll_content_inline",
         &reference.pixels,
         &frame.pixels,
         200,

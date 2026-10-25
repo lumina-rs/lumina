@@ -3273,18 +3273,19 @@ impl ViewTree {
     /// the cached walk of
     /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache)
     /// (so exit-ghost capture has warm fragments to freeze when a rebuild
-    /// removes a presence-managed child), with the scroll-container keys
-    /// stripped from the quad groups — overlay trees never join the main
-    /// tree's scroll content-layer cache.
+    /// removes a presence-managed child), with its scroll content inline:
+    /// overlay trees never join the main tree's scroll content-layer cache.
     pub(crate) fn generate_clipped_scene_for_overlay(
         &mut self,
         state: &super::InteractionContext,
         alpha: f32,
     ) -> super::SceneOutput {
-        let mut scene =
-            self.generate_clipped_scene_with_cache(state, alpha, &std::collections::HashSet::new());
-        super::view_tree_scene::strip_scroll_container_keys(&mut scene);
-        scene
+        self.generate_cached_scene(
+            state,
+            alpha,
+            super::types::ScrollContent::Inline,
+            &std::collections::HashSet::new(),
+        )
     }
 
     /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -3313,6 +3314,23 @@ impl ViewTree {
         &mut self,
         state: &super::InteractionContext,
         alpha: f32,
+        cached_scroll_keys: &std::collections::HashSet<String>,
+    ) -> super::SceneOutput {
+        self.generate_cached_scene(
+            state,
+            alpha,
+            super::types::ScrollContent::Layered,
+            cached_scroll_keys,
+        )
+    }
+
+    /// The fragment-cached walk, drawing caching scroll containers' content
+    /// as `scroll_content` says.
+    fn generate_cached_scene(
+        &mut self,
+        state: &super::InteractionContext,
+        alpha: f32,
+        scroll_content: super::types::ScrollContent,
         cached_scroll_keys: &std::collections::HashSet<String>,
     ) -> super::SceneOutput {
         // Continuous animations are time-dependent: their cached output is stale
@@ -3365,6 +3383,7 @@ impl ViewTree {
             self,
             state,
             alpha,
+            scroll_content,
             cached_scroll_keys,
             Some(&mut scene_cache),
         );

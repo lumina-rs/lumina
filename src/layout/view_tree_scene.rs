@@ -17,7 +17,7 @@ use super::layer_transform::LayerTransform;
 use super::types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FADE_OPACITY_MAX, FADE_OPACITY_MIN, FadeCapture,
     FilterRegion, PositionedText, Rect, SceneDrops, SceneOutput, ScrollContainerInfo,
-    TraversalContext, TraversalPosition, content_extents,
+    ScrollContent, TraversalContext, TraversalPosition, content_extents,
 };
 use super::view_tree::ViewTree;
 use super::view_tree_hit_test::PaintFrame;
@@ -51,11 +51,13 @@ pub(super) type RawQuad = (
 /// `cached_scroll_keys` contains the keys of scroll containers with valid
 /// content layer caches. Subtrees of those containers are skipped entirely —
 /// the compositor will blit cached RTT textures instead of re-rendering.
-/// Pass an empty set to disable cache-aware skipping.
+/// Pass an empty set to disable cache-aware skipping. `scroll_content` says
+/// whether content layers serve the tree's caching scroll containers at all.
 pub fn generate_clipped_scene(
     tree: &ViewTree,
     state: &InteractionContext,
     alpha: f32,
+    scroll_content: ScrollContent,
     cached_scroll_keys: &std::collections::HashSet<String>,
     scene_cache: Option<&mut super::scene_cache::SceneCache>,
 ) -> SceneOutput {
@@ -65,6 +67,7 @@ pub fn generate_clipped_scene(
         alpha,
         tree.effective_render_transform().is_some(),
         false,
+        scroll_content,
         cached_scroll_keys,
         scene_cache,
     );
@@ -112,6 +115,7 @@ pub(crate) fn generate_flat_scene(
         1.0,
         apply_transform,
         true,
+        ScrollContent::Inline,
         &std::collections::HashSet::new(),
         None,
     );
@@ -151,6 +155,7 @@ fn walk(
     alpha: f32,
     apply_transform: bool,
     flat: bool,
+    scroll_content: ScrollContent,
     cached_scroll_keys: &std::collections::HashSet<String>,
     scene_cache: Option<&mut super::scene_cache::SceneCache>,
 ) -> Walked {
@@ -194,6 +199,7 @@ fn walk(
             fade_capture: FadeCapture::None,
             dynamic: transform_animating,
             flat,
+            scroll_content,
         },
         cached_scroll_keys,
         &mut raw_quads,
@@ -387,19 +393,22 @@ fn premultiply_fade_groups(
 /// cached-scroll-key skipping, so every producer of
 /// [`ClippedQuadGroup`](super::ClippedQuadGroup)s funnels through one traversal.
 ///
-/// These trees never join the main tree's scroll content-layer cache (it is
-/// keyed on persistent main-tree containers), so any `scroll_container_key` the
-/// walk tagged onto a quad group is stripped and the groups re-coalesced. Text
-/// keeps its scroll key.
+/// No content layer serves these trees' scroll containers (the cache is
+/// keyed on persistent main-tree containers), so a container that caches its
+/// content draws it inline, clipped to its viewport.
 pub fn generate_clipped_scene_uncached(
     tree: &ViewTree,
     state: &InteractionContext,
     alpha: f32,
 ) -> SceneOutput {
-    let mut scene =
-        generate_clipped_scene(tree, state, alpha, &std::collections::HashSet::new(), None);
-    strip_scroll_container_keys(&mut scene);
-    scene
+    generate_clipped_scene(
+        tree,
+        state,
+        alpha,
+        ScrollContent::Inline,
+        &std::collections::HashSet::new(),
+        None,
+    )
 }
 
 /// One keyed subtree singled out for regeneration: the root→target ancestor
@@ -467,6 +476,9 @@ pub(super) fn generate_scoped_fragment(
             fade_capture: FadeCapture::None,
             dynamic: transform_animating,
             flat: false,
+            // As `generate_clipped_scene_with_cache` walks: the fragment's
+            // context hash must agree with that walk's.
+            scroll_content: ScrollContent::Layered,
         },
         &std::collections::HashSet::new(),
         &mut raw_quads,
@@ -476,37 +488,6 @@ pub(super) fn generate_scoped_fragment(
         Some(scene_cache),
         Some(scope),
     );
-}
-
-/// Strips the scroll-container keys the walk tags onto quad groups and
-/// re-merges the groups.
-///
-/// Overlay and screen-transition trees never join the main tree's scroll
-/// content-layer cache (it is keyed on persistent main-tree containers), so a
-/// `cache_scroll_content` container inside one must not split groups or get
-/// mis-routed. Text scroll keys are left intact.
-pub(crate) fn strip_scroll_container_keys(scene: &mut SceneOutput) {
-    if scene
-        .quad_groups
-        .iter()
-        .any(|g| g.scroll_container_key.is_some())
-    {
-        for group in &mut scene.quad_groups {
-            group.scroll_container_key = None;
-        }
-        scene.quad_groups = merge_clip_groups(std::mem::take(&mut scene.quad_groups));
-    }
-}
-
-/// Strips scroll-container keys from quads *and* text, for a scene drawn with
-/// no content layers at all. Keyed text is drawn only inside its container's
-/// content layer, so without this a `cache_scroll_content` container's text
-/// would never reach the pixels.
-pub(crate) fn strip_all_scroll_keys(scene: &mut SceneOutput) {
-    strip_scroll_container_keys(scene);
-    for text in &mut scene.text {
-        text.scroll_container_key = None;
-    }
 }
 
 /// Captures a fading subtree so it composites as one surface.
@@ -883,6 +864,7 @@ fn generate_clipped_scene_recursive(
             accumulated_scale,
             accumulated_opacity,
             ctx.pos.camera,
+            ctx.scroll_content,
         );
 
         let context_matches = (x, y) == cached.position
@@ -1339,8 +1321,10 @@ fn generate_clipped_scene_recursive(
     // Only opt-in (`cache_scroll_content`) scroll containers participate in the
     // RTT cache — otherwise scrolling works via hit-test/offset alone and we
     // skip the offscreen-texture bookkeeping entirely.
-    let caches_scroll_content =
-        !ctx.flat && view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content;
+    let caches_scroll_content = !ctx.flat
+        && ctx.scroll_content == ScrollContent::Layered
+        && view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content;
     let cached_container_overscan_margins =
         (caches_scroll_content && view.key.is_some()).then(|| {
             cached_container_overscan(
@@ -1564,6 +1548,7 @@ fn generate_clipped_scene_recursive(
                 },
                 dynamic: child_dynamic,
                 flat: ctx.flat,
+                scroll_content: ctx.scroll_content,
             },
             cached_scroll_keys,
             quads,
@@ -1619,6 +1604,7 @@ fn generate_clipped_scene_recursive(
             accumulated_scale,
             accumulated_opacity,
             ctx.pos.camera,
+            ctx.scroll_content,
         );
 
         cache.insert(
