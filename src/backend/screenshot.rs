@@ -9,6 +9,8 @@
 
 use std::io::Cursor;
 
+use crate::api::Color;
+
 use super::readback::ReadbackError;
 
 /// An RGBA8 copy of one presented frame, in physical pixels, rows top-down.
@@ -155,12 +157,13 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .iter()
             .flat_map(|&[r0, r1, g0, g1, b0, b1, a0, a1]| {
                 let channel = |lo, hi| half::f16::from_le_bytes([lo, hi]).to_f32();
-                encode_linear([
+                Color::linear(
                     channel(r0, r1),
                     channel(g0, g1),
                     channel(b0, b1),
                     channel(a0, a1),
-                ])
+                )
+                .to_rgba8()
             })
             .collect(),
         SurfaceEncoding::Rgb10a2Unorm => pixels
@@ -179,7 +182,7 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .flat_map(|&bytes| {
                 let [r, g, b, a] = unpack_10_10_10_2(bytes);
                 let [r, g, b] = crate::math::hdr_transfer::decode_hdr10([r, g, b], sdr_white_nits);
-                encode_linear([r, g, b, a])
+                Color::linear(r, g, b, a).to_rgba8()
             })
             .collect(),
     };
@@ -197,27 +200,6 @@ fn unpack_10_10_10_2(bytes: [u8; 4]) -> [f32; 4] {
     let packed = u32::from_le_bytes(bytes);
     let ten = |shift: u32| ((packed >> shift) & 0x3ff) as f32 / 1023.0;
     [ten(0), ten(10), ten(20), (packed >> 30) as f32 / 3.0]
-}
-
-/// One linear-light pixel to display-encoded RGBA8: colour clamped to SDR
-/// range and sRGB-encoded, alpha clamped and scaled.
-fn encode_linear([r, g, b, a]: [f32; 4]) -> [u8; 4] {
-    [
-        to_byte(linear_to_srgb(r)),
-        to_byte(linear_to_srgb(g)),
-        to_byte(linear_to_srgb(b)),
-        to_byte(a),
-    ]
-}
-
-/// The sRGB transfer function on a clamped linear value.
-fn linear_to_srgb(linear: f32) -> f32 {
-    let c = linear.clamp(0.0, 1.0);
-    if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
 }
 
 /// `[0, 1]` to a rounded byte; NaN and out-of-range values clamp.
@@ -405,22 +387,6 @@ mod tests {
             SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgb10a2Unorm
         );
-    }
-
-    #[test]
-    fn encoding_is_monotonic_and_hits_both_ends() {
-        let mut prev = 0;
-        for i in 0..=1000 {
-            let v = i as f32 / 1000.0;
-            let byte = to_byte(linear_to_srgb(v));
-            assert!(byte >= prev, "{v}");
-            prev = byte;
-        }
-        assert_eq!(to_byte(linear_to_srgb(0.0)), 0);
-        assert_eq!(to_byte(linear_to_srgb(1.0)), 255);
-        // Either side of the mid-grey rounding boundary (linear 0.214 is sRGB 0.5).
-        assert_eq!(to_byte(linear_to_srgb(0.2122)), 127);
-        assert_eq!(to_byte(linear_to_srgb(0.2158)), 128);
     }
 
     #[test]

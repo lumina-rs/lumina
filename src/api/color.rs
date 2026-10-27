@@ -308,6 +308,18 @@ fn srgb_f32_to_linear(s: f32) -> f32 {
     }
 }
 
+/// Converts a linear component to an sRGB float component: the inverse of
+/// [`srgb_f32_to_linear`], on the same curve, so values outside 0.0–1.0
+/// come back as they went in.
+#[inline]
+fn linear_to_srgb_f32(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 /// A color in linear sRGB space with alpha.
 ///
 /// Stored in **linear** space for correct GPU blending, interpolation, and HDR.
@@ -497,6 +509,48 @@ impl Color {
         (0.2126_f32).mul_add(self.r, (0.7152_f32).mul_add(self.g, 0.0722 * self.b))
     }
 
+    // ── Encoders: sRGB ──────────────────────────────────────────────────
+
+    /// The sRGB float components and alpha `[r, g, b, a]`: the inverse of
+    /// [`srgba`](Self::srgba), for showing a colour where people read one (a
+    /// hex field, a colour picker) or handing it to an sRGB API.
+    ///
+    /// Channels outside 0.0–1.0 (HDR, out-of-gamut mixes) are encoded on the
+    /// same curve rather than clamped, so they round-trip through
+    /// [`srgba`](Self::srgba).
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// let [r, g, b, a] = Color::srgba(0.5, 0.3, 0.8, 0.25).to_srgba();
+    /// assert!((r - 0.5).abs() < 1e-5 && (g - 0.3).abs() < 1e-5 && (b - 0.8).abs() < 1e-5);
+    /// assert_eq!(a, 0.25);
+    /// ```
+    #[inline]
+    pub fn to_srgba(self) -> [f32; 4] {
+        [
+            linear_to_srgb_f32(self.r),
+            linear_to_srgb_f32(self.g),
+            linear_to_srgb_f32(self.b),
+            self.a,
+        ]
+    }
+
+    /// The sRGB bytes `[r, g, b, a]`: the inverse of [`rgba`](Self::rgba),
+    /// each channel clamped to 0.0–1.0 and rounded to the nearest byte. A
+    /// colour built from bytes gives them back.
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// assert_eq!(Color::hex(0x0066FF).to_rgba8(), [0x00, 0x66, 0xFF, 0xFF]);
+    /// ```
+    #[inline]
+    pub fn to_rgba8(self) -> [u8; 4] {
+        self.to_srgba()
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
     // ── Interpolation ───────────────────────────────────────────────────
 
     /// Linear interpolation between two colors.
@@ -583,6 +637,48 @@ mod tests {
         } else {
             ((srgb + 0.055) / 1.055).powf(2.4)
         }
+    }
+
+    #[test]
+    fn every_byte_round_trips() {
+        for v in 0..=255u8 {
+            let w = 255 - v;
+            assert_eq!(Color::rgba(v, w, v / 2, w).to_rgba8(), [v, w, v / 2, w]);
+        }
+    }
+
+    #[test]
+    fn to_srgba_inverts_srgba_past_both_ends() {
+        for s in [-0.2, 0.0, 0.02, 0.04045, 0.3, 0.5, 1.0, 1.5] {
+            let [r, g, b, a] = Color::srgba(s, s, s, 0.4).to_srgba();
+            for c in [r, g, b] {
+                assert!((c - s).abs() < 1e-5, "{s} came back as {c}");
+            }
+            assert_eq!(a, 0.4);
+        }
+    }
+
+    #[test]
+    fn to_rgba8_clamps_and_rounds() {
+        let mut previous = 0;
+        for i in 0..=1000 {
+            let [byte, ..] = Color::linear(i as f32 / 1000.0, 0.0, 0.0, 1.0).to_rgba8();
+            assert!(
+                byte >= previous,
+                "linear {i}/1000 encodes below its predecessor"
+            );
+            previous = byte;
+        }
+        // Either side of the mid-grey rounding boundary (linear 0.214 is sRGB 0.5).
+        assert_eq!(
+            Color::linear(0.2122, 0.2158, 0.0, 1.0).to_rgba8(),
+            [127, 128, 0, 255]
+        );
+        assert_eq!(
+            Color::linear(2.0, -0.5, srgb_u8_to_linear(100), 1.5).to_rgba8(),
+            [255, 0, 100, 255],
+            "out-of-range channels clamp"
+        );
     }
 
     #[test]
