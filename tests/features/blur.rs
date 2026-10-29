@@ -159,7 +159,11 @@ fn backdrop_config_reduced_transparency() {
         .with_reduced_transparency(Some(Color::linear(0.9, 0.9, 0.9, 0.95)));
 
     assert!(config.reduced_transparency);
-    assert!(config.uses_solid_fallback());
+    assert!(config.uses_solid_fallback(lumina::TransparencyPreference::NoPreference));
+
+    let frosted = BackdropConfig::frosted_glass();
+    assert!(!frosted.uses_solid_fallback(lumina::TransparencyPreference::NoPreference));
+    assert!(frosted.uses_solid_fallback(lumina::TransparencyPreference::Reduce));
 
     let fallback = config.solid_fallback_color;
     assert!((fallback.r - 0.9).abs() < 0.01);

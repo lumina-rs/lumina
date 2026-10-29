@@ -42,7 +42,7 @@ mod clipboard;
 #[cfg(feature = "desktop")]
 mod dialogs;
 #[cfg(feature = "desktop")]
-mod preferences;
+pub(crate) mod preferences;
 #[cfg(feature = "desktop")]
 mod tray;
 
@@ -50,7 +50,5 @@ mod tray;
 pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(feature = "desktop")]
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
-#[cfg(feature = "desktop")]
-pub use preferences::{ColorScheme, MotionPreference, SystemPreferences};
 #[cfg(feature = "desktop")]
 pub use tray::{SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem};

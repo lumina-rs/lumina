@@ -121,6 +121,9 @@ pub struct HeadlessConfig {
     /// The largest buffer the device allows, in bytes, when lower than the
     /// adapter's. See [`max_buffer_size`](Self::max_buffer_size).
     pub max_buffer_size: Option<u64>,
+    /// The user's display preferences the context renders under: no
+    /// preference anywhere unless set. See [`preferences`](Self::preferences).
+    pub preferences: crate::SystemPreferences,
 }
 
 impl Default for HeadlessConfig {
@@ -140,6 +143,7 @@ impl Default for HeadlessConfig {
             report_dropped: false,
             max_texture_side: None,
             max_buffer_size: None,
+            preferences: crate::SystemPreferences::default(),
         }
     }
 }
@@ -264,6 +268,16 @@ impl HeadlessConfig {
     /// [`HeadlessError::ContentDropped`].
     pub fn report_dropped(mut self) -> Self {
         self.report_dropped = true;
+        self
+    }
+
+    /// Renders under `preferences`, as a [`Renderer`](crate::Renderer) under
+    /// the same preferences would: trees this context lays out take their
+    /// motion preference, and backdrops follow their transparency
+    /// preference. A headless context never reads the machine's own, so a
+    /// frame renders the same on every machine.
+    pub fn preferences(mut self, preferences: crate::SystemPreferences) -> Self {
+        self.preferences = preferences;
         self
     }
 }
@@ -417,6 +431,8 @@ pub struct HeadlessContext {
     drop_policy: DropPolicy,
     /// What the last frame dropped or drew approximately.
     last_fidelity: FidelityReport,
+    /// The display preferences the context renders under.
+    preferences: crate::SystemPreferences,
 }
 
 /// A display target and the stage that resolves the HDR scene into it: an
@@ -514,7 +530,8 @@ impl HeadlessContext {
             builder = builder.prewarm(PipelineSet::standard().with(Pipeline::VibrantText));
         }
 
-        let compositor = builder.build(device.clone(), queue.clone(), config.format)?;
+        let mut compositor = builder.build(device.clone(), queue.clone(), config.format)?;
+        compositor.set_transparency_preference(config.preferences.transparency);
         let textures = TextureManager::new(&device);
         tracing::debug!(
             width = config.width,
@@ -570,7 +587,23 @@ impl HeadlessContext {
                 policy
             },
             last_fidelity: FidelityReport::default(),
+            preferences: config.preferences,
         })
+    }
+
+    /// The display preferences this context renders under; see
+    /// [`HeadlessConfig::preferences`].
+    pub fn preferences(&self) -> crate::SystemPreferences {
+        self.preferences
+    }
+
+    /// Renders under `preferences` from the next frame: a kiosk driving its
+    /// display through this context passes what it reads with
+    /// [`SystemPreferences::detect`](crate::SystemPreferences::detect).
+    pub fn set_preferences(&mut self, preferences: crate::SystemPreferences) {
+        self.preferences = preferences;
+        self.compositor
+            .set_transparency_preference(preferences.transparency);
     }
 
     /// Lets frames that drop `kind` return their pixels; `reason` says why
@@ -1123,6 +1156,7 @@ impl HeadlessContext {
             .compositor
             .text_renderer_mut()
             .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
+        tree.set_motion_preference(self.preferences.motion);
         self.interaction_state
             .layout_frame(tree, width, height, dt, text_renderer)
     }

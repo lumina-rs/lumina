@@ -7,8 +7,9 @@
 //! computed here), and that decay 0, a disabled effect and a fresh start
 //! all draw the plain scene. The warp showcases go to review.
 
+use lumina::TransparencyPreference;
 use lumina::api::{Color, Quad, Style};
-use lumina::backend::buffers::QuadInstance;
+use lumina::backend::buffers::{QuadInstance, RenderLayer};
 use lumina::compositor::{BackdropConfig, BackdropRegion, Dropped, FeedbackConfig, WarpMode};
 use lumina::testing::{
     CompositorHarnessError, CompositorTestHarness, Fuzz, capture, compare_renders,
@@ -428,6 +429,46 @@ fn feedback_reports_the_backdrop_it_cannot_draw() {
         Ok(_) => panic!("the frame left the region out without reporting it"),
         Err(other) => panic!("{other}"),
     }
+}
+
+/// Under the user's reduced-transparency preference a region needs no blur,
+/// so a feedback frame draws its solid fallback, between the scene and the
+/// foreground as the backdrop path does, and reports nothing.
+#[test]
+#[ignore = "requires GPU backend"]
+fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
+    let config = BackdropConfig::frosted_glass();
+    let region = BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0);
+    let mut by_region = harness(FeedbackConfig::default());
+    by_region
+        .compositor_mut()
+        .set_transparency_preference(TransparencyPreference::Reduce);
+    let frame = by_region
+        .render_with_backdrop(&scene(), &[region], &[], CLEAR)
+        .expect("nothing is dropped under the preference");
+
+    let (x, y, width, height) = region.bounds();
+    let mut quads = scene();
+    quads.push(
+        QuadInstance::new()
+            .at(x, y)
+            .size(width, height)
+            .color(config.solid_fallback_color)
+            .corner_radii(region.corner_radii)
+            .layer(RenderLayer::Foreground),
+    );
+    let reference = harness(FeedbackConfig::default())
+        .render_feedback_frame(&quads, CLEAR)
+        .expect("reference");
+    compare_renders(
+        "feedback/reduced_transparency_fallback",
+        &reference,
+        &frame,
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("the region draws as its plain fallback quad");
 }
 
 /// The showcase transforms, many frames deep, go to review. Each frame still

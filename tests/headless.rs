@@ -1115,3 +1115,121 @@ fn atlases_fit_a_device_with_a_small_texture_limit() {
         assert_eq!((atlas.size(), atlas.max_size()), (LIMIT, LIMIT));
     }
 }
+
+mod preferences {
+    use lumina::api::{ChildAnimation, Color, Edge, Style, View};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::layout::ViewTree;
+    use lumina::{
+        ColorScheme, ContrastPreference, MotionPreference, SystemPreferences,
+        TransparencyPreference,
+    };
+
+    const SIZE: f32 = 200.0;
+
+    const REDUCED: SystemPreferences = SystemPreferences {
+        color_scheme: ColorScheme::Dark,
+        motion: MotionPreference::Reduce,
+        transparency: TransparencyPreference::Reduce,
+        contrast: ContrastPreference::More,
+    };
+
+    fn context(preferences: Option<SystemPreferences>) -> HeadlessContext {
+        let config = HeadlessConfig::new(SIZE as u32, SIZE as u32).with_text();
+        let config = match preferences {
+            Some(preferences) => config.preferences(preferences),
+            None => config,
+        };
+        pollster::block_on(HeadlessContext::new(config)).expect("context")
+    }
+
+    /// A column of keyed rows whose removals animate out.
+    fn rows(keys: &[&str]) -> View {
+        View::new()
+            .key("stack")
+            .animate_children(ChildAnimation::slide(Edge::Right, 32.0))
+            .style(Style::new().width(SIZE).height(SIZE).column())
+            .children(keys.iter().map(|&key| {
+                View::new().key(key.to_owned()).style(
+                    Style::new()
+                        .height(40.0)
+                        .background(Color::rgb(200, 80, 80)),
+                )
+            }))
+    }
+
+    #[test]
+    #[ignore = "requires GPU backend - run with --ignored"]
+    fn a_context_left_alone_renders_under_no_preference() {
+        let ctx = context(None);
+        assert_eq!(ctx.preferences(), SystemPreferences::default());
+        assert_eq!(
+            ctx.compositor().transparency_preference(),
+            TransparencyPreference::NoPreference
+        );
+    }
+
+    #[test]
+    #[ignore = "requires GPU backend - run with --ignored"]
+    fn configured_preferences_reach_the_compositor_and_each_layout() {
+        let mut ctx = context(Some(REDUCED));
+        assert_eq!(ctx.preferences(), REDUCED);
+        assert_eq!(
+            ctx.compositor().transparency_preference(),
+            TransparencyPreference::Reduce
+        );
+        let mut tree = ViewTree::new(rows(&["a"])).expect("tree");
+        ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
+            .expect("layout");
+        assert_eq!(tree.motion_preference(), MotionPreference::Reduce);
+    }
+
+    #[test]
+    #[ignore = "requires GPU backend - run with --ignored"]
+    fn set_preferences_reaches_the_compositor_and_the_next_layout() {
+        let mut ctx = context(None);
+        let mut tree = ViewTree::new(rows(&["a"])).expect("tree");
+        ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
+            .expect("layout");
+        assert_eq!(tree.motion_preference(), MotionPreference::NoPreference);
+
+        ctx.set_preferences(REDUCED);
+        assert_eq!(
+            ctx.compositor().transparency_preference(),
+            TransparencyPreference::Reduce
+        );
+        ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
+            .expect("layout");
+        assert_eq!(tree.motion_preference(), MotionPreference::Reduce);
+    }
+
+    /// Whether removing row `b` from a settled column leaves it animating out.
+    fn removal_animates(ctx: &mut HeadlessContext) -> bool {
+        let mut tree = ViewTree::new(rows(&["a", "b"])).expect("tree");
+        ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
+            .expect("layout");
+        let settled = (0..600).any(|_| {
+            !ctx.interaction_state_mut()
+                .update_presence_animations(&mut tree, 1.0 / 60.0)
+        });
+        assert!(settled, "the column settles");
+        let _ = tree.generate_clipped_scene(ctx.interaction_state(), 0.0);
+        tree.set_root(rows(&["a"])).expect("set_root");
+        tree.has_active_presence(ctx.interaction_state())
+    }
+
+    /// The context's motion preference reaches presence: a removed row
+    /// animates out under no preference and snaps away under reduced motion.
+    #[test]
+    #[ignore = "requires GPU backend - run with --ignored"]
+    fn a_removed_row_snaps_away_under_reduced_motion() {
+        assert!(
+            removal_animates(&mut context(None)),
+            "under no preference the removed row animates out"
+        );
+        assert!(
+            !removal_animates(&mut context(Some(REDUCED))),
+            "under reduced motion the removed row snaps away"
+        );
+    }
+}

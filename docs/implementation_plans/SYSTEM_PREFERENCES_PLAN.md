@@ -1,0 +1,161 @@
+# System Preferences
+
+> **Status:** slice 1 done (2026-10-28) on branch `system-preferences`, unmerged; slice 2 next.
+> **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
+> (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
+
+## Problem
+
+An app should look and move the way its user has asked the system for: dark or
+light, reduced motion, reduced transparency, increased contrast. Lumina reads
+two of the four, reads them once, and delivers neither to most of what should
+respond.
+
+| Preference | Read today | Followed while running | Wrong today |
+|---|---|---|---|
+| Colour scheme | a process per read (`defaults`, `reg`, `busctl`/`gsettings`) | `Renderer` on winit's `ThemeChanged` | lumina-ui's `ThemeContext` follows only if the app calls `apply_color_scheme` itself; the Linux portal reply is parsed by searching for the characters `1` and `2` |
+| Reduced motion | the same processes | **never**: lumina-ui caches the first read for the life of the process | Windows reads `MinAnimate` (the minimize animation), not `SPI_GETCLIENTAREAANIMATION`, the setting browsers read; Linux reads a GNOME key rather than the portal's own `reduced-motion` |
+| Reduced transparency | **not read** | — | `BackdropConfig::reduced_transparency` exists, but nothing sets it from the system, and the clipped render path (every `ViewTree`) ignores it: such a region blurs anyway |
+| Increased contrast | **not read** | — | — |
+
+The types exist three times: `api::MotionPreference`, `platform::{ColorScheme,
+SystemPreferences}` (the struct only with the `desktop` feature), and the web's
+own `WebColorScheme`/`WebMotionPreference`/`WebPreferences`.
+
+## Goal
+
+One set of preferences, read correctly on every platform, followed while the
+app runs, and acted on by everything that should respond, with no code in the
+app. An app can override any preference (an in-app accessibility screen, a
+test), and a headless render never reads the machine it runs on.
+
+## Non-goals
+
+- **Forced colours** (Windows contrast themes, CSS `forced-colors: active`):
+  the system dictates a palette. A theme concern of its own; increased
+  contrast is reported for it meanwhile.
+- **Fitted accessibility states of the glass materials**: the measured glass
+  plan's slice 6 measured what the reference does (reduced transparency is a
+  near-opaque frost, increased contrast a heavier fill); fitting them is that
+  plan's work.
+- Text size, accent colour, Android and iOS readers.
+
+## Shape
+
+### Types (`api`, every target)
+
+```rust
+pub struct SystemPreferences {
+    pub color_scheme: ColorScheme,          // Light, Dark
+    pub motion: MotionPreference,           // NoPreference, Reduce
+    pub transparency: TransparencyPreference, // NoPreference, Reduce
+    pub contrast: ContrastPreference,       // NoPreference, More, Less
+}
+
+pub struct PreferenceOverrides {            // None follows the system
+    pub color_scheme: Option<ColorScheme>,
+    pub motion: Option<MotionPreference>,
+    pub transparency: Option<TransparencyPreference>,
+    pub contrast: Option<ContrastPreference>,
+}
+```
+
+These are CSS's user-preference media features, axis for axis; contrast is
+its own axis, not a colour scheme (this replaces lumina-ui's planned
+`ColorScheme::HighContrast*` variants). `ColorScheme` moves from `platform` to
+`api` beside `MotionPreference`. `SystemPreferences::detect()` reads all four;
+the per-axis `ColorScheme::detect()` and `MotionPreference::detect()` stay as
+the same reads.
+
+### Readers
+
+| Platform | Source | Change signal | Notes |
+|---|---|---|---|
+| macOS | `NSWorkspace.accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`; `NSApplication.effectiveAppearance` | none subscribed: re-read (below) | safe in objc2-app-kit 0.3 |
+| Windows | WinRT `UISettings` (`AnimationsEnabled`, `AdvancedEffectsEnabled`, colour values), `AccessibilitySettings::HighContrast` | their `…Changed` events | safe in `windows` 0.62 |
+| Linux | XDG portal `org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion` | `SettingChanged` | a `zbus` proxy, like the logind one; there is no transparency key, so Linux reports none |
+| Web | `matchMedia`: `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast` | each query's `change` event | `prefers-reduced-transparency` is not in every browser; absent reads as no preference |
+
+**macOS subscribes to nothing (decided 2026-10-28).** The change notification
+(`NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`) can only be
+observed through `unsafe` calls: a split crate would own three of them (the
+notification name is an `extern static`, `addObserverForName…` and
+`removeObserver`). The reads are safe and cost a few message sends, so the
+renderer re-reads them on every frame it draws and when the window gains
+focus, is shown or changes theme. What that misses: an app that is idle and
+unfocused while the user flips the switch beside it updates when it is next
+focused or drawn. winit offers nothing to ride on: it drops appearance changes
+that differ only in contrast.
+
+### Delivery
+
+The `Renderer` owns the preferences. It reads them when it is created, re-reads
+them on the window events it already receives (`handle_window_event`: focus,
+visibility, theme) and, on macOS, on every frame. On platforms that push
+changes it holds the watcher, which records the new value and wakes the window
+with `request_redraw`; the next frame applies it. Any loop that forwards window
+events to the renderer, `AppLoop`, lumina-ui's runner or a hand-written one,
+follows the system with no further code.
+
+- `Renderer::preferences()` is the effective value: the system's, with
+  `Renderer::set_preference_overrides` applied over it.
+- `HeadlessConfig::preferences` fixes a headless context's preferences
+  (default: no preference anywhere); headless never reads the machine.
+- A `Compositor` driven directly takes the one preference it acts on,
+  transparency, through a setter; such an app reads with
+  `SystemPreferences::detect()`.
+
+### What responds
+
+- **Motion**: the renderer gives every tree it lays out its motion preference
+  (`Renderer::layout_view_tree`, `HeadlessContext::layout_view_tree`), so
+  presence, layout animation, shared elements and screen transitions follow it.
+- **Transparency**: one decision, `BackdropConfig::uses_solid_fallback(preference)`
+  (the region asks for it, or the preference is `Reduce`), made by every path
+  that meets a backdrop. A reduced region draws its solid fallback under the
+  element instead of a blur.
+- **Colour scheme and contrast**: the engine draws nothing differently for
+  them. lumina-ui's `ThemeContext` follows both from `Renderer::preferences()`:
+  the light/dark pair for the scheme, `HighContrastTheme` for `More` (no dark
+  high-contrast theme exists yet).
+
+## Slices
+
+1. **Engine (done 2026-10-28).** The types and their move into `api`; the
+   renderer holding system preferences and overrides; headless preferences;
+   motion applied at layout; transparency decided once. As built:
+   - The clipped path ignored the region flag before: a `ViewTree` region
+     asking for reduced transparency blurred. It and the simple path now insert
+     each fallback just before its element (`with_fallbacks`), in the element's
+     own shape, rotation and clip (`fallback_beneath`); the walk classifies by
+     `BackdropNeed`. Nothing is copied when nothing falls back.
+   - The simple path used to report every backdrop as dropped; one that falls
+     back is drawn instead. The feedback path draws a falling-back region's
+     solid quad between the scene and the foreground and reports only the
+     regions that blur.
+   - The auto and feedback paths keep the region's rounded-rect fallback
+     (`BackdropRegion::solid_fallback_quad`), which ignores rotation and clip
+     shape; for an unrotated rounded rect it draws what the clipped path draws,
+     which the tests compare byte for byte.
+   - Tests: the overrides axis by axis; the fallback helpers; on the GPU, a
+     reduced region by its flag and by the preference on the clipped path, the
+     preference on the plain, simple and feedback paths, each against the auto
+     path or a plain quad; headless preferences reaching the compositor and the
+     layout, and a removed row snapping away under reduced motion. Each fails
+     with its fix taken out.
+   - No platform reads transparency or contrast yet: they read as their
+     defaults until slices 2, 3, 5 and 6.
+2. **macOS reader** and the re-read points. Verified by flipping each switch
+   with an app running, including that a read after a change sees it without
+   a subscription.
+3. **Web reader** and listeners. Tested in headless Chrome, each query
+   emulated over the DevTools protocol (`Emulation.setEmulatedMedia`), with a
+   change mid-run.
+4. **lumina-ui** follows the renderer: the `reduce_motion` cache goes, and the
+   theme follows the scheme and contrast. Lands after the themes family's
+   conversion, which is changing `theme/mod.rs`.
+5. **Linux reader** (zbus portal proxy and `SettingChanged`). Verified on
+   KDE Plasma and GNOME: which portals answer `contrast` and `reduced-motion`.
+6. **Windows reader** (WinRT). Verified on Windows.
+
+`docs/analyses/UNSAFE_BOUNDARY.md` records the macOS decision with slice 2.

@@ -998,12 +998,14 @@ impl BackdropConfig {
         self.adaptive.is_some()
     }
 
-    /// Returns whether this configuration should use solid color fallback.
-    ///
-    /// This is true when `reduced_transparency` is enabled.
+    /// Whether a region with this configuration draws its
+    /// [`solid_fallback_color`](Self::solid_fallback_color) instead of a
+    /// blur: it asks for [`reduced_transparency`](Self::reduced_transparency),
+    /// or the user prefers reduced transparency. Every backdrop path decides
+    /// by this.
     #[inline]
-    pub fn uses_solid_fallback(&self) -> bool {
-        self.reduced_transparency
+    pub fn uses_solid_fallback(&self, preference: crate::TransparencyPreference) -> bool {
+        self.reduced_transparency || preference.prefers_reduced()
     }
 
     /// Returns whether this configuration requires the material composite pipeline.

@@ -44,7 +44,7 @@ pub mod cursor;
 mod font_loader;
 pub mod ime;
 pub(crate) mod pointer;
-mod preferences;
+pub(crate) mod preferences;
 pub mod viewport;
 
 pub use bridge::{
@@ -55,9 +55,6 @@ pub use clipboard::{WebClipboard, WebClipboardError, WebClipboardResult, is_clip
 #[cfg(feature = "text")]
 pub use font_loader::WebFontFallback;
 pub use ime::{WebIme, WebImeError, WebImeResult, WebInputMode};
-pub use preferences::{
-    ColorScheme as WebColorScheme, MotionPreference as WebMotionPreference, WebPreferences,
-};
 pub use viewport::VisualViewportWatcher;
 
 // Re-export the accessibility bridge for convenience

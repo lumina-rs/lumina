@@ -61,8 +61,9 @@ pub(crate) mod web_interop;
 pub mod web;
 
 // Platform integration module
-// Always available: provides ColorScheme and winit helpers needed by Renderer.
-// Feature-gated sub-modules: desktop (file dialogs, tray, etc.), DRM/KMS.
+// Always available: winit helpers and the system preference readers the
+// Renderer needs. Feature-gated sub-modules: desktop (file dialogs, tray,
+// etc.), DRM/KMS.
 pub mod platform;
 
 // Developer tooling module (requires devtools feature)
@@ -234,6 +235,10 @@ pub use api::{
     srgb_u8_to_linear,
     word_boundary_at,
 };
+// The user's display preferences
+pub use api::{
+    ColorScheme, ContrastPreference, PreferenceOverrides, SystemPreferences, TransparencyPreference,
+};
 // Design tokens
 pub use api::{
     Density, DesignTokens, MotionProfile, Radius, RadiusScale, Space, SpacingScale, TextDensity,
@@ -291,8 +296,8 @@ pub use a11y::{
 pub use backend::{WebContext, WebError};
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    BoolSignal, LuminaApp, NumberSignal, StringSignal, WebColorScheme, WebMotionPreference,
-    WebPreferences, cancel_animation_frame, now, request_animation_frame,
+    BoolSignal, LuminaApp, NumberSignal, StringSignal, cancel_animation_frame, now,
+    request_animation_frame,
 };
 
 // Compositor re-exports (always available)
@@ -378,16 +383,13 @@ pub use platform::{
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use platform::GbmBuffer;
 
-// ColorScheme is always available (Renderer needs it on all platforms)
-pub use platform::ColorScheme;
-
 // Desktop integration re-exports (non-WASM with desktop feature)
 #[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
 pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    FileDialog, FileDialogConfig, FileFilter, SystemPreferences, SystemTray, TrayConfig, TrayError,
-    TrayMenuEntry, TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, SystemTray, TrayConfig, TrayError, TrayMenuEntry,
+    TrayMenuItem,
 };
 
 // Developer tooling re-exports (requires devtools feature)

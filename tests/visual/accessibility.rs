@@ -1,14 +1,22 @@
-//! Reduced transparency: a backdrop region that opts in draws its solid
-//! fallback colour instead of a blur, and every other region in the frame
-//! still blurs.
+//! Reduced transparency: a backdrop region that asks for it, or every
+//! region when the user prefers it, draws its solid fallback colour instead
+//! of a blur, and every other region in the frame still blurs.
 //!
-//! The fallback is defined as a plain quad: the region's bounds, its corner
-//! radii and its fallback colour. Each test renders that quad the plain way
-//! and requires the region to draw exactly the same pixels.
+//! On the auto path the fallback is defined as a plain quad: the region's
+//! bounds, its corner radii and its fallback colour. Those tests render that
+//! quad the plain way and require the region to draw exactly the same
+//! pixels. The clipped path (every `ViewTree`), the simple path and the
+//! feedback path are then each required to draw what the auto path draws.
 
+use crate::clipped_backdrop::{PANEL, PAST_EDGE_BAND, Rounded, checkerboard, glass, group};
+use crate::clipped_backdrop::{render as render_clipped, steepest_step};
+use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::create_backdrop_background;
-use lumina::api::Color;
+use crate::common::frame::Frame;
+use lumina::TransparencyPreference;
+use lumina::api::{Color, Quad};
 use lumina::backend::buffers::{QuadInstance, RenderLayer};
+use lumina::backend::materials::Material;
 use lumina::compositor::{BackdropConfig, BackdropRegion};
 use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
 
@@ -32,17 +40,20 @@ fn fallback_quad(region: &BackdropRegion) -> QuadInstance {
         .layer(RenderLayer::Foreground)
 }
 
-/// Splits `regions` into those that still blur and the plain quads the
-/// others stand for.
-fn split(regions: &[BackdropRegion]) -> (Vec<BackdropRegion>, Vec<QuadInstance>) {
+/// Splits `regions` into those that still blur under the compositor's
+/// transparency preference and the plain quads the others stand for.
+fn split(
+    regions: &[BackdropRegion],
+    preference: TransparencyPreference,
+) -> (Vec<BackdropRegion>, Vec<QuadInstance>) {
     let blurred = regions
         .iter()
-        .filter(|region| !region.config.reduced_transparency)
+        .filter(|region| !region.config.uses_solid_fallback(preference))
         .copied()
         .collect();
     let solid = regions
         .iter()
-        .filter(|region| region.config.reduced_transparency)
+        .filter(|region| region.config.uses_solid_fallback(preference))
         .map(fallback_quad)
         .collect();
     (blurred, solid)
@@ -60,7 +71,12 @@ fn assert_fallbacks_are_plain_quads(
     let frame = harness
         .render_with_backdrop(&background, regions, &[], wgpu::Color::WHITE)
         .expect("render");
-    let (blurred, solid) = split(regions);
+    let preference = harness.compositor().transparency_preference();
+    let (blurred, solid) = split(regions, preference);
+    assert!(
+        blurred.len() < regions.len(),
+        "{name}: no region falls back, so the scene checks nothing"
+    );
     let reference = if blurred.is_empty() {
         let mut quads = background;
         quads.extend(solid);
@@ -234,4 +250,175 @@ fn fallback_regions_and_a_blurred_one_share_a_frame() {
         changed > 150 * 100 / 2,
         "the blurred region differs from the bare background: {changed} pixels"
     );
+}
+
+/// Under the user's preference every region falls back, whatever its config
+/// asks for.
+#[test]
+#[ignore = "requires GPU backend"]
+fn under_reduced_transparency_every_region_falls_back() {
+    let mut harness = harness();
+    harness
+        .compositor_mut()
+        .set_transparency_preference(TransparencyPreference::Reduce);
+    let regions = [
+        BackdropRegion::new(30.0, 75.0, 150.0, 150.0, BackdropConfig::frosted_glass())
+            .with_corner_radius(12.0),
+        BackdropRegion::new(220.0, 75.0, 150.0, 150.0, BackdropConfig::vibrant_dark())
+            .with_corner_radius(24.0),
+    ];
+    assert_fallbacks_are_plain_quads(
+        &mut harness,
+        "accessibility/preference_reduces_every_region",
+        &regions,
+    );
+}
+
+/// The fallback the panel scenes below draw, in sRGB bytes so the pixels
+/// inside the panel read it exactly.
+const SOLID: [u8; 3] = [230, 230, 235];
+
+/// A panel over `shape` whose own config asks for reduced transparency.
+fn solid_panel(shape: Rounded) -> Quad {
+    let [r, g, b] = SOLID;
+    let config =
+        BackdropConfig::frosted_glass().with_reduced_transparency(Some(Color::rgb(r, g, b)));
+    Quad::new()
+        .at(shape.x, shape.y)
+        .z(1.0)
+        .size(shape.width, shape.height)
+        .corner_radius(shape.radius)
+        .with_material(Material::new().backdrop_blur(config))
+}
+
+fn clipped_harness() -> CompositorTestHarness {
+    crate::clipped_backdrop::harness()
+}
+
+/// `quads` through the auto-backdrop path, the route the plain-quad tests
+/// above pin.
+fn auto(harness: &mut CompositorTestHarness, quads: &[Quad]) -> Frame {
+    let pixels = harness
+        .render_auto_backdrop(quads, wgpu::Color::BLACK, 0.0)
+        .expect("auto render");
+    Frame::new(
+        pixels,
+        crate::clipped_backdrop::W,
+        crate::clipped_backdrop::H,
+    )
+}
+
+fn assert_same_frames(name: &str, reference: &Frame, frame: &Frame) {
+    compare_renders(
+        name,
+        &reference.pixels,
+        &frame.pixels,
+        frame.width,
+        frame.height,
+        Fuzz::EXACT,
+    )
+    .unwrap_or_else(|e| panic!("{name}: {e}"));
+}
+
+/// A region on the clipped path whose config asks for reduced transparency
+/// draws its fallback, as the auto path does, and inside the panel only its
+/// colour shows: no checkerboard and no frost.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_clipped_region_asking_for_reduced_transparency_draws_its_fallback() {
+    let mut harness = clipped_harness();
+    let mut quads = checkerboard();
+    quads.push(solid_panel(PANEL));
+
+    let reference = auto(&mut harness, &quads);
+    let frame = render_clipped(&mut harness, &[group(quads)]);
+    frame.capture("accessibility/clipped_region_asks_for_fallback");
+    assert_same_frames(
+        "accessibility/clipped_region_asks_for_fallback",
+        &reference,
+        &frame,
+    );
+
+    let inside: Vec<(u32, u32)> = frame
+        .coordinates()
+        .filter(|&(x, y)| PANEL.distance(x, y) < -CLEAR_OF_EDGE)
+        .collect();
+    assert!(
+        inside.len() > 10_000,
+        "the panel covers {} pixels",
+        inside.len()
+    );
+    for (x, y) in inside {
+        let [r, g, b, _] = frame.at(x, y);
+        assert_eq!([r, g, b], SOLID, "({x}, {y}) inside the panel");
+    }
+}
+
+/// Under the user's preference a glass panel on the clipped path falls back
+/// as it does on the auto path: flat inside, where without the preference
+/// it frosts the checkerboard.
+#[test]
+#[ignore = "requires GPU backend"]
+fn under_reduced_transparency_a_clipped_glass_panel_falls_back() {
+    let mut harness = clipped_harness();
+    let mut quads = checkerboard();
+    quads.push(glass(PANEL));
+
+    let frosted = render_clipped(&mut harness, &[group(quads.clone())]);
+    assert!(
+        steepest_step(&frosted, PANEL, PAST_EDGE_BAND) > 0,
+        "without the preference the panel frosts the checkerboard"
+    );
+
+    harness
+        .compositor_mut()
+        .set_transparency_preference(TransparencyPreference::Reduce);
+    let reference = auto(&mut harness, &quads);
+    let frame = render_clipped(&mut harness, &[group(quads)]);
+    frame.capture("accessibility/clipped_preference_fallback");
+    assert_same_frames(
+        "accessibility/clipped_preference_fallback",
+        &reference,
+        &frame,
+    );
+    assert_eq!(
+        steepest_step(&frame, PANEL, PAST_EDGE_BAND),
+        0,
+        "under the preference the panel is one flat colour"
+    );
+}
+
+/// The simple path composites no backdrop; under the user's preference a
+/// backdrop needs none, and the path draws the fallback it would otherwise
+/// report as dropped.
+#[test]
+#[ignore = "requires GPU backend"]
+fn under_reduced_transparency_the_simple_path_draws_the_fallback() {
+    let mut harness = clipped_harness();
+    harness
+        .compositor_mut()
+        .set_transparency_preference(TransparencyPreference::Reduce);
+    let mut quads = checkerboard();
+    quads.push(glass(PANEL));
+
+    let reference = auto(&mut harness, &quads);
+    // A simple-path caller puts a backdrop instance on the foreground layer,
+    // as `QuadInstance::needs_backdrop` does; `Quad::to_instance` keeps the
+    // quad's own layer.
+    let instances: Vec<QuadInstance> = quads
+        .iter()
+        .map(|quad| {
+            let instance = quad.to_instance(harness.compositor_mut());
+            if instance.has_backdrop() {
+                instance.layer(RenderLayer::Foreground)
+            } else {
+                instance
+            }
+        })
+        .collect();
+    let pixels = harness
+        .render_simple(&instances, wgpu::Color::BLACK)
+        .expect("nothing is dropped under the preference");
+    let frame = Frame::new(pixels, reference.width, reference.height);
+    assert_same_frames("accessibility/simple_path_fallback", &reference, &frame);
 }

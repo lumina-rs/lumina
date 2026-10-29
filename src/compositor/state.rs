@@ -1308,6 +1308,10 @@ pub struct CompositorState {
     /// Backdrop blur effect configuration
     pub backdrop_config: BackdropConfig,
 
+    /// The user's transparency preference: under `Reduce` every backdrop
+    /// region draws its solid fallback.
+    pub transparency: crate::api::TransparencyPreference,
+
     /// Whether backdrop blur effects are enabled
     pub backdrop_enabled: bool,
 
@@ -1499,6 +1503,7 @@ impl CompositorState {
             scale_factor: scale.max(MIN_SCALE_FACTOR),
             surface_format: None,
             backdrop_config: BackdropConfig::default(),
+            transparency: crate::api::TransparencyPreference::default(),
             backdrop_enabled: true,
             output_filter: None,
             buffer_capacity,

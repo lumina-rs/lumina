@@ -1,6 +1,10 @@
 //! Backdrop region types for per-element blur effects.
 
+use std::borrow::Cow;
+
+use crate::api::{Color, TransparencyPreference};
 use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::materials::QuadMaterial;
 use crate::compositor::config::BackdropConfig;
 
 /// Reference-level identity of the shape a backdrop region clips to.
@@ -440,6 +444,79 @@ pub fn regions_from_quads(quads: &[QuadInstance], config: BackdropConfig) -> Vec
         .collect()
 }
 
+/// What one quad asks of the backdrop machinery.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BackdropNeed {
+    /// Nothing: it draws like any other quad.
+    None,
+    /// A composite of the blurred scene beneath it.
+    Composite,
+    /// Its solid fallback, in this colour, beneath it in the blur's place.
+    Fallback(Color),
+}
+
+impl BackdropNeed {
+    /// What `quad` asks for, given its material, the config a backdrop quad
+    /// without a material takes (the compositor's), and the user's
+    /// transparency preference.
+    pub(crate) fn of(
+        quad: &QuadInstance,
+        material: Option<&QuadMaterial>,
+        default_config: BackdropConfig,
+        preference: TransparencyPreference,
+    ) -> Self {
+        if !quad.needs_composite_pass(material) {
+            return Self::None;
+        }
+        let config = material.map_or(default_config, BackdropConfig::from_material);
+        if config.uses_solid_fallback(preference) {
+            Self::Fallback(config.solid_fallback_color)
+        } else {
+            Self::Composite
+        }
+    }
+}
+
+/// What `quad` draws beneath itself when its backdrop falls back: its own
+/// shape, transform, clip and opacity, filled with `color` and nothing else.
+pub(crate) fn fallback_beneath(quad: &QuadInstance, color: Color) -> QuadInstance {
+    QuadInstance {
+        color,
+        material_id: 0,
+        flags: quad.flags & !QuadInstance::FLAG_NEEDS_BACKDROP,
+        exposure: 0.0,
+        ..*quad
+    }
+}
+
+/// `quads` as a path that honours the transparency preference draws them:
+/// each quad whose backdrop falls back is preceded by its fallback, which
+/// draws beneath it where the blur would have. Borrowed when none falls back.
+pub(crate) fn with_fallbacks<'q, 'm>(
+    quads: &'q [QuadInstance],
+    material: impl Fn(u32) -> Option<&'m QuadMaterial>,
+    default_config: BackdropConfig,
+    preference: TransparencyPreference,
+) -> Cow<'q, [QuadInstance]> {
+    let need = |quad: &QuadInstance| {
+        BackdropNeed::of(quad, material(quad.material_id), default_config, preference)
+    };
+    if !quads
+        .iter()
+        .any(|quad| matches!(need(quad), BackdropNeed::Fallback(_)))
+    {
+        return Cow::Borrowed(quads);
+    }
+    let mut drawn = Vec::with_capacity(quads.len() * 2);
+    for quad in quads {
+        if let BackdropNeed::Fallback(color) = need(quad) {
+            drawn.push(fallback_beneath(quad, color));
+        }
+        drawn.push(*quad);
+    }
+    Cow::Owned(drawn)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -728,5 +805,185 @@ mod tests {
 
         let quad_with = QuadInstance::new().needs_backdrop();
         assert!(quad_with.has_backdrop());
+    }
+}
+
+#[cfg(test)]
+mod transparency_fallback_tests {
+    use super::{BackdropNeed, fallback_beneath, with_fallbacks};
+    use crate::api::{Color, TransparencyPreference};
+    use crate::backend::buffers::{QuadInstance, RenderLayer};
+    use crate::backend::materials::{Material, QuadMaterial};
+    use crate::compositor::BackdropConfig;
+    use std::borrow::Cow;
+
+    const GLASS: u32 = 1;
+    const SOLID: u32 = 2;
+
+    fn solid_colour() -> Color {
+        Color::rgb(230, 230, 235)
+    }
+
+    /// A blurring material at `GLASS`, and one at `SOLID` whose config asks
+    /// for reduced transparency itself.
+    fn materials() -> [QuadMaterial; 2] {
+        let glass = Material::new().backdrop_blur(BackdropConfig::frosted_glass());
+        let solid = Material::new().backdrop_blur(
+            BackdropConfig::frosted_glass().with_reduced_transparency(Some(solid_colour())),
+        );
+        [*glass.quad(), *solid.quad()]
+    }
+
+    fn need(quad: &QuadInstance, preference: TransparencyPreference) -> BackdropNeed {
+        let [glass, solid] = materials();
+        let material = match quad.material_id {
+            GLASS => Some(&glass),
+            SOLID => Some(&solid),
+            _ => None,
+        };
+        BackdropNeed::of(quad, material, BackdropConfig::default(), preference)
+    }
+
+    const BOTH: [TransparencyPreference; 2] = [
+        TransparencyPreference::NoPreference,
+        TransparencyPreference::Reduce,
+    ];
+
+    #[test]
+    fn a_plain_quad_asks_nothing_under_either_preference() {
+        for preference in BOTH {
+            assert_eq!(need(&QuadInstance::new(), preference), BackdropNeed::None);
+        }
+    }
+
+    #[test]
+    fn a_backdrop_composites_unless_the_user_reduces_transparency() {
+        let quad = QuadInstance::new().material(GLASS);
+        let fallback = BackdropConfig::frosted_glass().solid_fallback_color;
+        assert_eq!(
+            need(&quad, TransparencyPreference::NoPreference),
+            BackdropNeed::Composite
+        );
+        assert_eq!(
+            need(&quad, TransparencyPreference::Reduce),
+            BackdropNeed::Fallback(fallback)
+        );
+    }
+
+    #[test]
+    fn a_config_asking_for_reduced_transparency_falls_back_under_either_preference() {
+        let quad = QuadInstance::new().material(SOLID);
+        for preference in BOTH {
+            assert_eq!(
+                need(&quad, preference),
+                BackdropNeed::Fallback(solid_colour())
+            );
+        }
+    }
+
+    #[test]
+    fn a_flagged_quad_without_a_material_takes_the_default_config() {
+        let quad = QuadInstance::new().needs_backdrop();
+        let reducing = BackdropConfig::default().with_reduced_transparency(Some(solid_colour()));
+        let none = TransparencyPreference::NoPreference;
+        assert_eq!(
+            BackdropNeed::of(&quad, None, BackdropConfig::default(), none),
+            BackdropNeed::Composite
+        );
+        assert_eq!(
+            BackdropNeed::of(&quad, None, reducing, none),
+            BackdropNeed::Fallback(solid_colour())
+        );
+    }
+
+    #[test]
+    fn an_outline_clone_never_falls_back() {
+        let clone = QuadInstance::new().material(GLASS).outline_only();
+        for preference in BOTH {
+            assert_eq!(need(&clone, preference), BackdropNeed::None);
+        }
+    }
+
+    #[test]
+    fn the_fallback_keeps_the_quads_shape_and_place_and_drops_its_effects() {
+        let mut element = QuadInstance::new()
+            .at(40.0, 30.0)
+            .size(200.0, 120.0)
+            .corner_radii([4.0, 8.0, 12.0, 16.0])
+            .material(GLASS)
+            .needs_backdrop();
+        element.rotation = [0.0, 0.0, 0.15_f32.sin(), 0.15_f32.cos()];
+        element.position[2] = 7.0;
+        element.polygon_id = 5;
+        element.clip_rect = [10.0, 10.0, 300.0, 200.0];
+        element.opacity = 0.6;
+        element.exposure = 1.5;
+
+        let fallback = fallback_beneath(&element, solid_colour());
+
+        assert_eq!(fallback.position, element.position);
+        assert_eq!(fallback.size, element.size);
+        assert_eq!(fallback.radii, element.radii);
+        assert_eq!(fallback.rotation, element.rotation);
+        assert_eq!(fallback.polygon_id, element.polygon_id);
+        assert_eq!(fallback.clip_rect, element.clip_rect);
+        assert_eq!(fallback.opacity, element.opacity);
+        assert_eq!(fallback.render_layer(), RenderLayer::Foreground);
+        assert_eq!(fallback.color, solid_colour());
+        assert_eq!(fallback.material_id, 0);
+        assert_eq!(fallback.exposure, 0.0);
+        assert!(!fallback.has_backdrop());
+        assert_eq!(
+            need(&fallback, TransparencyPreference::Reduce),
+            BackdropNeed::None
+        );
+    }
+
+    fn drawn(
+        quads: &[QuadInstance],
+        preference: TransparencyPreference,
+    ) -> Cow<'_, [QuadInstance]> {
+        let [glass, solid] = materials();
+        let by_id = [None, Some(glass), Some(solid)];
+        with_fallbacks(
+            quads,
+            |id| by_id.get(id as usize).and_then(Option::as_ref),
+            BackdropConfig::default(),
+            preference,
+        )
+    }
+
+    #[test]
+    fn nothing_is_copied_when_nothing_falls_back() {
+        let quads = [QuadInstance::new(), QuadInstance::new().material(GLASS)];
+        assert!(matches!(
+            drawn(&quads, TransparencyPreference::NoPreference),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn each_fallback_draws_just_before_its_quad() {
+        let plain = QuadInstance::new().color(Color::BLACK);
+        let glass = QuadInstance::new().material(GLASS);
+        let solid = QuadInstance::new().material(SOLID);
+        let quads = [plain, glass, plain, solid];
+
+        let under_no_preference = drawn(&quads, TransparencyPreference::NoPreference);
+        let ids: Vec<u32> = under_no_preference.iter().map(|q| q.material_id).collect();
+        assert_eq!(
+            ids,
+            [0, GLASS, 0, 0, SOLID],
+            "only the solid region falls back"
+        );
+
+        let reduced = drawn(&quads, TransparencyPreference::Reduce);
+        let ids: Vec<u32> = reduced.iter().map(|q| q.material_id).collect();
+        assert_eq!(ids, [0, 0, GLASS, 0, 0, SOLID]);
+        assert_eq!(
+            reduced[1].color,
+            BackdropConfig::frosted_glass().solid_fallback_color
+        );
+        assert_eq!(reduced[4].color, solid_colour());
     }
 }

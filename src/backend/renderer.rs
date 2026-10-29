@@ -457,8 +457,10 @@ pub struct Renderer<'window> {
     #[cfg(not(feature = "text"))]
     text_measurer: Option<Box<dyn crate::layout::TextMeasurer>>,
 
-    // Current system color scheme (light/dark), updated on ThemeChanged events.
-    color_scheme: crate::platform::ColorScheme,
+    // The system's display preferences as last read, and the app's overrides
+    // over them; `preferences()` is the two together.
+    system_preferences: crate::SystemPreferences,
+    preference_overrides: crate::PreferenceOverrides,
 
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
@@ -860,6 +862,8 @@ impl<'window> Renderer<'window> {
         // rendering. A final blit copies the HDR intermediate to the swapchain.
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
+        let system_preferences = crate::SystemPreferences::detect();
+        compositor.set_transparency_preference(system_preferences.transparency);
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -916,7 +920,8 @@ impl<'window> Renderer<'window> {
             last_frame_time: None,
             #[cfg(not(feature = "text"))]
             text_measurer: None,
-            color_scheme: crate::platform::ColorScheme::detect(),
+            system_preferences,
+            preference_overrides: crate::PreferenceOverrides::default(),
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
@@ -1607,13 +1612,44 @@ impl<'window> Renderer<'window> {
         self.scale_factor
     }
 
-    /// Returns the current system color scheme (light or dark).
-    ///
-    /// Initialized from [`ColorScheme::detect()`] at creation time and
-    /// updated automatically when `WindowEvent::ThemeChanged` is handled.
+    /// The user's display preferences as this renderer acts on them: the
+    /// system's, read when the renderer is created and kept current while
+    /// the app runs, with
+    /// [`set_preference_overrides`](Self::set_preference_overrides) applied
+    /// over them. Every tree the renderer lays out takes their motion
+    /// preference, and every backdrop it draws follows their transparency
+    /// preference.
     #[inline]
-    pub fn color_scheme(&self) -> crate::platform::ColorScheme {
-        self.color_scheme
+    pub fn preferences(&self) -> crate::SystemPreferences {
+        self.system_preferences
+            .with_overrides(self.preference_overrides)
+    }
+
+    /// Sets preferences that replace the system's, axis by axis: an in-app
+    /// accessibility setting, a test. An axis left `None` follows the system
+    /// again. Takes effect from the next frame.
+    pub fn set_preference_overrides(&mut self, overrides: crate::PreferenceOverrides) {
+        self.preference_overrides = overrides;
+        self.apply_preferences();
+    }
+
+    /// The overrides [`set_preference_overrides`](Self::set_preference_overrides) set.
+    #[inline]
+    pub fn preference_overrides(&self) -> crate::PreferenceOverrides {
+        self.preference_overrides
+    }
+
+    /// The colour scheme of [`preferences`](Self::preferences).
+    #[inline]
+    pub fn color_scheme(&self) -> crate::ColorScheme {
+        self.preferences().color_scheme
+    }
+
+    /// Hands the effective preferences to the parts of the engine that act
+    /// on them outside a tree's layout.
+    fn apply_preferences(&mut self) {
+        self.compositor
+            .set_transparency_preference(self.preferences().transparency);
     }
 
     /// Sets the HiDPI scale factor.
@@ -1713,7 +1749,7 @@ impl<'window> Renderer<'window> {
                 true
             }
             winit::event::WindowEvent::ThemeChanged(theme) => {
-                self.color_scheme = crate::platform::ColorScheme::from_winit(*theme);
+                self.system_preferences.color_scheme = crate::ColorScheme::from_winit(*theme);
                 true
             }
             _ => false,
@@ -2647,6 +2683,7 @@ impl<'window> Renderer<'window> {
         // Text tiers resolve against the app's tokens before text is measured,
         // and their motion profile is the ambient spring.
         tree.set_design_tokens(self.design_tokens);
+        tree.set_motion_preference(self.preferences().motion);
         // A fallback font that arrived since the last frame must be loaded
         // before text is measured: loaded at present instead, it would draw
         // its glyphs into boxes laid out for the missing ones.

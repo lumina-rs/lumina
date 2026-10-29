@@ -675,6 +675,8 @@ impl Compositor {
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
         self.note_backdrops_without_a_pass(instances);
+        let drawn = self.with_transparency_fallbacks(instances);
+        let instances = drawn.as_ref();
         if self.state.feedback_config.is_some() {
             return self.render_with_feedback(device, queue, request, instances);
         }
@@ -1150,19 +1152,26 @@ impl Compositor {
             .collect();
         let foreground_instances = foreground.as_slice();
 
-        // A feedback frame has no backdrop pass, so its regions are left out
-        // of the frame and reported.
+        // A feedback frame has no backdrop pass, so a region that blurs is
+        // left out of the frame and reported. One that falls back needs no
+        // pass: its solid quad draws between the background and the
+        // foreground, as on the backdrop path.
         if self.state.feedback_config.is_some() {
-            if let Some(backdrop) = request.backdrop.as_ref()
-                && !backdrop.regions.is_empty()
-            {
-                self.state.fidelity.note_dropped(
-                    crate::compositor::Dropped::FeedbackBackdrop,
-                    backdrop.regions.len(),
+            let mut all_instances = instances.to_vec();
+            if let Some(backdrop) = request.backdrop.as_ref() {
+                let (blurred, fallbacks) =
+                    split_fallback_regions(backdrop.regions, self.state.transparency);
+                if !blurred.is_empty() {
+                    self.state
+                        .fidelity
+                        .note_dropped(crate::compositor::Dropped::FeedbackBackdrop, blurred.len());
+                }
+                all_instances.extend(
+                    fallbacks
+                        .into_iter()
+                        .map(|(_, quad)| quad.layer(RenderLayer::Foreground)),
                 );
             }
-            // Combine foreground and background for feedback path
-            let mut all_instances = instances.to_vec();
             all_instances.extend_from_slice(foreground_instances);
             return self.render_with_feedback(device, queue, request, &all_instances);
         }
@@ -1172,11 +1181,11 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
 
-        // A region with reduced transparency (e.g. macOS "Reduce
-        // transparency") draws its solid fallback colour instead of a blur.
-        // The others in the frame still blur; a frame where every region
-        // falls back needs no blur machinery at all.
-        let (blurred, fallbacks) = split_fallback_regions(backdrop.regions);
+        // A region with reduced transparency draws its solid fallback colour
+        // instead of a blur. The others in the frame still blur; a frame
+        // where every region falls back needs no blur machinery at all.
+        let (blurred, fallbacks) =
+            split_fallback_regions(backdrop.regions, self.state.transparency);
         if blurred.is_empty() && !fallbacks.is_empty() {
             return self.render_with_solid_backdrop(
                 device,
@@ -1607,14 +1616,9 @@ impl Compositor {
         Ok(())
     }
 
-    /// Accessibility: Renders backdrop regions as solid colors instead of blur effects.
-    ///
-    /// This method is used when `reduced_transparency` is enabled on any backdrop region.
-    /// It provides an accessible alternative for users who have motion sensitivity or
-    /// prefer reduced visual effects (e.g., macOS "Reduce transparency" setting).
-    ///
-    /// Instead of blur effects, each region is rendered as a solid color quad using
-    /// the region's `solid_fallback_color`.
+    /// Renders a frame in which every backdrop region falls back
+    /// ([`BackdropConfig::uses_solid_fallback`]): each draws its solid fallback quad,
+    /// and nothing blurs.
     ///
     /// Uses unified executor with plan_solid_backdrop for consistent rendering.
     // `scale` feeds the text passes, gated inside.
@@ -1709,7 +1713,7 @@ impl Compositor {
             let solid_quads: Vec<QuadInstance> = backdrop
                 .regions
                 .iter()
-                .filter(|r| r.config.reduced_transparency)
+                .filter(|r| r.config.uses_solid_fallback(self.state.transparency))
                 .map(BackdropRegion::solid_fallback_quad)
                 .collect();
 
@@ -1791,7 +1795,7 @@ impl Compositor {
             let solid_quads: Vec<QuadInstance> = backdrop
                 .regions
                 .iter()
-                .filter(|r| r.config.reduced_transparency)
+                .filter(|r| r.config.uses_solid_fallback(self.state.transparency))
                 .map(BackdropRegion::solid_fallback_quad)
                 .collect();
             self.state.scale_and_upload_to_buffer(
@@ -1842,16 +1846,17 @@ impl Compositor {
 }
 
 /// Splits a frame's backdrop regions into those that blur and those that
-/// fall back to a solid colour. Each fallback comes with its plain quad and
-/// how many blurring regions precede it in the list, so it draws in the
-/// list's order: after their composites, before the rest.
+/// fall back to a solid colour under `preference`. Each fallback comes with
+/// its plain quad and how many blurring regions precede it in the list, so
+/// it draws in the list's order: after their composites, before the rest.
 fn split_fallback_regions(
     regions: &[BackdropRegion],
+    preference: crate::TransparencyPreference,
 ) -> (Vec<BackdropRegion>, Vec<(usize, QuadInstance)>) {
     let mut blurred = Vec::with_capacity(regions.len());
     let mut fallbacks = Vec::new();
     for region in regions {
-        if region.config.reduced_transparency {
+        if region.config.uses_solid_fallback(preference) {
             fallbacks.push((blurred.len(), region.solid_fallback_quad()));
         } else {
             blurred.push(*region);

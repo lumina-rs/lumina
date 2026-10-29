@@ -14,6 +14,7 @@
 //! - [`FileDropHandler`], [`FileDropState`]: OS-level file drag and drop
 //! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`], [`ImeEvent`]: Input event types
 //! - [`EventResult`]: Event propagation control
+//! - [`SystemPreferences`]: The user's colour scheme, motion, transparency and contrast preferences
 
 mod child_animation;
 mod color;
@@ -28,10 +29,10 @@ mod foreign_texture;
 pub mod gesture;
 pub mod ime;
 pub mod ime_driver;
-mod motion;
 mod perspective;
 pub mod platform_keys;
 mod platform_output;
+mod preferences;
 mod quad;
 mod rotation3d;
 mod safe_area;
@@ -81,9 +82,12 @@ pub use ime::{
     ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeState, ImeSurroundingText, PreeditStyle,
 };
 pub use ime_driver::{TextEditOp, TextInputEvent};
-pub use motion::MotionPreference;
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
+pub use preferences::{
+    ColorScheme, ContrastPreference, MotionPreference, PreferenceOverrides, SystemPreferences,
+    TransparencyPreference,
+};
 pub use quad::{OUTLINE_Z_LIFT, Quad};
 pub use rotation3d::Rotation3D;
 pub use safe_area::SafeAreaInsets;

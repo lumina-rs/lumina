@@ -31,6 +31,7 @@ use crate::backend::pipelines::{
     SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
+use crate::compositor::backdrop::{BackdropNeed, with_fallbacks};
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::clip_planning::*;
 use crate::compositor::config::BackdropConfig;
@@ -1484,17 +1485,44 @@ impl Compositor {
         self.state.fidelity.note_degraded(kind, count);
     }
 
-    /// Counts the quads among `quads` that ask for a backdrop, for a render
-    /// call that composites none.
+    /// Counts the quads among `quads` that ask for a backdrop composite, for
+    /// a render call that composites none. A backdrop that falls back asks
+    /// only for its fallback, which such a call draws
+    /// ([`with_transparency_fallbacks`](Self::with_transparency_fallbacks)).
     pub(crate) fn note_backdrops_without_a_pass(&mut self, quads: &[QuadInstance]) {
         let Some(resources) = self.resources.as_ref() else {
             return;
         };
         let asking = quads
             .iter()
-            .filter(|quad| quad.needs_composite_pass(resources.materials.get(quad.material_id)))
+            .filter(|quad| {
+                BackdropNeed::of(
+                    quad,
+                    resources.materials.get(quad.material_id),
+                    self.state.backdrop_config,
+                    self.state.transparency,
+                ) == BackdropNeed::Composite
+            })
             .count();
         self.note_dropped(super::Dropped::SimplePathBackdrop, asking);
+    }
+
+    /// `quads` with the solid fallback of each backdrop that falls back
+    /// drawn beneath it, as every path that honours the transparency
+    /// preference draws them.
+    pub(crate) fn with_transparency_fallbacks<'q>(
+        &self,
+        quads: &'q [QuadInstance],
+    ) -> std::borrow::Cow<'q, [QuadInstance]> {
+        match self.resources.as_ref() {
+            Some(resources) => with_fallbacks(
+                quads,
+                |id| resources.materials.get(id),
+                self.state.backdrop_config,
+                self.state.transparency,
+            ),
+            None => std::borrow::Cow::Borrowed(quads),
+        }
     }
 
     /// The longest side a 2D texture can have on the compositor's device, in
@@ -2125,6 +2153,23 @@ impl Compositor {
         &self.state.backdrop_config
     }
 
+    /// Sets the user's transparency preference. Under
+    /// [`Reduce`](crate::TransparencyPreference::Reduce) every backdrop
+    /// region draws its solid fallback colour instead of a blur, as a region
+    /// whose config asks for [`reduced_transparency`](BackdropConfig::reduced_transparency)
+    /// does. A [`Renderer`](crate::Renderer) sets it from its
+    /// [`preferences`](crate::Renderer::preferences); an app driving the
+    /// compositor itself reads it with
+    /// [`SystemPreferences::detect`](crate::SystemPreferences::detect).
+    pub fn set_transparency_preference(&mut self, preference: crate::TransparencyPreference) {
+        self.state.transparency = preference;
+    }
+
+    /// The transparency preference backdrops follow.
+    pub fn transparency_preference(&self) -> crate::TransparencyPreference {
+        self.state.transparency
+    }
+
     /// The blend space the render format implies — derived, never stored,
     /// so configuration can never disagree with what the hardware does
     /// (see [`BlendSpace::of_format`](crate::backend::BlendSpace::of_format)).
@@ -2515,6 +2560,8 @@ impl Compositor {
         let _span =
             tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
         self.note_backdrops_without_a_pass(quads);
+        let drawn = self.with_transparency_fallbacks(quads);
+        let quads = drawn.as_ref();
 
         // Start frame capture tracker
         let mut tracker =
@@ -4273,11 +4320,18 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
+            let material = |id| resources_ref.materials.get(id);
+            let drawn = with_fallbacks(
+                &instances,
+                material,
+                self.state.backdrop_config,
+                self.state.transparency,
+            );
 
             // Pass 1: classify each quad, z-normalize, and push it to the
-            // shared buffer. `infos` is index-parallel to `instances`.
-            let mut infos: Vec<QuadBackdropInfo> = Vec::with_capacity(instances.len());
-            for q in instances.iter() {
+            // shared buffer. `infos` is index-parallel to `drawn`.
+            let mut infos: Vec<QuadBackdropInfo> = Vec::with_capacity(drawn.len());
+            for q in drawn.iter() {
                 let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
                 scaled.position[2] = if max_z > 0.0 {
                     (q.position[2] / max_z) * 0.999 + 0.0005
@@ -4285,8 +4339,12 @@ impl Compositor {
                     0.5
                 };
 
-                let is_backdrop =
-                    scaled.needs_composite_pass(resources_ref.materials.get(scaled.material_id));
+                let is_backdrop = BackdropNeed::of(
+                    q,
+                    material(q.material_id),
+                    self.state.backdrop_config,
+                    self.state.transparency,
+                ) == BackdropNeed::Composite;
 
                 infos.push(QuadBackdropInfo {
                     is_backdrop,
@@ -4305,7 +4363,7 @@ impl Compositor {
                 let backdrop_regions = raw
                     .region_sources
                     .iter()
-                    .filter_map(|&idx| instances.get(idx as usize))
+                    .filter_map(|&idx| drawn.get(idx as usize))
                     .map(|q| {
                         build_backdrop_region(
                             q,

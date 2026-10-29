@@ -735,9 +735,13 @@ impl ViewTree {
     ///
     /// Under [`MotionPreference::Reduce`], presence animation minimizes
     /// motion: enters appear in place, exits snap without ghosts, and layout
-    /// moves reflow without a glide. Desktop apps can pass
-    /// `MotionPreference::detect()`; web apps the `prefers-reduced-motion`
-    /// media query. Defaults to `NoPreference` (animate normally).
+    /// moves reflow without a glide. Defaults to `NoPreference` (animate
+    /// normally).
+    ///
+    /// A [`Renderer`](crate::Renderer) or headless context sets it each time
+    /// it lays the tree out, from its own preferences, which is where an app
+    /// overrides it ([`Renderer::set_preference_overrides`](crate::Renderer::set_preference_overrides)).
+    /// A tree laid out by other means takes what is set here.
     ///
     /// It lives on the tree — not the interaction context — because exit
     /// suppression must reach the ghost capture inside

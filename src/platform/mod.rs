@@ -91,6 +91,9 @@
 // Winit integration (always available since winit is a core dependency)
 pub mod winit;
 
+// The user's display preferences, read from the system on every target.
+pub(crate) mod preferences;
+
 // DRM/KMS module (Linux only with platform-drm feature)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod drm;
@@ -134,8 +137,8 @@ pub use session::{
 pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop::{
-    FileDialog, FileDialogConfig, FileFilter, MotionPreference, SystemPreferences, SystemTray,
-    TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, SystemTray, TrayConfig, TrayError, TrayMenuEntry,
+    TrayMenuItem,
 };
 
 /// Whether the host follows Apple keyboard conventions: ⌘ as the primary
@@ -257,84 +260,6 @@ thread_local! {
 pub fn set_password_echo(forced: Option<Option<std::time::Duration>>) {
     PASSWORD_ECHO_OVERRIDE.with(|cell| cell.set(forced));
 }
-
-// ColorScheme — always available on all platforms.
-// On desktop with the `desktop` feature, re-exports from desktop::preferences.
-// On WASM or without the `desktop` feature, provides a standalone definition.
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
-pub use desktop::ColorScheme;
-
-#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
-mod color_scheme_fallback {
-    /// System color scheme preference (light or dark).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub enum ColorScheme {
-        /// Light color scheme (default).
-        #[default]
-        Light,
-        /// Dark color scheme.
-        Dark,
-    }
-
-    impl ColorScheme {
-        /// Detect the current system color scheme.
-        pub fn detect() -> Self {
-            #[cfg(target_arch = "wasm32")]
-            {
-                if let Some(window) = web_sys::window() {
-                    if let Ok(Some(mq)) = window.match_media("(prefers-color-scheme: dark)") {
-                        if mq.matches() {
-                            return Self::Dark;
-                        }
-                    }
-                }
-                Self::Light
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                Self::Light
-            }
-        }
-
-        /// Returns `true` if this is the dark color scheme.
-        pub fn is_dark(self) -> bool {
-            matches!(self, Self::Dark)
-        }
-
-        /// Returns `true` if this is the light color scheme.
-        pub fn is_light(self) -> bool {
-            matches!(self, Self::Light)
-        }
-
-        /// Convert from winit's Theme enum.
-        pub fn from_winit(theme: ::winit::window::Theme) -> Self {
-            match theme {
-                ::winit::window::Theme::Light => Self::Light,
-                ::winit::window::Theme::Dark => Self::Dark,
-            }
-        }
-
-        /// Convert to winit's Theme enum.
-        pub fn to_winit(self) -> ::winit::window::Theme {
-            match self {
-                Self::Light => ::winit::window::Theme::Light,
-                Self::Dark => ::winit::window::Theme::Dark,
-            }
-        }
-    }
-
-    impl std::fmt::Display for ColorScheme {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            match self {
-                Self::Light => write!(f, "light"),
-                Self::Dark => write!(f, "dark"),
-            }
-        }
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
-pub use color_scheme_fallback::ColorScheme;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod password_echo_tests {
