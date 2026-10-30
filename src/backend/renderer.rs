@@ -496,6 +496,11 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_viewport: Option<crate::web::VisualViewportWatcher>,
 
+    // Media-query listeners that wake the window when a display preference
+    // changes (None until the window is set).
+    #[cfg(target_arch = "wasm32")]
+    web_preferences: Option<crate::web::preferences::PreferenceWatcher>,
+
     // On-demand font fallback (opt-in via `enable_font_fallback_with`).
     // Fetches font slices for codepoints that shape to `.notdef`; arrivals
     // are applied at frame start, missing coverage reported at frame end.
@@ -935,6 +940,8 @@ impl<'window> Renderer<'window> {
             web_a11y: None,
             #[cfg(target_arch = "wasm32")]
             web_viewport: None,
+            #[cfg(target_arch = "wasm32")]
+            web_preferences: None,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
             #[cfg(feature = "hdr")]
@@ -968,6 +975,12 @@ impl<'window> Renderer<'window> {
         {
             self.init_web_ime();
             self.init_web_a11y();
+            let wake = self.window.clone();
+            self.web_preferences = crate::web::preferences::PreferenceWatcher::new(move || {
+                if let Some(window) = &wake {
+                    window.request_redraw();
+                }
+            });
         }
         // Font fallback may have been enabled before the window existed
         // (setup callbacks often run first) — its wake-on-arrival hook
@@ -1642,6 +1655,21 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn color_scheme(&self) -> crate::ColorScheme {
         self.preferences().color_scheme
+    }
+
+    /// Whether a reading might differ from the last: on every frame where the
+    /// platform announces no change (macOS), and on the web once a media
+    /// query has.
+    fn preferences_may_have_changed(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self
+            .web_preferences
+            .as_ref()
+            .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
+        {
+            return true;
+        }
+        crate::platform::preferences::POLLED
     }
 
     /// Reads the system's preferences again and acts on them if they changed.
@@ -2585,7 +2613,7 @@ impl<'window> Renderer<'window> {
         if let Some(refusal) = &self.resize_refusal {
             return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
         }
-        if crate::platform::preferences::POLLED {
+        if self.preferences_may_have_changed() {
             self.refresh_preferences();
         }
         // Acquire surface texture upfront

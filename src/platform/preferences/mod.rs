@@ -3,8 +3,9 @@
 //! overrides over it.
 //!
 //! macOS reads in process from AppKit on every build; the other desktops read
-//! with the `desktop` feature, the web through the browser's media queries. A
-//! native build with no reader reports every axis as its default.
+//! with the `desktop` feature, the web through the browser's media queries,
+//! whose change events say when to read again. A native build with no reader
+//! reports every axis as its default.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -38,7 +39,7 @@ pub(crate) use macos::{color_scheme, contrast, motion, transparency};
 pub(crate) use super::desktop::preferences::{color_scheme, motion};
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use crate::web::preferences::{color_scheme, motion};
+pub(crate) use crate::web::preferences::{color_scheme, contrast, motion, transparency};
 
 #[cfg(all(
     not(target_os = "macos"),
@@ -58,13 +59,14 @@ pub(crate) fn motion() -> crate::api::MotionPreference {
     crate::api::MotionPreference::default()
 }
 
-// Only macOS reports these yet; elsewhere they read as their defaults.
-#[cfg(not(target_os = "macos"))]
+// No native reader outside macOS reports these yet; they read as their
+// defaults.
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 pub(crate) fn transparency() -> crate::api::TransparencyPreference {
     crate::api::TransparencyPreference::default()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 pub(crate) fn contrast() -> crate::api::ContrastPreference {
     crate::api::ContrastPreference::default()
 }

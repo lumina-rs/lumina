@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–2 done (2026-10-30) on branch `system-preferences`, unmerged; slice 3 next.
+> **Status:** slices 1–3 done (2026-10-30) on branch `system-preferences`, unmerged; slice 4 (lumina-ui) waits for the themes family, so slice 5 (Linux) is next.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -161,9 +161,24 @@ follows the system with no further code.
      reduce motion and Light/Dark appearance each reached the renderer within
      a frame of the switch, once each, with nothing observing the change
      notification.
-3. **Web reader** and listeners. Tested in headless Chrome, each query
-   emulated over the DevTools protocol (`Emulation.setEmulatedMedia`), with a
-   change mid-run.
+3. **Web reader (done 2026-10-30)** and listeners. As built:
+   - `web/preferences.rs` reads all four axes from `matchMedia`; `prefers-contrast: custom`
+     and a browser that does not know `prefers-reduced-transparency` read as no
+     preference. A `PreferenceWatcher` listens for `change` on each of the five
+     queries, notes it and wakes the window; dropping it removes its listeners.
+   - The renderer makes one in `set_window` (waking with `request_redraw`) and
+     reads again at the next `frame` after a change. `LuminaApp`, which drives a
+     `Compositor` itself, sets the transparency preference when it is created
+     and reads again before the next render after a change.
+   - Tests (`./scripts/test_web.sh web::preferences`, headless Chrome): with
+     `matchMedia` stubbed for the five queries, each query reads its own axis, a
+     change to any one wakes the page once, and a dropped watcher leaves no
+     listener (one left behind throws on every later change). Each fails with
+     its fix taken out.
+   - Checked in Chrome 154 over the DevTools protocol: under
+     `Emulation.setEmulatedMedia` each of the five query strings answers, and
+     its list fires `change` when set and when reset; the dark-scheme query
+     with Light emulated, since headless Chrome follows the host's Dark mode.
 4. **lumina-ui** follows the renderer: the `reduce_motion` cache goes, and the
    theme follows the scheme and contrast. Lands after the themes family's
    conversion, which is changing `theme/mod.rs`.

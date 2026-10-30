@@ -126,6 +126,9 @@ pub struct LuminaApp {
     /// Stored mousemove closure (prevents garbage collection)
     #[allow(dead_code)]
     mousemove_closure: Option<JsonEventClosure>,
+    /// Notes a change to a display preference; read again before the next
+    /// frame. The page's own animation loop draws, so it wakes nothing.
+    preferences: Option<crate::web::preferences::PreferenceWatcher>,
 }
 
 /// Internal handle for different signal types.
@@ -164,7 +167,7 @@ impl LuminaApp {
         // Create and initialize compositor with pre-warmed pipelines
         let (width, height) = context.physical_size();
         let scale_factor = context.render_scale() as f32;
-        let compositor = Compositor::new(
+        let mut compositor = Compositor::new(
             context.device_arc(),
             context.queue_arc(),
             width,
@@ -173,6 +176,8 @@ impl LuminaApp {
             scale_factor,
         )
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
+
+        compositor.set_transparency_preference(crate::SystemPreferences::detect().transparency);
 
         // Set up automatic cursor tracking via mousemove listener
         let cursor = crate::CursorPosition::new();
@@ -206,6 +211,7 @@ impl LuminaApp {
             #[cfg(feature = "text")]
             next_buffer_id: 1,
             mousemove_closure: Some(mousemove_closure),
+            preferences: crate::web::preferences::PreferenceWatcher::new(|| {}),
         })
     }
 
@@ -662,6 +668,15 @@ impl LuminaApp {
         bg_g: f64,
         bg_b: f64,
     ) -> Result<(), JsValue> {
+        if self
+            .preferences
+            .as_ref()
+            .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
+        {
+            self.compositor
+                .set_transparency_preference(crate::SystemPreferences::detect().transparency);
+        }
+
         // Get the surface texture
         let surface_texture = self
             .context
