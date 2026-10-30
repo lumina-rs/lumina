@@ -165,7 +165,9 @@ fn backdrop_config_reduced_transparency() {
     assert!(!frosted.uses_solid_fallback(lumina::TransparencyPreference::NoPreference));
     assert!(frosted.uses_solid_fallback(lumina::TransparencyPreference::Reduce));
 
-    let fallback = config.solid_fallback_color;
+    let fallback = config
+        .solid_fallback_color
+        .expect("the config names its fallback");
     assert!((fallback.r - 0.9).abs() < 0.01);
     assert!((fallback.a - 0.95).abs() < 0.01);
 }

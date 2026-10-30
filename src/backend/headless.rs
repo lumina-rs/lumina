@@ -531,7 +531,7 @@ impl HeadlessContext {
         }
 
         let mut compositor = builder.build(device.clone(), queue.clone(), config.format)?;
-        compositor.set_transparency_preference(config.preferences.transparency);
+        compositor.set_preferences(config.preferences);
         let textures = TextureManager::new(&device);
         tracing::debug!(
             width = config.width,
@@ -602,8 +602,7 @@ impl HeadlessContext {
     /// [`SystemPreferences::detect`](crate::SystemPreferences::detect).
     pub fn set_preferences(&mut self, preferences: crate::SystemPreferences) {
         self.preferences = preferences;
-        self.compositor
-            .set_transparency_preference(preferences.transparency);
+        self.compositor.set_preferences(preferences);
     }
 
     /// Lets frames that drop `kind` return their pixels; `reason` says why

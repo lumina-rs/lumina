@@ -1160,7 +1160,7 @@ impl Compositor {
             let mut all_instances = instances.to_vec();
             if let Some(backdrop) = request.backdrop.as_ref() {
                 let (blurred, fallbacks) =
-                    split_fallback_regions(backdrop.regions, self.state.transparency);
+                    split_fallback_regions(backdrop.regions, self.state.preferences);
                 if !blurred.is_empty() {
                     self.state
                         .fidelity
@@ -1184,8 +1184,7 @@ impl Compositor {
         // A region with reduced transparency draws its solid fallback colour
         // instead of a blur. The others in the frame still blur; a frame
         // where every region falls back needs no blur machinery at all.
-        let (blurred, fallbacks) =
-            split_fallback_regions(backdrop.regions, self.state.transparency);
+        let (blurred, fallbacks) = split_fallback_regions(backdrop.regions, self.state.preferences);
         if blurred.is_empty() && !fallbacks.is_empty() {
             return self.render_with_solid_backdrop(
                 device,
@@ -1713,8 +1712,11 @@ impl Compositor {
             let solid_quads: Vec<QuadInstance> = backdrop
                 .regions
                 .iter()
-                .filter(|r| r.config.uses_solid_fallback(self.state.transparency))
-                .map(BackdropRegion::solid_fallback_quad)
+                .filter(|r| {
+                    r.config
+                        .uses_solid_fallback(self.state.preferences.transparency)
+                })
+                .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
                 .collect();
 
             {
@@ -1795,8 +1797,11 @@ impl Compositor {
             let solid_quads: Vec<QuadInstance> = backdrop
                 .regions
                 .iter()
-                .filter(|r| r.config.uses_solid_fallback(self.state.transparency))
-                .map(BackdropRegion::solid_fallback_quad)
+                .filter(|r| {
+                    r.config
+                        .uses_solid_fallback(self.state.preferences.transparency)
+                })
+                .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
                 .collect();
             self.state.scale_and_upload_to_buffer(
                 device,
@@ -1846,18 +1851,21 @@ impl Compositor {
 }
 
 /// Splits a frame's backdrop regions into those that blur and those that
-/// fall back to a solid colour under `preference`. Each fallback comes with
+/// fall back to a solid colour under `preferences`. Each fallback comes with
 /// its plain quad and how many blurring regions precede it in the list, so
 /// it draws in the list's order: after their composites, before the rest.
 fn split_fallback_regions(
     regions: &[BackdropRegion],
-    preference: crate::TransparencyPreference,
+    preferences: crate::SystemPreferences,
 ) -> (Vec<BackdropRegion>, Vec<(usize, QuadInstance)>) {
     let mut blurred = Vec::with_capacity(regions.len());
     let mut fallbacks = Vec::new();
     for region in regions {
-        if region.config.uses_solid_fallback(preference) {
-            fallbacks.push((blurred.len(), region.solid_fallback_quad()));
+        if region.config.uses_solid_fallback(preferences.transparency) {
+            fallbacks.push((
+                blurred.len(),
+                region.solid_fallback_quad(preferences.color_scheme),
+            ));
         } else {
             blurred.push(*region);
         }

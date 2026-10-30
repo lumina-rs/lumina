@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::api::{Color, TransparencyPreference};
+use crate::api::{Color, SystemPreferences};
 use crate::backend::buffers::{QuadInstance, RenderLayer};
 use crate::backend::materials::QuadMaterial;
 use crate::compositor::config::BackdropConfig;
@@ -204,13 +204,14 @@ impl BackdropRegion {
     }
 
     /// The plain quad a region with reduced transparency draws instead of
-    /// its blur: its bounds and corner radii, filled with its fallback colour.
-    pub(crate) fn solid_fallback_quad(&self) -> QuadInstance {
+    /// its blur: its bounds and corner radii, filled with its fallback colour
+    /// under `scheme`.
+    pub(crate) fn solid_fallback_quad(&self, scheme: crate::ColorScheme) -> QuadInstance {
         let (x, y, width, height) = self.bounds();
         QuadInstance::new()
             .at(x, y)
             .size(width, height)
-            .color(self.config.solid_fallback_color)
+            .color(self.config.solid_fallback(scheme))
             .corner_radii(self.corner_radii)
     }
 
@@ -457,20 +458,20 @@ pub(crate) enum BackdropNeed {
 
 impl BackdropNeed {
     /// What `quad` asks for, given its material, the config a backdrop quad
-    /// without a material takes (the compositor's), and the user's
-    /// transparency preference.
+    /// without a material takes (the compositor's), and the user's display
+    /// preferences.
     pub(crate) fn of(
         quad: &QuadInstance,
         material: Option<&QuadMaterial>,
         default_config: BackdropConfig,
-        preference: TransparencyPreference,
+        preferences: SystemPreferences,
     ) -> Self {
         if !quad.needs_composite_pass(material) {
             return Self::None;
         }
         let config = material.map_or(default_config, BackdropConfig::from_material);
-        if config.uses_solid_fallback(preference) {
-            Self::Fallback(config.solid_fallback_color)
+        if config.uses_solid_fallback(preferences.transparency) {
+            Self::Fallback(config.solid_fallback(preferences.color_scheme))
         } else {
             Self::Composite
         }
@@ -496,10 +497,15 @@ pub(crate) fn with_fallbacks<'q, 'm>(
     quads: &'q [QuadInstance],
     material: impl Fn(u32) -> Option<&'m QuadMaterial>,
     default_config: BackdropConfig,
-    preference: TransparencyPreference,
+    preferences: SystemPreferences,
 ) -> Cow<'q, [QuadInstance]> {
     let need = |quad: &QuadInstance| {
-        BackdropNeed::of(quad, material(quad.material_id), default_config, preference)
+        BackdropNeed::of(
+            quad,
+            material(quad.material_id),
+            default_config,
+            preferences,
+        )
     };
     if !quads
         .iter()
@@ -811,7 +817,7 @@ mod tests {
 #[cfg(test)]
 mod transparency_fallback_tests {
     use super::{BackdropNeed, fallback_beneath, with_fallbacks};
-    use crate::api::{Color, TransparencyPreference};
+    use crate::api::{Color, ColorScheme, SystemPreferences, TransparencyPreference};
     use crate::backend::buffers::{QuadInstance, RenderLayer};
     use crate::backend::materials::{Material, QuadMaterial};
     use crate::compositor::BackdropConfig;
@@ -834,6 +840,14 @@ mod transparency_fallback_tests {
         [*glass.quad(), *solid.quad()]
     }
 
+    /// The default preferences with `transparency` set.
+    fn under(transparency: TransparencyPreference) -> SystemPreferences {
+        SystemPreferences {
+            transparency,
+            ..SystemPreferences::default()
+        }
+    }
+
     fn need(quad: &QuadInstance, preference: TransparencyPreference) -> BackdropNeed {
         let [glass, solid] = materials();
         let material = match quad.material_id {
@@ -841,7 +855,7 @@ mod transparency_fallback_tests {
             SOLID => Some(&solid),
             _ => None,
         };
-        BackdropNeed::of(quad, material, BackdropConfig::default(), preference)
+        BackdropNeed::of(quad, material, BackdropConfig::default(), under(preference))
     }
 
     const BOTH: [TransparencyPreference; 2] = [
@@ -859,7 +873,7 @@ mod transparency_fallback_tests {
     #[test]
     fn a_backdrop_composites_unless_the_user_reduces_transparency() {
         let quad = QuadInstance::new().material(GLASS);
-        let fallback = BackdropConfig::frosted_glass().solid_fallback_color;
+        let fallback = BackdropConfig::frosted_glass().solid_fallback(ColorScheme::Light);
         assert_eq!(
             need(&quad, TransparencyPreference::NoPreference),
             BackdropNeed::Composite
@@ -885,7 +899,7 @@ mod transparency_fallback_tests {
     fn a_flagged_quad_without_a_material_takes_the_default_config() {
         let quad = QuadInstance::new().needs_backdrop();
         let reducing = BackdropConfig::default().with_reduced_transparency(Some(solid_colour()));
-        let none = TransparencyPreference::NoPreference;
+        let none = under(TransparencyPreference::NoPreference);
         assert_eq!(
             BackdropNeed::of(&quad, None, BackdropConfig::default(), none),
             BackdropNeed::Composite
@@ -893,6 +907,38 @@ mod transparency_fallback_tests {
         assert_eq!(
             BackdropNeed::of(&quad, None, reducing, none),
             BackdropNeed::Fallback(solid_colour())
+        );
+    }
+
+    /// A config that names no fallback colour takes the colour scheme's grey,
+    /// so a dark app's glass does not turn white under the preference.
+    #[test]
+    fn a_config_naming_no_fallback_falls_back_in_the_schemes_grey() {
+        let quad = QuadInstance::new().needs_backdrop();
+        let unset = BackdropConfig::default();
+        assert_eq!(unset.solid_fallback_color, None);
+        for (scheme, grey) in [(ColorScheme::Light, 246), (ColorScheme::Dark, 51)] {
+            let preferences = SystemPreferences {
+                color_scheme: scheme,
+                transparency: TransparencyPreference::Reduce,
+                ..SystemPreferences::default()
+            };
+            assert_eq!(
+                BackdropNeed::of(&quad, None, unset, preferences),
+                BackdropNeed::Fallback(Color::rgb(grey, grey, grey)),
+                "{scheme}"
+            );
+        }
+        let named = unset.with_solid_fallback(solid_colour());
+        let dark = SystemPreferences {
+            color_scheme: ColorScheme::Dark,
+            transparency: TransparencyPreference::Reduce,
+            ..SystemPreferences::default()
+        };
+        assert_eq!(
+            BackdropNeed::of(&quad, None, named, dark),
+            BackdropNeed::Fallback(solid_colour()),
+            "a named colour wins over the scheme"
         );
     }
 
@@ -949,7 +995,7 @@ mod transparency_fallback_tests {
             quads,
             |id| by_id.get(id as usize).and_then(Option::as_ref),
             BackdropConfig::default(),
-            preference,
+            under(preference),
         )
     }
 
@@ -982,7 +1028,7 @@ mod transparency_fallback_tests {
         assert_eq!(ids, [0, 0, GLASS, 0, 0, SOLID]);
         assert_eq!(
             reduced[1].color,
-            BackdropConfig::frosted_glass().solid_fallback_color
+            BackdropConfig::frosted_glass().solid_fallback(ColorScheme::Light)
         );
         assert_eq!(reduced[4].color, solid_colour());
     }

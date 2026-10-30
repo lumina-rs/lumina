@@ -174,7 +174,7 @@ fn scalable_text_draws_scalable_beside_a_backdrop() {
     let fallback_quad = QuadInstance::new()
         .at(rx, ry)
         .size(rw, rh)
-        .color(solid.config.solid_fallback_color)
+        .color(solid.config.solid_fallback(lumina::ColorScheme::Light))
         .layer(RenderLayer::Foreground);
     queue_label(&mut harness);
     let reference = Frame::new(

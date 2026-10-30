@@ -13,48 +13,59 @@ use crate::clipped_backdrop::{render as render_clipped, steepest_step};
 use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::create_backdrop_background;
 use crate::common::frame::Frame;
-use lumina::TransparencyPreference;
 use lumina::api::{Color, Quad};
 use lumina::backend::buffers::{QuadInstance, RenderLayer};
 use lumina::backend::materials::Material;
 use lumina::compositor::{BackdropConfig, BackdropRegion};
 use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
+use lumina::{ColorScheme, GlassVariant, SystemPreferences, TransparencyPreference};
 
 const W: u32 = 400;
 const H: u32 = 300;
+
+/// Reduced transparency under `scheme`, every other axis left alone.
+fn reduced(color_scheme: ColorScheme) -> SystemPreferences {
+    SystemPreferences {
+        color_scheme,
+        transparency: TransparencyPreference::Reduce,
+        ..SystemPreferences::default()
+    }
+}
 
 fn harness() -> CompositorTestHarness {
     pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness")
 }
 
-/// The plain quad a reduced-transparency region stands for. It sits on the
-/// foreground layer, as a region's composite does: above the background and
-/// out of what the other regions blur.
-fn fallback_quad(region: &BackdropRegion) -> QuadInstance {
+/// The plain quad a reduced-transparency region stands for under `scheme`.
+/// It sits on the foreground layer, as a region's composite does: above the
+/// background and out of what the other regions blur.
+fn fallback_quad(region: &BackdropRegion, scheme: ColorScheme) -> QuadInstance {
     let (x, y, width, height) = region.bounds();
     QuadInstance::new()
         .at(x, y)
         .size(width, height)
-        .color(region.config.solid_fallback_color)
+        .color(region.config.solid_fallback(scheme))
         .corner_radii(region.corner_radii)
         .layer(RenderLayer::Foreground)
 }
 
 /// Splits `regions` into those that still blur under the compositor's
-/// transparency preference and the plain quads the others stand for.
+/// preferences and the plain quads the others stand for.
 fn split(
     regions: &[BackdropRegion],
-    preference: TransparencyPreference,
+    preferences: SystemPreferences,
 ) -> (Vec<BackdropRegion>, Vec<QuadInstance>) {
+    let falls_back =
+        |region: &&BackdropRegion| region.config.uses_solid_fallback(preferences.transparency);
     let blurred = regions
         .iter()
-        .filter(|region| !region.config.uses_solid_fallback(preference))
+        .filter(|region| !falls_back(region))
         .copied()
         .collect();
     let solid = regions
         .iter()
-        .filter(|region| region.config.uses_solid_fallback(preference))
-        .map(fallback_quad)
+        .filter(falls_back)
+        .map(|region| fallback_quad(region, preferences.color_scheme))
         .collect();
     (blurred, solid)
 }
@@ -71,8 +82,7 @@ fn assert_fallbacks_are_plain_quads(
     let frame = harness
         .render_with_backdrop(&background, regions, &[], wgpu::Color::WHITE)
         .expect("render");
-    let preference = harness.compositor().transparency_preference();
-    let (blurred, solid) = split(regions, preference);
+    let (blurred, solid) = split(regions, harness.compositor().preferences());
     assert!(
         blurred.len() < regions.len(),
         "{name}: no region falls back, so the scene checks nothing"
@@ -260,7 +270,7 @@ fn under_reduced_transparency_every_region_falls_back() {
     let mut harness = harness();
     harness
         .compositor_mut()
-        .set_transparency_preference(TransparencyPreference::Reduce);
+        .set_preferences(reduced(ColorScheme::Light));
     let regions = [
         BackdropRegion::new(30.0, 75.0, 150.0, 150.0, BackdropConfig::frosted_glass())
             .with_corner_radius(12.0),
@@ -372,7 +382,7 @@ fn under_reduced_transparency_a_clipped_glass_panel_falls_back() {
 
     harness
         .compositor_mut()
-        .set_transparency_preference(TransparencyPreference::Reduce);
+        .set_preferences(reduced(ColorScheme::Light));
     let reference = auto(&mut harness, &quads);
     let frame = render_clipped(&mut harness, &[group(quads)]);
     frame.capture("accessibility/clipped_preference_fallback");
@@ -397,7 +407,7 @@ fn under_reduced_transparency_the_simple_path_draws_the_fallback() {
     let mut harness = clipped_harness();
     harness
         .compositor_mut()
-        .set_transparency_preference(TransparencyPreference::Reduce);
+        .set_preferences(reduced(ColorScheme::Light));
     let mut quads = checkerboard();
     quads.push(glass(PANEL));
 
@@ -421,4 +431,76 @@ fn under_reduced_transparency_the_simple_path_draws_the_fallback() {
         .expect("nothing is dropped under the preference");
     let frame = Frame::new(pixels, reference.width, reference.height);
     assert_same_frames("accessibility/simple_path_fallback", &reference, &frame);
+}
+
+/// Every pixel inside `PANEL`, clear of its edge, reads `grey`.
+fn assert_panel_is(frame: &Frame, grey: u8, what: &str) {
+    let inside: Vec<(u32, u32)> = frame
+        .coordinates()
+        .filter(|&(x, y)| PANEL.distance(x, y) < -CLEAR_OF_EDGE)
+        .collect();
+    assert!(
+        inside.len() > 10_000,
+        "{what}: the panel covers {} pixels",
+        inside.len()
+    );
+    for (x, y) in inside {
+        let [r, g, b, _] = frame.at(x, y);
+        assert_eq!([r, g, b], [grey; 3], "{what}: ({x}, {y}) inside the panel");
+    }
+}
+
+/// Under the preference each glass variant falls back to the grey measured
+/// for it: dark glass stays dark, so its light text stays legible.
+#[test]
+#[ignore = "requires GPU backend"]
+fn under_reduced_transparency_glass_falls_back_to_its_own_grey() {
+    let mut harness = clipped_harness();
+    for (variant, scheme, grey) in [
+        (GlassVariant::Regular, ColorScheme::Light, 246),
+        (GlassVariant::Regular, ColorScheme::Dark, 51),
+        (GlassVariant::Clear, ColorScheme::Light, 71),
+        (GlassVariant::Clear, ColorScheme::Dark, 7),
+    ] {
+        harness.compositor_mut().set_preferences(reduced(scheme));
+        let mut quads = checkerboard();
+        quads.push(
+            Quad::new()
+                .at(PANEL.x, PANEL.y)
+                .z(1.0)
+                .size(PANEL.width, PANEL.height)
+                .corner_radius(PANEL.radius)
+                .with_material(Material::glass(variant, scheme)),
+        );
+        let frame = render_clipped(&mut harness, &[group(quads)]);
+        let what = format!("{variant:?} {scheme}");
+        frame.capture(&format!(
+            "accessibility/glass_fallback_{}_{scheme}",
+            format!("{variant:?}").to_lowercase()
+        ));
+        assert_panel_is(&frame, grey, &what);
+    }
+}
+
+/// A backdrop whose config names no fallback colour takes the colour
+/// scheme's grey.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_backdrop_naming_no_fallback_takes_the_schemes_grey() {
+    let mut harness = clipped_harness();
+    for (scheme, grey) in [(ColorScheme::Light, 246), (ColorScheme::Dark, 51)] {
+        harness.compositor_mut().set_preferences(reduced(scheme));
+        let mut quads = checkerboard();
+        quads.push(
+            Quad::new()
+                .at(PANEL.x, PANEL.y)
+                .z(1.0)
+                .size(PANEL.width, PANEL.height)
+                .corner_radius(PANEL.radius)
+                .with_material(Material::new().backdrop_blur(BackdropConfig::default())),
+        );
+        let frame = render_clipped(&mut harness, &[group(quads)]);
+        frame.capture(&format!("accessibility/unnamed_fallback_{scheme}"));
+        assert_panel_is(&frame, grey, &format!("{scheme}"));
+    }
 }

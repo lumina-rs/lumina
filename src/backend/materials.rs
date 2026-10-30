@@ -226,6 +226,12 @@ struct GlassFit {
     rim: Option<GlassRim>,
     /// A halo outside the edge, or none.
     halo: Option<GlassHalo>,
+    /// The sRGB grey the reference draws under its reduce-transparency
+    /// setting, measured over a mid-grey backdrop: what the glass falls back
+    /// to. Clear darkens over brighter backdrops (light 88 over black to 54
+    /// over white, dark 14 to 0); the others are solid in the dark and read
+    /// 229 to 255 in the light.
+    solid_fallback: u8,
 }
 
 /// A fitted drop shadow with no offset: a wide, faint darkening past the
@@ -258,6 +264,7 @@ impl GlassFit {
         use GlassVariant::{Clear, Menu, Regular, Tooltip};
         match (variant, scheme) {
             (Regular, Light) => Self {
+                solid_fallback: 246,
                 blur_radius: 8.8,
                 vibrancy: 2.68,
                 brightness: 0.094,
@@ -269,6 +276,7 @@ impl GlassFit {
                 halo: None,
             },
             (Regular, Dark) => Self {
+                solid_fallback: 51,
                 blur_radius: 8.6,
                 vibrancy: 3.83,
                 brightness: -0.4,
@@ -280,6 +288,7 @@ impl GlassFit {
                 halo: None,
             },
             (Clear, Light) => Self {
+                solid_fallback: 71,
                 blur_radius: 18.1,
                 vibrancy: 1.99,
                 brightness: -0.072,
@@ -291,6 +300,7 @@ impl GlassFit {
                 halo: None,
             },
             (Clear, Dark) => Self {
+                solid_fallback: 7,
                 blur_radius: 17.9,
                 vibrancy: 2.92,
                 brightness: -0.38,
@@ -302,6 +312,7 @@ impl GlassFit {
                 halo: None,
             },
             (Menu, Light) => Self {
+                solid_fallback: 246,
                 blur_radius: 6.0,
                 vibrancy: 2.31,
                 brightness: 0.088,
@@ -318,6 +329,7 @@ impl GlassFit {
                 halo: None,
             },
             (Menu, Dark) => Self {
+                solid_fallback: 51,
                 blur_radius: 5.7,
                 vibrancy: 2.83,
                 brightness: -0.35,
@@ -334,6 +346,7 @@ impl GlassFit {
                 halo: None,
             },
             (Tooltip, Light) => Self {
+                solid_fallback: 246,
                 blur_radius: 0.9,
                 vibrancy: 2.31,
                 brightness: -0.037,
@@ -354,6 +367,7 @@ impl GlassFit {
                 }),
             },
             (Tooltip, Dark) => Self {
+                solid_fallback: 51,
                 blur_radius: 1.2,
                 vibrancy: 2.83,
                 brightness: -0.344,
@@ -759,6 +773,9 @@ pub mod backdrop_flags {
     pub const FILTER_SRGB: u32 = 1 << 7;
     /// `BackdropConfig::adaptive.is_some()`.
     pub const ADAPTIVE: u32 = 1 << 3;
+    /// `BackdropConfig::solid_fallback_color` is set;
+    /// `QuadMaterial::backdrop_solid_fallback` holds it.
+    pub const SOLID_FALLBACK_SET: u32 = 1 << 8;
 }
 
 impl Default for QuadMaterial {
@@ -1516,7 +1533,12 @@ impl Material {
             flags |= backdrop_flags::FILTER_SRGB;
         }
         self.inner.backdrop_layer = config.layer;
-        self.inner.backdrop_solid_fallback = config.solid_fallback_color.into();
+        if let Some(color) = config.solid_fallback_color {
+            flags |= backdrop_flags::SOLID_FALLBACK_SET;
+            self.inner.backdrop_solid_fallback = color.into();
+        } else {
+            self.inner.backdrop_solid_fallback = [0.0; 4];
+        }
         if let Some(ref adaptive) = config.adaptive {
             flags |= backdrop_flags::ADAPTIVE;
             self.inner.adaptive_sample_radius = adaptive.sample_radius;
@@ -2021,6 +2043,8 @@ impl Material {
         }
         backdrop.glass_fill_color = Color::srgb(f.fill, f.fill, f.fill).with_alpha(f.fill_alpha);
         backdrop.effect_strength = f.effect_strength;
+        let grey = f.solid_fallback;
+        backdrop = backdrop.with_solid_fallback(Color::rgb(grey, grey, grey));
         if let Some(rim) = f.rim {
             backdrop = backdrop.rim(
                 rim.width,

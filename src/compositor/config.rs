@@ -4,6 +4,16 @@ use crate::api::Color;
 use crate::backend::materials::backdrop_flags;
 use crate::backend::pipelines::Pipeline;
 
+/// What a region that names no fallback colour draws in the light scheme
+/// when it falls back: the reference glass's surface under the
+/// reduce-transparency setting, measured over a mid-grey backdrop (it reads
+/// sRGB 229 over black and 255 over white; a solid fallback takes the
+/// middle).
+pub(crate) const SOLID_FALLBACK_LIGHT: Color = Color::rgb(246, 246, 246);
+
+/// The dark scheme's: the reference glass reads sRGB 51 over any backdrop.
+pub(crate) const SOLID_FALLBACK_DARK: Color = Color::rgb(51, 51, 51);
+
 // ============================================================================
 // Enums
 // ============================================================================
@@ -378,15 +388,17 @@ pub struct BackdropConfig {
     pub filter_space: crate::backend::BlendSpace,
 
     // === Accessibility ===
-    /// Reduced transparency mode for accessibility.
-    /// When enabled, uses a solid color instead of blur effects.
-    /// Respects platform preferences (macOS "Reduce transparency").
+    /// Draw the solid fallback instead of a blur, whatever the user's
+    /// preference. The user's reduced-transparency preference makes every
+    /// region fall back without it
+    /// ([`uses_solid_fallback`](Self::uses_solid_fallback)).
     /// Default: false
     pub reduced_transparency: bool,
 
-    /// Solid fallback color when reduced_transparency is enabled.
-    /// Default: light gray (95% white, opaque)
-    pub solid_fallback_color: Color,
+    /// The solid colour the region draws when it falls back, or `None` for
+    /// the grey of the effective colour scheme
+    /// ([`solid_fallback`](Self::solid_fallback)). Default: `None`.
+    pub solid_fallback_color: Option<Color>,
 
     // === Adaptive Vibrancy ===
     /// Adaptive features for dynamic backdrops.
@@ -517,7 +529,7 @@ impl Default for BackdropConfig {
             layer: 0,
             filter_space: crate::backend::BlendSpace::Linear,
             reduced_transparency: false,
-            solid_fallback_color: Color::linear(0.95, 0.95, 0.95, 1.0),
+            solid_fallback_color: None,
             adaptive: None,
             displacement_shape: 0,
             displacement_strength: 0.0,
@@ -579,6 +591,7 @@ impl BackdropConfig {
             brightness: 0.05,
             effect_strength: 0.72,
             noise_intensity: 0.025,
+            solid_fallback_color: Some(SOLID_FALLBACK_LIGHT),
             ..Default::default()
         }
     }
@@ -596,6 +609,7 @@ impl BackdropConfig {
             // The darkening that used to ride the effect mix as a 0.15 multiply.
             tint: Color::linear(0.0, 0.0, 0.0, 0.72),
             noise_intensity: 0.03,
+            solid_fallback_color: Some(SOLID_FALLBACK_DARK),
             ..Default::default()
         }
     }
@@ -694,20 +708,35 @@ impl BackdropConfig {
         Self { layer, ..base }
     }
 
-    /// Enable reduced transparency mode for accessibility.
-    ///
-    /// When enabled, the backdrop uses a solid color instead of blur effects.
-    /// This improves readability for users who have reduced motion/transparency
-    /// preferences enabled in their system settings.
-    ///
-    /// # Arguments
-    /// * `solid_color` - The solid color to use. If None, uses the default light gray.
+    /// Draws the solid fallback instead of a blur, whatever the user's
+    /// preference; `solid_color` names its colour, or `None` keeps the
+    /// config's own ([`solid_fallback`](Self::solid_fallback)).
     pub fn with_reduced_transparency(mut self, solid_color: Option<Color>) -> Self {
         self.reduced_transparency = true;
-        if let Some(color) = solid_color {
-            self.solid_fallback_color = color;
+        if solid_color.is_some() {
+            self.solid_fallback_color = solid_color;
         }
         self
+    }
+
+    /// Names the solid colour the region draws when it falls back, under the
+    /// user's reduced-transparency preference or its own
+    /// [`reduced_transparency`](Self::reduced_transparency). A material whose
+    /// tone the colour scheme does not predict, a dark panel in a light app,
+    /// names its own.
+    pub fn with_solid_fallback(mut self, color: Color) -> Self {
+        self.solid_fallback_color = Some(color);
+        self
+    }
+
+    /// The colour a region with this config draws when it falls back: its
+    /// own [`solid_fallback_color`](Self::solid_fallback_color), or the grey
+    /// of `scheme`.
+    pub fn solid_fallback(&self, scheme: crate::ColorScheme) -> Color {
+        self.solid_fallback_color.unwrap_or(match scheme {
+            crate::ColorScheme::Light => SOLID_FALLBACK_LIGHT,
+            crate::ColorScheme::Dark => SOLID_FALLBACK_DARK,
+        })
     }
 
     // === Adaptive Builder Methods ===
@@ -1245,12 +1274,16 @@ impl BackdropConfig {
                 material.backdrop_rim_fill_color[2],
                 material.backdrop_rim_fill_color[3],
             ),
-            solid_fallback_color: Color::linear(
-                material.backdrop_solid_fallback[0],
-                material.backdrop_solid_fallback[1],
-                material.backdrop_solid_fallback[2],
-                material.backdrop_solid_fallback[3],
-            ),
+            solid_fallback_color: (material.backdrop_flags & backdrop_flags::SOLID_FALLBACK_SET
+                != 0)
+                .then(|| {
+                    Color::linear(
+                        material.backdrop_solid_fallback[0],
+                        material.backdrop_solid_fallback[1],
+                        material.backdrop_solid_fallback[2],
+                        material.backdrop_solid_fallback[3],
+                    )
+                }),
             adaptive: (material.backdrop_flags & backdrop_flags::ADAPTIVE != 0).then(|| {
                 AdaptiveVibrancyConfig {
                     sample_radius: material.adaptive_sample_radius,
@@ -1371,7 +1404,7 @@ mod tests {
             blue_noise: true,
             layer: 3,
             reduced_transparency: true,
-            solid_fallback_color: Color::linear(0.2, 0.3, 0.4, 1.0),
+            solid_fallback_color: Some(Color::linear(0.2, 0.3, 0.4, 1.0)),
             adaptive: Some(AdaptiveVibrancyConfig {
                 sample_radius: 2.0,
                 vibrancy_boost: 0.4,
@@ -1396,8 +1429,19 @@ mod tests {
         assert_eq!(output.layer, 3, "layer did not round-trip");
         assert_eq!(
             output.solid_fallback_color,
-            Color::linear(0.2, 0.3, 0.4, 1.0),
+            Some(Color::linear(0.2, 0.3, 0.4, 1.0)),
             "solid_fallback_color did not round-trip"
+        );
+        assert_eq!(
+            BackdropConfig::from_material(
+                &Material::new()
+                    .backdrop_blur(BackdropConfig::default())
+                    .build()
+                    .unwrap()
+            )
+            .solid_fallback_color,
+            None,
+            "an unnamed fallback round-trips as unnamed, not as black"
         );
         let adaptive = output.adaptive.expect("adaptive did not round-trip");
         assert!((adaptive.sample_radius - 2.0).abs() < 1e-6);

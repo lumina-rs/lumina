@@ -177,7 +177,7 @@ impl LuminaApp {
         )
         .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
 
-        compositor.set_transparency_preference(crate::SystemPreferences::detect().transparency);
+        compositor.set_preferences(crate::SystemPreferences::detect());
 
         // Set up automatic cursor tracking via mousemove listener
         let cursor = crate::CursorPosition::new();
@@ -674,7 +674,7 @@ impl LuminaApp {
             .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
         {
             self.compositor
-                .set_transparency_preference(crate::SystemPreferences::detect().transparency);
+                .set_preferences(crate::SystemPreferences::detect());
         }
 
         // Get the surface texture

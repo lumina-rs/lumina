@@ -1500,7 +1500,7 @@ impl Compositor {
                     quad,
                     resources.materials.get(quad.material_id),
                     self.state.backdrop_config,
-                    self.state.transparency,
+                    self.state.preferences,
                 ) == BackdropNeed::Composite
             })
             .count();
@@ -1519,7 +1519,7 @@ impl Compositor {
                 quads,
                 |id| resources.materials.get(id),
                 self.state.backdrop_config,
-                self.state.transparency,
+                self.state.preferences,
             ),
             None => std::borrow::Cow::Borrowed(quads),
         }
@@ -2153,21 +2153,23 @@ impl Compositor {
         &self.state.backdrop_config
     }
 
-    /// Sets the user's transparency preference. Under
-    /// [`Reduce`](crate::TransparencyPreference::Reduce) every backdrop
-    /// region draws its solid fallback colour instead of a blur, as a region
-    /// whose config asks for [`reduced_transparency`](BackdropConfig::reduced_transparency)
-    /// does. A [`Renderer`](crate::Renderer) sets it from its
-    /// [`preferences`](crate::Renderer::preferences); an app driving the
-    /// compositor itself reads it with
+    /// Sets the user's display preferences the compositor draws under. Under
+    /// [`Reduce`](crate::TransparencyPreference::Reduce) transparency every
+    /// backdrop region draws its solid fallback instead of a blur, as a
+    /// region whose config asks for
+    /// [`reduced_transparency`](BackdropConfig::reduced_transparency) does,
+    /// in the grey of the colour scheme when its config names no colour
+    /// ([`BackdropConfig::solid_fallback`]). A [`Renderer`](crate::Renderer)
+    /// sets them from its [`preferences`](crate::Renderer::preferences); an
+    /// app driving the compositor itself reads them with
     /// [`SystemPreferences::detect`](crate::SystemPreferences::detect).
-    pub fn set_transparency_preference(&mut self, preference: crate::TransparencyPreference) {
-        self.state.transparency = preference;
+    pub fn set_preferences(&mut self, preferences: crate::SystemPreferences) {
+        self.state.preferences = preferences;
     }
 
-    /// The transparency preference backdrops follow.
-    pub fn transparency_preference(&self) -> crate::TransparencyPreference {
-        self.state.transparency
+    /// The display preferences the compositor draws under.
+    pub fn preferences(&self) -> crate::SystemPreferences {
+        self.state.preferences
     }
 
     /// The blend space the render format implies — derived, never stored,
@@ -4325,7 +4327,7 @@ impl Compositor {
                 &instances,
                 material,
                 self.state.backdrop_config,
-                self.state.transparency,
+                self.state.preferences,
             );
 
             // Pass 1: classify each quad, z-normalize, and push it to the
@@ -4343,7 +4345,7 @@ impl Compositor {
                     q,
                     material(q.material_id),
                     self.state.backdrop_config,
-                    self.state.transparency,
+                    self.state.preferences,
                 ) == BackdropNeed::Composite;
 
                 infos.push(QuadBackdropInfo {

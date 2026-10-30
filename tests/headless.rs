@@ -1163,10 +1163,7 @@ mod preferences {
     fn a_context_left_alone_renders_under_no_preference() {
         let ctx = context(None);
         assert_eq!(ctx.preferences(), SystemPreferences::default());
-        assert_eq!(
-            ctx.compositor().transparency_preference(),
-            TransparencyPreference::NoPreference
-        );
+        assert_eq!(ctx.compositor().preferences(), SystemPreferences::default());
     }
 
     #[test]
@@ -1174,10 +1171,7 @@ mod preferences {
     fn configured_preferences_reach_the_compositor_and_each_layout() {
         let mut ctx = context(Some(REDUCED));
         assert_eq!(ctx.preferences(), REDUCED);
-        assert_eq!(
-            ctx.compositor().transparency_preference(),
-            TransparencyPreference::Reduce
-        );
+        assert_eq!(ctx.compositor().preferences(), REDUCED);
         let mut tree = ViewTree::new(rows(&["a"])).expect("tree");
         ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
             .expect("layout");
@@ -1194,10 +1188,7 @@ mod preferences {
         assert_eq!(tree.motion_preference(), MotionPreference::NoPreference);
 
         ctx.set_preferences(REDUCED);
-        assert_eq!(
-            ctx.compositor().transparency_preference(),
-            TransparencyPreference::Reduce
-        );
+        assert_eq!(ctx.compositor().preferences(), REDUCED);
         ctx.layout_view_tree(&mut tree, SIZE, SIZE, 0.0)
             .expect("layout");
         assert_eq!(tree.motion_preference(), MotionPreference::Reduce);

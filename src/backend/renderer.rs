@@ -868,7 +868,7 @@ impl<'window> Renderer<'window> {
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
         let preferences =
             crate::platform::preferences::PreferenceState::new(crate::SystemPreferences::detect());
-        compositor.set_transparency_preference(preferences.effective().transparency);
+        compositor.set_preferences(preferences.effective());
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -1684,8 +1684,7 @@ impl<'window> Renderer<'window> {
     fn apply_preferences(&mut self) {
         let preferences = self.preferences();
         tracing::info!(?preferences, "display preferences changed");
-        self.compositor
-            .set_transparency_preference(preferences.transparency);
+        self.compositor.set_preferences(preferences);
     }
 
     /// Sets the HiDPI scale factor.

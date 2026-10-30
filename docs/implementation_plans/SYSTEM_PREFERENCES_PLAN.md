@@ -114,8 +114,20 @@ follows the system with no further code.
   (the region asks for it, or the preference is `Reduce`), made by every path
   that meets a backdrop. A reduced region draws its solid fallback under the
   element instead of a blur.
+- **The fallback's colour (decided 2026-10-30).** Once the preference made
+  every region fall back, every config's default fallback, near-white, turned
+  dark glass white under its light text. `BackdropConfig::solid_fallback_color`
+  is now an `Option`: a config that names none takes the grey of the effective
+  colour scheme (`BackdropConfig::solid_fallback`), sRGB 246 light and 51 dark,
+  the reference glass's surface under its reduce-transparency setting.
+  `Material::glass` names the grey measured for each variant (regular, menu and
+  tool tip 246 and 51; clear 71 and 7), `frosted_glass` names 246 and
+  `vibrant_dark` 51; the neutral presets follow the scheme. The compositor
+  therefore holds all the preferences (`Compositor::set_preferences`), not only
+  transparency. lumina-ui's glass-workshop inspector moves with the field type
+  on its own `system-preferences` branch.
 - **Colour scheme and contrast**: the engine draws nothing differently for
-  them. lumina-ui's `ThemeContext` follows both from `Renderer::preferences()`:
+  them, beyond the fallback's grey. lumina-ui's `ThemeContext` follows both from `Renderer::preferences()`:
   the light/dark pair for the scheme, `HighContrastTheme` for `More` (no dark
   high-contrast theme exists yet).
 

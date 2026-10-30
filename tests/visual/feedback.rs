@@ -7,13 +7,13 @@
 //! computed here), and that decay 0, a disabled effect and a fresh start
 //! all draw the plain scene. The warp showcases go to review.
 
-use lumina::TransparencyPreference;
 use lumina::api::{Color, Quad, Style};
 use lumina::backend::buffers::{QuadInstance, RenderLayer};
 use lumina::compositor::{BackdropConfig, BackdropRegion, Dropped, FeedbackConfig, WarpMode};
 use lumina::testing::{
     CompositorHarnessError, CompositorTestHarness, Fuzz, capture, compare_renders,
 };
+use lumina::{ColorScheme, SystemPreferences, TransparencyPreference};
 
 const W: u32 = 400;
 const H: u32 = 300;
@@ -442,7 +442,10 @@ fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
     let mut by_region = harness(FeedbackConfig::default());
     by_region
         .compositor_mut()
-        .set_transparency_preference(TransparencyPreference::Reduce);
+        .set_preferences(SystemPreferences {
+            transparency: TransparencyPreference::Reduce,
+            ..SystemPreferences::default()
+        });
     let frame = by_region
         .render_with_backdrop(&scene(), &[region], &[], CLEAR)
         .expect("nothing is dropped under the preference");
@@ -453,7 +456,7 @@ fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
         QuadInstance::new()
             .at(x, y)
             .size(width, height)
-            .color(config.solid_fallback_color)
+            .color(config.solid_fallback(ColorScheme::Light))
             .corner_radii(region.corner_radii)
             .layer(RenderLayer::Foreground),
     );
