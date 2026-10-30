@@ -22,6 +22,7 @@ Versions were checked on 2026-09-21.
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
 | macOS transactional present on live resize | `objc2-app-kit` / `objc2-quartz-core` 0.3 (needs a spike) | none if the spike holds |
 | Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
+| macOS display preferences | `objc2-app-kit` / `objc2-foundation` 0.3 reads, taken every frame | none; a live subscription would own 3 calls (below), not built by decision |
 | Native menu bar on Windows | nothing | 1 call (below); not built, by decision |
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
@@ -92,6 +93,26 @@ acquire. Unverified until spiked: whether a replaced layer on a layer-backed
 view keeps its bounds and `contentsScale` in sync, since wgpu moved to the
 sublayer approach (#6107) to fix resize glitches. If the spike fails, the
 fallback is one `unsafe` call in a crate of ours.
+
+## macOS: display preferences
+
+The reads are safe in `objc2-app-kit` / `objc2-foundation` 0.3.2:
+`NSWorkspace::sharedWorkspace` and its
+`accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`,
+and `NSUserDefaults::standardUserDefaults().stringForKey` for
+`AppleInterfaceStyle`. Learning of a change is not: observing
+`NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` takes reading the
+name (an `extern static`), `NSNotificationCenter::addObserverForName_object_queue_usingBlock`
+(its block must be sendable) and `removeObserver`, all `unsafe`. winit offers
+nothing to ride on: it drops appearance changes that differ only in contrast.
+
+Decided 2026-10-28: no subscription. The renderer takes a reading on every
+frame and when the window gains focus, is shown or changes theme; a reading
+costs about 0.5 µs on an M4. Checked 2026-10-30 on macOS 27.0.1 with a demo
+running: each switch reached the renderer within a frame with nothing
+observing the notification. What it misses: an app that is idle and unfocused
+while the user flips a switch beside it updates when it is next focused or
+drawn. A crate of ours would own the three calls above to remove that.
 
 ## Native menu bar
 

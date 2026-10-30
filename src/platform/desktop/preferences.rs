@@ -3,52 +3,6 @@
 
 use crate::api::{ColorScheme, MotionPreference};
 
-// --- macOS implementation ---
-#[cfg(target_os = "macos")]
-pub(crate) fn color_scheme() -> ColorScheme {
-    use std::process::Command;
-
-    // Query AppleInterfaceStyle from user defaults
-    // Returns "Dark" if dark mode, empty/error if light mode
-    let output = Command::new("defaults")
-        .args(["read", "-g", "AppleInterfaceStyle"])
-        .output();
-
-    match output {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.trim().eq_ignore_ascii_case("dark") {
-                ColorScheme::Dark
-            } else {
-                ColorScheme::Light
-            }
-        }
-        _ => ColorScheme::Light, // Default to light if not set or error
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn motion() -> MotionPreference {
-    use std::process::Command;
-
-    // Query reduceMotion from accessibility preferences
-    let output = Command::new("defaults")
-        .args(["read", "com.apple.universalaccess", "reduceMotion"])
-        .output();
-
-    match output {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.trim() == "1" {
-                MotionPreference::Reduce
-            } else {
-                MotionPreference::NoPreference
-            }
-        }
-        _ => MotionPreference::NoPreference,
-    }
-}
-
 // --- Windows implementation ---
 #[cfg(target_os = "windows")]
 pub(crate) fn color_scheme() -> ColorScheme {
@@ -231,7 +185,6 @@ pub(crate) fn motion() -> MotionPreference {
 
 // --- Fallback for other platforms ---
 #[cfg(not(any(
-    target_os = "macos",
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
@@ -245,7 +198,6 @@ pub(crate) fn color_scheme() -> ColorScheme {
 }
 
 #[cfg(not(any(
-    target_os = "macos",
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",

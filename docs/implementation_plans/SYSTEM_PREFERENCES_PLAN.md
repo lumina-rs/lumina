@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slice 1 done (2026-10-28) on branch `system-preferences`, unmerged; slice 2 next.
+> **Status:** slices 1–2 done (2026-10-30) on branch `system-preferences`, unmerged; slice 3 next.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -71,7 +71,7 @@ the same reads.
 
 | Platform | Source | Change signal | Notes |
 |---|---|---|---|
-| macOS | `NSWorkspace.accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`; `NSApplication.effectiveAppearance` | none subscribed: re-read (below) | safe in objc2-app-kit 0.3 |
+| macOS | `NSWorkspace.accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`; `AppleInterfaceStyle` from `NSUserDefaults` | none subscribed: re-read (below) | safe in objc2-app-kit / objc2-foundation 0.3 |
 | Windows | WinRT `UISettings` (`AnimationsEnabled`, `AdvancedEffectsEnabled`, colour values), `AccessibilitySettings::HighContrast` | their `…Changed` events | safe in `windows` 0.62 |
 | Linux | XDG portal `org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion` | `SettingChanged` | a `zbus` proxy, like the logind one; there is no transparency key, so Linux reports none |
 | Web | `matchMedia`: `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast` | each query's `change` event | `prefers-reduced-transparency` is not in every browser; absent reads as no preference |
@@ -145,9 +145,22 @@ follows the system with no further code.
      with its fix taken out.
    - No platform reads transparency or contrast yet: they read as their
      defaults until slices 2, 3, 5 and 6.
-2. **macOS reader** and the re-read points. Verified by flipping each switch
-   with an app running, including that a read after a change sees it without
-   a subscription.
+2. **macOS reader (done 2026-10-30)** and the re-read points. As built:
+   - `platform/preferences/macos.rs` reads every axis in process and compiles
+     on every macOS build, not only with `desktop`: reading preferences is
+     accessibility, and lumina-ui apps reached the old readers only because
+     its `file-dialogs` feature turns `desktop` on. Linux and Windows lose the
+     gate with their readers.
+   - The renderer holds a `PreferenceState` (system reading, overrides, and
+     whether a reading changed what it acts on) and takes a reading at the
+     start of every `frame` and on `Focused(true)`, `Occluded(false)` and
+     `ThemeChanged` where `POLLED` (macOS). A reading costs about 0.5 µs on an
+     M4. Every change is logged at info.
+   - Checked on macOS 27.0.1 with `liquid_glass_demo` running: reduce
+     transparency (the glass went solid and came back), increase contrast,
+     reduce motion and Light/Dark appearance each reached the renderer within
+     a frame of the switch, once each, with nothing observing the change
+     notification.
 3. **Web reader** and listeners. Tested in headless Chrome, each query
    emulated over the DevTools protocol (`Emulation.setEmulatedMedia`), with a
    change mid-run.

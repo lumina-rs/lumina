@@ -205,6 +205,14 @@ nix = { version = "0.30.1", optional = true, features = ["ioctl", "mman", "fs"] 
 # synchronous and zbus drives its own executor thread.
 zbus = { version = "5.19", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
 
+# macOS display preferences: the appearance from the user defaults and the
+# accessibility display options from NSWorkspace, read in process through safe
+# bindings. objc2-foundation is already wgpu's Metal dependency; objc2-app-kit
+# is the clipboard's and the tray's.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
+
 # Desktop integration dependencies (cross-platform, feature-gated)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)

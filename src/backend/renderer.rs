@@ -458,9 +458,8 @@ pub struct Renderer<'window> {
     text_measurer: Option<Box<dyn crate::layout::TextMeasurer>>,
 
     // The system's display preferences as last read, and the app's overrides
-    // over them; `preferences()` is the two together.
-    system_preferences: crate::SystemPreferences,
-    preference_overrides: crate::PreferenceOverrides,
+    // over them.
+    preferences: crate::platform::preferences::PreferenceState,
 
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
@@ -862,8 +861,9 @@ impl<'window> Renderer<'window> {
         // rendering. A final blit copies the HDR intermediate to the swapchain.
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
-        let system_preferences = crate::SystemPreferences::detect();
-        compositor.set_transparency_preference(system_preferences.transparency);
+        let preferences =
+            crate::platform::preferences::PreferenceState::new(crate::SystemPreferences::detect());
+        compositor.set_transparency_preference(preferences.effective().transparency);
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -920,8 +920,7 @@ impl<'window> Renderer<'window> {
             last_frame_time: None,
             #[cfg(not(feature = "text"))]
             text_measurer: None,
-            system_preferences,
-            preference_overrides: crate::PreferenceOverrides::default(),
+            preferences,
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
@@ -1621,22 +1620,22 @@ impl<'window> Renderer<'window> {
     /// preference.
     #[inline]
     pub fn preferences(&self) -> crate::SystemPreferences {
-        self.system_preferences
-            .with_overrides(self.preference_overrides)
+        self.preferences.effective()
     }
 
     /// Sets preferences that replace the system's, axis by axis: an in-app
     /// accessibility setting, a test. An axis left `None` follows the system
     /// again. Takes effect from the next frame.
     pub fn set_preference_overrides(&mut self, overrides: crate::PreferenceOverrides) {
-        self.preference_overrides = overrides;
-        self.apply_preferences();
+        if self.preferences.set_overrides(overrides) {
+            self.apply_preferences();
+        }
     }
 
     /// The overrides [`set_preference_overrides`](Self::set_preference_overrides) set.
     #[inline]
     pub fn preference_overrides(&self) -> crate::PreferenceOverrides {
-        self.preference_overrides
+        self.preferences.overrides()
     }
 
     /// The colour scheme of [`preferences`](Self::preferences).
@@ -1645,11 +1644,20 @@ impl<'window> Renderer<'window> {
         self.preferences().color_scheme
     }
 
+    /// Reads the system's preferences again and acts on them if they changed.
+    fn refresh_preferences(&mut self) {
+        if self.preferences.observe(crate::SystemPreferences::detect()) {
+            self.apply_preferences();
+        }
+    }
+
     /// Hands the effective preferences to the parts of the engine that act
     /// on them outside a tree's layout.
     fn apply_preferences(&mut self) {
+        let preferences = self.preferences();
+        tracing::info!(?preferences, "display preferences changed");
         self.compositor
-            .set_transparency_preference(self.preferences().transparency);
+            .set_transparency_preference(preferences.transparency);
     }
 
     /// Sets the HiDPI scale factor.
@@ -1699,6 +1707,9 @@ impl<'window> Renderer<'window> {
     /// - `ScaleFactorChanged` updates the scale factor
     /// - `CursorMoved` and `Touch` update the late-latching cursor
     /// - `ThemeChanged` updates the color scheme
+    /// - `Focused` and `Occluded`, where the platform announces no change to
+    ///   the display preferences (macOS), read them again; they stay the
+    ///   app's events, so these return `false`
     ///
     /// With the `a11y` feature, every event is also forwarded to the
     /// accessibility adapter. Call this once per event, from whatever owns
@@ -1749,8 +1760,27 @@ impl<'window> Renderer<'window> {
                 true
             }
             winit::event::WindowEvent::ThemeChanged(theme) => {
-                self.system_preferences.color_scheme = crate::ColorScheme::from_winit(*theme);
+                if crate::platform::preferences::POLLED {
+                    self.refresh_preferences();
+                } else {
+                    let reading = crate::SystemPreferences {
+                        color_scheme: crate::ColorScheme::from_winit(*theme),
+                        ..self.preferences.system()
+                    };
+                    if self.preferences.observe(reading) {
+                        self.apply_preferences();
+                    }
+                }
                 true
+            }
+            // The app's events too; where the platform announces no change,
+            // they are when a change made away from the window shows.
+            winit::event::WindowEvent::Focused(true)
+            | winit::event::WindowEvent::Occluded(false)
+                if crate::platform::preferences::POLLED =>
+            {
+                self.refresh_preferences();
+                false
             }
             _ => false,
         }
@@ -2554,6 +2584,9 @@ impl<'window> Renderer<'window> {
     ) -> Result<Frame<'_, 'window>, RenderError> {
         if let Some(refusal) = &self.resize_refusal {
             return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
+        }
+        if crate::platform::preferences::POLLED {
+            self.refresh_preferences();
         }
         // Acquire surface texture upfront
         let output = match self.surface.get_current_texture() {
