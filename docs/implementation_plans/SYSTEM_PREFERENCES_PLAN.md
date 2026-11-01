@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–3 done (2026-10-30) on branch `system-preferences`, unmerged; slice 4 (lumina-ui) waits for the themes family, so slice 5 (Linux) is next.
+> **Status:** slices 1–3 done (2026-10-30); slice 4 (lumina-ui) waits for the themes family, so slice 5 (Linux) is next.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -124,8 +124,7 @@ follows the system with no further code.
   tool tip 246 and 51; clear 71 and 7), `frosted_glass` names 246 and
   `vibrant_dark` 51; the neutral presets follow the scheme. The compositor
   therefore holds all the preferences (`Compositor::set_preferences`), not only
-  transparency. lumina-ui's glass-workshop inspector moves with the field type
-  on its own `system-preferences` branch.
+  transparency. lumina-ui's glass-workshop inspector takes the `Option` too.
 - **Colour scheme and contrast**: the engine draws nothing differently for
   them, beyond the fallback's grey. lumina-ui's `ThemeContext` follows both from `Renderer::preferences()`:
   the light/dark pair for the scheme, `HighContrastTheme` for `More` (no dark
