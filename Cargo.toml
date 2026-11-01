@@ -187,7 +187,12 @@ proptest = "1.11"
 # a caret AccessKit would drop. Already built as the adapters' dependency.
 accesskit_consumer = "0.38"
 
-# Linux platform dependencies (DRM/KMS, evdev input)
+# The portal reader's tests serve a fake portal over a socket pair, a
+# peer-to-peer connection with no bus between them.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.19", default-features = false, features = ["async-io", "p2p"] }
+
+# Linux platform dependencies (display preferences, DRM/KMS, evdev input)
 [target.'cfg(target_os = "linux")'.dependencies]
 # Direct Rendering Manager - Safe Rust bindings (from Smithay)
 drm = { version = "0.15.0", optional = true }
@@ -199,11 +204,18 @@ evdev = { version = "0.13.2", optional = true }
 gbm = { version = "0.18.0", optional = true, default-features = false }
 # Unix utilities (ioctl, mmap, etc.)
 nix = { version = "0.30.1", optional = true, features = ["ioctl", "mman", "fs"] }
-# logind over D-Bus for the DRM route's session handling (platform-logind).
-# Our own proxy rather than logind-zbus: TakeDevice must hand back an OwnedFd,
-# and logind-zbus exposes only a RawFd. Blocking API; the kiosk loop is
-# synchronous and zbus drives its own executor thread.
-zbus = { version = "5.19", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+# D-Bus, on every Linux build: the display preferences come from the XDG
+# desktop portal, and reading them is accessibility, so no feature turns them
+# off. Already in every default build through AccessKit and rfd. Also logind
+# for the DRM route's session (platform-logind, which adds the blocking API its
+# synchronous loop uses): our own proxy rather than logind-zbus, because
+# TakeDevice must hand back an OwnedFd and logind-zbus exposes only a RawFd.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+# The preference watcher's thread: futures-lite's `block_on` drives it, racing
+# the portal's signals against a channel its owner closes to stop it. Both are
+# zbus's and AccessKit's dependencies already.
+futures-lite = "2.6"
+async-channel = "2.5"
 
 # macOS display preferences: the appearance from the user defaults and the
 # accessibility display options from NSWorkspace, read in process through safe
@@ -304,8 +316,8 @@ platform-drm = ["drm", "drm-fourcc", "evdev", "nix"]
 platform-gbm = ["platform-drm", "gbm"]
 # Session handling for the DRM route through logind (D-Bus): devices come from
 # TakeDevice instead of the video/input groups, and VT switches arrive as
-# pause/resume. Adds zbus. Without it the route owns the console it started on.
-platform-logind = ["platform-drm", "zbus"]
+# pause/resume. Without it the route owns the console it started on.
+platform-logind = ["platform-drm", "zbus/blocking-api"]
 # Full platform integration with GPU buffer support
 platform-full = ["platform-gbm", "platform-logind"]
 

@@ -41,7 +41,7 @@
 mod clipboard;
 #[cfg(feature = "desktop")]
 mod dialogs;
-#[cfg(all(feature = "desktop", not(target_os = "macos")))]
+#[cfg(all(feature = "desktop", target_os = "windows"))]
 pub(crate) mod preferences;
 #[cfg(feature = "desktop")]
 mod tray;

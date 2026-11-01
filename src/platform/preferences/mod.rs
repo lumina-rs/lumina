@@ -2,73 +2,158 @@
 //! preferences a renderer acts on: the system's latest reading with the app's
 //! overrides over it.
 //!
-//! macOS reads in process from AppKit on every build; the other desktops read
-//! with the `desktop` feature, the web through the browser's media queries,
-//! whose change events say when to read again. A native build with no reader
-//! reports every axis as its default.
+//! macOS reads in process from AppKit and Linux from the XDG desktop portal,
+//! both on every build; Windows reads with the `desktop` feature, the web
+//! through the browser's media queries. A native build with no reader reports
+//! every axis as its default.
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod portal;
 
-use crate::api::{PreferenceOverrides, SystemPreferences};
+use std::sync::Arc;
+
+use crate::api::{ColorScheme, PreferenceOverrides, SystemPreferences};
 
 /// Whether a reading is cheap enough to take on every frame, which is how a
 /// renderer notices a change the platform does not announce. macOS announces
 /// one only through an observer API that is `unsafe`, and its reads are
 /// in-process lookups of values AppKit keeps current.
-pub(crate) const POLLED: bool = cfg!(target_os = "macos");
+const POLLED: bool = cfg!(target_os = "macos");
 
 /// Every axis, as the system reports it now.
 pub(crate) fn detect() -> SystemPreferences {
-    SystemPreferences {
-        color_scheme: color_scheme(),
-        motion: motion(),
-        transparency: transparency(),
-        contrast: contrast(),
+    #[cfg(target_os = "macos")]
+    {
+        macos::detect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        portal::detect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::preferences::detect()
+    }
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
+    {
+        super::desktop::preferences::detect()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_arch = "wasm32",
+        all(target_os = "windows", feature = "desktop")
+    )))]
+    {
+        SystemPreferences::default()
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use macos::{color_scheme, contrast, motion, transparency};
-
-#[cfg(all(
-    not(target_os = "macos"),
-    not(target_arch = "wasm32"),
-    feature = "desktop"
-))]
-pub(crate) use super::desktop::preferences::{color_scheme, motion};
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) use crate::web::preferences::{color_scheme, contrast, motion, transparency};
-
-#[cfg(all(
-    not(target_os = "macos"),
-    not(target_arch = "wasm32"),
-    not(feature = "desktop")
-))]
-pub(crate) fn color_scheme() -> crate::api::ColorScheme {
-    crate::api::ColorScheme::default()
+/// Where a renderer's system preferences come from, and how it learns that
+/// they changed: on Linux the portal's signal, on the web the media queries'
+/// `change` events, on Windows winit's theme event, and on macOS, which
+/// announces nothing it can observe safely, a reading on every frame and
+/// whenever the window is focused or shown.
+pub(crate) struct PreferenceSource {
+    #[cfg(target_os = "linux")]
+    portal: portal::Watcher,
+    #[cfg(target_arch = "wasm32")]
+    web: Option<crate::web::preferences::PreferenceWatcher>,
 }
 
-#[cfg(all(
-    not(target_os = "macos"),
-    not(target_arch = "wasm32"),
-    not(feature = "desktop")
-))]
-pub(crate) fn motion() -> crate::api::MotionPreference {
-    crate::api::MotionPreference::default()
-}
+impl PreferenceSource {
+    /// Starts reading. The Linux portal answers on a thread of its own, so a
+    /// renderer starts it before creating its GPU device and takes the
+    /// [`first_reading`](Self::first_reading) after.
+    pub(crate) fn start() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            portal: portal::Watcher::start(),
+            #[cfg(target_arch = "wasm32")]
+            web: None,
+        }
+    }
 
-// No native reader outside macOS reports these yet; they read as their
-// defaults.
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-pub(crate) fn transparency() -> crate::api::TransparencyPreference {
-    crate::api::TransparencyPreference::default()
-}
+    /// The system's preferences as a renderer starts. On Linux this waits for
+    /// the portal, at most `portal::FIRST_READING_TIMEOUT` after
+    /// [`start`](Self::start).
+    pub(crate) fn first_reading(&self) -> SystemPreferences {
+        #[cfg(target_os = "linux")]
+        {
+            self.portal.first_reading()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            detect()
+        }
+    }
 
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-pub(crate) fn contrast() -> crate::api::ContrastPreference {
-    crate::api::ContrastPreference::default()
+    /// Redraws `window` when the system announces a change, so a window that
+    /// is not drawing draws again and takes it.
+    pub(crate) fn watch(&mut self, window: &Arc<winit::window::Window>) {
+        #[cfg(target_os = "linux")]
+        {
+            let window = Arc::clone(window);
+            self.portal
+                .set_wake(Arc::new(move || window.request_redraw()));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let window = Arc::clone(window);
+            self.web = crate::web::preferences::PreferenceWatcher::new(move || {
+                window.request_redraw();
+            });
+        }
+        #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+        let _ = window;
+    }
+
+    /// A reading, at the start of a frame, if the system's preferences may
+    /// have changed since the last: once the portal or a media query has
+    /// announced a change, and on macOS every frame.
+    pub(crate) fn changed_reading(&self) -> Option<SystemPreferences> {
+        #[cfg(target_os = "linux")]
+        {
+            self.portal.take_change()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web
+                .as_ref()
+                .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
+                .then(detect)
+        }
+        #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+        {
+            POLLED.then(detect)
+        }
+    }
+
+    /// A reading when the window is focused or shown, where a change made
+    /// away from it shows only then (macOS).
+    pub(crate) fn reading_on_shown(&self) -> Option<SystemPreferences> {
+        POLLED.then(detect)
+    }
+
+    /// The reading once winit reports that the window's theme changed:
+    /// `last` with winit's colour scheme, or on macOS a whole reading, since
+    /// the theme event is when an appearance change shows.
+    pub(crate) fn reading_on_theme(
+        &self,
+        theme: winit::window::Theme,
+        last: SystemPreferences,
+    ) -> SystemPreferences {
+        if POLLED {
+            detect()
+        } else {
+            SystemPreferences {
+                color_scheme: ColorScheme::from_winit(theme),
+                ..last
+            }
+        }
+    }
 }
 
 /// The preferences a renderer acts on: the system's latest reading, with the

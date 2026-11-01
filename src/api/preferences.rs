@@ -35,9 +35,10 @@ pub enum ColorScheme {
 
 impl ColorScheme {
     /// Reads the system's colour scheme; [`Light`](Self::Light) where the
-    /// platform reports none.
+    /// platform reports none. The colour scheme of
+    /// [`SystemPreferences::detect`].
     pub fn detect() -> Self {
-        crate::platform::preferences::color_scheme()
+        crate::platform::preferences::detect().color_scheme
     }
 
     /// Returns `true` if this is the dark color scheme.
@@ -84,8 +85,9 @@ pub enum MotionPreference {
 impl MotionPreference {
     /// Reads the system's motion preference;
     /// [`NoPreference`](Self::NoPreference) where the platform reports none.
+    /// The motion of [`SystemPreferences::detect`].
     pub fn detect() -> Self {
-        crate::platform::preferences::motion()
+        crate::platform::preferences::detect().motion
     }
 
     /// Returns `true` if the user prefers reduced motion.
@@ -192,6 +194,12 @@ pub struct SystemPreferences {
 impl SystemPreferences {
     /// Reads every preference from the operating system or the browser. An
     /// axis the platform does not report reads as its default.
+    ///
+    /// Linux asks the XDG desktop portal over D-Bus and waits at most a
+    /// quarter of a second for its answer; with no portal, or none that
+    /// answers in time, every axis reads as its default. A
+    /// [`Renderer`](crate::Renderer) reads once as it starts and follows
+    /// changes from then on, so this is for code that draws without one.
     pub fn detect() -> Self {
         crate::platform::preferences::detect()
     }

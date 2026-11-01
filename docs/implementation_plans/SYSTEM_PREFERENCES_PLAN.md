@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–3 done (2026-10-30); slice 4 (lumina-ui) waits for the themes family, so slice 5 (Linux) is next.
+> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 4 (lumina-ui) waits for the themes family, slice 6 (Windows) is next.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -73,7 +73,7 @@ the same reads.
 |---|---|---|---|
 | macOS | `NSWorkspace.accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`; `AppleInterfaceStyle` from `NSUserDefaults` | none subscribed: re-read (below) | safe in objc2-app-kit / objc2-foundation 0.3 |
 | Windows | WinRT `UISettings` (`AnimationsEnabled`, `AdvancedEffectsEnabled`, colour values), `AccessibilitySettings::HighContrast` | their `…Changed` events | safe in `windows` 0.62 |
-| Linux | XDG portal `org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion` | `SettingChanged` | a `zbus` proxy, like the logind one; there is no transparency key, so Linux reports none |
+| Linux | XDG portal `org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion`; where a standard key is missing, the desktop's own through the same portal (slice 5) | `SettingChanged` | a `zbus` proxy, like the logind one; there is no transparency key, so Linux reports none |
 | Web | `matchMedia`: `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast` | each query's `change` event | `prefers-reduced-transparency` is not in every browser; absent reads as no preference |
 
 **macOS subscribes to nothing (decided 2026-10-28).** The change notification
@@ -193,8 +193,50 @@ follows the system with no further code.
 4. **lumina-ui** follows the renderer: the `reduce_motion` cache goes, and the
    theme follows the scheme and contrast. Lands after the themes family's
    conversion, which is changing `theme/mod.rs`.
-5. **Linux reader** (zbus portal proxy and `SettingChanged`). Verified on
-   KDE Plasma and GNOME: which portals answer `contrast` and `reduced-motion`.
+5. **Linux reader (done 2026-11-01)** and its watcher. As built:
+   - `platform/preferences/portal.rs` reads on every Linux build, not only
+     with `desktop`; zbus becomes a plain Linux dependency, already in every
+     default build through AccessKit and rfd. The `busctl` and `gsettings`
+     processes are gone, and `desktop/preferences.rs` holds only Windows.
+   - A `Watcher` reads on a thread of its own: rfd compiles zbus with tokio,
+     whose blocking calls panic on a thread already inside an app's tokio
+     runtime. It subscribes to `SettingChanged` before its `ReadAll`, so a
+     change between the two still arrives, and wakes the window on a change.
+     Dropping it closes a channel the thread races against the signals, and
+     joins the thread.
+   - The renderer starts the watcher before it creates its GPU device and
+     takes the first reading after, waiting at most `FIRST_READING_TIMEOUT`
+     (250 ms, in `LIMITS.md`) from the start. A cold portal answered in
+     89–112 ms and device creation took 177–187 ms on the same desktop, so a
+     working portal adds nothing to startup; a later answer arrives as a
+     change. `SystemPreferences::detect` reads through the same watcher.
+   - `PreferenceSource` (`platform/preferences`) now holds how every platform
+     learns of a change: the portal, the media queries, winit's theme event,
+     macOS's per-frame reading. The renderer keeps one field and no platform
+     `cfg` for it.
+   - Which portals answer what, from the backends' sources and this desktop's
+     bus: GNOME's added `contrast` (from `high-contrast`) in 2024 and
+     `reduced-motion` late in 2025; KDE's added `reduced-motion` (from
+     `AnimationDurationFactor` = 0) late in 2025 and has no `contrast`; the
+     GTK backend answers `color-scheme` and `contrast`, never
+     `reduced-motion`. **Decided (2026-11-01):** a standard key wins
+     wherever it is reported; where it is not, the desktop's own key from the
+     same portal stands in: GNOME's `enable-animations` (what its Reduce
+     Animation switch set, and what Firefox reads as reduced motion on GTK),
+     KDE's `AnimationDurationFactor`, GNOME's `high-contrast`. Standard keys
+     only would have read no preference for motion on every GNOME before 50.
+   - Checked live on KDE Plasma 6.8.2 (xdg-desktop-portal 1.22.1, `kde;gtk`
+     for Settings) with `per_edge_border_demo` idle: Light, Dark, Instant
+     animations and back each reached the renderer once, 0.10–0.19 ms after
+     the portal's signal. KDE's portal announces no change to
+     `AnimationDurationFactor`; the GTK backend's `enable-animations` changed
+     with it. GNOME not yet checked.
+   - Tests: the watcher against a fake portal over a socket pair: the first
+     reading, a change and its one wake, a restatement and an outranked key
+     waking nothing, a desktop's own key followed, a change during the read,
+     no portal and no bus answering at once, a reading past the timeout, a
+     drop mid-read; the keys and their precedence directly. Each fails with
+     its fix taken out.
 6. **Windows reader** (WinRT). Verified on Windows.
 
 `docs/analyses/UNSAFE_BOUNDARY.md` records the macOS decision with slice 2.

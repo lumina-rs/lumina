@@ -7,7 +7,9 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use crate::api::{ColorScheme, ContrastPreference, MotionPreference, TransparencyPreference};
+use crate::api::{
+    ColorScheme, ContrastPreference, MotionPreference, SystemPreferences, TransparencyPreference,
+};
 
 const DARK: &str = "(prefers-color-scheme: dark)";
 const REDUCED_MOTION: &str = "(prefers-reduced-motion: reduce)";
@@ -24,7 +26,16 @@ const QUERIES: [&str; 5] = [
     LESS_CONTRAST,
 ];
 
-pub(crate) fn color_scheme() -> ColorScheme {
+pub(crate) fn detect() -> SystemPreferences {
+    SystemPreferences {
+        color_scheme: color_scheme(),
+        motion: motion(),
+        transparency: transparency(),
+        contrast: contrast(),
+    }
+}
+
+fn color_scheme() -> ColorScheme {
     if matches(DARK) {
         ColorScheme::Dark
     } else {
@@ -32,7 +43,7 @@ pub(crate) fn color_scheme() -> ColorScheme {
     }
 }
 
-pub(crate) fn motion() -> MotionPreference {
+fn motion() -> MotionPreference {
     if matches(REDUCED_MOTION) {
         MotionPreference::Reduce
     } else {
@@ -42,7 +53,7 @@ pub(crate) fn motion() -> MotionPreference {
 
 /// A browser that does not know `prefers-reduced-transparency` matches it
 /// never, which reads as no preference.
-pub(crate) fn transparency() -> TransparencyPreference {
+fn transparency() -> TransparencyPreference {
     if matches(REDUCED_TRANSPARENCY) {
         TransparencyPreference::Reduce
     } else {
@@ -52,7 +63,7 @@ pub(crate) fn transparency() -> TransparencyPreference {
 
 /// `prefers-contrast: custom` (a forced palette the browser cannot place as
 /// more or less) reads as no preference.
-pub(crate) fn contrast() -> ContrastPreference {
+fn contrast() -> ContrastPreference {
     if matches(MORE_CONTRAST) {
         ContrastPreference::More
     } else if matches(LESS_CONTRAST) {

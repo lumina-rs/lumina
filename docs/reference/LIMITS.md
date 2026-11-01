@@ -1046,6 +1046,26 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `next_on_line`; its text, caret and word starts read the same.
 - **Tested by:** `a_long_row_is_published_as_runs_on_one_line`
 
+### `FIRST_READING_TIMEOUT`
+
+`src/platform/preferences/portal.rs`
+
+- **Value:** `Duration::from_millis(250)`
+- **Unit:** milliseconds, from the moment a renderer starts its preference watcher
+- **Bounds:** how long a renderer on Linux, or `SystemPreferences::detect`, waits for the XDG
+  desktop portal's first answer before it reads every display preference as its default
+- **Derived from:** a measurement on a KDE Plasma 6.8.2 desktop with xdg-desktop-portal 1.22.1: a
+  cold portal, started by D-Bus activation together with KDE's backend on a private bus, answered
+  `ReadAll` in 89, 97 and 112 ms; one already running answers in about 2 ms. 250 ms is a little
+  over twice the slowest cold start. A renderer starts the watcher before it creates its GPU device,
+  which took 177 to 187 ms on the same desktop with the shader cache warm, so a portal that answers
+  in time adds nothing to startup and one that hangs adds at most the rest of the 250 ms.
+- **Past it:** the renderer starts with every preference at its default. The portal's answer, when
+  it comes, arrives as a change: the window is woken and the next frame takes it, so the first
+  frames can draw light before a dark scheme reaches them. Nothing is dropped. `detect` returns the
+  defaults.
+- **Tested by:** `a_reading_past_the_timeout_arrives_as_a_change`
+
 ## Shared elements and transitions
 
 ### `SCREEN_TRANSITION_LAYER_SPAN`

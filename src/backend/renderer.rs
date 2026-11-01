@@ -461,6 +461,10 @@ pub struct Renderer<'window> {
     // over them.
     preferences: crate::platform::preferences::PreferenceState,
 
+    // Where the system's preferences come from and how a change to them is
+    // announced.
+    preference_source: crate::platform::preferences::PreferenceSource,
+
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
@@ -495,11 +499,6 @@ pub struct Renderer<'window> {
     // unsupported; insets read as zero).
     #[cfg(target_arch = "wasm32")]
     web_viewport: Option<crate::web::VisualViewportWatcher>,
-
-    // Media-query listeners that wake the window when a display preference
-    // changes (None until the window is set).
-    #[cfg(target_arch = "wasm32")]
-    web_preferences: Option<crate::web::preferences::PreferenceWatcher>,
 
     // On-demand font fallback (opt-in via `enable_font_fallback_with`).
     // Fetches font slices for codepoints that shape to `.notdef`; arrivals
@@ -707,6 +706,9 @@ impl<'window> Renderer<'window> {
             enable_feedback
         )
         .entered();
+        // Started before the device is created, so the Linux portal answers
+        // while the GPU starts rather than after it.
+        let preference_source = crate::platform::preferences::PreferenceSource::start();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
         let surface = instance.create_surface(window)?;
@@ -867,7 +869,7 @@ impl<'window> Renderer<'window> {
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
         let preferences =
-            crate::platform::preferences::PreferenceState::new(crate::SystemPreferences::detect());
+            crate::platform::preferences::PreferenceState::new(preference_source.first_reading());
         compositor.set_preferences(preferences.effective());
 
         // Enable automatic occlusion culling by default
@@ -926,6 +928,7 @@ impl<'window> Renderer<'window> {
             #[cfg(not(feature = "text"))]
             text_measurer: None,
             preferences,
+            preference_source,
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
@@ -940,8 +943,6 @@ impl<'window> Renderer<'window> {
             web_a11y: None,
             #[cfg(target_arch = "wasm32")]
             web_viewport: None,
-            #[cfg(target_arch = "wasm32")]
-            web_preferences: None,
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             a11y_bridge: None,
             #[cfg(feature = "hdr")]
@@ -970,17 +971,12 @@ impl<'window> Renderer<'window> {
             self.textures
                 .set_redraw_waker(Arc::new(move || wake.request_redraw()));
         }
+        self.preference_source.watch(&window);
         self.window = Some(window);
         #[cfg(target_arch = "wasm32")]
         {
             self.init_web_ime();
             self.init_web_a11y();
-            let wake = self.window.clone();
-            self.web_preferences = crate::web::preferences::PreferenceWatcher::new(move || {
-                if let Some(window) = &wake {
-                    window.request_redraw();
-                }
-            });
         }
         // Font fallback may have been enabled before the window existed
         // (setup callbacks often run first) — its wake-on-arrival hook
@@ -1657,24 +1653,10 @@ impl<'window> Renderer<'window> {
         self.preferences().color_scheme
     }
 
-    /// Whether a reading might differ from the last: on every frame where the
-    /// platform announces no change (macOS), and on the web once a media
-    /// query has.
-    fn preferences_may_have_changed(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        if self
-            .web_preferences
-            .as_ref()
-            .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
-        {
-            return true;
-        }
-        crate::platform::preferences::POLLED
-    }
-
-    /// Reads the system's preferences again and acts on them if they changed.
-    fn refresh_preferences(&mut self) {
-        if self.preferences.observe(crate::SystemPreferences::detect()) {
+    /// Takes `reading` as the system's preferences and acts on them if the
+    /// effective preferences changed.
+    fn observe_preferences(&mut self, reading: crate::SystemPreferences) {
+        if self.preferences.observe(reading) {
             self.apply_preferences();
         }
     }
@@ -1787,26 +1769,19 @@ impl<'window> Renderer<'window> {
                 true
             }
             winit::event::WindowEvent::ThemeChanged(theme) => {
-                if crate::platform::preferences::POLLED {
-                    self.refresh_preferences();
-                } else {
-                    let reading = crate::SystemPreferences {
-                        color_scheme: crate::ColorScheme::from_winit(*theme),
-                        ..self.preferences.system()
-                    };
-                    if self.preferences.observe(reading) {
-                        self.apply_preferences();
-                    }
-                }
+                let reading = self
+                    .preference_source
+                    .reading_on_theme(*theme, self.preferences.system());
+                self.observe_preferences(reading);
                 true
             }
             // The app's events too; where the platform announces no change,
             // they are when a change made away from the window shows.
             winit::event::WindowEvent::Focused(true)
-            | winit::event::WindowEvent::Occluded(false)
-                if crate::platform::preferences::POLLED =>
-            {
-                self.refresh_preferences();
+            | winit::event::WindowEvent::Occluded(false) => {
+                if let Some(reading) = self.preference_source.reading_on_shown() {
+                    self.observe_preferences(reading);
+                }
                 false
             }
             _ => false,
@@ -2612,8 +2587,8 @@ impl<'window> Renderer<'window> {
         if let Some(refusal) = &self.resize_refusal {
             return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
         }
-        if self.preferences_may_have_changed() {
-            self.refresh_preferences();
+        if let Some(reading) = self.preference_source.changed_reading() {
+            self.observe_preferences(reading);
         }
         // Acquire surface texture upfront
         let output = match self.surface.get_current_texture() {

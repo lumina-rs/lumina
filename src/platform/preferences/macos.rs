@@ -7,9 +7,20 @@
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSUserDefaults};
 
-use crate::api::{ColorScheme, ContrastPreference, MotionPreference, TransparencyPreference};
+use crate::api::{
+    ColorScheme, ContrastPreference, MotionPreference, SystemPreferences, TransparencyPreference,
+};
 
-pub(crate) fn color_scheme() -> ColorScheme {
+pub(crate) fn detect() -> SystemPreferences {
+    SystemPreferences {
+        color_scheme: color_scheme(),
+        motion: motion(),
+        transparency: transparency(),
+        contrast: contrast(),
+    }
+}
+
+fn color_scheme() -> ColorScheme {
     // "Dark" in dark mode; absent in light mode.
     let style = NSUserDefaults::standardUserDefaults()
         .stringForKey(&NSString::from_str("AppleInterfaceStyle"));
@@ -20,7 +31,7 @@ pub(crate) fn color_scheme() -> ColorScheme {
     }
 }
 
-pub(crate) fn motion() -> MotionPreference {
+fn motion() -> MotionPreference {
     if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
         MotionPreference::Reduce
     } else {
@@ -28,7 +39,7 @@ pub(crate) fn motion() -> MotionPreference {
     }
 }
 
-pub(crate) fn transparency() -> TransparencyPreference {
+fn transparency() -> TransparencyPreference {
     if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency() {
         TransparencyPreference::Reduce
     } else {
@@ -37,7 +48,7 @@ pub(crate) fn transparency() -> TransparencyPreference {
 }
 
 /// macOS offers more contrast, never less.
-pub(crate) fn contrast() -> ContrastPreference {
+fn contrast() -> ContrastPreference {
     if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast() {
         ContrastPreference::More
     } else {

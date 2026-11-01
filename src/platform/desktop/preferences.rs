@@ -1,11 +1,17 @@
-//! Desktop readers for the user's display preferences, one function per axis
-//! and operating system. [`crate::platform::preferences`] chooses among them.
+//! Windows readers for the user's display preferences: the colour scheme and
+//! motion from the registry. Transparency and contrast read as their defaults.
 
-use crate::api::{ColorScheme, MotionPreference};
+use crate::api::{ColorScheme, MotionPreference, SystemPreferences};
 
-// --- Windows implementation ---
-#[cfg(target_os = "windows")]
-pub(crate) fn color_scheme() -> ColorScheme {
+pub(crate) fn detect() -> SystemPreferences {
+    SystemPreferences {
+        color_scheme: color_scheme(),
+        motion: motion(),
+        ..SystemPreferences::default()
+    }
+}
+
+fn color_scheme() -> ColorScheme {
     use std::process::Command;
 
     // Query the registry for AppsUseLightTheme
@@ -33,8 +39,7 @@ pub(crate) fn color_scheme() -> ColorScheme {
     }
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn motion() -> MotionPreference {
+fn motion() -> MotionPreference {
     use std::process::Command;
 
     // Query the registry for animation settings
@@ -61,151 +66,4 @@ pub(crate) fn motion() -> MotionPreference {
         }
         _ => MotionPreference::NoPreference,
     }
-}
-
-// --- Linux implementation ---
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-pub(crate) fn color_scheme() -> ColorScheme {
-    use std::process::Command;
-
-    // Try XDG Desktop Portal first (works in Flatpak and modern desktops)
-    // The portal returns: 0 = no preference, 1 = dark, 2 = light
-    let portal_result = Command::new("busctl")
-        .args([
-            "--user",
-            "call",
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-            "Read",
-            "ss",
-            "org.freedesktop.appearance",
-            "color-scheme",
-        ])
-        .output();
-
-    if let Ok(output) = portal_result
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // Portal returns variant containing uint32 value
-        // 1 = prefer dark, 2 = prefer light, 0 = no preference
-        if stdout.contains("1") && !stdout.contains("2") {
-            return ColorScheme::Dark;
-        }
-    }
-
-    // Fallback: Check GTK theme name for "dark" suffix
-    let gtk_result = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
-        .output();
-
-    if let Ok(output) = gtk_result
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
-        if stdout.contains("dark") {
-            return ColorScheme::Dark;
-        }
-    }
-
-    ColorScheme::Light
-}
-
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-pub(crate) fn motion() -> MotionPreference {
-    use std::process::Command;
-
-    // Try XDG Desktop Portal for reduce-motion preference (if available)
-    // Note: This is a newer portal interface, may not be widely supported yet
-    let portal_result = Command::new("busctl")
-        .args([
-            "--user",
-            "call",
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-            "Read",
-            "ss",
-            "org.gnome.desktop.interface",
-            "enable-animations",
-        ])
-        .output();
-
-    if let Ok(output) = portal_result
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // If animations are disabled (false), user prefers reduced motion
-        if stdout.contains("false") {
-            return MotionPreference::Reduce;
-        }
-    }
-
-    // Fallback: Check GTK enable-animations setting
-    let gtk_result = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-        .output();
-
-    if let Ok(output) = gtk_result
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.trim() == "false" {
-            return MotionPreference::Reduce;
-        }
-    }
-
-    MotionPreference::NoPreference
-}
-
-// --- FreeBSD/OpenBSD/NetBSD implementation ---
-#[cfg(any(
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-pub(crate) fn color_scheme() -> ColorScheme {
-    // BSD systems typically use similar desktop environments as Linux
-    // For now, default to light mode
-    // TODO: Implement XDG portal detection similar to Linux
-    ColorScheme::Light
-}
-
-#[cfg(any(
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-pub(crate) fn motion() -> MotionPreference {
-    MotionPreference::NoPreference
-}
-
-// --- Fallback for other platforms ---
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly",
-    target_arch = "wasm32"
-)))]
-pub(crate) fn color_scheme() -> ColorScheme {
-    ColorScheme::Light
-}
-
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly",
-    target_arch = "wasm32"
-)))]
-pub(crate) fn motion() -> MotionPreference {
-    MotionPreference::NoPreference
 }
