@@ -14790,3 +14790,44 @@ mod design_tokens {
         assert_eq!(hover, Some([30.0; 4]));
     }
 }
+
+/// A press under the pointer takes the press's adjustments, as its colours
+/// replace the hover's: its brightness and opacity replace the hover's
+/// rather than landing on the fill the hover already adjusted.
+#[test]
+fn a_pressed_state_replaces_the_hovers_adjustments() {
+    use crate::api::{StyleOverride, Transition};
+
+    let base = Color::srgb(0.2, 0.4, 0.6);
+    let hover = StyleOverride::new().brightness(0.2).opacity(0.5);
+    let press = StyleOverride::new().brightness(-0.2).opacity(0.8);
+    let view = View::new()
+        .key("button")
+        .style(Style::new().width(100.0).height(40.0).background(base))
+        .hover_style(hover.clone())
+        .pressed_style(press.clone());
+    let id = view.id();
+    let mut tree = ViewTree::new(view).expect("tree");
+    tree.compute_layout(100.0, 40.0).expect("layout");
+
+    let mut state = InteractionContext::new();
+    state.init_animations_from_tree(&tree, Transition::SMOOTH);
+    state.set_hovered(Some("button"));
+    state.set_pressed("button", true);
+    state.settle_animations();
+
+    let style = tree.compute_effective_style(tree.view_at(id).expect("view"), &state);
+    let pressed_alone = Style::new().background(base).apply_override(&press, 1.0);
+    assert_eq!(style.background, pressed_alone.background);
+    assert_eq!(style.opacity, 0.8);
+
+    // Halfway into the press each adjustment is halfway from the hover's:
+    // brightness between +0.2 and -0.2 is none, opacity 0.65.
+    let mut halfway = Style::new().background(base);
+    Adjustments::NONE
+        .then(&hover, 1.0)
+        .then(&press, 0.5)
+        .apply(&mut halfway);
+    assert_eq!(halfway.background, base);
+    assert!((halfway.opacity - 0.65).abs() < 1e-6, "{}", halfway.opacity);
+}

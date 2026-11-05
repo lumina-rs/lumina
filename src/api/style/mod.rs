@@ -20,5 +20,6 @@ pub use enums::{
     JustifyContent, Overflow, Position, TextureId,
 };
 pub use grid::{GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
+pub(crate) use style::Adjustments;
 pub use style::Style;
 pub use style_override::StyleOverride;

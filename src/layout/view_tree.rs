@@ -28,7 +28,7 @@ use super::types::{
 };
 use super::view_tree_hit_test;
 use crate::api::events::{Modifiers, ScrollPhase};
-use crate::api::{MotionPreference, Overflow, Quad, Style, View, ViewId};
+use crate::api::{Adjustments, MotionPreference, Overflow, Quad, Style, View, ViewId};
 
 // ==========================================================================
 // Platform Defaults
@@ -3696,7 +3696,9 @@ impl ViewTree {
             && let Some(anim_state) = state.get_animation(key)
         {
             // Value-driven override first (lowest precedence), then the
-            // states in CSS-specificity order: later overrides earlier.
+            // states in CSS-specificity order: later overrides earlier. The
+            // relative adjustments are overridden the same way, so they fold
+            // as values and land once, on the style the states resolve.
             let overrides = [
                 (&interactive.value, anim_state.value.position()),
                 (&interactive.selected, anim_state.selected.position()),
@@ -3705,15 +3707,20 @@ impl ViewTree {
                 (&interactive.pressed, anim_state.pressed.position()),
                 (&interactive.disabled, anim_state.disabled.position()),
             ];
+            let mut adjustments = Adjustments::NONE;
             for (over, t) in overrides {
                 if let Some(over) = over {
                     style = Some(
                         style
                             .as_ref()
                             .unwrap_or(&view.style)
-                            .apply_override(over, t),
+                            .with_override_values(over, t),
                     );
+                    adjustments = adjustments.then(over, t);
                 }
+            }
+            if let Some(style) = style.as_mut() {
+                adjustments.apply(style);
             }
         }
 

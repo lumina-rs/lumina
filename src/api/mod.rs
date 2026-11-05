@@ -102,6 +102,7 @@ pub use shape::{
 };
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
+pub(crate) use style::Adjustments;
 pub use style::{
     AlignContent, AlignItems, BlendMode, Dimension, Display, FlexDirection, GridAutoFlow,
     GridPlacement, GridTrack, ImageFit, JustifyContent, Overflow, Position, RepeatCount, Style,

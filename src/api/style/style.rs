@@ -2889,6 +2889,16 @@ impl Style {
     /// let style_1 = base.apply_override(&hover, 1.0);
     /// ```
     pub fn apply_override(&self, override_style: &StyleOverride, t: f32) -> Style {
+        let mut result = self.with_override_values(override_style, t);
+        Adjustments::NONE.then(override_style, t).apply(&mut result);
+        result
+    }
+
+    /// [`apply_override`](Self::apply_override) without its
+    /// [`Adjustments`]: every property the override sets a value for, blended
+    /// toward that value by `t`. A chain of overrides applies these one after
+    /// another and folds the adjustments separately.
+    pub(crate) fn with_override_values(&self, override_style: &StyleOverride, t: f32) -> Style {
         let mut result = self.clone();
 
         // Visual properties
@@ -2969,42 +2979,6 @@ impl Style {
                 None if t > 0.0 => Some(tc),
                 None => None,
             };
-        }
-
-        // Color adjustments (brightness/saturation applied to the fill:
-        // background and any gradient the view fills with)
-        if let Some(brightness) = override_style.brightness {
-            // Interpolate brightness adjustment (0.0 = no change)
-            let adj = brightness * t;
-            if adj != 0.0 {
-                adjust_brightness(&mut result.background, adj);
-                if result.gradient_enabled {
-                    adjust_brightness(&mut result.gradient_start, adj);
-                    adjust_brightness(&mut result.gradient_end, adj);
-                }
-                if let Some(gradient) = result.inline_gradient.as_mut() {
-                    adjust_gradient_brightness(gradient, adj);
-                }
-                if let Some(gradient) = result.border_gradient.as_mut() {
-                    adjust_gradient_brightness(gradient, adj);
-                }
-            }
-        }
-        if let Some(saturation) = override_style.saturation {
-            // Interpolate toward target saturation
-            let sat = lerp_f32(1.0, saturation, t);
-            let gray = result.background.r * 0.299
-                + result.background.g * 0.587
-                + result.background.b * 0.114;
-            result.background.r = lerp_f32(gray, result.background.r, sat);
-            result.background.g = lerp_f32(gray, result.background.g, sat);
-            result.background.b = lerp_f32(gray, result.background.b, sat);
-        }
-
-        // Override opacity stacks on the base opacity.
-        if let Some(override_opacity) = override_style.opacity {
-            let target = result.opacity * override_opacity;
-            result.opacity = lerp_f32(result.opacity, target, t);
         }
 
         // Backdrop blur
@@ -3402,6 +3376,74 @@ fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
     c.g.to_bits().hash(hasher);
     c.b.to_bits().hash(hasher);
     c.a.to_bits().hash(hasher);
+}
+
+/// The adjustments an override makes relative to the style it lands on:
+/// brightness and saturation on the fill, and a factor on the opacity.
+///
+/// Each is a value a later state replaces, as a later state replaces a
+/// colour, so a chain of state overrides folds them with
+/// [`then`](Self::then) and applies them once, to the style the chain
+/// resolves. Applied per override instead, a press would darken the
+/// fill its hover had already lightened.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Adjustments {
+    /// Toward white (positive) or black (negative); 0 changes nothing.
+    brightness: f32,
+    /// 0 is grey, 1 changes nothing.
+    saturation: f32,
+    /// Multiplies the style's own opacity; 1 changes nothing.
+    opacity: f32,
+}
+
+impl Adjustments {
+    /// The adjustments of no override.
+    pub(crate) const NONE: Self = Self {
+        brightness: 0.0,
+        saturation: 1.0,
+        opacity: 1.0,
+    };
+
+    /// These adjustments with `over`'s blended over them by `t`: each one it
+    /// sets moves from its value here toward its own.
+    pub(crate) fn then(self, over: &StyleOverride, t: f32) -> Self {
+        let toward = |from: f32, to: Option<f32>| to.map_or(from, |to| lerp_f32(from, to, t));
+        Self {
+            brightness: toward(self.brightness, over.brightness),
+            saturation: toward(self.saturation, over.saturation),
+            opacity: toward(self.opacity, over.opacity),
+        }
+    }
+
+    /// Applies these adjustments to `style`: brightness to its background
+    /// and every gradient it fills with, saturation to its background, and
+    /// the factor to its opacity.
+    pub(crate) fn apply(self, style: &mut Style) {
+        let adj = self.brightness;
+        if adj != 0.0 {
+            adjust_brightness(&mut style.background, adj);
+            if style.gradient_enabled {
+                adjust_brightness(&mut style.gradient_start, adj);
+                adjust_brightness(&mut style.gradient_end, adj);
+            }
+            if let Some(gradient) = style.inline_gradient.as_mut() {
+                adjust_gradient_brightness(gradient, adj);
+            }
+            if let Some(gradient) = style.border_gradient.as_mut() {
+                adjust_gradient_brightness(gradient, adj);
+            }
+        }
+        if self.saturation != 1.0 {
+            let sat = self.saturation;
+            let gray = style.background.r * 0.299
+                + style.background.g * 0.587
+                + style.background.b * 0.114;
+            style.background.r = lerp_f32(gray, style.background.r, sat);
+            style.background.g = lerp_f32(gray, style.background.g, sat);
+            style.background.b = lerp_f32(gray, style.background.b, sat);
+        }
+        style.opacity *= self.opacity;
+    }
 }
 
 /// Lightens (`adj > 0`, toward white) or darkens (`adj < 0`, toward black)
