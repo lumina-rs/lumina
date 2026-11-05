@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 4 (lumina-ui) waits for the themes family, slice 6 (Windows) is next.
+> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 6 (Windows) built 2026-11-05 and type-checked, its tests and live check owed on Windows; slice 4 (lumina-ui) waits for the themes family.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -237,6 +237,49 @@ follows the system with no further code.
      no portal and no bus answering at once, a reading past the timeout, a
      drop mid-read; the keys and their precedence directly. Each fails with
      its fix taken out.
-6. **Windows reader** (WinRT). Verified on Windows.
+6. **Windows reader (built 2026-11-05; not yet run on Windows).** As built:
+   - `platform/preferences/winrt.rs` reads every axis in process through
+     `windows` 0.62's safe WinRT bindings, on every Windows build, not only
+     with `desktop`; `desktop/preferences.rs` and its `reg` processes are
+     gone. `windows` was already in every Windows build through wgpu's DX12
+     backend and AccessKit; lumina turns on `Foundation`, `UI` and
+     `UI_ViewManagement`.
+   - The colour scheme is the test Microsoft documents for desktop apps: dark
+     where `UISettings::GetColorValue(Foreground)` is light (`IsColorLight`,
+     2R + 5G + B above 8 × 128). Motion is `AnimationsEnabled` (Settings'
+     Animation effects), transparency `AdvancedEffectsEnabled` (Transparency
+     effects), contrast `AccessibilitySettings::HighContrast` (a contrast
+     theme is on), reported as `More` as the non-goals have it. An axis whose
+     call fails reads as its default.
+   - A `Watcher` subscribes to `ColorValuesChanged`,
+     `AdvancedEffectsEnabledChanged`, `AnimationsEnabledChanged` (Windows 10
+     2004 on) and `HighContrastChanged`; the renderer's first reading comes
+     after, so a change between the two is followed. The system raises them
+     on threads of its own. Each handler takes a whole reading there, under
+     the watcher's lock so that of two racing events the later reading is
+     kept, and wakes the window only when the reading differs; a frame takes
+     the change without a WinRT call. Every handler reads every axis, because
+     which events a desktop app is sent for a switch is the system's choice.
+     Handlers read through settings objects of their own, so none keeps alive
+     the object it is registered on; dropping the watcher removes them.
+   - Nothing reads on focus or per frame: every axis has its own event on
+     every supported Windows.
+   - winit's `ThemeChanged` takes a whole reading rather than winit's scheme:
+     winit reads light under every contrast theme
+     (`should_apps_use_dark_mode() && !is_high_contrast()`, through an
+     undocumented uxtheme ordinal), and the scheme keeps one source.
+   - Tests: the scheme test at its threshold and by its weights; a changed
+     reading waking once and taken once, a restatement waking nothing, the
+     owner's reading leaving no change to report; a watcher subscribing to all
+     four events and reading what `detect` reads. They run only on Windows:
+     CI's Windows job compiles them (`clippy --all-targets`) and runs none.
+   - **Owed on Windows before it merges:** `cargo test --features testing
+     --lib platform::preferences`, each test failing with its fix taken out.
+     Then, with an idle example unfocused under `RUST_LOG=lumina=info`:
+     Light/Dark, Transparency effects, Animation effects, and a dark and a
+     light contrast theme, each reaching the renderer once. Note which events
+     fire for which switch, what the scheme reads under a dark contrast theme
+     (browsers' `prefers-color-scheme` follows the theme's canvas there), and
+     what the first reading adds to startup.
 
 `docs/analyses/UNSAFE_BOUNDARY.md` records the macOS decision with slice 2.
