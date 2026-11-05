@@ -311,7 +311,7 @@ Capture:
 
 Every PR must:
 1. Run `cargo test --features golden-tests` and `cargo test --features "golden-tests,example-scenes" --test example_smoke_tests`.
-2. If any goldens change, visually inspect each diff before regenerating with `UPDATE_GOLDEN=1`.
+2. If any scene moves, run `scripts/review_renders.sh` and judge each moved render before accepting it.
 3. Per CLAUDE.md feedback (`feedback_golden_images.md`): regenerate and visually verify after visual-pipeline changes even if no golden file changed.
 
 ---

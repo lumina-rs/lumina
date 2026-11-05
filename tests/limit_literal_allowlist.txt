@@ -26,6 +26,5 @@ src/math/sdf.rs | sd_ellipse | for _ in 0..8  # Newton steps to the nearest boun
 src/math/sdf.rs | sdf_corner_cubic | for _ in 0..12  # bisection halvings: the corner parameter to 2⁻¹², then distance to the chord
 src/math/timing.rs | CubicBezier::solve_for_x | for _ in 0..8  # Newton steps before the bisection fallback finishes the solve
 src/math/timing.rs | CubicBezier::subdivide_for_x | for _ in 0..20  # 20 bisection halvings: 2⁻²⁰ in t, under the 1e-6 tolerance
-src/testing/golden.rs | GoldenTest::save_diff_image | .min(100)  # a diff image's highlight colour: differing pixels kept red
 src/text/undo.rs | UndoManager::new | .min(64)  # a with_capacity hint; the stack grows to max_history past it
 src/tools/timeline_overlay.rs | TimelineOverlay::update_layout | .max(50.0)  # a layout minimum, in logical px, for the timeline track

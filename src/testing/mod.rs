@@ -11,8 +11,6 @@
 //! - [`capture`]: collects a render for review when `LUMINA_RENDER_DIR` is
 //!   set, and [`write_review_page`] shows what changed between two runs
 //!   (`scripts/review_renders.sh` makes both and calls it)
-//! - [`GoldenTest`]: stored-image comparison, which lumina's own tests no
-//!   longer use; lumina-ui's still do
 //! - [`TestSceneBuilder`]: Factory for creating common test scenes
 //! - [`BlurQualityAnalyzer`]: Blur quality analysis (halo detection, etc.)
 //! - [`Probe`], [`ProbeRenderer`], [`FitReport`]: the glass probe suite, its
@@ -39,7 +37,6 @@
 mod blur_quality;
 mod compositor_harness;
 mod fit_report;
-mod golden;
 #[cfg(test)]
 mod no_text_parity_tests;
 mod probe;
@@ -47,15 +44,12 @@ mod probe_render;
 mod reftest;
 mod review;
 mod scene_builder;
+mod ssim;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
 pub use compositor_harness::{CompositorHarnessError, CompositorTestHarness};
 pub use fit_report::{
     FitError, FitReport, FitRow, FitStats, Frame, compare_region, compare_region_excluding,
-};
-pub use golden::{
-    BaselineProvenance, ComparisonResult, GoldenTest, GoldenTestError, compute_ssim,
-    update_golden_requested,
 };
 pub use probe::{Probe, ProbeImage};
 pub use probe_render::{ElementRect, PixelRect, ProbeGeometry, ProbeRenderError, ProbeRenderer};
@@ -65,3 +59,4 @@ pub use review::{
     record_renderer, render_dir, write_review_page,
 };
 pub use scene_builder::TestSceneBuilder;
+pub use ssim::compute_ssim;
