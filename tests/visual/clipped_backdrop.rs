@@ -14,9 +14,9 @@ use crate::common::frame::Frame;
 use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
 use lumina::layout::ClippedQuadGroup;
-use lumina::math::sdf::sd_rounded_box;
+use lumina::math::sdf::{sd_rounded_box, sd_rounded_box_smooth};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
-use lumina::{ColorScheme, GlassVariant};
+use lumina::{BackdropConfig, ColorScheme, GlassVariant};
 
 pub(crate) const W: u32 = 400;
 pub(crate) const H: u32 = 300;
@@ -242,6 +242,145 @@ fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
         );
     }
 }
+
+/// The presets that frost what lies behind them, each as a panel over the
+/// checkerboard: every pixel past the panel is the bare checkerboard's, and
+/// the panel changes what it covers. The liquid glass lens magnifies: along
+/// the row through its centre, the cell under the centre spans more than its
+/// own width. How each preset looks is for review.
+#[test]
+#[ignore = "requires GPU backend"]
+fn backdrop_presets_draw_only_their_panel() {
+    let mut harness = harness();
+    let bare = bare(&mut harness);
+    for (name, preset) in [
+        (
+            "clipped_backdrop/preset_holographic",
+            Material::holographic(),
+        ),
+        (
+            "clipped_backdrop/preset_liquid_glass_lens",
+            Material::liquid_glass_lens(),
+        ),
+    ] {
+        // Measured on the corners the preset draws, which smoothing fills out
+        // past a circular arc.
+        let smoothing = preset.quad().corner_smoothing;
+        let distance = |x: u32, y: u32| {
+            let p = [
+                x as f32 + 0.5 - (PANEL.x + PANEL.width / 2.0),
+                y as f32 + 0.5 - (PANEL.y + PANEL.height / 2.0),
+            ];
+            let half = [PANEL.width / 2.0, PANEL.height / 2.0];
+            sd_rounded_box_smooth(p, half, [PANEL.radius; 4], smoothing)
+        };
+        let mut quads = checkerboard();
+        quads.push(
+            Quad::new()
+                .at(PANEL.x, PANEL.y)
+                .z(1.0)
+                .size(PANEL.width, PANEL.height)
+                .corner_radius(PANEL.radius)
+                .with_material(preset),
+        );
+        let frame = render(&mut harness, &[group(quads)]);
+        frame.capture(name);
+        assert_same_where(
+            &frame,
+            &bare,
+            |x, y| distance(x, y) > CLEAR_OF_EDGE,
+            &format!("{name}: outside the panel"),
+        );
+        let changed = frame
+            .coordinates()
+            .filter(|&(x, y)| distance(x, y) < -CLEAR_OF_EDGE && frame.at(x, y) != bare.at(x, y))
+            .count();
+        assert!(
+            changed > 10_000,
+            "{name} changes its panel: {changed} pixels"
+        );
+
+        if name.ends_with("liquid_glass_lens") {
+            assert_eq!(cell_span(&bare), CELL, "the bare cell spans its width");
+            // The same lens with its displacement off: the frost and the
+            // rim alone, which shift the crossings a little on their own.
+            let lens = Material::liquid_glass_lens();
+            let mut flat = BackdropConfig::from_material(lens.quad());
+            flat.displacement_strength = 0.0;
+            flat.displacement_edge_strength = 0.0;
+            let mut unbent = checkerboard();
+            unbent.push(
+                Quad::new()
+                    .at(PANEL.x, PANEL.y)
+                    .z(1.0)
+                    .size(PANEL.width, PANEL.height)
+                    .corner_radius(PANEL.radius)
+                    .with_material(lens.clone().backdrop_blur(flat)),
+            );
+            let unbent = cell_span(&render(&mut harness, &[group(unbent)]));
+            // The lens's centre magnification, as the shader documents it: a
+            // parabolic profile, `1 + (ior - 1) strength (1 - r²) / 2` at `r`
+            // of the half width from the centre. A cell edge half a cell out
+            // shows at the point p that maps back to it, p = CELL/2 · mag(p),
+            // so each crossing moves out by p - CELL/2.
+            let q = lens.quad();
+            let magnification = |p: f32| {
+                let r = p / (PANEL.width / 2.0);
+                let height = (1.0 - r * r).max(0.0);
+                1.0 + (q.displacement_ior - 1.0) * q.displacement_strength * height / 2.0
+            };
+            let mut edge = CELL / 2.0;
+            for _ in 0..8 {
+                edge = CELL / 2.0 * magnification(edge);
+            }
+            let expected = 2.0 * (edge - CELL / 2.0);
+            assert!(
+                expected > 1.0,
+                "the preset magnifies visibly: {expected} px"
+            );
+            let grown = cell_span(&frame) - unbent;
+            assert!(
+                (grown - expected).abs() <= 1.0,
+                "the lens grows the cell under its centre by {grown} px; its magnification \
+                 grows it by {expected}"
+            );
+        }
+    }
+}
+
+/// How wide the checkerboard cell under the panel's centre reads along the
+/// row through it: the distance between the points either side where the
+/// row, in green, crosses halfway from the centre's level to the darkest the
+/// panel shows on that side. A blur moves neither crossing, since a square
+/// wave blurred crosses halfway at its edges; a lens that magnifies moves
+/// both out.
+fn cell_span(frame: &Frame) -> f32 {
+    let cx = (PANEL.x + PANEL.width / 2.0) as u32;
+    let y = (PANEL.y + PANEL.height / 2.0) as u32;
+    let level = |x: u32| f32::from(frame.at(x, y)[1]);
+    let centre = level(cx);
+    let inner = (PANEL.x + PANEL_EDGE) as u32..(PANEL.x + PANEL.width - PANEL_EDGE) as u32;
+    let crossing = |side: std::ops::Range<u32>, toward: i32| {
+        let trough = side.clone().map(level).fold(f32::MAX, f32::min);
+        let mid = (centre + trough) / 2.0;
+        let mut x = cx;
+        while level(x.saturating_add_signed(toward)) > mid {
+            x = x.saturating_add_signed(toward);
+            assert!(
+                side.contains(&x),
+                "the row crosses halfway inside the panel"
+            );
+        }
+        let next = x.saturating_add_signed(toward);
+        let (a, b) = (level(x), level(next));
+        x as f32 + 0.5 + toward as f32 * (a - mid) / (a - b)
+    };
+    crossing(cx..inner.end, 1) - crossing(inner.start..cx, -1)
+}
+
+/// How far in from a panel's edge its own rim and bevel stop shaping what it
+/// shows of the row through its centre.
+const PANEL_EDGE: f32 = 16.0;
 
 /// Text through the clipped backdrop path.
 ///
