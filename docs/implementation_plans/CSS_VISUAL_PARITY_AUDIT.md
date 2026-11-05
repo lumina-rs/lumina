@@ -107,7 +107,7 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
 | `overflow: hidden` (axis-aligned) | ✅ | `view_tree_render.rs:582` | |
-| **Rounded-rect clip of children** | ⚠️ | alpha-mask auto-promo `view_tree_render.rs:625`; **but** live stencil path bug | `tests/overflow_clip_corner_radius.rs:6–8`: live `render_clipped_quads` drops children; headless works — **fix this** |
+| **Rounded-rect clip of children** | ⚠️ | alpha-mask auto-promo `view_tree_render.rs:625`; **but** live stencil path bug | `tests/visual/overflow_clip_corner_radius.rs:6–8`: live `render_clipped_quads` drops children; headless works — **fix this** |
 | `clip-path` inset/circle/ellipse/polygon | ✅ | `clip_shape: Option<Shape>` `style.rs:366`; `shape.rs` | |
 | Arbitrary SDF / per-corner clip | ✅➕ | `sdf.wgsl` | richer than `clip-path` |
 | `clip-path: path()` (SVG path) | ❌ | — | only predefined shapes |
@@ -162,7 +162,7 @@ SDF (option space + triggers tracked in `docs/analyses/PATH_GENERALITY.md`); ful
 layered-background model.
 
 **Bug to fix regardless of features:** rounded-rect child clipping disappears on the
-**live** render path (`tests/overflow_clip_corner_radius.rs:6–8`). This is a
+**live** render path (`tests/visual/overflow_clip_corner_radius.rs:6–8`). This is a
 parity-table ✅ feature that silently fails in production — highest-priority correctness
 item.
 

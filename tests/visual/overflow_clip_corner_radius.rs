@@ -91,6 +91,8 @@ fn overflow_hidden_corner_radius_clips_child_headless() {
     tree.compute_layout(W as f32, H as f32).unwrap();
 
     let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    lumina::testing::capture("overflow_clip_corner_radius/clips_child", &pixels, W, H)
+        .expect("capture");
 
     // The container is centered: at (10, 10) with size 180x80 in a 200x100 viewport.
     // The child fills the container with red. Corners should be clipped (black).
@@ -312,6 +314,13 @@ fn overflow_hidden_corner_radius_at_scale_2() {
 
     queue.submit(std::iter::once(encoder.finish()));
     let pixels = ctx.read_pixels().expect("read_pixels");
+    lumina::testing::capture(
+        "overflow_clip_corner_radius/clips_child_2x",
+        &pixels,
+        phys_w,
+        phys_h,
+    )
+    .expect("capture");
 
     // At 2x scale, the container is at physical (20, 20) with size 360x160.
     // Center of the physical viewport should be red.
@@ -428,6 +437,8 @@ fn number_input_buttons_visible_headless() {
     let pixels = ctx
         .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
+    lumina::testing::capture("overflow_clip_corner_radius/number_input", &pixels, w, h)
+        .expect("capture");
 
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * w + x) * 4) as usize;
@@ -534,6 +545,13 @@ fn number_input_buttons_visible_at_scale_2() {
 
     queue.submit(std::iter::once(encoder.finish()));
     let pixels = ctx.read_pixels().expect("read_pixels");
+    lumina::testing::capture(
+        "overflow_clip_corner_radius/number_input_2x",
+        &pixels,
+        phys_w,
+        phys_h,
+    )
+    .expect("capture");
 
     let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
         let idx = ((y * phys_w + x) * 4) as usize;
@@ -635,6 +653,8 @@ fn striped_scene(radius: f32, cached: bool) -> ViewTree {
     tree
 }
 
+/// Renders the striped scene and hands it to review, named by the clip's
+/// shape, whether its scroller is cached, and the scale.
 fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
     let physical = |logical: u32| (logical as f32 * scale) as u32;
     let mut harness = pollster::block_on(lumina::testing::CompositorTestHarness::new_with_text(
@@ -649,9 +669,19 @@ fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
         1.0,
         &std::collections::HashSet::new(),
     );
-    harness
+    let pixels = harness
         .render_clipped_groups_cached(&scene.quad_groups, BG, 1, &scene.scroll_containers, true)
-        .expect("render")
+        .expect("render");
+    let shape = if radius > 0.0 { "rounded" } else { "square" };
+    let layer = if cached { "cached" } else { "inline" };
+    lumina::testing::capture(
+        &format!("overflow_clip_corner_radius/striped_{shape}_{layer}_{scale}x"),
+        &pixels,
+        physical(STRIPED_W),
+        physical(STRIPED_H),
+    )
+    .expect("capture");
+    pixels
 }
 
 /// Asserts the rounded panel's interior — clear of the corners — matches the
@@ -728,6 +758,13 @@ fn a_rounded_clip_past_the_windows_edge_keeps_its_own_corners() {
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(W as f32, H as f32).expect("layout");
     let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    lumina::testing::capture(
+        "overflow_clip_corner_radius/past_the_windows_edge",
+        &pixels,
+        W,
+        H,
+    )
+    .expect("capture");
     let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
 
     assert!(
@@ -778,6 +815,13 @@ fn a_rounded_clip_scrolled_past_a_cached_scrollers_top_keeps_its_own_corners() {
     tree.compute_layout(W as f32, H as f32).expect("layout");
     tree.set_scroll_offset_by_key("list", 0.0, -40.0);
     let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    lumina::testing::capture(
+        "overflow_clip_corner_radius/scrolled_past_a_cached_scrollers_top",
+        &pixels,
+        W,
+        H,
+    )
+    .expect("capture");
     let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
 
     assert!(

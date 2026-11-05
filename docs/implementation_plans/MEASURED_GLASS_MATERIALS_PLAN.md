@@ -378,7 +378,7 @@ same stage (fill, vibrancy, brightness, effect strength) with its own fill and b
 inside `width` logical px of the edge; a pixel the band partly covers takes the
 coverage-weighted mean of the two results, which is what an anti-aliased band two device
 pixels deep is. The band is a fixed depth in device pixels at any scale
-(`tests/material_rim.rs`). `glass_fit_light` now fits it by coordinate descent from the
+(`tests/visual/material_rim.rs`). `glass_fit_light` now fits it by coordinate descent from the
 interior's own values beside the flat-border sweep. Edge-profile RMS over the three P4
 levels: light 2.55 (flat border 4.62, none 12.6), dark 3.83 (flat border 14.0, none 19.6);
 the dark outer pixel lands at 57/107/155 against 51/110/155 and the inner at 44/86/128

@@ -108,6 +108,14 @@ jobs:
       # by nothing, and svg_demo sat broken on main for a week.
       - run: cargo check --examples --all-features
         env: { RUSTFLAGS: "-D warnings" }
+      # Test targets at the default features. Cargo makes every file at the
+      # root of `tests/` a test binary of its own, with no `required-features`
+      # unless a `[[test]]` entry names it; one that imports `lumina::testing`
+      # builds under --all-features, which is all CI otherwise uses, and
+      # breaks plain `cargo test` and `--all-targets`. A test that needs a
+      # feature belongs in a declared binary (`visual`, `features`, ...).
+      - run: cargo check --tests
+        env: { RUSTFLAGS: "-D warnings" }
       # The no-text unit tests actually run (quad parity, fade composites,
       # scroll detection through the ungated ViewTree pipeline). The check
       # above only prevents compile rot; this prevents behavioral rot.

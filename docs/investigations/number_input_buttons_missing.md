@@ -83,4 +83,4 @@ cargo run --example number_input_demo
 - `src/backend/shaders/sdf.wgsl` — `fs_mask_write` (mask shape rendering)
 - `src/backend/shaders/blit.wgsl` — `fs_masked_blit` (RTT compositing)
 - `src/backend/pipelines/blit.rs` — `MaskedBlitPipeline::encode`
-- `tests/overflow_clip_corner_radius.rs` — existing button visibility tests
+- `tests/visual/overflow_clip_corner_radius.rs` — existing button visibility tests

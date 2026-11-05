@@ -30,6 +30,13 @@ fn border_and_shadow_extent(scale: f32) -> (u32, u32) {
         .border(3.0, Color::srgb(1.0, 0.0, 0.0))
         .shadow(8.0, Color::BLACK, [0.0, 0.0]);
     let frame = renderer.render(&probe, &material).expect("render");
+    lumina::testing::capture(
+        &format!("material_lengths_hidpi/{scale}x"),
+        &frame.rgba,
+        frame.width,
+        frame.height,
+    )
+    .expect("capture");
     let element = geometry.element_physical();
     let y = element.y + element.height / 2;
     let px = |x: u32| frame.pixel(x, y).expect("in frame");
@@ -44,6 +51,7 @@ fn border_and_shadow_extent(scale: f32) -> (u32, u32) {
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
 fn material_border_and_shadow_lengths_are_logical() {
     let (border_1x, shadow_1x) = border_and_shadow_extent(1.0);
     let (border_2x, shadow_2x) = border_and_shadow_extent(2.0);

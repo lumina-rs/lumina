@@ -54,6 +54,9 @@ mod clipped_layer_overlay;
 #[path = "visual/backdrop.rs"]
 mod backdrop;
 
+#[path = "visual/backdrop_polygon_clip.rs"]
+mod backdrop_polygon_clip;
+
 #[path = "visual/blend_space.rs"]
 mod blend_space;
 
@@ -105,6 +108,12 @@ mod perspective;
 #[path = "visual/optical.rs"]
 mod optical;
 
+#[path = "visual/material_lengths_hidpi.rs"]
+mod material_lengths_hidpi;
+
+#[path = "visual/material_rim.rs"]
+mod material_rim;
+
 #[path = "visual/interactive_states.rs"]
 mod interactive_states;
 
@@ -131,6 +140,9 @@ mod alpha_mask_multi_phase;
 
 #[path = "visual/overflow_clip.rs"]
 mod overflow_clip;
+
+#[path = "visual/overflow_clip_corner_radius.rs"]
+mod overflow_clip_corner_radius;
 
 #[path = "visual/corner_radius.rs"]
 mod corner_radius;

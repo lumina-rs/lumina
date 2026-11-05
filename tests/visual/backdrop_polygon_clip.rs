@@ -58,6 +58,7 @@ fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
 fn polygon_backdrop_composites_on_the_clipped_path() {
     let mut harness = pollster::block_on(CompositorTestHarness::with_config(HeadlessConfig::new(
         W, H,
@@ -66,6 +67,7 @@ fn polygon_backdrop_composites_on_the_clipped_path() {
     let auto = harness
         .render_auto_backdrop(&scene(), wgpu::Color::BLACK, 0.0)
         .expect("auto path");
+    lumina::testing::capture("backdrop_polygon_clip/auto", &auto, W, H).expect("capture");
     let groups = vec![ClippedQuadGroup {
         filter: None,
         clip_rect: None,
@@ -81,6 +83,7 @@ fn polygon_backdrop_composites_on_the_clipped_path() {
     let clipped = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("clipped path");
+    lumina::testing::capture("backdrop_polygon_clip/clipped", &clipped, W, H).expect("capture");
 
     // Inside the pill over a bar, and in the pointer over the same bar.
     for (x, y, what) in [(160, 60, "pill"), (150, 94, "pointer")] {

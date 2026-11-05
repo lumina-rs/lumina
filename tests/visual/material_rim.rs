@@ -67,20 +67,35 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-fn render(geometry: ProbeGeometry, config: BackdropConfig) -> Frame {
+/// Renders `config` over a uniform field and hands it to review as
+/// `material_rim/<name>`.
+fn render(geometry: ProbeGeometry, config: BackdropConfig, name: &str) -> Frame {
     let (w, h) = geometry.physical_size();
     let probe = Probe::UniformField { level: 0.5 }.render(w, h);
     let mut renderer = pollster::block_on(ProbeRenderer::new(geometry)).expect("renderer");
     let material = Material::new().backdrop_blur(config);
-    Frame::from(&renderer.render(&probe, &material).expect("render"))
+    let image = renderer.render(&probe, &material).expect("render");
+    lumina::testing::capture(
+        &format!("material_rim/{name}"),
+        &image.rgba,
+        image.width,
+        image.height,
+    )
+    .expect("capture");
+    Frame::from(&image)
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
 fn rim_band_is_a_fixed_depth_in_device_pixels_at_any_scale() {
     for scale in [1.0, 2.0] {
         let g = geometry(scale);
-        let plain = render(g, base());
-        let rimmed = render(g, base().rim(0.8, Color::WHITE.with_alpha(0.3), 0.0));
+        let plain = render(g, base(), &format!("band_depth/plain_{scale}x"));
+        let rimmed = render(
+            g,
+            base().rim(0.8, Color::WHITE.with_alpha(0.3), 0.0),
+            &format!("band_depth/rimmed_{scale}x"),
+        );
         // 0.8 logical px is 0.8 device px at 1× (one partial pixel) and 1.6
         // at 2× (one full pixel, one at 0.6).
         let depth = (0.8 * scale).ceil() as u32;
@@ -113,22 +128,25 @@ fn rim_band_is_a_fixed_depth_in_device_pixels_at_any_scale() {
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
 fn rim_of_zero_width_renders_as_no_rim() {
     let g = geometry(2.0);
-    let plain = render(g, base());
-    let zero = render(g, base().rim(0.0, Color::WHITE, 1.0));
+    let plain = render(g, base(), "zero_width/plain");
+    let zero = render(g, base().rim(0.0, Color::WHITE, 1.0), "zero_width/rimmed");
     assert_eq!(plain.rgb, zero.rgb);
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
 fn rim_runs_through_the_colour_stage_not_over_it() {
     // A rim with the interior's own parameters is invisible: the band is
     // the same stage, not a layer on its result.
     let g = geometry(2.0);
-    let plain = render(g, base());
+    let plain = render(g, base(), "interior_parameters/plain");
     let same = render(
         g,
         base().rim(1.0, Color::srgb(0.2, 0.2, 0.2).with_alpha(0.5), -0.3),
+        "interior_parameters/rimmed",
     );
     let worst = plain
         .rgb
