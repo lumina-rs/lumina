@@ -32,6 +32,7 @@ use futures_lite::StreamExt;
 use zbus::proxy;
 use zbus::zvariant::{OwnedValue, Value};
 
+use super::Wake;
 use crate::api::{
     ColorScheme, ContrastPreference, MotionPreference, SystemPreferences, TransparencyPreference,
 };
@@ -179,9 +180,6 @@ impl Reported {
         }
     }
 }
-
-/// Called on the watcher's thread when the portal announces a change.
-pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Reads the portal on a thread of its own and follows its `SettingChanged`
 /// signal there. Dropping it stops the thread and waits for it to end.

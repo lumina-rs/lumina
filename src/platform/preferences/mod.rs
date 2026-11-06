@@ -2,19 +2,25 @@
 //! preferences a renderer acts on: the system's latest reading with the app's
 //! overrides over it.
 //!
-//! macOS reads in process from AppKit and Linux from the XDG desktop portal,
-//! both on every build; Windows reads with the `desktop` feature, the web
-//! through the browser's media queries. A native build with no reader reports
-//! every axis as its default.
+//! macOS reads in process from AppKit, Windows from WinRT's UI settings and
+//! Linux from the XDG desktop portal, each on every build; the web reads
+//! through the browser's media queries. Any other target reports every axis
+//! as its default.
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "windows")]
+mod winrt;
 
 use std::sync::Arc;
 
-use crate::api::{ColorScheme, PreferenceOverrides, SystemPreferences};
+use crate::api::{PreferenceOverrides, SystemPreferences};
+
+/// Called on a reader's own thread when the system announces a change.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Whether a reading is cheap enough to take on every frame, which is how a
 /// renderer notices a change the platform does not announce. macOS announces
@@ -36,15 +42,15 @@ pub(crate) fn detect() -> SystemPreferences {
     {
         crate::web::preferences::detect()
     }
-    #[cfg(all(target_os = "windows", feature = "desktop"))]
+    #[cfg(target_os = "windows")]
     {
-        super::desktop::preferences::detect()
+        winrt::detect()
     }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "linux",
         target_arch = "wasm32",
-        all(target_os = "windows", feature = "desktop")
+        target_os = "windows"
     )))]
     {
         SystemPreferences::default()
@@ -52,13 +58,15 @@ pub(crate) fn detect() -> SystemPreferences {
 }
 
 /// Where a renderer's system preferences come from, and how it learns that
-/// they changed: on Linux the portal's signal, on the web the media queries'
-/// `change` events, on Windows winit's theme event, and on macOS, which
-/// announces nothing it can observe safely, a reading on every frame and
-/// whenever the window is focused or shown.
+/// they changed: on Linux the portal's signal, on Windows the UI settings'
+/// change events, on the web the media queries' `change` events, and on
+/// macOS, which announces nothing it can observe safely, a reading on every
+/// frame and whenever the window is focused or shown.
 pub(crate) struct PreferenceSource {
     #[cfg(target_os = "linux")]
     portal: portal::Watcher,
+    #[cfg(target_os = "windows")]
+    winrt: winrt::Watcher,
     #[cfg(target_arch = "wasm32")]
     web: Option<crate::web::preferences::PreferenceWatcher>,
 }
@@ -71,6 +79,8 @@ impl PreferenceSource {
         Self {
             #[cfg(target_os = "linux")]
             portal: portal::Watcher::start(),
+            #[cfg(target_os = "windows")]
+            winrt: winrt::Watcher::start(),
             #[cfg(target_arch = "wasm32")]
             web: None,
         }
@@ -84,7 +94,11 @@ impl PreferenceSource {
         {
             self.portal.first_reading()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            self.winrt.read()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             detect()
         }
@@ -99,6 +113,12 @@ impl PreferenceSource {
             self.portal
                 .set_wake(Arc::new(move || window.request_redraw()));
         }
+        #[cfg(target_os = "windows")]
+        {
+            let window = Arc::clone(window);
+            self.winrt
+                .set_wake(Arc::new(move || window.request_redraw()));
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let window = Arc::clone(window);
@@ -106,17 +126,21 @@ impl PreferenceSource {
                 window.request_redraw();
             });
         }
-        #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_arch = "wasm32")))]
         let _ = window;
     }
 
     /// A reading, at the start of a frame, if the system's preferences may
-    /// have changed since the last: once the portal or a media query has
-    /// announced a change, and on macOS every frame.
+    /// have changed since the last: once the portal, a UI settings event or a
+    /// media query has announced a change, and on macOS every frame.
     pub(crate) fn changed_reading(&self) -> Option<SystemPreferences> {
         #[cfg(target_os = "linux")]
         {
             self.portal.take_change()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.winrt.take_change()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -125,7 +149,7 @@ impl PreferenceSource {
                 .is_some_and(crate::web::preferences::PreferenceWatcher::take_change)
                 .then(detect)
         }
-        #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_arch = "wasm32")))]
         {
             POLLED.then(detect)
         }
@@ -138,19 +162,30 @@ impl PreferenceSource {
     }
 
     /// The reading once winit reports that the window's theme changed:
-    /// `last` with winit's colour scheme, or on macOS a whole reading, since
-    /// the theme event is when an appearance change shows.
+    /// `last` with winit's colour scheme, or a whole reading where the
+    /// system's own reader holds the scheme. On macOS the theme event is when
+    /// an appearance change shows; on Windows winit's scheme is not the UI
+    /// settings' (winit reads light under every contrast theme), and the
+    /// scheme has one source.
     pub(crate) fn reading_on_theme(
         &self,
         theme: winit::window::Theme,
         last: SystemPreferences,
     ) -> SystemPreferences {
-        if POLLED {
-            detect()
-        } else {
-            SystemPreferences {
-                color_scheme: ColorScheme::from_winit(theme),
-                ..last
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (theme, last);
+            self.winrt.read()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if POLLED {
+                detect()
+            } else {
+                SystemPreferences {
+                    color_scheme: crate::api::ColorScheme::from_winit(theme),
+                    ..last
+                }
             }
         }
     }

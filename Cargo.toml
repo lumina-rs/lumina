@@ -225,6 +225,13 @@ async-channel = "2.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 
+# Windows display preferences: WinRT's UISettings and AccessibilitySettings,
+# read in process through safe bindings and followed through their change
+# events. Already in every Windows build through wgpu's DX12 backend and
+# AccessKit; these features add the three namespaces the reader uses.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManagement"] }
+
 # Desktop integration dependencies (cross-platform, feature-gated)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)

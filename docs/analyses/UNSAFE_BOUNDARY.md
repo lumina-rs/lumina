@@ -23,6 +23,7 @@ Versions were checked on 2026-09-21.
 | macOS transactional present on live resize | `objc2-app-kit` / `objc2-quartz-core` 0.3 (needs a spike) | none if the spike holds |
 | Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
 | macOS display preferences | `objc2-app-kit` / `objc2-foundation` 0.3 reads, taken every frame | none; a live subscription would own 3 calls (below), not built by decision |
+| Windows display preferences | `windows` 0.62: WinRT `UISettings` and `AccessibilitySettings` reads and change events | none |
 | Native menu bar on Windows | nothing | 1 call (below); not built, by decision |
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |

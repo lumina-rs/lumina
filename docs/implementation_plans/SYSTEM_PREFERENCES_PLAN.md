@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 4 (lumina-ui) waits for the themes family, slice 6 (Windows) is next.
+> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 6 (Windows) done 2026-11-05 and checked live on Windows 11; slice 4 (lumina-ui) waits for the themes family.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -72,7 +72,7 @@ the same reads.
 | Platform | Source | Change signal | Notes |
 |---|---|---|---|
 | macOS | `NSWorkspace.accessibilityDisplayShould{ReduceMotion,ReduceTransparency,IncreaseContrast}`; `AppleInterfaceStyle` from `NSUserDefaults` | none subscribed: re-read (below) | safe in objc2-app-kit / objc2-foundation 0.3 |
-| Windows | WinRT `UISettings` (`AnimationsEnabled`, `AdvancedEffectsEnabled`, colour values), `AccessibilitySettings::HighContrast` | their `…Changed` events | safe in `windows` 0.62 |
+| Windows | WinRT `UISettings` (`AnimationsEnabled`, `AdvancedEffectsEnabled`, colour values), `AccessibilitySettings::HighContrast` | `UISettings`' `…Changed` events; a contrast theme raises `ColorValuesChanged` | safe in `windows` 0.62; `HighContrastChanged` needs a `CoreWindow` |
 | Linux | XDG portal `org.freedesktop.appearance`: `color-scheme`, `contrast`, `reduced-motion`; where a standard key is missing, the desktop's own through the same portal (slice 5) | `SettingChanged` | a `zbus` proxy, like the logind one; there is no transparency key, so Linux reports none |
 | Web | `matchMedia`: `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast` | each query's `change` event | `prefers-reduced-transparency` is not in every browser; absent reads as no preference |
 
@@ -237,6 +237,73 @@ follows the system with no further code.
      no portal and no bus answering at once, a reading past the timeout, a
      drop mid-read; the keys and their precedence directly. Each fails with
      its fix taken out.
-6. **Windows reader** (WinRT). Verified on Windows.
+6. **Windows reader (done 2026-11-05)**, checked live on Windows 11. As built:
+   - `platform/preferences/winrt.rs` reads every axis in process through
+     `windows` 0.62's safe WinRT bindings, on every Windows build, not only
+     with `desktop`; `desktop/preferences.rs` and its `reg` processes are
+     gone. `windows` was already in every Windows build through wgpu's DX12
+     backend and AccessKit; lumina turns on `Foundation`, `UI` and
+     `UI_ViewManagement`.
+   - The colour scheme is the test Microsoft documents for desktop apps: dark
+     where `UISettings::GetColorValue(Foreground)` is light (`IsColorLight`,
+     2R + 5G + B above 8 × 128). Motion is `AnimationsEnabled` (Settings'
+     Animation effects), transparency `AdvancedEffectsEnabled` (Transparency
+     effects), contrast `AccessibilitySettings::HighContrast` (a contrast
+     theme is on), reported as `More` as the non-goals have it. An axis whose
+     call fails reads as its default.
+   - A `Watcher` subscribes to `UISettings`' `ColorValuesChanged`,
+     `AdvancedEffectsEnabledChanged` and `AnimationsEnabledChanged` (Windows
+     10 2004 on); the renderer's first reading comes after, so a change
+     between the two is followed. Contrast has no event of its own:
+     `AccessibilitySettings::HighContrastChanged` depends on a `CoreWindow`
+     for the subscribing thread (Microsoft's reference says so, for WinUI 3
+     desktop windows), a winit window has none, and subscribing fails with
+     `0x80070490` "Element not found" on a test thread and in a windowed app
+     alike. Switching a contrast theme on or off raises `ColorValuesChanged`,
+     whose handler reads the contrast with the rest. The documented
+     replacement, the Windows App SDK's `ThemeSettings.Changed`, needs that
+     SDK's runtime installed. The system raises them
+     on threads of its own. Each handler takes a whole reading there, under
+     the watcher's lock so that of two racing events the later reading is
+     kept, and wakes the window only when the reading differs; a frame takes
+     the change without a WinRT call. Every handler reads every axis, because
+     which events a desktop app is sent for a switch is the system's choice.
+     Handlers read through settings objects of their own, so none keeps alive
+     the object it is registered on; dropping the watcher removes them.
+   - Nothing reads on focus or per frame: every switch raises an event the
+     watcher follows on every supported Windows.
+   - winit's `ThemeChanged` takes a whole reading rather than winit's scheme:
+     winit reads light under every contrast theme
+     (`should_apps_use_dark_mode() && !is_high_contrast()`, through an
+     undocumented uxtheme ordinal), and the scheme keeps one source.
+   - Tests: the scheme test at its threshold and by its weights; a changed
+     reading waking once and taken once, a restatement waking nothing, the
+     owner's reading leaving no change to report; a watcher subscribing to all
+     three events and reading what `detect` reads. They run only on Windows:
+     CI's Windows job compiles them (`clippy --all-targets`) and runs none.
+     Run on Windows 11 (build 26300), each fails with its fix taken out. The
+     restatement check is load-bearing outside the tests too: with it taken
+     out the watcher test fails as well, because the system raised an event
+     while it ran with nothing switched.
+   - Checked live on Windows 11 (build 26300) with `per_edge_border_demo`
+     idle and unfocused, the events each switch raised:
+
+     | Switch | Events | Reached the renderer |
+     |---|---|---|
+     | Light, Dark | `ColorValuesChanged` and `AdvancedEffectsEnabledChanged`, two bursts 25–85 ms apart | once each |
+     | Transparency effects off, on | `ColorValuesChanged` and `AdvancedEffectsEnabledChanged` | once each |
+     | Animation effects off, on | `AnimationsEnabledChanged` only | once each |
+     | Night sky, Desert (contrast themes) | `ColorValuesChanged` and `AdvancedEffectsEnabledChanged` three times, two bursts | once each |
+     | Contrast theme None | the same | twice, 190 ms apart |
+
+     Under a contrast theme the scheme follows the theme's text: Night sky
+     reads dark, Desert light, as browsers' `prefers-color-scheme` follows
+     the theme's canvas. Leaving one, the system clears its contrast flag
+     before it restores the mode's colours, so for 190 ms it reports no
+     contrast with the theme's foreground (Desert's black text, read as
+     light) before the mode's dark one. Both readings are what the system
+     reported at the time, so the renderer follows both; holding readings
+     back to skip the first would delay every switch. Starting the watcher
+     took 2.3 ms and the first reading 0.22 ms.
 
 `docs/analyses/UNSAFE_BOUNDARY.md` records the macOS decision with slice 2.
