@@ -10,6 +10,12 @@
 //! call on any frame. Every handler reads every axis: which events a desktop
 //! app is sent for a given switch is the system's choice, and a reading that
 //! only restates the last changes nothing.
+//!
+//! Contrast has no event of its own here. `AccessibilitySettings`'
+//! `HighContrastChanged` needs a `CoreWindow` on the subscribing thread, which
+//! a desktop window never has, so subscribing fails with "Element not found";
+//! switching a contrast theme on or off raises `ColorValuesChanged`, whose
+//! handler reads the contrast with everything else.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -100,8 +106,9 @@ pub(crate) struct Watcher {
 }
 
 impl Watcher {
-    /// Subscribes to every change event. The first [`read`](Self::read) comes
-    /// after, so a change made between the two is still followed.
+    /// Subscribes to the UI settings' change events. The first
+    /// [`read`](Self::read) comes after, so a change made between the two is
+    /// still followed.
     pub(crate) fn start() -> Self {
         let shared = Arc::new(Shared::default());
         let subscriptions = Subscriptions::subscribe(&shared)
@@ -202,16 +209,14 @@ impl Shared {
 /// subscription failed has no token and is not followed.
 struct Subscriptions {
     ui: UISettings,
-    accessibility: AccessibilitySettings,
     color_values: Option<i64>,
     advanced_effects: Option<i64>,
     animations: Option<i64>,
-    high_contrast: Option<i64>,
 }
 
 impl Subscriptions {
     fn subscribe(shared: &Arc<Shared>) -> windows::core::Result<Self> {
-        let Settings { ui, accessibility } = Settings::new()?;
+        let ui = UISettings::new()?;
         Ok(Self {
             color_values: token(
                 "ColorValuesChanged",
@@ -225,12 +230,7 @@ impl Subscriptions {
                 "AnimationsEnabledChanged",
                 ui.AnimationsEnabledChanged(&handler(shared)),
             ),
-            high_contrast: token(
-                "HighContrastChanged",
-                accessibility.HighContrastChanged(&handler(shared)),
-            ),
             ui,
-            accessibility,
         })
     }
 }
@@ -252,11 +252,6 @@ impl Drop for Subscriptions {
                 "AnimationsEnabledChanged",
                 self.animations
                     .map(|token| self.ui.RemoveAnimationsEnabledChanged(token)),
-            ),
-            (
-                "HighContrastChanged",
-                self.high_contrast
-                    .map(|token| self.accessibility.RemoveHighContrastChanged(token)),
             ),
         ];
         for (event, removal) in removed {
@@ -385,7 +380,6 @@ mod tests {
         assert!(subscriptions.color_values.is_some());
         assert!(subscriptions.advanced_effects.is_some());
         assert!(subscriptions.animations.is_some());
-        assert!(subscriptions.high_contrast.is_some());
         assert_eq!(watcher.read(), detect());
         assert_eq!(
             watcher.take_change(),
