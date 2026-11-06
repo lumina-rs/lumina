@@ -1,0 +1,86 @@
+# lumina's GPU tests on a software renderer. The visual and feature tests
+# assert what they can state about their pixels or compare two renders made
+# in one run, so they hold on any GPU. The runners have none, so this job is
+# the second GPU every rendering change is checked on: Mesa's lavapipe
+# (llvmpipe behind Vulkan).
+#
+# Weekly, and by hand before merging a branch that changes what renders:
+#   gh workflow run gpu.yml --ref <branch>
+# Off the per-push path for the reason extended.yml gives: the org's Actions
+# minutes are the free tier's, and a cold run here costs about half an hour.
+
+name: GPU Tests
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [ci-lavapipe]
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Repo layout: lumina reaches fontdf via `path = "../fontdf"`, so fontdf
+# checks out beside lumina inside the workspace (see ci.yml).
+
+jobs:
+  lavapipe:
+    # Pinned, not ubuntu-latest: lavapipe's output moves with Mesa, and the
+    # image decides which Mesa apt installs, so it changes only on purpose.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      # Build dependencies of the default features, and lavapipe itself
+      # (mesa-vulkan-drivers). Mesa's version goes in the log: a tolerance
+      # derived here is this lavapipe's precision.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libgbm-dev libxdo-dev \
+            libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
+          dpkg-query -W mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: lumina
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # nextest gives each test its own process: lavapipe crashes in the
+      # Vulkan loader when one process's threads create and drop instances
+      # side by side, which is how `cargo test` runs them.
+      # The ignored tests that are not GPU tests are left out: the WGSL
+      # browser gate needs Chrome (extended.yml's wasm job runs it) and the
+      # clipboard round trips need a system clipboard.
+      - run: >-
+          cargo nextest run --features testing,hdr,text-sdf,svg
+          --run-ignored only --no-fail-fast
+          -E 'not binary(wgsl_web_validation) and not test(/^platform::desktop::clipboard::/)'
+        env:
+          LUMINA_ADAPTER: llvmpipe
+      # A failing reftest writes its reference, its render and their
+      # difference under target/render-mismatch/<name>/.
+      - name: Upload mismatched renders
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-mismatch
+          path: lumina/target/render-mismatch/
+          retention-days: 7
+          if-no-files-found: ignore
