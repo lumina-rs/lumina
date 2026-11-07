@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use super::frame_scene::{ClippedTree, FrameScene, SceneTarget, release_frame_targets};
 use crate::api::Quad;
 use crate::backend::buffers::QuadInstance;
+use crate::backend::pipelines::{Pipeline, PipelineSet};
 use crate::backend::readback::TextureReadback;
 use crate::backend::render_targets::RenderTarget;
 use crate::backend::textures::TextureManager;
@@ -102,6 +103,13 @@ pub struct HeadlessConfig {
     /// The glyph atlas's starting and largest side, in texels; `None` keeps
     /// [`CompositorBuilder`]'s. See [`glyph_atlas`](Self::glyph_atlas).
     pub glyph_atlas: Option<(u32, u32)>,
+    /// The pipelines the compositor is built with. See
+    /// [`prewarm`](Self::prewarm).
+    pub prewarm: PipelineSet,
+    /// How many backdrop regions a frame blurs; `None` keeps
+    /// [`CompositorBuilder`]'s. See
+    /// [`max_backdrop_regions`](Self::max_backdrop_regions).
+    pub max_backdrop_regions: Option<usize>,
     /// Whether raster glyphs are fitted to the pixel grid. See
     /// [`glyph_hinting`](Self::glyph_hinting).
     #[cfg(feature = "text")]
@@ -136,6 +144,8 @@ impl Default for HeadlessConfig {
             with_text: false,
             with_vibrant_text: false,
             glyph_atlas: None,
+            prewarm: PipelineSet::standard(),
+            max_backdrop_regions: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
             #[cfg(feature = "hdr")]
@@ -247,6 +257,22 @@ impl HeadlessConfig {
     /// text.
     pub fn glyph_atlas(mut self, size: u32, max_size: u32) -> Self {
         self.glyph_atlas = Some((size, max_size));
+        self
+    }
+
+    /// Builds the compositor with `set`'s pipelines, as
+    /// [`CompositorBuilder::prewarm`] does; the default is
+    /// [`PipelineSet::standard`].
+    pub fn prewarm(mut self, set: PipelineSet) -> Self {
+        self.prewarm = set;
+        self
+    }
+
+    /// Lets a frame blur up to `max_regions` backdrop regions, as
+    /// [`CompositorBuilder::max_backdrop_regions`] does (clamped the same
+    /// way).
+    pub fn max_backdrop_regions(mut self, max_regions: usize) -> Self {
+        self.max_backdrop_regions = Some(max_regions);
         self
     }
 
@@ -446,6 +472,16 @@ struct HdrDisplay {
     resolve: std::cell::RefCell<crate::backend::HdrResolve>,
 }
 
+/// A [`HeadlessContext`]'s compositor and what it draws with, borrowed apart:
+/// see [`HeadlessContext::compositor_parts`].
+#[cfg(feature = "testing")]
+pub(crate) struct CompositorParts<'a> {
+    pub(crate) device: &'a wgpu::Device,
+    pub(crate) queue: &'a wgpu::Queue,
+    pub(crate) render_target: &'a RenderTarget,
+    pub(crate) compositor: &'a mut Compositor,
+}
+
 impl HeadlessContext {
     /// Creates a new headless rendering context.
     ///
@@ -525,9 +561,13 @@ impl HeadlessContext {
                 .glyph_atlas_max_size(max_size);
         }
 
-        if config.with_vibrant_text {
-            use crate::backend::pipelines::{Pipeline, PipelineSet};
-            builder = builder.prewarm(PipelineSet::standard().with(Pipeline::VibrantText));
+        builder = builder.prewarm(if config.with_vibrant_text {
+            config.prewarm.with(Pipeline::VibrantText)
+        } else {
+            config.prewarm
+        });
+        if let Some(regions) = config.max_backdrop_regions {
+            builder = builder.max_backdrop_regions(regions);
         }
 
         let mut compositor = builder.build(device.clone(), queue.clone(), config.format)?;
@@ -674,6 +714,19 @@ impl HeadlessContext {
     #[inline]
     pub fn compositor(&self) -> &Compositor {
         &self.compositor
+    }
+
+    /// The compositor with the device, queue and render target it draws
+    /// with, borrowed apart, for code that records its own frames into the
+    /// context.
+    #[cfg(feature = "testing")]
+    pub(crate) fn compositor_parts(&mut self) -> CompositorParts<'_> {
+        CompositorParts {
+            device: &self.device,
+            queue: &self.queue,
+            render_target: &self.render_target,
+            compositor: &mut self.compositor,
+        }
     }
 
     /// Renders quad instances to the internal render target.
@@ -1511,6 +1564,37 @@ mod adapter_pin_tests {
                 .adapter,
             HeadlessAdapter::Named("x".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod compositor_config_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn pipelines(set: &PipelineSet) -> HashSet<Pipeline> {
+        set.iter().collect()
+    }
+
+    /// Unless told otherwise a context prewarms what `CompositorBuilder` does
+    /// by default and leaves the region budget to it; told, it passes both on.
+    #[test]
+    fn config_prewarms_the_standard_set_and_leaves_the_region_budget_unless_told() {
+        let config = HeadlessConfig::new(8, 8);
+        assert_eq!(
+            pipelines(&config.prewarm),
+            pipelines(&PipelineSet::standard())
+        );
+        assert_eq!(config.max_backdrop_regions, None);
+
+        let config = config
+            .prewarm(PipelineSet::minimal())
+            .max_backdrop_regions(3);
+        assert_eq!(
+            pipelines(&config.prewarm),
+            pipelines(&PipelineSet::minimal())
+        );
+        assert_eq!(config.max_backdrop_regions, Some(3));
     }
 }
 

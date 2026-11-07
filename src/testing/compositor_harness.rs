@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::backend::buffers::QuadInstance;
-use crate::backend::headless::{HeadlessConfig, HeadlessContext, HeadlessError};
+use crate::backend::headless::{CompositorParts, HeadlessConfig, HeadlessContext, HeadlessError};
 use crate::backend::pipelines::{Pipeline, PipelineSet};
 use crate::compositor::{
     BackdropRegion, Compositor, CompositorError, DropPolicy, Dropped, FeedbackConfig,
@@ -85,13 +85,10 @@ impl From<CompositorError> for CompositorHarnessError {
 /// Provides convenient methods for testing compositor features including
 /// backdrop blur, multi-pass rendering, and the unified RenderRequest API.
 ///
-/// This harness manages:
-/// - Headless GPU context
-/// - Compositor with standard pipeline set
-/// - Pixel readback for analysis
+/// It draws with its headless context's compositor, built with every pipeline
+/// its render methods use, and reads the frame back for analysis.
 pub struct CompositorTestHarness {
     ctx: HeadlessContext,
-    compositor: Compositor,
     width: u32,
     height: u32,
     /// Which drops a frame may have and still return its pixels.
@@ -108,7 +105,7 @@ impl CompositorTestHarness {
 
     /// Creates a new compositor test harness with custom configuration.
     pub async fn with_config(config: HeadlessConfig) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, false, DEFAULT_HARNESS_REGIONS).await
+        Self::with_config_impl(config, false).await
     }
 
     /// Like [`new`](Self::new) but with an explicit backdrop-region budget.
@@ -122,7 +119,8 @@ impl CompositorTestHarness {
         height: u32,
         max_regions: usize,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(HeadlessConfig::new(width, height), false, max_regions).await
+        Self::with_config(HeadlessConfig::new(width, height).max_backdrop_regions(max_regions))
+            .await
     }
 
     /// Like [`new`](Self::new) but with text rendering enabled, for tests that
@@ -131,12 +129,7 @@ impl CompositorTestHarness {
     /// [`render_clipped_groups`](Self::render_clipped_groups).
     #[cfg(feature = "text")]
     pub async fn new_with_text(width: u32, height: u32) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(
-            HeadlessConfig::new(width, height),
-            true,
-            DEFAULT_HARNESS_REGIONS,
-        )
-        .await
+        Self::with_config_impl(HeadlessConfig::new(width, height), true).await
     }
 
     /// Like [`new_with_text`](Self::new_with_text) but with a custom
@@ -146,41 +139,28 @@ impl CompositorTestHarness {
     pub async fn with_config_and_text(
         config: HeadlessConfig,
     ) -> Result<Self, CompositorHarnessError> {
-        Self::with_config_impl(config, true, DEFAULT_HARNESS_REGIONS).await
+        Self::with_config_impl(config, true).await
     }
 
     async fn with_config_impl(
-        config: HeadlessConfig,
+        mut config: HeadlessConfig,
         enable_text: bool,
-        max_backdrop_regions: usize,
     ) -> Result<Self, CompositorHarnessError> {
-        let width = config.width;
-        let height = config.height;
-        let format = config.format;
-
-        let ctx = HeadlessContext::new(config).await?;
-
         // The rich set carries the Material pipeline for backdrop blur; the
         // Gaussian pipeline joins it so a test naming an algorithm renders
         // with that algorithm rather than the Kawase fallback.
-        let builder = Compositor::builder()
-            .size(width, height)
-            .scale(1.0) // Tests use scale factor 1.0 for predictable results
-            .prewarm(PipelineSet::rich().with(Pipeline::Blur))
-            .max_backdrop_regions(max_backdrop_regions);
-        #[cfg(feature = "text")]
-        let builder = if enable_text {
-            builder.with_text()
-        } else {
-            builder
-        };
-        #[cfg(not(feature = "text"))]
-        let _ = enable_text;
-        let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
+        config.prewarm = PipelineSet::rich()
+            .with(Pipeline::Blur)
+            .iter()
+            .fold(config.prewarm, PipelineSet::with);
+        config
+            .max_backdrop_regions
+            .get_or_insert(DEFAULT_HARNESS_REGIONS);
+        config.with_text |= enable_text;
+        let (width, height) = (config.width, config.height);
 
         Ok(Self {
-            ctx,
-            compositor,
+            ctx: HeadlessContext::new(config).await?,
             width,
             height,
             drop_policy: DropPolicy::default(),
@@ -203,13 +183,13 @@ impl CompositorTestHarness {
     /// Returns a reference to the compositor.
     #[inline]
     pub fn compositor(&self) -> &Compositor {
-        &self.compositor
+        self.ctx.compositor()
     }
 
     /// Returns a mutable reference to the compositor.
     #[inline]
     pub fn compositor_mut(&mut self) -> &mut Compositor {
-        &mut self.compositor
+        self.ctx.compositor_mut()
     }
 
     /// Resizes the compositor to new dimensions.
@@ -225,7 +205,10 @@ impl CompositorTestHarness {
     /// [`OverDeviceLimit`](crate::OverDeviceLimit) when a side is longer than
     /// the device's largest texture; the harness is then unchanged.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), crate::OverDeviceLimit> {
-        self.compositor.resize(self.ctx.device(), width, height)?;
+        let CompositorParts {
+            device, compositor, ..
+        } = self.ctx.compositor_parts();
+        compositor.resize(device, width, height)?;
         self.width = width;
         self.height = height;
         Ok(())
@@ -259,15 +242,18 @@ impl CompositorTestHarness {
         quads: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Test Encoder"),
         });
 
-        self.compositor.render_instances(
+        compositor.render_instances(
             device,
             queue,
             InstanceRenderRequest {
@@ -303,15 +289,18 @@ impl CompositorTestHarness {
         foreground: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Backdrop Test Encoder"),
         });
 
-        self.compositor.render_instances(
+        compositor.render_instances(
             device,
             queue,
             InstanceRenderRequest {
@@ -352,7 +341,7 @@ impl CompositorTestHarness {
     /// Takes the frame's report from the harness's compositor, keeps it, and
     /// holds it to the drop policy.
     fn settle_fidelity(&mut self) -> Result<(), CompositorHarnessError> {
-        let report = self.compositor.take_fidelity_report();
+        let report = self.ctx.compositor_mut().take_fidelity_report();
         self.last_fidelity = report;
         self.drop_policy
             .check(&report)
@@ -403,7 +392,7 @@ impl CompositorTestHarness {
         // Convert Quads to QuadInstances with material registration
         let instances: Vec<QuadInstance> = quads
             .iter()
-            .map(|q| q.to_instance(&mut self.compositor))
+            .map(|q| q.to_instance(self.ctx.compositor_mut()))
             .collect();
 
         self.render_simple(&instances, clear_color)
@@ -418,9 +407,12 @@ impl CompositorTestHarness {
         groups: &[crate::layout::ClippedQuadGroup],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Clipped Groups Test Encoder"),
@@ -433,7 +425,7 @@ impl CompositorTestHarness {
             clear_color.a as f32,
         );
 
-        self.compositor.render_clipped_quads(
+        compositor.render_clipped_quads(
             &mut encoder,
             &render_target.view,
             groups,
@@ -471,9 +463,12 @@ impl CompositorTestHarness {
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         quiescent: bool,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Cached Clipped Groups Test Encoder"),
@@ -486,7 +481,7 @@ impl CompositorTestHarness {
             clear_color.a as f32,
         );
 
-        self.compositor.render_clipped_quads(
+        compositor.render_clipped_quads(
             &mut encoder,
             &render_target.view,
             groups,
@@ -523,15 +518,18 @@ impl CompositorTestHarness {
     ) -> Result<Vec<u8>, CompositorHarnessError> {
         use crate::compositor::AutoBackdropRequest;
 
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Auto-Backdrop Test Encoder"),
         });
 
-        self.compositor.render_with_auto_backdrop(
+        compositor.render_with_auto_backdrop(
             device,
             queue,
             AutoBackdropRequest {
@@ -557,7 +555,7 @@ impl CompositorTestHarness {
     /// Use this to register custom materials for testing auto-backdrop functionality.
     /// Materials are synced to GPU automatically during render calls.
     pub fn materials_mut(&mut self) -> Option<&mut crate::backend::materials::MaterialCache> {
-        self.compositor.materials_mut()
+        self.ctx.compositor_mut().materials_mut()
     }
 
     /// Enables feedback effects on the compositor.
@@ -567,13 +565,13 @@ impl CompositorTestHarness {
         &mut self,
         config: FeedbackConfig,
     ) -> Result<(), CompositorHarnessError> {
-        self.compositor.enable_feedback(config)?;
+        self.ctx.compositor_mut().enable_feedback(config)?;
         Ok(())
     }
 
     /// Disables feedback effects.
     pub fn disable_feedback(&mut self) {
-        self.compositor.disable_feedback();
+        self.ctx.compositor_mut().disable_feedback();
     }
 
     /// Renders a single frame with feedback effects.
@@ -589,15 +587,18 @@ impl CompositorTestHarness {
         quads: &[QuadInstance],
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, CompositorHarnessError> {
-        let device = self.ctx.device();
-        let queue = self.ctx.queue();
-        let render_target = self.ctx.render_target();
+        let CompositorParts {
+            device,
+            queue,
+            render_target,
+            compositor,
+        } = self.ctx.compositor_parts();
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Compositor Feedback Test Encoder"),
         });
 
-        self.compositor.render_instances(
+        compositor.render_instances(
             device,
             queue,
             InstanceRenderRequest {
@@ -775,35 +776,9 @@ impl CompositorTestHarness {
         height: u32,
         enable_text: bool,
     ) -> Result<Self, CompositorHarnessError> {
-        let config = HeadlessConfig::new(width, height);
-        let format = config.format;
-
-        let ctx = HeadlessContext::new(config).await?;
-
-        let builder = Compositor::builder()
-            .size(width, height)
-            .scale(1.0)
-            .prewarm(PipelineSet::rich().with(Pipeline::Blur))
-            .max_backdrop_regions(16)
-            .with_feedback();
-        #[cfg(feature = "text")]
-        let builder = if enable_text {
-            builder.with_text()
-        } else {
-            builder
-        };
-        #[cfg(not(feature = "text"))]
-        let _ = enable_text;
-        let compositor = builder.build(ctx.device_arc(), ctx.queue_arc(), format)?;
-
-        Ok(Self {
-            ctx,
-            compositor,
-            width,
-            height,
-            drop_policy: DropPolicy::default(),
-            last_fidelity: FidelityReport::default(),
-        })
+        let config = HeadlessConfig::new(width, height)
+            .prewarm(PipelineSet::standard().with(Pipeline::Feedback));
+        Self::with_config_impl(config, enable_text).await
     }
 }
 
@@ -820,5 +795,22 @@ mod tests {
         let err = CompositorHarnessError::Compositor(CompositorError::NotInitialized);
         let msg = format!("{}", err);
         assert!(msg.contains("compositor error"));
+    }
+
+    /// The harness draws with its context's compositor, built to the
+    /// harness's config: a second compositor beside it would double what
+    /// every harness costs to build.
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn the_harness_draws_with_its_contexts_compositor() {
+        use super::*;
+
+        let harness = pollster::block_on(CompositorTestHarness::with_backdrop_regions(64, 64, 3))
+            .expect("harness");
+        assert!(std::ptr::eq(
+            harness.compositor(),
+            harness.context().compositor()
+        ));
+        assert_eq!(harness.compositor().max_backdrop_regions(), Some(3));
     }
 }
