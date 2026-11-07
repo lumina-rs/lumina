@@ -27,8 +27,7 @@ fn plain(quads: &[QuadInstance]) -> Vec<u8> {
 }
 
 fn harness(config: FeedbackConfig) -> CompositorTestHarness {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_feedback(W, H)).expect("harness");
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
     harness.enable_feedback(config).expect("feedback");
     harness
 }

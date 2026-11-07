@@ -31,10 +31,10 @@ use crate::backend::pipelines::{
     SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
-use crate::compositor::backdrop::{BackdropNeed, with_fallbacks};
+use crate::compositor::backdrop::{BackdropNeed, BackdropRegion, with_fallbacks};
 use crate::compositor::builder::CompositorBuilder;
 use crate::compositor::clip_planning::*;
-use crate::compositor::config::BackdropConfig;
+use crate::compositor::config::{BackdropConfig, BlurAlgorithm};
 use crate::compositor::diagnostics::trace_quad_upload;
 #[cfg(feature = "text")]
 use crate::compositor::diagnostics::trace_text_upload;
@@ -448,11 +448,13 @@ impl Compositor {
                 None
             };
 
-            let text_pipeline = if set.contains(Pipeline::Text) {
-                Some(TextPipeline::new(&device, &queue, surface_format))
-            } else {
-                None
-            };
+            // The text API draws plain glyphs as well as styled ones.
+            let text_pipeline =
+                if (cfg!(feature = "text") && enable_text) || set.contains(Pipeline::Text) {
+                    Some(TextPipeline::new(&device, &queue, surface_format))
+                } else {
+                    None
+                };
 
             // Create styled text pipeline when text is enabled (for shadow/outline effects)
             #[cfg(feature = "text")]
@@ -921,133 +923,154 @@ impl Compositor {
             });
         }
 
-        // Now add optional pipelines from the set
-        // Safety: resources were just created above if they didn't exist, so this is always Some
+        for pipeline in set.iter() {
+            self.ensure_pipeline(device, queue, pipeline)?;
+        }
+        Ok(())
+    }
+
+    /// Builds `pipeline` unless the compositor has it already: what
+    /// [`prewarm_pipelines`](Self::prewarm_pipelines) does ahead of time, a
+    /// frame does when it first needs the pipeline.
+    pub(crate) fn ensure_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: Pipeline,
+    ) -> Result<(), CompositorError> {
+        let format = self
+            .state
+            .surface_format
+            .ok_or(CompositorError::NotInitialized)?;
         let resources = self
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        for pipeline in set.iter() {
-            match pipeline {
-                Pipeline::Sdf | Pipeline::Blit => {
-                    // Already present (required)
+        match pipeline {
+            Pipeline::Sdf | Pipeline::Blit => {
+                // Already present (required)
+            }
+            Pipeline::Text => {
+                if resources.text_pipeline.is_none() {
+                    resources.text_pipeline = Some(TextPipeline::new(device, queue, format));
                 }
-                Pipeline::Text => {
-                    if resources.text_pipeline.is_none() {
-                        resources.text_pipeline = Some(TextPipeline::new(device, queue, format));
-                    }
+            }
+            Pipeline::StyledText => {
+                if resources.styled_text_pipeline.is_none() {
+                    resources.styled_text_pipeline =
+                        Some(StyledTextPipeline::new(device, queue, format));
                 }
-                Pipeline::StyledText => {
-                    if resources.styled_text_pipeline.is_none() {
-                        resources.styled_text_pipeline =
-                            Some(StyledTextPipeline::new(device, queue, format));
-                    }
+            }
+            Pipeline::Blur => {
+                if resources.blur_pipeline.is_none() {
+                    resources.blur_pipeline = Some(BlurPipeline::new(device, format));
                 }
-                Pipeline::Blur => {
-                    if resources.blur_pipeline.is_none() {
-                        resources.blur_pipeline = Some(BlurPipeline::new(device, format));
-                    }
+            }
+            Pipeline::Kawase => {
+                if resources.kawase_pipeline.is_none() {
+                    resources.kawase_pipeline = Some(KawasePipeline::new(device, format));
                 }
-                Pipeline::Kawase => {
-                    if resources.kawase_pipeline.is_none() {
-                        resources.kawase_pipeline = Some(KawasePipeline::new(device, format));
-                    }
+            }
+            Pipeline::DualFilter => {
+                if resources.dual_filter_pipeline.is_none() {
+                    resources.dual_filter_pipeline = Some(DualFilterPipeline::new(device, format));
                 }
-                Pipeline::DualFilter => {
-                    if resources.dual_filter_pipeline.is_none() {
-                        resources.dual_filter_pipeline =
-                            Some(DualFilterPipeline::new(device, format));
-                    }
-                }
-                Pipeline::Material => {
-                    if resources.material_pipeline.is_none() {
-                        let regions = resources
-                            .region_blur_pool
-                            .as_ref()
-                            .map(|p| p.capacity())
-                            .unwrap_or(self.state.max_backdrop_regions);
-                        resources.material_pipeline =
-                            Some(MaterialPipeline::new(device, queue, format, regions));
-                        // Pair the pool with the pipeline so downstream
-                        // render paths never see a material pipeline without
-                        // a matching pool.
-                        if resources.region_blur_pool.is_none() {
-                            let (blur_w, blur_h) =
-                                crate::compositor::region_blur_pool::slot_size_for(
-                                    self.state.physical_size,
-                                    self.state.backdrop_config.capture_scale,
-                                );
-                            resources.region_blur_pool = Some(RegionBlurPool::new(
-                                device, regions, blur_w, blur_h, format,
-                            )?);
-                        }
-                    }
-                }
-                Pipeline::VibrantText => {
-                    resources.ensure_vibrant_text_pipeline(device, queue);
-                }
-                Pipeline::Feedback => {
-                    if resources.feedback_pipeline.is_none() {
-                        let (width, height) = self.state.physical_size;
-                        resources.create_feedback_textures(device, width, height, format)?;
-                        resources.feedback_pipeline = Some(FeedbackPipeline::new(device, format));
-                    }
-                }
-                Pipeline::ColorMatrix => {
-                    if resources.color_matrix_pipeline.is_none() {
-                        resources.color_matrix_pipeline =
-                            Some(ColorMatrixPipeline::new(device, format));
-                    }
-                }
-                Pipeline::MipPyramid => {
-                    if resources.backdrop_pyramid.is_none() {
-                        resources.backdrop_pyramid = Some(
-                            crate::backend::pipelines::MipPyramidPipeline::new(device, format),
+            }
+            Pipeline::Material => {
+                if resources.material_pipeline.is_none() {
+                    // The budget itself, not the pool's capacity: the pool
+                    // rounds up to a bucket, while the pipeline holds exactly
+                    // the regions a frame may blur.
+                    let regions = self.state.max_backdrop_regions;
+                    let mut pipeline = MaterialPipeline::new(device, queue, format, regions);
+                    // The polygon table is rebound to the pipeline only when
+                    // it changes, so a table synced before the pipeline
+                    // existed would never reach it: polygon-clipped regions
+                    // would composite nothing.
+                    pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
+                    resources.material_pipeline = Some(pipeline);
+                    // Pair the pool with the pipeline so downstream
+                    // render paths never see a material pipeline without
+                    // a matching pool.
+                    if resources.region_blur_pool.is_none() {
+                        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                            self.state.physical_size,
+                            self.state.backdrop_config.capture_scale,
                         );
+                        resources.region_blur_pool = Some(RegionBlurPool::new(
+                            device, regions, blur_w, blur_h, format,
+                        )?);
                     }
                 }
-                #[cfg(feature = "text-sdf")]
-                Pipeline::SdfText => {
-                    // SdfTextPipeline not stored in Compositor currently
+            }
+            Pipeline::VibrantText => {
+                resources.ensure_vibrant_text_pipeline(device, queue);
+            }
+            Pipeline::Feedback => {
+                if resources.feedback_pipeline.is_none() {
+                    let (width, height) = self.state.physical_size;
+                    resources.create_feedback_textures(device, width, height, format)?;
+                    resources.feedback_pipeline = Some(FeedbackPipeline::new(device, format));
                 }
+            }
+            Pipeline::ColorMatrix => {
+                if resources.color_matrix_pipeline.is_none() {
+                    resources.color_matrix_pipeline =
+                        Some(ColorMatrixPipeline::new(device, format));
+                }
+            }
+            Pipeline::MipPyramid => {
+                if resources.backdrop_pyramid.is_none() {
+                    resources.backdrop_pyramid = Some(
+                        crate::backend::pipelines::MipPyramidPipeline::new(device, format),
+                    );
+                }
+            }
+            #[cfg(feature = "text-sdf")]
+            Pipeline::SdfText => {
+                // Built with the text API (`with_text`), which nothing draws
+                // SDF text without.
             }
         }
         Ok(())
     }
 
-    /// Returns which pipelines are currently initialized.
-    ///
-    /// Useful for debugging and verifying pre-warming worked correctly.
-    pub fn initialized_pipelines(&self) -> PipelineSet {
-        let mut set = PipelineSet::empty();
-        if let Some(ref resources) = self.resources {
-            // Required pipelines are always present
-            set = set.with(Pipeline::Sdf);
-            set = set.with(Pipeline::Blit);
-            // Optional pipelines
-            if resources.text_pipeline.is_some() {
-                set = set.with(Pipeline::Text);
-            }
-            if resources.styled_text_pipeline.is_some() {
-                set = set.with(Pipeline::StyledText);
-            }
-            if resources.blur_pipeline.is_some() {
-                set = set.with(Pipeline::Blur);
-            }
-            if resources.kawase_pipeline.is_some() {
-                set = set.with(Pipeline::Kawase);
-            }
-            if resources.dual_filter_pipeline.is_some() {
-                set = set.with(Pipeline::DualFilter);
-            }
-            if resources.material_pipeline.is_some() {
-                set = set.with(Pipeline::Material);
-            }
-            if resources.vibrant_text_pipeline.is_some() {
-                set = set.with(Pipeline::VibrantText);
+    /// Builds what a frame's backdrop `regions` draw with that the compositor
+    /// does not have yet: the material pipeline with its blur pool, and every
+    /// blur pipeline a region's algorithm can be drawn with.
+    pub(crate) fn ensure_backdrop_pipelines<'r>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        regions: impl IntoIterator<Item = &'r BackdropRegion>,
+    ) -> Result<(), CompositorError> {
+        self.ensure_pipeline(device, queue, Pipeline::Material)?;
+        for region in regions {
+            // Kawase escalates to DualFilter past its reach, and DualFilter
+            // falls back to Kawase for a region too small for its pyramid.
+            let blur: &[Pipeline] = match region.config.algorithm {
+                BlurAlgorithm::Gaussian => &[Pipeline::Blur],
+                BlurAlgorithm::Kawase | BlurAlgorithm::DualFilter => {
+                    &[Pipeline::Kawase, Pipeline::DualFilter]
+                }
+            };
+            for &pipeline in blur {
+                self.ensure_pipeline(device, queue, pipeline)?;
             }
         }
-        set
+        Ok(())
+    }
+
+    /// Returns which pipelines the compositor has built, prewarmed or in the
+    /// first frame that needed them.
+    pub fn initialized_pipelines(&self) -> PipelineSet {
+        let Some(resources) = &self.resources else {
+            return PipelineSet::empty();
+        };
+        PipelineSet::all()
+            .iter()
+            .filter(|&pipeline| resources.has_pipeline(pipeline))
+            .fold(PipelineSet::empty(), PipelineSet::with)
     }
 
     /// Creates a compositor from an existing wgpu device and queue.
@@ -2247,15 +2270,19 @@ impl Compositor {
     }
 
     /// Returns the number of backdrop regions this compositor can blur in one
-    /// frame, or `None` if it has no backdrop machinery yet (uninitialized, or
-    /// built without the material pipeline).
+    /// frame: what its material pipeline and blur pool hold once a frame has
+    /// built them, and the budget they will be built with until then. `None`
+    /// before the compositor is initialized.
     ///
     /// Regions past this count still render — they just skip the blur. See
     /// [`set_max_backdrop_regions`](Self::set_max_backdrop_regions).
     pub fn max_backdrop_regions(&self) -> Option<usize> {
         let resources = self.resources.as_ref()?;
-        resources.region_blur_pool.as_ref()?;
-        Some(resources.backdrop_region_capacity())
+        Some(if resources.material_pipeline.is_some() {
+            resources.backdrop_region_capacity()
+        } else {
+            self.state.max_backdrop_regions
+        })
     }
 
     // ========================================================================
@@ -2291,23 +2318,28 @@ impl Compositor {
     /// });
     /// ```
     ///
+    /// The first call builds the feedback pipeline and its buffers unless the
+    /// compositor was built with them
+    /// ([`CompositorBuilder::with_feedback`](crate::compositor::CompositorBuilder::with_feedback)).
+    ///
     /// # Errors
     ///
-    /// Returns [`CompositorError::NotInitialized`] if feedback support was not
-    /// enabled during compositor creation (use `.with_feedback()` in the builder).
+    /// Returns [`CompositorError::NotInitialized`] before the compositor is
+    /// initialized with a device, and what building the feedback buffers
+    /// returns when they do not fit the device.
     pub fn enable_feedback(&mut self, config: FeedbackConfig) -> Result<(), CompositorError> {
         tracing::info!(?config, "Enabling feedback effects");
-        // Check if feedback resources are available
-        let resources = self
-            .resources
-            .as_ref()
+        let device = self
+            .state
+            .stored_device
+            .clone()
             .ok_or(CompositorError::NotInitialized)?;
-        if resources.feedback_pipeline.is_none() {
-            return Err(CompositorError::InitializationFailed(
-                "Feedback support not enabled. Use CompositorBuilder::with_feedback() to enable."
-                    .to_string(),
-            ));
-        }
+        let queue = self
+            .state
+            .stored_queue
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        self.ensure_pipeline(&device, &queue, Pipeline::Feedback)?;
 
         self.state.feedback_config = Some(config);
         self.state.feedback_needs_clear = true; // Clear on first frame
@@ -4752,16 +4784,20 @@ impl Compositor {
                 .collect();
             if !frame_regions.is_empty()
                 && let Some(device) = self.state.stored_device.clone()
-                && let Some(resources) = self.resources.as_mut()
-                && crate::compositor::render::backdrop_subpass::prepare_pool_for_regions(
-                    resources,
-                    &device,
-                    &frame_regions,
-                    self.state.backdrop_config.capture_scale,
-                    self.state.physical_size,
-                )?
+                && let Some(queue) = self.state.stored_queue.clone()
             {
-                self.state.blur_cache.clear();
+                self.ensure_backdrop_pipelines(&device, &queue, &frame_regions)?;
+                if let Some(resources) = self.resources.as_mut()
+                    && crate::compositor::render::backdrop_subpass::prepare_pool_for_regions(
+                        resources,
+                        &device,
+                        &frame_regions,
+                        self.state.backdrop_config.capture_scale,
+                        self.state.physical_size,
+                    )?
+                {
+                    self.state.blur_cache.clear();
+                }
             }
         }
 
@@ -9141,6 +9177,7 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let _span =
             tracing::trace_span!("Compositor::render_text", instances = instances.len()).entered();
+        self.ensure_pipeline(device, queue, Pipeline::Text)?;
         let resources = self
             .resources
             .as_ref()

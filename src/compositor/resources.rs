@@ -1608,7 +1608,6 @@ impl CompositorResources {
     }
 
     /// Checks if a specific pipeline is available.
-    #[allow(dead_code)] // Useful for downstream API consumers
     pub fn has_pipeline(&self, pipeline: Pipeline) -> bool {
         match pipeline {
             Pipeline::Sdf => true,  // Always present (required)
@@ -1645,13 +1644,6 @@ impl CompositorResources {
     #[allow(dead_code)] // Used only when text-sdf feature is enabled
     pub fn has_sdf_text_support(&self) -> bool {
         false
-    }
-
-    /// Returns true if any blur pipeline is available.
-    pub fn has_any_blur_pipeline(&self) -> bool {
-        self.blur_pipeline.is_some()
-            || self.kawase_pipeline.is_some()
-            || self.dual_filter_pipeline.is_some()
     }
 
     /// Returns true if high-level text support is enabled.

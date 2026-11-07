@@ -291,7 +291,8 @@ fn compositor_max_backdrop_regions_none_when_uninitialized() {
 /// and the material pipeline's uniform slots. The pool buckets its texture
 /// array to 4/8/16, so those two disagree for any request between buckets —
 /// admitting regions on the pool's word alone would hand the composite pass
-/// more regions than it has uniform slots for.
+/// more regions than it has uniform slots for. A pipeline the first backdrop
+/// frame builds after the pool is sized gets the budget, not the bucket.
 #[test]
 #[ignore = "requires GPU backend"]
 fn compositor_region_capacity_is_the_lesser_of_pool_and_pipeline() {
@@ -316,6 +317,12 @@ fn compositor_region_capacity_is_the_lesser_of_pool_and_pipeline() {
         resources.region_blur_pool.as_ref().unwrap().capacity() >= 12,
         "pool should hold at least the requested capacity"
     );
+    assert_eq!(harness.compositor().max_backdrop_regions(), Some(12));
+
+    let region = crate::compositor::BackdropRegion::default_at(40.0, 40.0, 100.0, 80.0);
+    harness
+        .render_with_backdrop(&[], &[region], &[], wgpu::Color::BLACK)
+        .expect("a backdrop frame builds the material pipeline");
     assert_eq!(harness.compositor().max_backdrop_regions(), Some(12));
 }
 

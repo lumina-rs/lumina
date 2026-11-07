@@ -13,8 +13,8 @@ use lumina::backend::{HeadlessConfig, HeadlessContext};
 use lumina::platform::input::keys::KEY_ESC;
 use lumina::platform::{DrmDevice, DrmPresenter, InputEvent, InputProcessor};
 use lumina::{
-    AlignItems, Color, DesignTokens, JustifyContent, Radius, Space, Style, StyleOverride, TextTier,
-    TypeRamp, TypeScale, View, ViewTree,
+    AlignItems, Color, DesignTokens, JustifyContent, PipelineSet, Radius, Space, Style,
+    StyleOverride, TextTier, TypeRamp, TypeScale, View, ViewTree,
 };
 use web_time::Instant;
 
@@ -149,7 +149,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut gpu = pollster::block_on(HeadlessContext::new(
         HeadlessConfig::new(width, height)
             .with_text()
-            .report_dropped(),
+            .report_dropped()
+            // A display builds its pipelines up front, so no frame waits on one.
+            .prewarm(PipelineSet::standard()),
     ))?;
     println!("Rendering on {}", gpu.adapter_info().name);
 

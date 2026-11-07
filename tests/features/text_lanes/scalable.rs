@@ -88,8 +88,8 @@ fn scalable_text_draws_scalable_on_every_flat_path() {
     let to_view = Frame::new(ctx.read_pixels().expect("read back"), W, H);
     assert_same("scalable_to_view", &clipped, &to_view);
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_feedback_and_text(W, H))
-        .expect("feedback harness");
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("feedback harness");
     harness
         .enable_feedback(FeedbackConfig::default())
         .expect("feedback");

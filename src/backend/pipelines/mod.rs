@@ -18,7 +18,8 @@
 //!
 //! # Pipeline Pre-warming
 //!
-//! Use [`PipelineSet`] to specify which pipelines to compile during initialization:
+//! Use [`PipelineSet`] to specify which pipelines to compile during
+//! initialization; the first frame that needs any other compiles it:
 //!
 //! ```ignore
 //! use lumina::{Compositor, PipelineSet};

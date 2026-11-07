@@ -119,3 +119,6 @@ mod polygon_table;
 
 #[path = "features/device_ceilings.rs"]
 mod device_ceilings;
+
+#[path = "features/pipelines_on_first_use.rs"]
+mod pipelines_on_first_use;

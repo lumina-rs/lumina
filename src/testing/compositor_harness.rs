@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::buffers::QuadInstance;
 use crate::backend::headless::{CompositorParts, HeadlessConfig, HeadlessContext, HeadlessError};
-use crate::backend::pipelines::{Pipeline, PipelineSet};
 use crate::compositor::{
     BackdropRegion, Compositor, CompositorError, DropPolicy, Dropped, FeedbackConfig,
     FidelityReport, InstanceBackdropRequest, InstanceRenderRequest,
@@ -85,8 +84,9 @@ impl From<CompositorError> for CompositorHarnessError {
 /// Provides convenient methods for testing compositor features including
 /// backdrop blur, multi-pass rendering, and the unified RenderRequest API.
 ///
-/// It draws with its headless context's compositor, built with every pipeline
-/// its render methods use, and reads the frame back for analysis.
+/// It draws with its headless context's compositor, which builds each
+/// pipeline the first time a frame needs it, and reads the frame back for
+/// analysis.
 pub struct CompositorTestHarness {
     ctx: HeadlessContext,
     width: u32,
@@ -146,13 +146,6 @@ impl CompositorTestHarness {
         mut config: HeadlessConfig,
         enable_text: bool,
     ) -> Result<Self, CompositorHarnessError> {
-        // The rich set carries the Material pipeline for backdrop blur; the
-        // Gaussian pipeline joins it so a test naming an algorithm renders
-        // with that algorithm rather than the Kawase fallback.
-        config.prewarm = PipelineSet::rich()
-            .with(Pipeline::Blur)
-            .iter()
-            .fold(config.prewarm, PipelineSet::with);
         config
             .max_backdrop_regions
             .get_or_insert(DEFAULT_HARNESS_REGIONS);
@@ -559,8 +552,6 @@ impl CompositorTestHarness {
     }
 
     /// Enables feedback effects on the compositor.
-    ///
-    /// The compositor must be built with feedback support (use `new_with_feedback()`).
     pub fn enable_feedback(
         &mut self,
         config: FeedbackConfig,
@@ -747,38 +738,6 @@ impl CompositorTestHarness {
         }
 
         Ok(paths)
-    }
-}
-
-impl CompositorTestHarness {
-    /// Creates a new compositor test harness with feedback support enabled.
-    ///
-    /// Use this when testing feedback effects like tunnels, trails, etc.
-    pub async fn new_with_feedback(
-        width: u32,
-        height: u32,
-    ) -> Result<Self, CompositorHarnessError> {
-        Self::feedback_impl(width, height, false).await
-    }
-
-    /// Like [`new_with_feedback`](Self::new_with_feedback) but with text
-    /// rendering enabled, for feedback frames that draw text.
-    #[cfg(feature = "text")]
-    pub async fn new_with_feedback_and_text(
-        width: u32,
-        height: u32,
-    ) -> Result<Self, CompositorHarnessError> {
-        Self::feedback_impl(width, height, true).await
-    }
-
-    async fn feedback_impl(
-        width: u32,
-        height: u32,
-        enable_text: bool,
-    ) -> Result<Self, CompositorHarnessError> {
-        let config = HeadlessConfig::new(width, height)
-            .prewarm(PipelineSet::standard().with(Pipeline::Feedback));
-        Self::with_config_impl(config, enable_text).await
     }
 }
 

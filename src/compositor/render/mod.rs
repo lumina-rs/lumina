@@ -1194,21 +1194,7 @@ impl Compositor {
                 foreground_instances,
             );
         }
-
-        // Validate blur pipeline availability
-        {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            if !resources.has_any_blur_pipeline() {
-                return Err(CompositorError::MissingPipeline {
-                    pipeline: crate::backend::pipelines::Pipeline::Kawase,
-                    effect: "backdrop blur".to_string(),
-                    hint: "Use PipelineSet::standard() or add Pipeline::Kawase/Blur/DualFilter to your pipeline set".to_string(),
-                });
-            }
-        }
+        self.ensure_backdrop_pipelines(device, queue, &blurred)?;
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;

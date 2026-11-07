@@ -143,6 +143,9 @@ impl CompositorBuilder {
 
     /// Specifies which pipelines to pre-warm during build.
     ///
+    /// A pipeline outside the set is built by the first frame that needs it;
+    /// prewarming it moves that cost to build time, so no frame waits on it.
+    ///
     /// Use preset constants like [`PipelineSet::STANDARD`] or build
     /// a custom set with [`PipelineSet::builder()`].
     ///
@@ -388,10 +391,9 @@ impl CompositorBuilder {
         self
     }
 
-    /// Enables feedback effects (trails, tunnels, warp distortions).
-    ///
-    /// When enabled, you can use `compositor.enable_feedback(config)` to
-    /// activate render-to-texture effects:
+    /// Builds the feedback pipeline and its textures with the compositor, so
+    /// the first `compositor.enable_feedback(config)` does not wait on them
+    /// (it builds them otherwise). Feedback is a render-to-texture effect:
     ///
     /// - **Trails**: Previous frames fade gradually, leaving ghost images
     /// - **Tunnels**: Zoom and rotation create infinite tunnel effects
@@ -405,7 +407,7 @@ impl CompositorBuilder {
     /// ```ignore
     /// let compositor = Compositor::builder()
     ///     .size(width, height)
-    ///     .with_feedback()  // Enable feedback pipeline + textures
+    ///     .with_feedback()  // Build the feedback pipeline + textures now
     ///     .build(device.clone(), queue.clone(), format)?;
     ///
     /// // Enable feedback with tunnel effect

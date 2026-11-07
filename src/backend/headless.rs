@@ -103,8 +103,8 @@ pub struct HeadlessConfig {
     /// The glyph atlas's starting and largest side, in texels; `None` keeps
     /// [`CompositorBuilder`]'s. See [`glyph_atlas`](Self::glyph_atlas).
     pub glyph_atlas: Option<(u32, u32)>,
-    /// The pipelines the compositor is built with. See
-    /// [`prewarm`](Self::prewarm).
+    /// The pipelines the compositor builds before its first frame; a frame
+    /// builds any other it needs. See [`prewarm`](Self::prewarm).
     pub prewarm: PipelineSet,
     /// How many backdrop regions a frame blurs; `None` keeps
     /// [`CompositorBuilder`]'s. See
@@ -144,7 +144,7 @@ impl Default for HeadlessConfig {
             with_text: false,
             with_vibrant_text: false,
             glyph_atlas: None,
-            prewarm: PipelineSet::standard(),
+            prewarm: PipelineSet::minimal(),
             max_backdrop_regions: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
@@ -260,9 +260,12 @@ impl HeadlessConfig {
         self
     }
 
-    /// Builds the compositor with `set`'s pipelines, as
-    /// [`CompositorBuilder::prewarm`] does; the default is
-    /// [`PipelineSet::standard`].
+    /// Builds `set`'s pipelines with the compositor, as
+    /// [`CompositorBuilder::prewarm`] does, rather than in the first frame
+    /// that needs each. The default is [`PipelineSet::minimal`]: a headless
+    /// frame is usually read back, not watched, so nothing waits on the
+    /// pipelines it builds; a context that drives a display prewarms what its
+    /// scenes draw, so no frame does.
     pub fn prewarm(mut self, set: PipelineSet) -> Self {
         self.prewarm = set;
         self
@@ -1576,23 +1579,24 @@ mod compositor_config_tests {
         set.iter().collect()
     }
 
-    /// Unless told otherwise a context prewarms what `CompositorBuilder` does
-    /// by default and leaves the region budget to it; told, it passes both on.
+    /// Unless told otherwise a context prewarms only the SDF pipeline and
+    /// leaves the region budget to `CompositorBuilder`; told, it passes both
+    /// on.
     #[test]
-    fn config_prewarms_the_standard_set_and_leaves_the_region_budget_unless_told() {
+    fn config_prewarms_the_minimal_set_and_leaves_the_region_budget_unless_told() {
         let config = HeadlessConfig::new(8, 8);
         assert_eq!(
             pipelines(&config.prewarm),
-            pipelines(&PipelineSet::standard())
+            pipelines(&PipelineSet::minimal())
         );
         assert_eq!(config.max_backdrop_regions, None);
 
         let config = config
-            .prewarm(PipelineSet::minimal())
+            .prewarm(PipelineSet::standard())
             .max_backdrop_regions(3);
         assert_eq!(
             pipelines(&config.prewarm),
-            pipelines(&PipelineSet::minimal())
+            pipelines(&PipelineSet::standard())
         );
         assert_eq!(config.max_backdrop_regions, Some(3));
     }

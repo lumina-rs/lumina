@@ -15,8 +15,11 @@ use super::modesetting::DisplayConfig;
 /// ```rust,ignore
 /// let mut presenter = DrmPresenter::new(&device, connector.handle, mode.clone())?;
 /// let (width, height) = presenter.size();
-/// // A display presents what it drew: report dropped content, don't fail on it.
-/// let config = HeadlessConfig::new(width, height).report_dropped();
+/// // A display presents what it drew: report dropped content, don't fail on
+/// // it. Building the pipelines up front keeps any frame from waiting on one.
+/// let config = HeadlessConfig::new(width, height)
+///     .report_dropped()
+///     .prewarm(PipelineSet::standard());
 /// let mut gpu = pollster::block_on(HeadlessContext::new(config))?;
 ///
 /// loop {
