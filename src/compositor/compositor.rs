@@ -1609,13 +1609,11 @@ impl Compositor {
     /// compositor.enable_cursor_smoothing(Transition::GENTLE);
     ///
     /// // Underdamped: highlight "sloshes" past the pointer
-    /// compositor.enable_cursor_smoothing(Transition::spring(250.0, 0.6));
+    /// compositor.enable_cursor_smoothing(Transition::spring(0.4, 0.4));
     /// ```
     pub fn enable_cursor_smoothing(&mut self, transition: crate::Transition) {
-        self.state.cursor_smoothing = Some(crate::backend::cursors::SmoothedCursor::new(
-            transition.stiffness,
-            transition.damping,
-        ));
+        self.state.cursor_smoothing =
+            Some(crate::backend::cursors::SmoothedCursor::new(transition));
     }
 
     /// Disables cursor smoothing; shaders see the raw pointer position again.

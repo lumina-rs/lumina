@@ -389,12 +389,12 @@ A test written on one GPU is not done until it has passed on another.
 incomplete, and passing assertions are not the same as looking right: open the
 review page and inspect what moved. Don't trust that "it runs."
 
-#### Spring Physics Stability
+#### Springs Are Exact
 
-Springs must converge at any reasonable framerate (20–240 fps). The `spring_step` function uses sub-stepping to maintain stability with large dt or high stiffness. When modifying spring physics or adding new spring-driven features, run the convergence proptest which verifies stability across multiple framerates:
+A spring is solved in closed form (`math/spring.rs`): `spring_step` evaluates where the spring is `dt` later, in every damping regime, from the position and velocity it is given. One spring therefore traces one curve at any frame rate, and a retargeted spring carries on from where it was. Never integrate a spring step by step. A spring is described by `Transition::spring(duration, bounce)`. After touching spring code or adding a spring-driven feature, run the spring tests, which check every frame against the closed form in f64:
 
 ```bash
-cargo test spring_step_converges  # Tests 20/30/60/120/240 fps, stiffness 50-1000
+cargo test --features testing --lib math::spring  # 20/30/60/120/240 fps, every damping regime
 ```
 
 ### Performance Design

@@ -1,122 +1,223 @@
-//! Configuration for style transitions between interaction states.
+//! The spring a value moves on when its state changes.
 
-use std::f32::consts::PI;
+use std::f32::consts::TAU;
 
-/// Configuration for style transitions between states.
+/// The bounce nearest −1 a [`Transition`] keeps.
 ///
-/// Transitions define how visual properties animate when interaction state changes
-/// (hover, focus, press, etc.). Lumina uses spring physics for natural-feeling
-/// animations rather than fixed-duration easing curves.
+/// A bounce of −1 is a damping ratio of `1 / (1 + bounce)` = ∞, which has no
+/// closed form to evaluate. `f32::EPSILON` above it the ratio is 2²³: finite,
+/// and still a spring that all but stands still.
+const MOST_DAMPED_BOUNCE: f32 = -1.0 + f32::EPSILON;
+
+/// How a value moves from one state to another: a spring, described by how
+/// long it takes and how much it bounces.
 ///
-/// # Spring Physics
+/// Every animated change in Lumina (hover, focus and press styles, presence,
+/// size, screen and shared-element transitions) runs on one of these. The
+/// spring is solved exactly, so a transition traces the same curve at any
+/// frame rate, and a target that changes mid-flight carries on from the
+/// position and velocity the value had.
 ///
-/// - **Stiffness** controls how quickly the spring reaches its target. Higher values
-///   mean faster transitions. Derived from response time: `stiffness = (2π / response)²`
-/// - **Damping** controls overshoot. A value of 1.0 is "critically damped" (no overshoot),
-///   values below 1.0 allow bounce, values above 1.0 are overdamped (sluggish).
+/// # Duration and bounce
+///
+/// - **Duration**, in seconds, sets the speed: it is the period of the spring
+///   with its damping taken away. Without bounce a value has 5% of its way
+///   left after three quarters of the duration and 1.4% after all of it.
+/// - **Bounce** sets the character. `0.0` arrives as fast as a spring can
+///   without passing its target. Above zero the value overshoots and swings
+///   back, more the nearer to `1.0`, which never settles. Below zero it
+///   arrives more slowly and never overshoots.
+///
+/// Values outside those ranges clamp rather than fail: see
+/// [`spring`](Self::spring).
 ///
 /// # Examples
 ///
-/// ```ignore
+/// ```
 /// use lumina::Transition;
 ///
-/// // Use a preset
-/// let snappy = Transition::SNAPPY;  // ~150ms response
+/// // A preset
+/// let snappy = Transition::SNAPPY;
 ///
-/// // Specify response time in seconds (recommended)
-/// let custom = Transition::response(0.2, 0.8);  // 200ms with slight bounce
+/// // 200 ms with a slight overshoot
+/// let custom = Transition::spring(0.2, 0.2);
 ///
-/// // Or use raw spring parameters if you know what you're doing
-/// let raw = Transition::spring(1750.0, 1.0);
+/// // The same spring from a physical stiffness and damping
+/// let physical = Transition::stiffness_damping(custom.stiffness(), custom.damping());
+/// assert!((physical.duration() - 0.2).abs() < 1e-6);
+/// assert!((physical.bounce() - 0.2).abs() < 1e-6);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transition {
-    /// Spring stiffness (higher = faster). Derived from response time.
-    pub stiffness: f32,
-    /// Spring damping ratio. 1.0 = critically damped (no overshoot),
-    /// <1.0 = underdamped (bouncy), >1.0 = overdamped (sluggish).
-    pub damping: f32,
+    duration: f32,
+    bounce: f32,
 }
 
 impl Transition {
-    /// Creates a spring-based transition with raw spring parameters.
+    /// A spring that takes `duration` seconds and overshoots by `bounce`.
     ///
-    /// Prefer [`Transition::response`] for more intuitive control.
+    /// These are the parameters SwiftUI and Flutter describe a spring with:
+    /// its angular frequency is `2π / duration`, and its damping ratio is
+    /// `1 − bounce`, or `1 / (1 + bounce)` for a negative bounce.
     ///
-    /// # Arguments
+    /// Out-of-range values clamp:
     ///
-    /// * `stiffness` - Spring stiffness (higher = faster).
-    /// * `damping` - Damping ratio. 1.0 = no overshoot, <1.0 = bouncy.
-    #[inline]
-    pub const fn spring(stiffness: f32, damping: f32) -> Self {
-        Self { stiffness, damping }
-    }
-
-    /// Creates a spring transition with a target response time.
-    ///
-    /// This is the recommended way to create custom transitions. The response
-    /// time is how long it takes for the spring to reach ~63% of its target
-    /// (one time constant). The actual settling time is roughly 3-4x this value.
-    ///
-    /// Uses Apple's formula: `stiffness = (2π / response_seconds)²`
-    ///
-    /// # Arguments
-    ///
-    /// * `response_seconds` - Target response time in seconds (e.g., 0.15 for 150ms)
-    /// * `damping` - Damping ratio. 1.0 = no overshoot, <1.0 = bouncy.
+    /// - a `duration` of zero, below zero or NaN is zero, an
+    ///   [instant](Self::INSTANT) transition; an infinite one never pulls;
+    /// - `bounce` clamps to −1 (exclusive) through 1, and NaN is no bounce.
     ///
     /// # Examples
     ///
-    /// ```ignore
-    /// // A snappy 150ms animation with no bounce
-    /// let snappy = Transition::response(0.15, 1.0);
-    ///
-    /// // A playful 300ms animation with bounce
-    /// let bouncy = Transition::response(0.3, 0.7);
     /// ```
-    #[inline]
-    pub fn response(response_seconds: f32, damping: f32) -> Self {
-        let omega = 2.0 * PI / response_seconds;
+    /// use lumina::Transition;
+    ///
+    /// // 150 ms, no overshoot
+    /// let snappy = Transition::spring(0.15, 0.0);
+    /// assert_eq!(snappy, Transition::SNAPPY);
+    ///
+    /// // 300 ms, playful
+    /// let bouncy = Transition::spring(0.3, 0.3);
+    /// assert_eq!(bouncy, Transition::BOUNCY);
+    ///
+    /// assert!(Transition::spring(-1.0, 0.0).is_instant());
+    /// assert_eq!(Transition::spring(0.3, 7.0).bounce(), 1.0);
+    /// ```
+    pub const fn spring(duration: f32, bounce: f32) -> Self {
         Self {
-            stiffness: omega * omega,
-            damping,
+            // False for NaN too, which takes the instant arm with the rest.
+            duration: if duration > 0.0 { duration } else { 0.0 },
+            bounce: if bounce.is_nan() {
+                0.0
+            } else {
+                bounce.clamp(MOST_DAMPED_BOUNCE, 1.0)
+            },
         }
     }
 
-    /// Instant transition (effectively no animation).
+    /// The spring SwiftUI calls `spring(response:dampingFraction:)`.
     ///
-    /// Good for: Immediate feedback, disabled states.
-    /// Response time: ~50ms
-    pub const INSTANT: Self = Self::spring(15800.0, 1.0);
+    /// `response` is the [duration](Self::duration) in seconds, and
+    /// `damping_fraction` the [damping ratio](Self::damping_ratio): `1.0`
+    /// does not overshoot, less bounces, more arrives slowly.
+    ///
+    /// ```
+    /// use lumina::Transition;
+    ///
+    /// assert_eq!(Transition::response(0.25, 1.0), Transition::SMOOTH);
+    /// assert_eq!(Transition::response(0.3, 0.75), Transition::spring(0.3, 0.25));
+    /// ```
+    pub fn response(response: f32, damping_fraction: f32) -> Self {
+        Self::spring(response, bounce_of(damping_fraction))
+    }
+
+    /// The spring of a unit mass on a `stiffness` with a `damping`
+    /// coefficient: the force on it is `−stiffness·x − damping·v`.
+    ///
+    /// A stiffness of zero or less never pulls.
+    ///
+    /// ```
+    /// use lumina::Transition;
+    ///
+    /// // Critical damping is 2·√stiffness.
+    /// let spring = Transition::stiffness_damping(400.0, 40.0);
+    /// assert_eq!(spring.bounce(), 0.0);
+    /// assert!((spring.duration() - std::f32::consts::TAU / 20.0).abs() < 1e-6);
+    /// ```
+    pub fn stiffness_damping(stiffness: f32, damping: f32) -> Self {
+        let angular_frequency = stiffness.max(0.0).sqrt();
+        Self::spring(
+            TAU / angular_frequency,
+            bounce_of(damping / (2.0 * angular_frequency)),
+        )
+    }
+
+    /// The duration in seconds; zero for an instant transition.
+    pub const fn duration(self) -> f32 {
+        self.duration
+    }
+
+    /// The bounce: zero for none, up to 1 for more overshoot, down toward −1
+    /// for a slower arrival without any.
+    pub const fn bounce(self) -> f32 {
+        self.bounce
+    }
+
+    /// Whether the transition takes no time: its value is at the target the
+    /// moment it is asked for.
+    pub const fn is_instant(self) -> bool {
+        self.duration == 0.0
+    }
+
+    /// The damping ratio: 1 is critical damping, less overshoots, more is
+    /// overdamped. SwiftUI's `dampingFraction`.
+    pub fn damping_ratio(self) -> f32 {
+        if self.bounce < 0.0 {
+            1.0 / (1.0 + self.bounce)
+        } else {
+            1.0 - self.bounce
+        }
+    }
+
+    /// The stiffness that moves a unit mass this way; infinite for an instant
+    /// transition.
+    pub fn stiffness(self) -> f32 {
+        self.angular_frequency().powi(2)
+    }
+
+    /// The damping coefficient that goes with [`stiffness`](Self::stiffness)
+    /// on a unit mass.
+    pub fn damping(self) -> f32 {
+        2.0 * self.damping_ratio() * self.angular_frequency()
+    }
+
+    /// The undamped angular frequency in radians per second.
+    pub(crate) fn angular_frequency(self) -> f32 {
+        TAU / self.duration
+    }
+
+    /// No animation: the value is at its target at once.
+    ///
+    /// Good for: Reduced motion, immediate feedback, disabled states.
+    pub const INSTANT: Self = Self::spring(0.0, 0.0);
 
     /// Quick, snappy transition with no overshoot.
     ///
     /// Good for: Button presses, hover states, quick feedback.
-    /// Response time: ~150ms
-    pub const SNAPPY: Self = Self::spring(1750.0, 1.0);
+    /// Duration: 150 ms
+    pub const SNAPPY: Self = Self::spring(0.15, 0.0);
 
     /// Smooth, relaxed transition with no overshoot.
     ///
     /// Good for: Hover fades, subtle state changes.
-    /// Response time: ~250ms
-    pub const SMOOTH: Self = Self::spring(630.0, 1.0);
+    /// Duration: 250 ms
+    pub const SMOOTH: Self = Self::spring(0.25, 0.0);
 
-    /// Bouncy transition with slight overshoot.
+    /// Bouncy transition that overshoots by about 5%.
     ///
     /// Good for: Playful UI, attention-grabbing elements.
-    /// Response time: ~300ms
-    pub const BOUNCY: Self = Self::spring(440.0, 0.7);
+    /// Duration: 300 ms
+    pub const BOUNCY: Self = Self::spring(0.3, 0.3);
 
     /// Gentle, slow transition.
     ///
     /// Good for: Background color changes, ambient effects.
-    /// Response time: ~400ms
-    pub const GENTLE: Self = Self::spring(250.0, 1.0);
+    /// Duration: 400 ms
+    pub const GENTLE: Self = Self::spring(0.4, 0.0);
 }
 
 impl Default for Transition {
     fn default() -> Self {
         Self::SMOOTH
+    }
+}
+
+/// The bounce of a damping ratio: the inverse of
+/// [`Transition::damping_ratio`].
+fn bounce_of(damping_ratio: f32) -> f32 {
+    if damping_ratio > 1.0 {
+        1.0 / damping_ratio - 1.0
+    } else {
+        1.0 - damping_ratio
     }
 }
 
@@ -160,26 +261,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_have_expected_values() {
-        // INSTANT: ~50ms response
-        assert_eq!(Transition::INSTANT.stiffness, 15800.0);
-        assert_eq!(Transition::INSTANT.damping, 1.0);
-
-        // SNAPPY: ~150ms response
-        assert_eq!(Transition::SNAPPY.stiffness, 1750.0);
-        assert_eq!(Transition::SNAPPY.damping, 1.0);
-
-        // SMOOTH: ~250ms response
-        assert_eq!(Transition::SMOOTH.stiffness, 630.0);
-        assert_eq!(Transition::SMOOTH.damping, 1.0);
-
-        // BOUNCY: ~300ms response
-        assert_eq!(Transition::BOUNCY.stiffness, 440.0);
-        assert_eq!(Transition::BOUNCY.damping, 0.7);
-
-        // GENTLE: ~400ms response
-        assert_eq!(Transition::GENTLE.stiffness, 250.0);
-        assert_eq!(Transition::GENTLE.damping, 1.0);
+    fn presets_are_their_durations_and_bounces() {
+        let presets = [
+            (Transition::INSTANT, 0.0, 0.0),
+            (Transition::SNAPPY, 0.15, 0.0),
+            (Transition::SMOOTH, 0.25, 0.0),
+            (Transition::BOUNCY, 0.3, 0.3),
+            (Transition::GENTLE, 0.4, 0.0),
+        ];
+        for (preset, duration, bounce) in presets {
+            assert_eq!((preset.duration(), preset.bounce()), (duration, bounce));
+        }
     }
 
     #[test]
@@ -188,44 +280,116 @@ mod tests {
     }
 
     #[test]
-    fn spring_constructor_works() {
-        let t = Transition::spring(250.0, 0.8);
-        assert_eq!(t.stiffness, 250.0);
-        assert_eq!(t.damping, 0.8);
+    fn only_a_zero_duration_is_instant() {
+        assert!(Transition::INSTANT.is_instant());
+        assert!(!Transition::spring(f32::MIN_POSITIVE, 0.0).is_instant());
+        assert!(!Transition::SNAPPY.is_instant());
     }
 
     #[test]
-    fn response_constructor_calculates_stiffness() {
-        // response(0.15, 1.0) should give stiffness ≈ 1754
-        let t = Transition::response(0.15, 1.0);
-        assert!((t.stiffness - 1754.0).abs() < 1.0);
-        assert_eq!(t.damping, 1.0);
-
-        // response(0.25, 0.8) should give stiffness ≈ 631
-        let t = Transition::response(0.25, 0.8);
-        assert!((t.stiffness - 631.0).abs() < 1.0);
-        assert_eq!(t.damping, 0.8);
+    fn a_duration_that_is_no_time_is_instant() {
+        for duration in [0.0, -0.0, -0.25, f32::NEG_INFINITY, f32::NAN] {
+            let transition = Transition::spring(duration, 0.0);
+            assert!(transition.is_instant(), "{duration} s");
+            assert_eq!(transition, Transition::INSTANT, "{duration} s");
+        }
     }
 
     #[test]
-    fn response_matches_presets() {
-        // Verify the formula matches what we expect for each preset
-        // INSTANT has larger rounding due to high stiffness (15791 vs 15800)
-        let epsilon = 10.0;
+    fn an_infinite_duration_never_pulls() {
+        let never = Transition::spring(f32::INFINITY, 0.0);
+        assert_eq!(never.duration(), f32::INFINITY);
+        assert_eq!(never.stiffness(), 0.0);
+        assert_eq!(never.damping(), 0.0);
+    }
 
-        let instant = Transition::response(0.05, 1.0);
-        assert!((instant.stiffness - Transition::INSTANT.stiffness).abs() < epsilon);
+    #[test]
+    fn bounce_clamps_to_its_range() {
+        assert_eq!(Transition::spring(0.3, 1.5).bounce(), 1.0);
+        assert_eq!(Transition::spring(0.3, f32::INFINITY).bounce(), 1.0);
+        assert_eq!(Transition::spring(0.3, f32::NAN).bounce(), 0.0);
+        for bounce in [-1.0, -3.0, f32::NEG_INFINITY] {
+            let most_damped = Transition::spring(0.3, bounce);
+            assert_eq!(most_damped.bounce(), MOST_DAMPED_BOUNCE);
+            assert!(most_damped.damping_ratio().is_finite());
+            assert!(most_damped.damping().is_finite());
+        }
+    }
 
-        let snappy = Transition::response(0.15, 1.0);
-        assert!((snappy.stiffness - Transition::SNAPPY.stiffness).abs() < epsilon);
+    #[test]
+    fn bounce_maps_to_the_damping_ratio() {
+        assert_eq!(Transition::spring(0.3, 0.0).damping_ratio(), 1.0);
+        assert_eq!(Transition::spring(0.3, 0.25).damping_ratio(), 0.75);
+        assert_eq!(Transition::spring(0.3, 1.0).damping_ratio(), 0.0);
+        assert_eq!(Transition::spring(0.3, -0.5).damping_ratio(), 2.0);
+        assert_eq!(Transition::spring(0.3, -0.75).damping_ratio(), 4.0);
+    }
 
-        let smooth = Transition::response(0.25, 1.0);
-        assert!((smooth.stiffness - Transition::SMOOTH.stiffness).abs() < epsilon);
+    #[test]
+    fn response_is_duration_and_damping_ratio() {
+        for (response, fraction) in [
+            (0.15, 1.0),
+            (0.35, 0.85),
+            (0.5, 0.5),
+            (0.2, 2.0),
+            (1.0, 4.0),
+        ] {
+            let transition = Transition::response(response, fraction);
+            assert_eq!(transition.duration(), response);
+            assert_eq!(transition.damping_ratio(), fraction, "fraction {fraction}");
+        }
+        // No damping at all is the bounciest spring; more than any spring has
+        // is the most damped one.
+        assert_eq!(Transition::response(0.3, 0.0).bounce(), 1.0);
+        assert_eq!(Transition::response(0.3, -2.0).bounce(), 1.0);
+        assert_eq!(
+            Transition::response(0.3, f32::INFINITY).bounce(),
+            MOST_DAMPED_BOUNCE
+        );
+        assert_eq!(Transition::response(0.3, f32::NAN).bounce(), 0.0);
+    }
 
-        let bouncy = Transition::response(0.30, 0.7);
-        assert!((bouncy.stiffness - Transition::BOUNCY.stiffness).abs() < epsilon);
+    #[test]
+    fn stiffness_and_damping_are_the_unit_mass_spring() {
+        // ω = 2π / 0.25 s, critically damped: k = ω², c = 2ω.
+        let omega = TAU / 0.25;
+        assert!((Transition::SMOOTH.stiffness() - omega * omega).abs() < 1e-3);
+        assert!((Transition::SMOOTH.damping() - 2.0 * omega).abs() < 1e-4);
+        assert_eq!(Transition::INSTANT.stiffness(), f32::INFINITY);
+    }
 
-        let gentle = Transition::response(0.40, 1.0);
-        assert!((gentle.stiffness - Transition::GENTLE.stiffness).abs() < epsilon);
+    #[test]
+    fn stiffness_damping_round_trips() {
+        for transition in [
+            Transition::SNAPPY,
+            Transition::BOUNCY,
+            Transition::spring(0.6, 0.8),
+            Transition::spring(0.4, -0.5),
+            Transition::spring(1.5, -0.9),
+        ] {
+            let back = Transition::stiffness_damping(transition.stiffness(), transition.damping());
+            let (duration, bounce) = (transition.duration(), transition.bounce());
+            assert!(
+                (back.duration() - duration).abs() < 1e-5 * duration,
+                "{transition:?} came back as {back:?}"
+            );
+            assert!(
+                (back.bounce() - bounce).abs() < 1e-5,
+                "{transition:?} came back as {back:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stiffness_that_cannot_pull_never_does() {
+        for stiffness in [0.0, -40.0, f32::NAN] {
+            let transition = Transition::stiffness_damping(stiffness, 10.0);
+            assert_eq!(
+                transition.duration(),
+                f32::INFINITY,
+                "stiffness {stiffness}"
+            );
+            assert!(transition.bounce().is_finite(), "stiffness {stiffness}");
+        }
     }
 }

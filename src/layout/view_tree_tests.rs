@@ -6138,23 +6138,23 @@ fn init_resolves_view_transitions_against_the_ambient_default() {
     let mut ctx = InteractionContext::new();
     ctx.init_animations_from_tree(&tree, Transition::GENTLE);
 
-    let stiffness = |key: &str| {
+    let hover_and_pressed = |key: &str| {
         let anim = ctx.get_animation(key).expect("animation");
-        (anim.hover.stiffness, anim.pressed.stiffness)
+        (anim.hover.transition, anim.pressed.transition)
     };
     assert_eq!(
-        stiffness("ambient"),
-        (Transition::GENTLE.stiffness, Transition::GENTLE.stiffness),
+        hover_and_pressed("ambient"),
+        (Transition::GENTLE, Transition::GENTLE),
         "a view without a transition follows the ambient default"
     );
     assert_eq!(
-        stiffness("own"),
-        (Transition::SNAPPY.stiffness, Transition::SNAPPY.stiffness),
+        hover_and_pressed("own"),
+        (Transition::SNAPPY, Transition::SNAPPY),
         "a view's own transition overrides the ambient default for every state"
     );
     assert_eq!(
-        stiffness("state"),
-        (Transition::INSTANT.stiffness, Transition::SNAPPY.stiffness),
+        hover_and_pressed("state"),
+        (Transition::INSTANT, Transition::SNAPPY),
         "a per-state transition overrides the view's own for that state only"
     );
 }
@@ -6180,12 +6180,12 @@ fn changing_the_ambient_default_retunes_tracked_views_in_flight() {
     ctx.init_animations_from_tree(&tree, Transition::SNAPPY);
 
     let after = &ctx.get_animation("ambient").unwrap().hover;
-    assert_eq!(after.stiffness, Transition::SNAPPY.stiffness, "retuned");
+    assert_eq!(after.transition, Transition::SNAPPY, "retuned");
     assert_eq!(after.position(), before.position(), "position kept");
     assert_eq!(after.velocity, before.velocity, "velocity kept");
     assert_eq!(
-        ctx.get_animation("own").unwrap().hover.stiffness,
-        Transition::SNAPPY.stiffness,
+        ctx.get_animation("own").unwrap().hover.transition,
+        Transition::SNAPPY,
         "a view's own transition is untouched by the ambient change"
     );
 }

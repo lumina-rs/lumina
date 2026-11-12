@@ -217,7 +217,7 @@ fn quad_follows_spring(
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_a_critically_damped_spring() {
-    let mut spring = Spring1D::new(20.0).configure(180.0, 1.0);
+    let mut spring = Spring1D::new(20.0).configure(Transition::spring(0.47, 0.0));
     spring.set_target(250.0);
     quad_follows_spring(
         "spring_position",
@@ -232,7 +232,7 @@ fn quad_follows_a_critically_damped_spring() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_an_under_damped_spring() {
-    let mut spring = Spring1D::new(20.0).configure(200.0, 0.5);
+    let mut spring = Spring1D::new(20.0).configure(Transition::spring(0.44, 0.5));
     spring.set_target(200.0);
     quad_follows_spring(
         "spring_bouncy",
@@ -247,7 +247,7 @@ fn quad_follows_an_under_damped_spring() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_a_retargeted_spring() {
-    let mut spring = Spring1D::new(50.0).configure(180.0, 1.0);
+    let mut spring = Spring1D::new(50.0).configure(Transition::spring(0.47, 0.0));
     spring.set_target(350.0);
     quad_follows_spring(
         "spring_interrupt",
@@ -714,8 +714,7 @@ fn size_transition_springs_the_fill_width() {
     .expect("set_root");
 
     // 20% and 80% of the 260 px track, 12 px tall.
-    let mut spring = Spring::new(Vec2::new(52.0, 12.0))
-        .configure(Transition::SMOOTH.stiffness, Transition::SMOOTH.damping);
+    let mut spring = Spring::new(Vec2::new(52.0, 12.0)).configure(Transition::SMOOTH);
     spring.set_target(Vec2::new(208.0, 12.0));
     let fill = tree.find_view_by_key("fill").expect("fill");
 

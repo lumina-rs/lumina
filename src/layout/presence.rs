@@ -155,9 +155,9 @@ impl PresenceState {
         } else {
             ghost_progress.unwrap_or(0.0)
         };
-        let mut enter = Spring1D::new(start).configure(spec.spring.stiffness, spec.spring.damping);
+        let mut enter = Spring1D::new(start).configure(spec.spring);
         enter.set_target(1.0);
-        let mv = Spring::new(Vec2::ZERO).configure(spec.spring.stiffness, spec.spring.damping);
+        let mv = Spring::new(Vec2::ZERO).configure(spec.spring);
         let delay = if reduce || ghost_progress.is_some() {
             0.0
         } else {
@@ -284,7 +284,7 @@ impl Ghost {
         spring: Transition,
         captured_opacity: f32,
     ) -> Self {
-        let mut s = Spring1D::new(1.0).configure(spring.stiffness, spring.damping);
+        let mut s = Spring1D::new(1.0).configure(spring);
         s.set_target(0.0);
         Self {
             key,

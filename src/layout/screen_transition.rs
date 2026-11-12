@@ -332,7 +332,7 @@ impl ScreenTransition {
         direction: NavDirection,
         transition: Transition,
     ) -> Self {
-        let mut spring = Spring1D::new(0.0).configure(transition.stiffness, transition.damping);
+        let mut spring = Spring1D::new(0.0).configure(transition);
         spring.set_target(1.0);
 
         let instant = matches!(style, ScreenTransitionStyle::None);
@@ -390,7 +390,7 @@ impl ScreenTransition {
             trailing_sign: 1.0,
             progress: 0.0,
             state: TransitionState::Running,
-            spring: Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
+            spring: Spring1D::new(0.0).configure(transition),
             interactive_held: true,
             id: next_transition_id(),
             content_generation: 0,

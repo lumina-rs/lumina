@@ -713,7 +713,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** seconds
 - **Bounds:** the time step one frame advances the cursor-smoothing spring
 - **Derived from:** above the longest ordinary frame (50 ms at the 20 fps floor springs are tested
-  to), so normal frames are never clamped; `Spring::update` sub-steps, so it is no stability bound
+  to), so normal frames are never clamped; `Spring::update` is exact over any step, so it is no
+  stability bound
 - **Past it:** a frame longer than 0.1 s advances the spring by 0.1 s, so after a stall the
   highlight glides the rest of the way over the next frames instead of jumping
 - **Tested by:** `smoothed_cursor_clamps_hitched_frames`

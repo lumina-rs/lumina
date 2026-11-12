@@ -605,7 +605,7 @@ mod tests {
         overlay.set_visible(true);
 
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", crate::Transition::SMOOTH);
 
         // Set up frames and seek to middle
         recorder.set_test_frames(&[0, 1000]);
@@ -625,7 +625,7 @@ mod tests {
         overlay.set_visible(true);
 
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", crate::Transition::SMOOTH);
         recorder.set_test_frames(&[0, 1000]);
 
         let mid_x = overlay.track_rect.x + overlay.track_rect.width / 2.0;

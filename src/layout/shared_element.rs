@@ -674,7 +674,7 @@ impl SharedElementTransition {
     /// `transition`, or an immediately-completed one when `morphs` is empty
     /// (nothing matched — the consumer still observes completion).
     pub(super) fn with_spring(morphs: Vec<SharedElementMorph>, transition: Transition) -> Self {
-        let mut spring = Spring1D::new(0.0).configure(transition.stiffness, transition.damping);
+        let mut spring = Spring1D::new(0.0).configure(transition);
         spring.set_target(1.0);
         let instant = morphs.is_empty();
         if instant {
@@ -707,9 +707,7 @@ impl SharedElementTransition {
     pub(super) fn held(morphs: Vec<SharedElementMorph>, transition: Transition) -> Self {
         Self {
             morphs,
-            driver: MorphDriver::Held(
-                Spring1D::new(0.0).configure(transition.stiffness, transition.damping),
-            ),
+            driver: MorphDriver::Held(Spring1D::new(0.0).configure(transition)),
             progress: 0.0,
             state: TransitionState::Running,
             suppressed: Vec::new(),
