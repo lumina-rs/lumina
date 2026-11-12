@@ -1306,7 +1306,7 @@ The draw call uses `draw(0..6, 0..instance_count)`. With a persistent buffer and
 
 ## Phase 12: Speculative Frame Pre-Rendering
 
-**Problem:** Spring animations are deterministic pure functions — `spring_step(position, velocity, target, stiffness, damping, dt)` depends only on its inputs and has no side effects. When a spring animation starts, every future frame until convergence is mathematically determined. Yet the compositor computes each frame reactively at vsync time: wait for vsync → update springs → layout → scene gen → GPU upload → render → present.
+**Problem:** Spring animations are deterministic pure functions — `spring_step(position, velocity, target, transition, dt)` depends only on its inputs and has no side effects. When a spring animation starts, every future frame until convergence is mathematically determined. Yet the compositor computes each frame reactively at vsync time: wait for vsync → update springs → layout → scene gen → GPU upload → render → present.
 
 The vsync gap (time between presenting a frame and the next vsync) is idle. On a 60Hz display with 4ms render time, there's ~12ms of idle time per frame. This time could be used to pre-compute the next frame.
 
@@ -1429,7 +1429,7 @@ The final frame is composed by blitting cached tile textures. For a mostly-stati
 
 Springs provide velocity. Velocity predicts where an element will be next frame. This makes damage predictable before the state change happens.
 
-No compositor does this because it requires deterministic animation, which most frameworks don't have. CSS transitions depend on layout recalculation. Flutter animations can be interrupted by gestures. Lumina's springs are pure functions of `(position, velocity, target, stiffness, damping, dt)` — the next state is fully determined by the current state.
+No compositor does this because it requires deterministic animation, which most frameworks don't have. CSS transitions depend on layout recalculation. Flutter animations can be interrupted by gestures. Lumina's springs are pure functions of `(position, velocity, target, transition, dt)` — the next state is fully determined by the current state.
 
 ### Design
 
@@ -2027,7 +2027,7 @@ This allocates the overscan budget directionally. At rest, the margin is symmetr
 
 When velocity exceeds a threshold (e.g., >500px/s), trigger a content pre-render for the predicted visible region 2–3 frames ahead:
 
-1. **Predict position:** `predicted_offset = spring_step(offset, velocity, target, stiffness, damping, dt * N)` for N = 2, 3.
+1. **Predict position:** `predicted_offset = spring_step(offset, velocity, target, transition, dt * N).0` for N = 2, 3; the step is exact over any interval.
 2. **Compute predicted visible range:** `[predicted_offset, predicted_offset + viewport_height]`.
 3. **Union with current overscan:** Extend the overscan to cover the predicted range.
 4. **Pre-render content** for the extended range during the current frame's vsync gap (composes with Phase 12's speculative rendering).

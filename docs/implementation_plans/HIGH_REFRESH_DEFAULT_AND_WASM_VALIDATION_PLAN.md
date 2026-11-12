@@ -7,7 +7,7 @@ Two load-bearing claims in Lumina's pitch are currently thinner than the docs im
 ### What already exists (do not re-build)
 
 - `Engine` (`src/engine/mod.rs`, 540 LOC) — fixed-timestep accumulator loop with spiral protection, HiDPI scale tracking, late-latching cursor, and `tick_animations()` which drives `InteractionContext::update_animations`.
-- `spring_step` (`src/math/spring.rs`, 700 LOC) — sub-stepped integrator, proptest-verified across 20–240 fps × stiffness 50–1000.
+- `spring_step` (`src/math/spring.rs`) — the spring's closed form, so a spring stepped once per frame is where one stepped at 240 Hz is; tested frame by frame at 20–240 fps in every damping regime.
 - `InteractionContext::update_animations(dt)` — spring-based per-view animation driver.
 - `ViewTree::generate_animated_quads(&state)` — renders from animation state.
 - `examples/performance/high_refresh_demo.rs` — proves the full Engine path works end-to-end.
@@ -19,8 +19,8 @@ Two load-bearing claims in Lumina's pitch are currently thinner than the docs im
 **Gap 1: High-refresh is opt-in, not the default.**
 - `Renderer::new()` does not construct or drive an `Engine`.
 - `platform/winit.rs` contains no `Engine` or `update_animations` call.
-- The canonical "use Lumina" path (`renderer.frame(...).animated_view_tree(&tree).present()`) relies on the caller having already ticked animations. If they haven't, animations either don't run or run at frame rate (coupled to display Hz, no sub-stepping).
-- Users who skip the `high_refresh_demo` pattern silently lose every 240Hz property proptest was written to verify.
+- The canonical "use Lumina" path (`renderer.frame(...).animated_view_tree(&tree).present()`) relies on the caller having already ticked animations. If they haven't, animations either don't run or are stepped once per displayed frame.
+- Springs land in the same place either way, since they are solved in closed form. What users who skip the `high_refresh_demo` pattern silently lose is the rest of the `Engine`: interpolation between ticks and the late-latched cursor.
 
 **Gap 2: WebGPU path has zero runtime validation.**
 - Zero WASM-targeted golden tests.
@@ -55,7 +55,7 @@ state.init_animations_from_tree(&tree, Transition::SMOOTH);
 // In the frame handler:
 let dt = last_frame.elapsed(); // caller's responsibility
 last_frame = Instant::now();
-state.update_animations(dt.as_secs_f32()); // frame-rate-tied, no sub-stepping
+state.update_animations(dt.as_secs_f32()); // stepped once per displayed frame
 renderer.frame(clear, time)?
     .animated_view_tree(&tree, &state)
     .present()?;
@@ -73,7 +73,7 @@ renderer.attach_view_tree(&tree); // initializes InteractionContext + Engine int
 
 // In the frame handler:
 renderer.frame(clear, time)?
-    .animated_view_tree(&tree) // internally ticks engine, sub-steps springs
+    .animated_view_tree(&tree) // internally ticks engine, steps springs
     .present()?;
 ```
 
@@ -94,7 +94,7 @@ The Engine lives inside the Renderer. The interpolation alpha is computed inside
    - Stores the tree's root key hash so subsequent calls can detect re-attach.
 
 3. **Rewrite `FrameBuilder::animated_view_tree(tree)` (currently takes `&state` explicitly).**
-   - New single-argument form: ticks engine, sub-steps animations, generates quads, batches.
+   - New single-argument form: ticks engine, steps animations, generates quads, batches.
    - Loop: `engine.update_timing(); while engine.consume_tick() { engine.tick_animations(&mut self.interaction); }`
    - Pass `engine.interpolation_alpha()` down into any path that uses it (cursor late-latching, future post-tick interpolation of view positions — currently unused in this code path but the wiring should exist).
    - Keep the old two-argument form as `animated_view_tree_with_state(tree, state)` for consumers that own their own state.
@@ -178,7 +178,7 @@ lumina-ui therefore stays on the `animated_*_view_tree_with_state` (or `_clipped
 - The interpolation alpha stops being caller-threaded — one fewer parameter on every `animated_*_view_tree` call site across the ecosystem.
 - Tick rate becomes configurable via `RendererConfig` instead of hardcoded to `240` in each consumer.
 
-The largest wins are for *other* Renderer consumers (examples, future framework authors, game engine adapters) who currently have no tick loop at all and silently lose 240Hz sub-stepping.
+The largest wins are for *other* Renderer consumers (examples, future framework authors, game engine adapters) who currently have no tick loop at all and silently lose the 240Hz tick.
 
 ### Tests
 
@@ -306,7 +306,7 @@ Total: ~10 focused days.
 
 ## Open questions for project lead
 
-1. **Tick rate configurability.** 240Hz default. Should `RendererConfig` expose it, or is it hardcoded? Recommendation: expose, default 240, document that changing it invalidates the framerate-invariance guarantee only if stiffness is tuned past spring's stable range.
+1. **Tick rate configurability.** 240Hz default. Should `RendererConfig` expose it, or is it hardcoded? Recommendation: expose, default 240, a spring lands in the same place at any tick rate, so changing it costs springs nothing.
 2. **`attach_view_tree` or implicit on first `animated_view_tree`?** Implicit is more ergonomic; explicit is more predictable. Recommendation: explicit, with a clear panic-in-debug message if missed.
 3. **Web test crate location.** `crates/lumina-web-test` vs. `tests/web/`. Recommendation: `crates/` — it's a cdylib that can't live under `tests/` cleanly with the main crate's build config.
 4. **Per-tick extension hook.** lumina-ui interleaves overlay animations and user `tick_fns(dt)` inside the engine tick loop. Options: (a) keep the escape hatch (`_with_state` variant + `renderer.engine_mut()`) — lumina-ui owns the loop, matches today; (b) add `Renderer::on_tick(|dt, interaction| …)` closures so the default single-arg `animated_view_tree` can accommodate per-tick callbacks. Recommendation: (a) for this plan — (b) couples Renderer to callback plumbing it doesn't otherwise need. Revisit if a second major consumer hits the same wall.
