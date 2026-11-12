@@ -25,13 +25,14 @@
 //! Set `LUMINA_CHROME` to point at a specific Chrome/Chromium binary.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
-use std::thread;
+use std::path::Path;
+use std::sync::mpsc;
 use std::time::Duration;
+
+#[path = "common/browser.rs"]
+mod browser;
+
+use browser::{File, Post, Site};
 
 /// Chrome has to spin up a WebGPU device (SwiftShader in CI, which is slow to
 /// initialize) and compile every module.
@@ -135,7 +136,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 /// always `FAILED <n>`; everything above it is `ADAPTER`/`OK`/`FAIL`/`FATAL`
 /// lines plus the indented diagnostics of any failure.
 fn validate(shaders: Vec<(String, String)>) -> String {
-    let browser = find_browser().unwrap_or_else(|| {
+    let chrome = browser::find_chrome().unwrap_or_else(|| {
         panic!(
             "no Chrome/Chromium binary found. Install one, or point LUMINA_CHROME at it.\n\
              This test exists because native naga cannot check WGSL uniformity; skipping it \
@@ -143,12 +144,12 @@ fn validate(shaders: Vec<(String, String)>) -> String {
         )
     });
 
-    let (port, reports) = serve(shaders);
+    let (port, posts) = serve(shaders);
 
-    let profile = tempfile::tempdir().expect("create temp Chrome profile");
-    let mut chrome = std::process::Command::new(&browser)
-        .args([
-            "--headless=new",
+    let running = browser::launch(
+        &chrome,
+        &format!("http://127.0.0.1:{port}/"),
+        &[
             // CI runners are rootful containers without a GPU; SwiftShader is
             // still Tint, so WGSL validation is identical to a real adapter.
             "--no-sandbox",
@@ -157,30 +158,22 @@ fn validate(shaders: Vec<(String, String)>) -> String {
             "--enable-unsafe-webgpu",
             "--enable-features=Vulkan",
             "--disable-dev-shm-usage",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-        ])
-        // A private profile forces a fresh process; without it an already-running
-        // Chrome adopts the URL and this one exits before loading anything.
-        .arg(format!("--user-data-dir={}", profile.path().display()))
-        .arg(format!("http://127.0.0.1:{port}/"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("could not launch {}: {e}", browser.display()));
+        ],
+    )
+    .unwrap_or_else(|e| panic!("could not launch {}: {e}", chrome.display()));
 
-    let report = reports.recv_timeout(REPORT_TIMEOUT);
-    let _ = chrome.kill();
-    let _ = chrome.wait();
+    let report = posts.recv_timeout(REPORT_TIMEOUT);
+    drop(running);
 
-    report.unwrap_or_else(|_| {
+    let report = report.unwrap_or_else(|_| {
         panic!(
             "{} reported nothing within {}s",
-            browser.display(),
+            chrome.display(),
             REPORT_TIMEOUT.as_secs()
         )
-    })
+    });
+    assert_eq!(report.path, "/report", "the page posts only its report");
+    String::from_utf8_lossy(&report.body).into_owned()
 }
 
 fn failure_count(report: &str) -> usize {
@@ -212,39 +205,9 @@ fn read_shaders(dir: &Path) -> Vec<(String, String)> {
     shaders
 }
 
-fn find_browser() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("LUMINA_CHROME") {
-        return Some(PathBuf::from(explicit));
-    }
-    const MAC_PATHS: [&str; 2] = [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    ];
-    const COMMANDS: [&str; 4] = [
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-    ];
-    MAC_PATHS
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.exists())
-        .or_else(|| COMMANDS.iter().find_map(|cmd| which(cmd)))
-}
-
-fn which(command: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(command))
-        .find(|path| path.is_file())
-}
-
-/// Serves the page and the shader sources on an ephemeral loopback port, and
-/// hands back the receiver the page's report arrives on.
-///
-/// Loopback HTTP, not `file://`: WebGPU needs a secure context, and a page
-/// loaded from a file cannot `fetch` its siblings anyway.
-fn serve(shaders: Vec<(String, String)>) -> (u16, mpsc::Receiver<String>) {
+/// Serves the page and the shader sources, and hands back the port and the
+/// receiver the page's report arrives on.
+fn serve(shaders: Vec<(String, String)>) -> (u16, mpsc::Receiver<Post>) {
     let names: Vec<&str> = shaders.iter().map(|(name, _)| name.as_str()).collect();
     // Names go into a URL path and a JS array literal, neither of which this
     // harness escapes.
@@ -267,84 +230,15 @@ fn serve(shaders: Vec<(String, String)>) -> (u16, mpsc::Receiver<String>) {
                 .join(",")
         ),
     );
-    let sources: Arc<HashMap<String, String>> = Arc::new(shaders.into_iter().collect());
-
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback port");
-    let port = listener.local_addr().expect("read bound port").port();
-    let (tx, rx) = mpsc::channel();
-
-    thread::spawn(move || {
-        // Chrome opens several connections (and may preconnect without ever
-        // sending a request), so each is served on its own thread.
-        for stream in listener.incoming().flatten() {
-            let (page, sources, tx) = (page.clone(), Arc::clone(&sources), tx.clone());
-            thread::spawn(move || {
-                let _ = handle(stream, &page, &sources, &tx);
-            });
-        }
-    });
-
-    (port, rx)
-}
-
-fn handle(
-    mut stream: TcpStream,
-    page: &str,
-    sources: &HashMap<String, String>,
-    reports: &Sender<String>,
-) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-
-    let mut content_length = 0usize;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
-            break;
-        }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
-        }
-    }
-
-    let mut request = request_line.split_whitespace();
-    let (method, path) = (request.next().unwrap_or(""), request.next().unwrap_or(""));
-
-    match (method, path) {
-        ("GET", "/") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", page),
-        ("GET", path) if path.starts_with("/shaders/") => {
-            match sources.get(&path["/shaders/".len()..]) {
-                Some(source) => respond(&mut stream, "200 OK", "text/plain", source),
-                None => respond(&mut stream, "404 Not Found", "text/plain", ""),
-            }
-        }
-        ("POST", "/report") => {
-            let mut body = vec![0u8; content_length];
-            reader.read_exact(&mut body)?;
-            let _ = reports.send(String::from_utf8_lossy(&body).into_owned());
-            respond(&mut stream, "200 OK", "text/plain", "")
-        }
-        _ => respond(&mut stream, "404 Not Found", "text/plain", ""),
-    }
-}
-
-fn respond(
-    stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    body: &str,
-) -> std::io::Result<()> {
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    )?;
-    stream.write_all(body.as_bytes())?;
-    stream.flush()
+    let files: HashMap<String, File> = shaders
+        .into_iter()
+        .map(|(name, source)| {
+            let file = File {
+                content_type: "text/plain",
+                body: source.into_bytes(),
+            };
+            (format!("/shaders/{name}"), file)
+        })
+        .collect();
+    browser::serve(Site { page, files })
 }

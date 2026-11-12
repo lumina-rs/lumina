@@ -660,6 +660,13 @@ name = "glass_fit"
 required-features = ["testing"]
 test = false
 
+# The text calibration job, a tool like the glass fit jobs: it scores
+# lumina's text against each platform's own, drawn on the machine it runs on.
+[[test]]
+name = "text_calibration"
+required-features = ["testing", "text"]
+test = false
+
 [[test]]
 name = "performance"
 required-features = ["testing"]

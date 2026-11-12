@@ -15,6 +15,8 @@
 //! - [`BlurQualityAnalyzer`]: Blur quality analysis (halo detection, etc.)
 //! - [`Probe`], [`ProbeRenderer`], [`FitReport`]: the glass probe suite, its
 //!   headless mirror and the CIEDE2000 fit report against reference frames
+//! - [`text_calibration`]: scores one renderer's text against another's,
+//!   for measuring lumina's text against each platform's own
 //!
 //! # Example
 //!
@@ -45,6 +47,7 @@ mod reftest;
 mod review;
 mod scene_builder;
 mod ssim;
+pub mod text_calibration;
 
 pub use blur_quality::{BlurQualityAnalyzer, HaloDetectionResult, check_for_dark_halo};
 pub use compositor_harness::{CompositorHarnessError, CompositorTestHarness};
