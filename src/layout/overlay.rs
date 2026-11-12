@@ -23,6 +23,8 @@
 //! tree.compute_layout_with_text(w, h, &mut measurer)?;
 //! ```
 
+use std::time::Duration;
+
 use crate::api::{Color, Transition, ViewTransition};
 use crate::math::Spring1D;
 
@@ -370,7 +372,8 @@ impl OverlayLayer {
             z_index: 0,
             entry_transition: ViewTransition::default(),
             exit_transition: None,
-            animation_spring: Spring1D::new(0.0).configure(Transition::spring(0.36, 0.0)),
+            animation_spring: Spring1D::new(0.0)
+                .configure(Transition::spring(Duration::from_millis(360), 0.0)),
             animation_progress: 0.0,
             is_closing: false,
             interactive_dismiss: None,
@@ -493,7 +496,7 @@ impl OverlayLayer {
             .traps_focus(true)
             // Start at 40% opacity, 97% scale - animates to 100%/100%
             .entry(ViewTransition::modal(0.97, 0.4))
-            .spring(Transition::spring(0.24, 0.0))
+            .spring(Transition::spring(Duration::from_millis(240), 0.0))
             .initial_velocity(3.0)
     }
 
@@ -506,7 +509,7 @@ impl OverlayLayer {
         self.blocks_pointer(false)
             .traps_focus(false)
             .entry(ViewTransition::fade().with_offset(0.0, 4.0))
-            .spring(Transition::spring(0.31, 0.0))
+            .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
 
     /// Convenience: configures as a dropdown with animation.
@@ -518,7 +521,7 @@ impl OverlayLayer {
         self.blocks_pointer(true)
             .traps_focus(true)
             .entry(ViewTransition::fade().with_offset(0.0, -8.0))
-            .spring(Transition::spring(0.31, 0.0))
+            .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
 
     /// Returns the current transition to use based on closing state.

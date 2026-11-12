@@ -1,5 +1,7 @@
 //! The spring a design moves with.
 
+use std::time::Duration;
+
 use crate::api::Transition;
 
 /// Animation personality — how motion feels across a design.
@@ -8,8 +10,8 @@ use crate::api::Transition;
 /// and some UIs need snappier or more restrained motion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionProfile {
-    /// Spring duration in seconds (lower = snappier).
-    pub spring_duration: f32,
+    /// Spring duration (shorter = snappier).
+    pub spring_duration: Duration,
     /// Spring bounce (0 = none, toward 1 = more overshoot).
     pub spring_bounce: f32,
 }
@@ -17,7 +19,7 @@ pub struct MotionProfile {
 impl Default for MotionProfile {
     fn default() -> Self {
         Self {
-            spring_duration: 0.3,
+            spring_duration: Duration::from_millis(300),
             spring_bounce: 0.0,
         }
     }
@@ -42,7 +44,7 @@ mod tests {
     fn default_transition_is_the_profile_spring() {
         assert_eq!(
             MotionProfile::default().transition(),
-            Transition::spring(0.3, 0.0)
+            Transition::spring(Duration::from_millis(300), 0.0)
         );
     }
 }

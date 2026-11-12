@@ -33,7 +33,7 @@ const HERO_CLEAR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 /// Slow enough that ten frames at 20 fps sweep the whole flight.
-const HERO_SPRING: Transition = Transition::spring(0.5, 0.0);
+const HERO_SPRING: Transition = Transition::spring(Duration::from_millis(500), 0.0);
 
 fn card_page() -> Color {
     Color::srgb(0.16, 0.13, 0.19)

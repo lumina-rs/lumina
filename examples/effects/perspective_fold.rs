@@ -30,6 +30,8 @@
 //! - **Move the pointer vertically** over the strip to roll the belt
 //! - **Q/Escape**: Quit
 
+use std::time::Duration;
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::math::spring_step;
@@ -52,7 +54,7 @@ const FLAT_RADIUS: f32 = 2.0;
 /// Hard cap on the fold, shy of edge-on.
 const MAX_FOLD_DEG: f32 = 78.0;
 /// The spring the focus follows the pointer on.
-const FOCUS_SPRING: Transition = Transition::spring(0.48, 0.0);
+const FOCUS_SPRING: Transition = Transition::spring(Duration::from_millis(480), 0.0);
 
 /// Fold angle (degrees, unsigned) for an icon `dist` slots from the focus,
 /// with `strength` scaling how fast the fold ramps past the flat window.

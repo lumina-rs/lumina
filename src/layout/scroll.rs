@@ -20,6 +20,7 @@
 //! ```
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use web_time::Instant;
 
@@ -64,10 +65,10 @@ pub const DECELERATION_FAST: f32 = 0.99;
 pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
 
 /// The spring an animated scroll-to rides to its target.
-const SCROLL_TO_SPRING: Transition = Transition::spring(0.44, 0.0);
+const SCROLL_TO_SPRING: Transition = Transition::spring(Duration::from_millis(440), 0.0);
 
 /// The spring an overscrolled edge returns in-bounds on.
-const BOUNCE_BACK_SPRING: Transition = Transition::spring(0.36, 0.0);
+const BOUNCE_BACK_SPRING: Transition = Transition::spring(Duration::from_millis(360), 0.0);
 
 /// Sensitivity multiplier for edge glow intensity.
 /// Higher = glow appears faster from small overscroll amounts.

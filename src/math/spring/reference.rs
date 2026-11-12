@@ -7,7 +7,9 @@ use crate::api::Transition;
 /// in `f64`, written without anything [`spring_step`](super::spring_step)
 /// is built from.
 pub fn displacement_after(transition: Transition, x0: f64, v0: f64, t: f64) -> (f64, f64) {
-    let omega = std::f64::consts::TAU / f64::from(transition.duration());
+    // The duration in the f32 seconds `spring_step` works from, so both
+    // describe one spring.
+    let omega = std::f64::consts::TAU / f64::from(transition.duration().as_secs_f32());
     let zeta = f64::from(transition.damping_ratio());
     if zeta < 1.0 {
         let ringing = omega * (1.0 - zeta * zeta).sqrt();

@@ -350,7 +350,7 @@ impl PhysicsRecorder {
         let index = self.registry.len();
         self.registry.push(SpringInfo {
             name,
-            duration: transition.duration(),
+            duration: transition.duration().as_secs_f32(),
             bounce: transition.bounce(),
             is_2d,
         });

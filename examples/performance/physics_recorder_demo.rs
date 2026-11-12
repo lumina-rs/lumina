@@ -15,6 +15,8 @@
 //!
 //! Recordings are saved to `.lumina/recordings/` which is gitignored by default.
 
+use std::time::Duration;
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::math::Spring1D;
@@ -24,9 +26,9 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// The spring a box's hover scale rides: a little bounce.
-const SCALE_SPRING: Transition = Transition::spring(0.47, 0.2);
+const SCALE_SPRING: Transition = Transition::spring(Duration::from_millis(470), 0.2);
 /// The spring a box's press offset rides.
-const OFFSET_SPRING: Transition = Transition::spring(0.44, 0.0);
+const OFFSET_SPRING: Transition = Transition::spring(Duration::from_millis(440), 0.0);
 
 // ============================================================================
 // Animated Box

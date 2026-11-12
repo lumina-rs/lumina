@@ -13,6 +13,7 @@
 //! ```
 
 use std::f32::consts::TAU;
+use std::time::Duration;
 
 use glam::Vec2;
 use lumina::Radius;
@@ -217,7 +218,8 @@ fn quad_follows_spring(
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_a_critically_damped_spring() {
-    let mut spring = Spring1D::new(20.0).configure(Transition::spring(0.47, 0.0));
+    let mut spring =
+        Spring1D::new(20.0).configure(Transition::spring(Duration::from_millis(470), 0.0));
     spring.set_target(250.0);
     quad_follows_spring(
         "spring_position",
@@ -232,7 +234,8 @@ fn quad_follows_a_critically_damped_spring() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_an_under_damped_spring() {
-    let mut spring = Spring1D::new(20.0).configure(Transition::spring(0.44, 0.5));
+    let mut spring =
+        Spring1D::new(20.0).configure(Transition::spring(Duration::from_millis(440), 0.5));
     spring.set_target(200.0);
     quad_follows_spring(
         "spring_bouncy",
@@ -247,7 +250,8 @@ fn quad_follows_an_under_damped_spring() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn quad_follows_a_retargeted_spring() {
-    let mut spring = Spring1D::new(50.0).configure(Transition::spring(0.47, 0.0));
+    let mut spring =
+        Spring1D::new(50.0).configure(Transition::spring(Duration::from_millis(470), 0.0));
     spring.set_target(350.0);
     quad_follows_spring(
         "spring_interrupt",

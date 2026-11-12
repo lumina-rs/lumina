@@ -2,6 +2,7 @@
 
 use super::reference::{FRAME_RATES, displacement_after};
 use super::*;
+use std::time::Duration;
 
 /// One spring of each damping regime, the presets among them, and one on
 /// either side of critical damping close enough to tell a regime's
@@ -11,11 +12,11 @@ const REGIMES: [Transition; 9] = [
     Transition::SMOOTH,
     Transition::GENTLE,
     Transition::BOUNCY,
-    Transition::spring(0.5, 0.8),
-    Transition::spring(0.3, 1e-4),
-    Transition::spring(0.3, -1e-4),
-    Transition::spring(0.4, -0.5),
-    Transition::spring(0.6, -0.9),
+    Transition::spring(Duration::from_millis(500), 0.8),
+    Transition::spring(Duration::from_millis(300), 1e-4),
+    Transition::spring(Duration::from_millis(300), -1e-4),
+    Transition::spring(Duration::from_millis(400), -0.5),
+    Transition::spring(Duration::from_millis(600), -0.9),
 ];
 
 /// `spring`'s state after each frame of `seconds` at `fps`, beside the
@@ -179,9 +180,9 @@ fn all_the_time_there_is_arrives() {
 }
 
 #[test]
-fn a_spring_that_never_pulls_keeps_its_velocity() {
-    let never = Transition::spring(f32::INFINITY, 0.3);
-    let (x, v) = spring_step(10.0, 4.0, 500.0, never, 0.5);
+fn the_longest_spring_pulls_on_nothing_and_keeps_its_velocity() {
+    let longest = Transition::spring(Duration::MAX, 0.3);
+    let (x, v) = spring_step(10.0, 4.0, 500.0, longest, 0.5);
     assert_eq!((x, v), (12.0, 4.0));
 }
 
@@ -189,7 +190,7 @@ fn a_spring_that_never_pulls_keeps_its_velocity() {
 fn heavy_damping_over_a_long_step_stays_exact() {
     // cosh and sinh of this step overflow f32; the motion itself is a
     // small, ordinary number.
-    let heavy = Transition::spring(0.25, -0.5);
+    let heavy = Transition::spring(Duration::from_millis(250), -0.5);
     let (x, v) = spring_step(0.0, 0.0, 100.0, heavy, 30.0);
     let (curve_x, curve_v) = displacement_after(heavy, -100.0, 0.0, 30.0);
     assert!((f64::from(x) - (curve_x + 100.0)).abs() < 1e-4, "at {x}");
@@ -197,7 +198,7 @@ fn heavy_damping_over_a_long_step_stays_exact() {
 
     // The most damped spring there is creeps, and says so in finite
     // numbers.
-    let most_damped = Transition::spring(0.25, -1.0);
+    let most_damped = Transition::spring(Duration::from_millis(250), -1.0);
     let (x, v) = spring_step(0.0, 0.0, 100.0, most_damped, 1.0);
     let (curve_x, _) = displacement_after(most_damped, -100.0, 0.0, 1.0);
     assert!(x > 0.0 && x < 0.01, "at {x}");
@@ -211,8 +212,8 @@ fn a_bouncy_spring_overshoots_by_what_its_damping_says() {
     // by e^(−πζ/√(1 − ζ²)) of the travel.
     for (transition, fps) in [
         (Transition::BOUNCY, 240),
-        (Transition::spring(0.4, 0.5), 240),
-        (Transition::spring(0.4, 0.5), 20),
+        (Transition::spring(Duration::from_millis(400), 0.5), 240),
+        (Transition::spring(Duration::from_millis(400), 0.5), 20),
     ] {
         let zeta = f64::from(transition.damping_ratio());
         let overshoot = (-std::f64::consts::PI * zeta / (1.0 - zeta * zeta).sqrt()).exp();

@@ -3,11 +3,27 @@
 use super::reference::{FRAME_RATES, displacement_after};
 use super::*;
 use proptest::prelude::*;
+use std::ops::Range;
+use std::time::Duration;
+
+/// Durations of any length within a range of seconds.
+fn durations(seconds: Range<f32>) -> impl Strategy<Value = Duration> {
+    seconds.prop_map(Duration::from_secs_f32)
+}
+
+/// Any duration a caller can pass: all of them, and the ten seconds from
+/// zero that a draw over all of them never lands in.
+fn any_duration() -> impl Strategy<Value = Duration> {
+    prop_oneof![
+        any::<Duration>(),
+        (0_u64..10_000_000_000).prop_map(Duration::from_nanos),
+    ]
+}
 
 /// Any spring a caller can describe that moves in a time worth testing:
 /// 50 ms to 2 s, from heavily overdamped to undamped.
 fn transitions() -> impl Strategy<Value = Transition> {
-    (0.05_f32..2.0, -0.95_f32..=1.0)
+    (durations(0.05..2.0), -0.95_f32..=1.0)
         .prop_map(|(duration, bounce)| Transition::spring(duration, bounce))
 }
 
@@ -17,7 +33,7 @@ proptest! {
         current in -1e30_f32..1e30,
         velocity in -1e30_f32..1e30,
         target in -1e30_f32..1e30,
-        duration in any::<f32>(),
+        duration in any_duration(),
         bounce in any::<f32>(),
         dt in any::<f32>(),
     ) {
@@ -95,7 +111,7 @@ proptest! {
 
     #[test]
     fn spring_step_converges_to_target(
-        duration in 0.05_f32..1.0,
+        duration in durations(0.05..1.0),
         bounce in -0.5_f32..0.5,
     ) {
         let target = 100.0;
@@ -117,7 +133,7 @@ proptest! {
     fn spring1d_is_finite_whatever_it_is_configured_with(
         start in -1e6_f32..1e6,
         target in -1e6_f32..1e6,
-        duration in any::<f32>(),
+        duration in any_duration(),
         bounce in any::<f32>(),
     ) {
         let mut spring = Spring1D::new(start).configure(Transition::spring(duration, bounce));
@@ -133,7 +149,7 @@ proptest! {
     fn critically_damped_spring1d_never_overshoots(
         start in -1000.0_f32..1000.0,
         target in -1000.0_f32..1000.0,
-        duration in 0.05_f32..2.0,
+        duration in durations(0.05..2.0),
         fps in prop::sample::select(FRAME_RATES.to_vec()),
     ) {
         // Critical damping is the fastest approach that never passes the
@@ -159,7 +175,7 @@ proptest! {
         start_y in -1000.0_f32..1000.0,
         target_x in -1000.0_f32..1000.0,
         target_y in -1000.0_f32..1000.0,
-        duration in any::<f32>(),
+        duration in any_duration(),
         bounce in any::<f32>(),
         dt in 0.001_f32..0.02,
     ) {
@@ -179,7 +195,7 @@ proptest! {
         start_y in -1000.0_f32..1000.0,
         target_x in -1000.0_f32..1000.0,
         target_y in -1000.0_f32..1000.0,
-        duration in 0.1_f32..1.5,
+        duration in durations(0.1..1.5),
         bounce in -0.8_f32..0.5,
     ) {
         let start = Vec2::new(start_x, start_y);
