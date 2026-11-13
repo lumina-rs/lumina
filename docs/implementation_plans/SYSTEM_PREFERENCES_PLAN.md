@@ -251,6 +251,11 @@ follows the system with no further code.
      contrast and reduced motion when it was next hovered or focused, which
      is what subscribing to nothing on macOS allows; its two switches moved
      with the system's.
+   - The toggle and the system together, same demo: ⌘D went light over a
+     dark system and ⌘D again went back to dark; the system switched to
+     Light and back was then followed, so the second press had dropped the
+     override. With the demo toggled light and the system then switched to
+     Light, nothing changed, and one ⌘D went dark: no dead press.
 5. **Linux reader (done 2026-11-01)** and its watcher. As built:
    - `platform/preferences/portal.rs` reads on every Linux build, not only
      with `desktop`; zbus becomes a plain Linux dependency, already in every
