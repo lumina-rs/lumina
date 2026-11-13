@@ -3945,7 +3945,6 @@ impl Compositor {
             overlay: Vec::new(),
             scroll: std::collections::HashMap::new(),
         };
-        let num_main_bands = phase_cuts.main.len() + 1;
 
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups: Vec<(
@@ -5000,8 +4999,10 @@ impl Compositor {
             &mut group_ranges,
         )?;
         #[cfg(not(feature = "text"))]
-        let text_plan =
-            ClippedTextPlan::empty(1 + num_screen_layers + num_shared_phases + num_overlays);
+        let text_plan = ClippedTextPlan::empty(
+            phase_cuts.main.len() + 1,
+            num_screen_layers + num_shared_phases + num_overlays,
+        );
 
         // =====================================================================
         // EXECUTE: Interleaved quad passes and text draw calls
@@ -5359,8 +5360,7 @@ impl Compositor {
         // band(s) beneath it — quads and atomic filter layers that paint over
         // that text (the gel button's top shine washing its label) — followed
         // by the band's own text. Absent with no cuts (the common case).
-        for band in 1..num_main_bands {
-            let band_marker = band as u32;
+        for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
             self.render_clipped_quad_groups(
                 encoder,
                 &scene_view,
@@ -5393,14 +5393,7 @@ impl Compositor {
                 width,
                 height,
             )?;
-            self.draw_clipped_text_phase(
-                &device,
-                encoder,
-                &scene_view,
-                &text_plan.bands[0][band],
-                width,
-                height,
-            )?;
+            self.draw_clipped_text_phase(&device, encoder, &scene_view, band_text, width, height)?;
         }
 
         // Edit decoration quads (caret, selection) render AFTER text so the caret
@@ -5559,12 +5552,12 @@ impl Compositor {
 
             let layer_marker = composite.layer;
             let phase = 1 + layer_marker as usize;
-            let num_bands = text_plan.bands[phase].len();
             // The first band into this target clears it; later bands compose
             // over the earlier ones (and over any text band between them).
             let mut cleared = false;
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            // Without `text` no band's text is drawn, and `band_text` goes unread.
+            #[cfg_attr(not(feature = "text"), allow(unused_variables))]
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 let has_band_quads = group_ranges
                     .iter()
                     .any(|gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker);
@@ -5614,7 +5607,7 @@ impl Compositor {
                     queue,
                     encoder,
                     &target.view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     tex_w,
                     tex_h,
                     origin,
@@ -5650,9 +5643,7 @@ impl Compositor {
         // modal opened mid-morph still wins).
         if has_shared_phase {
             let phase = 1 + num_screen_layers;
-            let num_bands = text_plan.bands[phase].len();
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.render_clipped_quad_groups(
                     encoder,
                     &scene_view,
@@ -5671,7 +5662,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     width,
                     height,
                 )?;
@@ -5682,9 +5673,7 @@ impl Compositor {
         // interleaved per z-band.
         for overlay_idx in 0..num_overlays {
             let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
-            let num_bands = text_plan.bands[phase].len();
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.render_clipped_quad_groups(
                     encoder,
                     &scene_view,
@@ -5703,7 +5692,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     width,
                     height,
                 )?;
