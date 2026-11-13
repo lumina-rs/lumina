@@ -1,6 +1,6 @@
 # System Preferences
 
-> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 6 (Windows) done 2026-11-05 and checked live on Windows 11; slice 4 (lumina-ui) waits for the themes family.
+> **Status:** slices 1–3 done (2026-10-30), slice 5 done (2026-11-01) and checked live on KDE Plasma, not yet on GNOME; slice 6 (Windows) done 2026-11-05 and checked live on Windows 11; slice 4 (lumina-ui) done 2026-11-13.
 > **Repos touched:** `lumina` (types, readers, renderer, compositor), `lumina-ui`
 > (theme and motion follow the renderer), `lumina-builder` (reads the colour scheme).
 
@@ -126,9 +126,10 @@ follows the system with no further code.
   therefore holds all the preferences (`Compositor::set_preferences`), not only
   transparency. lumina-ui's glass-workshop inspector takes the `Option` too.
 - **Colour scheme and contrast**: the engine draws nothing differently for
-  them, beyond the fallback's grey. lumina-ui's `ThemeContext` follows both from `Renderer::preferences()`:
-  the light/dark pair for the scheme, `HighContrastTheme` for `More` (no dark
-  high-contrast theme exists yet).
+  them, beyond the fallback's grey. lumina-ui's `ThemeContext` follows both
+  from `Renderer::preferences()`: the light/dark pair for the scheme, and
+  under `More` the context's high-contrast pair, `HighContrastTheme` light or
+  dark for the default context.
 
 ## Slices
 
@@ -190,9 +191,47 @@ follows the system with no further code.
      `Emulation.setEmulatedMedia` each of the five query strings answers, and
      its list fires `change` when set and when reset; the dark-scheme query
      with Light emulated, since headless Chrome follows the host's Dark mode.
-4. **lumina-ui** follows the renderer: the `reduce_motion` cache goes, and the
-   theme follows the scheme and contrast. Lands after the themes family's
-   conversion, which is changing `theme/mod.rs`.
+4. **lumina-ui (done 2026-11-13)** follows the renderer: the `reduce_motion`
+   cache is gone, and the theme follows the scheme and contrast. As built:
+   - `lumina_ui::preferences()` is the renderer's effective preferences, a
+     signal the runner publishes with `follow_renderer` before each frame's
+     rebuild check and again after the frame is drawn, since the renderer
+     reads the system as `frame()` starts. Nothing in lumina-ui reads the
+     system. A headless context is followed with `follow_preferences`.
+   - `set_reduce_motion` became `set_preference_overrides`: the app's
+     overrides for every axis, which `follow_renderer` hands to the renderer,
+     so the theme, the glass fallback and motion act on one answer. An
+     override made on the renderer in `on_setup` is adopted as the app's.
+   - A `ThemeContext` is not switched by anyone: the theme in effect is
+     picked from `preferences()` each time it is read, so a context is in
+     step from the moment it is made, and the build Effect reads the
+     preferences so a change rebuilds. `apply_color_scheme` is gone.
+     `from_color_scheme` holds a scheme for a scene that must look one way;
+     `set` shows one theme whatever the preferences.
+   - **Contrast.** A context has an optional high-contrast pair
+     (`with_high_contrast`). `ThemeContext::system()`, the one an app gets by
+     default, carries `HighContrastTheme` light and dark. An app's own pair
+     without one keeps its design under `More`: lumina-ui does not put
+     another design over the app's. `Less` picks nothing.
+   - `HighContrastTheme::dark()` is new, white on black: the light palette
+     mirrored role for role, each foreground 7:1 or better on black. Without
+     it a dark-scheme user asking for more contrast would have been given a
+     white app.
+   - Tests: a context under each scheme and contrast, held and set contexts,
+     an effect re-running on a change; reduced motion through followed
+     preferences in the navigation stack and the overlay resolver; on the
+     GPU, a scene on the system context under each preference against the
+     same scene on the theme it should pick, byte for byte, and the dark
+     high-contrast theme through the light one's seven scenes. Each fails
+     with its fix taken out. The runner's own wiring needs a window, so no
+     test covers it.
+   - Checked on macOS 27.2 with a window that set overrides from a timer:
+     with no theme code it opened on the system's dark scheme in Obsidian,
+     and dark with more contrast, light with more contrast, light with
+     reduced motion and no override at all each reached the renderer, the
+     rebuilt theme and the tree's motion preference in the frame after it
+     was set, one build each. A system setting switched under an idle
+     lumina-ui app is not yet checked.
 5. **Linux reader (done 2026-11-01)** and its watcher. As built:
    - `platform/preferences/portal.rs` reads on every Linux build, not only
      with `desktop`; zbus becomes a plain Linux dependency, already in every
