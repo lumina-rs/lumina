@@ -323,19 +323,23 @@ pub(super) fn maybe_flush() {
     }
 }
 
-/// Enters a batch scope. Paired with [`exit_batch`].
-pub(super) fn enter_batch() {
-    BATCH_DEPTH.with(|d| d.set(d.get() + 1));
+/// An open `batch()`: the nesting depth stays raised for as long as this
+/// lives. Dropping it lowers the depth and does nothing else, so a batch
+/// whose closure panics closes on the unwind without running an effect, and
+/// does not leave every later write on this thread deferred.
+pub(super) struct BatchScope(());
+
+impl BatchScope {
+    pub(super) fn enter() -> Self {
+        BATCH_DEPTH.with(|d| d.set(d.get() + 1));
+        Self(())
+    }
 }
 
-/// Exits a batch scope, returning true if this closed the outermost batch
-/// (i.e. the caller must flush).
-pub(super) fn exit_batch() -> bool {
-    BATCH_DEPTH.with(|d| {
-        let depth = d.get().saturating_sub(1);
-        d.set(depth);
-        depth == 0
-    })
+impl Drop for BatchScope {
+    fn drop(&mut self) {
+        BATCH_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
 }
 
 /// Test hook: takes and resets the mark-phase visit counter.

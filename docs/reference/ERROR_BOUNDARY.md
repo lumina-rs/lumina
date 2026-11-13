@@ -38,8 +38,8 @@ Two facts make a naive fix a lie:
 
 - **A panic that escapes the closure poisons the reactive graph.** The core is
   panic-hardened at its edges (`TrackingScope` restores the parent tracking
-  scope on drop, `FlushGuard` clears the flushing flag, `batch` catches and
-  re-throws), but two holes remain, by design — the core treats an escaping
+  scope on drop, `FlushGuard` clears the flushing flag, `batch` lowers its
+  depth on drop), but two holes remain, by design — the core treats an escaping
   panic as unrecoverable:
   - `EffectInner::run` (`api/state/effect.rs`) sets `Computing`, runs the
     callback, then retracks and sets `Clean`. A panic in the callback skips

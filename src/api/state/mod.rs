@@ -107,6 +107,13 @@ where
 /// Batches can be nested. Effects are only flushed when the outermost batch
 /// completes.
 ///
+/// # A Closure That Panics
+///
+/// The batch closes without running an effect: no callback runs while the
+/// panic is in flight, against writes that are only part of what the closure
+/// meant to make. Those writes stay made, and if the panic is caught and the
+/// program carries on, the effects they marked run with the next transaction.
+///
 /// # Example
 ///
 /// ```ignore
@@ -136,19 +143,10 @@ pub fn batch<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    node::enter_batch();
-
-    // Run the closure, capturing any panic to ensure we decrement depth
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-
-    // If we're exiting the outermost batch, flush pending effects
-    if node::exit_batch() {
-        node::flush();
-    }
-
-    // Re-throw any panic that occurred
-    match result {
-        Ok(value) => value,
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
+    let result = {
+        let _scope = node::BatchScope::enter();
+        f()
+    };
+    node::maybe_flush();
+    result
 }
