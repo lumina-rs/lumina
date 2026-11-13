@@ -1,13 +1,44 @@
 # Catching error boundary — design of record
 
-**Status: implemented as designed** — lumina-ui branch `error-boundary`
-(`error_boundary` in `src/widgets/error_boundary.rs`, `error_boundary_demo`
-example), zero engine changes, verified live: a rebuild panic contained,
-retry re-caught with a bumped count, reset-and-recover restores the subtree
-while sibling scopes keep running. V1 resolutions of the open questions:
-re-arm on parent rebuild (Q1), event-handler tier deferred (Q2),
-runner-installed hook with public `install_panic_capture()` for custom
-loops (Q3), no built-in escalation policy (Q4), named `error_boundary` (Q5).
+**Status: withdrawn 2026-11-13.** Built as designed on 2026-07-23 (lumina-ui
+`09cb936`) and removed again. Nothing replaced it: no part of lumina or
+lumina-ui catches a panic, their release profiles set `panic = "abort"`, and
+`error_state` remains the display for an error an app holds as a value. Why it
+went:
+
+- **Its consumer's failures are not what it catches.** lumina-builder runs no
+  authored code. An authored tree is data that the builder's own interpreter
+  turns into views, and what crashes that interpreter is a project-file value
+  it never validated. Each such failure repeats on every rebuild until the
+  value changes; some are aborts, hangs, or panics outside any build closure;
+  and validation at load and in the editors removes them on every target. The
+  builder never called `error_boundary`.
+- **It was inert on the web**, a first-class target, so one app had two crash
+  behaviours.
+- **One guarantee below does not hold.** "A `set` inside the running effect
+  only marks and queues" is true of a rebuild, which runs inside a flush. A
+  boundary first built outside a flush is not in one, so a write in its closure
+  flushes other effects inside the catch, and a panic in one of those crosses
+  the reactive core before the boundary catches it. The app then carries on
+  with that effect dead and the effects queued behind it never run. This path
+  was read in the code and not reproduced through a boundary; the two holes it
+  lands in were measured, with a panic caught around a `set`: the panicking
+  effect and the one queued behind it stayed dead across two further writes.
+- **Keeping it honest costs every frame.** The boundary is only as sound as the
+  core is coherent at each unwind edge, and "Wiring" below already declines to
+  harden those paths.
+
+It is not to be proposed again without a consumer whose failures are panics in
+code it cannot validate first, and a way to contain them on the web.
+
+The design follows as it was built: `error_boundary` in lumina-ui's
+`src/widgets/error_boundary.rs` with the `error_boundary_demo` example, zero
+engine changes, verified live (a rebuild panic contained, retry re-caught with
+a bumped count, reset-and-recover restoring the subtree while sibling scopes
+kept running). V1 resolutions of the open questions: re-arm on parent rebuild
+(Q1), event-handler tier deferred (Q2), runner-installed hook with public
+`install_panic_capture()` for custom loops (Q3), no built-in escalation policy
+(Q4), named `error_boundary` (Q5).
 
 ## Problem
 
