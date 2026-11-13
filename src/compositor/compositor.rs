@@ -8899,6 +8899,7 @@ impl Compositor {
                 font_size: item.font_size,
                 line_height: item.line_height,
                 color: Color::linear(item.color[0], item.color[1], item.color[2], item.color[3]),
+                paper: item.paper.map(|[r, g, b]| Color::linear_rgb(r, g, b)),
                 max_width: Some(item.width),
                 scalable: item.scalable,
                 style,
@@ -9640,6 +9641,7 @@ impl Compositor {
                     font_size: p.font_size,
                     line_height: p.line_height,
                     color: Color::from_linear_array(p.color),
+                    paper: p.paper.map(|[r, g, b]| Color::linear_rgb(r, g, b)),
                     max_width: Some(p.width),
                     scalable: p.scalable,
                     style,
@@ -9925,6 +9927,7 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.paper = text.blend_paper();
                 i
             }));
         }
@@ -9987,6 +9990,7 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.paper = text.blend_paper();
                 i
             }));
         }

@@ -376,6 +376,7 @@ mod tests {
             origin: [0.0; 4],
             z_index: [0.0; 4],
             clip_rect: crate::backend::buffers::NO_CLIP,
+            paper: [0.0; 4],
         }
     }
 
@@ -786,6 +787,7 @@ mod tests {
             z_index: [0.0; 4],
             clip_rect: crate::backend::buffers::NO_CLIP,
             layer: crate::backend::buffers::GlyphLayer::Fill as u32,
+            paper: [0.0; 4],
         };
         cache.insert(
             42,

@@ -85,6 +85,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: if has_delta { Some(delta) } else { None },
             z_index: z,
+            paper: text.blend_paper(),
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -132,6 +133,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
+            paper: text.blend_paper(),
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -161,6 +163,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
+            paper: text.blend_paper(),
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -231,6 +234,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
             let params = TextTransformParams {
                 delta: if has_delta { Some(delta) } else { None },
                 z_index: z,
+                paper: text.blend_paper(),
                 text_scale: ts,
                 has_text_scale: has_ts,
                 origin,
@@ -269,6 +273,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let params = TextTransformParams {
         delta: None,
         z_index: z,
+        paper: text.blend_paper(),
         text_scale: ts,
         has_text_scale: has_ts,
         origin,
@@ -384,6 +389,9 @@ fn cached_run(
 struct TextTransformParams {
     delta: Option<[f32; 2]>,
     z_index: f32,
+    /// The text's paper, as [`QueuedText::blend_paper`] gives it. Stamped
+    /// like the z-index, so cached instances serve a text on any paper.
+    paper: [f32; 4],
     text_scale: f32,
     has_text_scale: bool,
     origin: [f32; 2],
@@ -412,6 +420,7 @@ fn append_plain_instances(
             i = i.scaled(params.compositor_scale);
         }
         i.z_index[0] = params.z_index;
+        i.paper = params.paper;
         i
     }));
 }
@@ -438,6 +447,7 @@ fn append_styled_instances(
             i = i.scaled(params.compositor_scale);
         }
         i.z_index[0] = params.z_index;
+        i.paper = params.paper;
         i
     }));
 }
@@ -607,6 +617,7 @@ pub(crate) fn sdf_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
+    let paper = text.blend_paper();
     Ok(instances
         .into_iter()
         .map(|mut i| {
@@ -617,6 +628,7 @@ pub(crate) fn sdf_text_instances(
                 i = i.scaled(scale);
             }
             i.clip_rect = phys_clip;
+            i.paper = paper;
             i
         })
         .collect())

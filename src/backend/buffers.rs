@@ -134,6 +134,11 @@ pub struct TextInstance {
     /// Fragments outside this rect are discarded in the fragment shader.
     /// [`NO_CLIP`] clips nothing.
     pub clip_rect: [f32; 4],
+    /// The paper under the glyph [r, g, b, strength]: the linear colour it is
+    /// drawn over, and how much of the correction a target that blends in
+    /// linear light applies to its coverage (`math::text_blend`). All zero,
+    /// as an instance starts, applies none.
+    pub paper: [f32; 4],
 }
 
 /// Which layer of its glyph a styled glyph instance paints.
@@ -210,6 +215,9 @@ pub struct StyledTextInstance {
     pub clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
     pub layer: u32,
+    /// The paper under the glyph [r, g, b, strength], as
+    /// [`TextInstance::paper`] holds it.
+    pub paper: [f32; 4],
 }
 
 impl StyledTextInstance {
@@ -218,16 +226,18 @@ impl StyledTextInstance {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
-            // position - location 2
+            // rect, the adjacent `position` and `size` as one attribute
+            // [x, y, width, height] - location 2. A glyph shader has sixteen
+            // locations and a rectangle needs only one of them.
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
+                format: wgpu::VertexFormat::Float32x4,
                 offset: 0,
                 shader_location: 2,
             },
-            // size - location 3
+            // paper - location 3
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 8,
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 196,
                 shader_location: 3,
             },
             // uv - location 4
@@ -322,6 +332,7 @@ impl StyledTextInstance {
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
+            paper: [0.0; 4],
         }
     }
 
@@ -355,6 +366,7 @@ impl StyledTextInstance {
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
+            paper: [0.0; 4],
         }
     }
 
@@ -455,6 +467,7 @@ impl StyledTextInstance {
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
             layer: self.layer,
+            paper: self.paper,
         }
     }
 }
@@ -513,6 +526,12 @@ impl TextInstance {
                 offset: 96,
                 shader_location: 9,
             },
+            // paper - location 10
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 10,
+            },
         ],
     };
 
@@ -527,6 +546,7 @@ impl TextInstance {
             origin: [0.0, 0.0, 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            paper: [0.0; 4],
         }
     }
 
@@ -548,6 +568,7 @@ impl TextInstance {
             origin: [origin[0], origin[1], 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
+            paper: [0.0; 4],
         }
     }
 
@@ -555,6 +576,14 @@ impl TextInstance {
     #[inline]
     pub const fn z(mut self, z: f32) -> Self {
         self.z_index[0] = z;
+        self
+    }
+
+    /// Sets the paper under the glyph, [r, g, b, strength] (see
+    /// [`TextInstance::paper`]).
+    #[inline]
+    pub const fn paper(mut self, paper: [f32; 4]) -> Self {
+        self.paper = paper;
         self
     }
 
@@ -614,6 +643,7 @@ impl TextInstance {
             origin: [self.origin[0] * scale, self.origin[1] * scale, 0.0, 0.0],
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
+            paper: self.paper,
         }
     }
 }
@@ -1681,6 +1711,9 @@ pub struct SdfTextInstance {
     pub clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
     pub layer: u32,
+    /// The paper under the glyph [r, g, b, strength], as
+    /// [`TextInstance::paper`] holds it.
+    pub paper: [f32; 4],
 }
 
 impl SdfTextInstance {
@@ -1689,16 +1722,18 @@ impl SdfTextInstance {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
-            // position - location 2
+            // rect, the adjacent `position` and `size` as one attribute
+            // [x, y, width, height] - location 2. A glyph shader has sixteen
+            // locations and a rectangle needs only one of them.
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
+                format: wgpu::VertexFormat::Float32x4,
                 offset: 0,
                 shader_location: 2,
             },
-            // size - location 3
+            // paper - location 3
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 8,
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 196,
                 shader_location: 3,
             },
             // uv - location 4
@@ -1799,6 +1834,7 @@ impl SdfTextInstance {
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
+            paper: [0.0; 4],
         }
     }
 
@@ -1833,6 +1869,7 @@ impl SdfTextInstance {
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
+            paper: [0.0; 4],
         }
     }
 
@@ -1936,6 +1973,7 @@ impl SdfTextInstance {
             z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
             clip_rect: self.clip_rect, // Already in physical pixels
             layer: self.layer,
+            paper: self.paper,
         }
     }
 }
@@ -2299,8 +2337,9 @@ mod tests {
 
     #[test]
     fn text_instance_size_matches_expected() {
-        // TextInstance: position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) + z_index(4) = 24 f32 = 96 bytes
-        assert_eq!(std::mem::size_of::<TextInstance>(), 112);
+        // position(2) + size(2) + uv, color, transform, origin, z_index,
+        // clip_rect and paper (4 each) = 32 f32.
+        assert_eq!(std::mem::size_of::<TextInstance>(), 128);
     }
 
     #[test]
@@ -2365,8 +2404,8 @@ mod tests {
         // position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) +
         // outline_color(4) + outline_params(4) + shadow_color(4) + shadow_params(4) +
         // glyph_uv_bounds(4) + z_index(4) + clip_rect(4) = 48 f32 = 192 bytes,
-        // + layer (u32) = 196 bytes
-        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 196);
+        // + layer (u32) = 196 bytes, + paper(4) = 212 bytes
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 212);
     }
 
     #[test]
@@ -2425,7 +2464,7 @@ mod tests {
     #[test]
     fn sdf_text_instance_size_matches_expected() {
         // SdfTextInstance: StyledTextInstance's layout, field for field
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 196);
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 212);
     }
 
     #[test]

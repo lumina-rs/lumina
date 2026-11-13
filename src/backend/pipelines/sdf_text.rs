@@ -338,6 +338,6 @@ mod tests {
 
     #[test]
     fn sdf_text_instance_size() {
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 196);
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 212);
     }
 }

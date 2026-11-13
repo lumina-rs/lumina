@@ -50,8 +50,8 @@ struct VertexInput {
 
 // Instance inputs
 struct InstanceInput {
-    @location(2) inst_position: vec2<f32>,
-    @location(3) inst_size: vec2<f32>,
+    @location(2) inst_rect: vec4<f32>,            // [x, y, width, height] pixels
+    @location(3) inst_paper: vec4<f32>,           // [r, g, b, strength] linear
     @location(4) inst_uv: vec4<f32>,           // u0, v0, u1, v1
     @location(5) inst_color: vec4<f32>,
     @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
@@ -89,6 +89,9 @@ struct VertexOutput {
     // Atlas UV per pixel of the glyph's quad, which turns pixel distances
     // (blur, the outline past the field's reach) into sample offsets.
     @location(11) uv_per_px: vec2<f32>,
+    // The colour the glyph is drawn over and how much to correct for it
+    // (common.wgsl, text on a target that blends in linear light).
+    @location(12) @interpolate(flat) paper: vec4<f32>,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -290,11 +293,11 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     if has_transform {
         let transform = build_transform(skew_x, rotation, scale);
-        let local = vertex.position * instance.inst_size - origin;
+        let local = vertex.position * instance.inst_rect.zw - origin;
         let transformed = transform * local + origin;
-        pixel_pos = instance.inst_position + transformed;
+        pixel_pos = instance.inst_rect.xy + transformed;
     } else {
-        pixel_pos = instance.inst_position + vertex.position * instance.inst_size;
+        pixel_pos = instance.inst_rect.xy + vertex.position * instance.inst_rect.zw;
     }
 
     // Convert to NDC. viewport_offset shifts content-space positions into
@@ -318,6 +321,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     ) / atlas_texels;
 
     out.color = instance.inst_color;
+    out.paper = instance.inst_paper;
     out.outline_color = instance.inst_outline_color;
     out.outline_width = instance.inst_outline_params.x;
     out.shadow_color = instance.inst_shadow_color;
@@ -328,7 +332,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.layer = instance.inst_layer;
     out.shadow_blur = instance.inst_shadow_params.z;
     out.uv_per_px = (instance.inst_uv.zw - instance.inst_uv.xy)
-        / max(instance.inst_size, vec2<f32>(1e-6)) / atlas_texels;
+        / max(instance.inst_rect.zw, vec2<f32>(1e-6)) / atlas_texels;
 
     return out;
 }
@@ -390,8 +394,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ring_alpha = in.outline_color.a * ring;
 
     // Colours in the target's encoding: on raw UNORM targets the hardware
-    // coverage blend runs on encoded bytes (browser/legacy look), so the fill
-    // mixes with the stroke there too.
+    // coverage blend runs on encoded bytes, as every platform's text is
+    // blended, so the fill mixes with the stroke there too. A target that
+    // blends in linear light is given the coverage that stores the same
+    // pixel: the ring's against the paper it borders, and the fill's too
+    // where no ring lies between them. A shadow is light falling off and
+    // keeps its coverage.
     let raw = uniforms.params.y == 1.0;
     let fill = select(in.color.rgb, linear_to_srgb(max(in.color.rgb, vec3<f32>(0.0))), raw);
     let stroke = select(
@@ -417,7 +425,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(shadow, in.shadow_color.a * shadow_alpha);
     }
     if in.layer == LAYER_OUTLINE {
-        return vec4<f32>(stroke, ring_alpha);
+        let matched = gamma_matched_coverage(ring_alpha, in.outline_color.rgb, in.paper);
+        return vec4<f32>(stroke, select(matched, ring_alpha, raw));
     }
     // The fill completes the partition its ring began. The ring left what
     // lay beneath at (1 - ring_alpha) under stroke at ring_alpha; this alpha
@@ -425,5 +434,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // ring's at stroke. The ring leaves at least the fill's share of the
     // pixel, so alpha stays at or under the fill's own.
     let alpha = in.color.a * fill_alpha / max(1.0 - ring_alpha, 1e-6);
-    return vec4<f32>(mix(fill, stroke, ring_alpha), alpha);
+    let matched = gamma_matched_coverage(alpha, in.color.rgb, in.paper);
+    let on_paper = !raw && in.outline_width <= 0.0;
+    return vec4<f32>(mix(fill, stroke, ring_alpha), select(alpha, matched, on_paper));
 }

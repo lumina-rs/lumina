@@ -13,6 +13,11 @@ struct Uniforms {
     // positions before NDC, so content-space instances can render into a
     // texture whose origin isn't the window's (0,0). (0,0) for the main pass.
     viewport_offset: vec2<f32>,
+    // 1 = raw (non-sRGB) target: gamma-encode the output rgb; 0 = sRGB view.
+    blend_space: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 @group(0) @binding(0)
@@ -33,8 +38,8 @@ struct VertexInput {
 
 // Instance inputs (StyledTextInstance)
 struct InstanceInput {
-    @location(2) inst_position: vec2<f32>,
-    @location(3) inst_size: vec2<f32>,
+    @location(2) inst_rect: vec4<f32>,            // [x, y, width, height] pixels
+    @location(3) inst_paper: vec4<f32>,           // [r, g, b, strength] linear
     @location(4) inst_uv: vec4<f32>,              // u0, v0, u1, v1 (may be expanded for outline/shadow)
     @location(5) inst_color: vec4<f32>,
     @location(6) inst_transform: vec4<f32>,       // [skew_x, rotation, scale_x, scale_y]
@@ -73,6 +78,9 @@ struct VertexOutput {
     @location(10) texel_pos: vec2<f32>,
     @location(11) @interpolate(flat) glyph_rect: vec4<f32>,
     @location(12) @interpolate(flat) layer: u32,
+    // The colour the glyph is drawn over and how much to correct for it
+    // (common.wgsl, text on a target that blends in linear light).
+    @location(13) @interpolate(flat) paper: vec4<f32>,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -158,18 +166,18 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
                         abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
 
     let texels = instance.inst_uv.zw - instance.inst_uv.xy;
-    let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
+    let resampled = has_transform || any(abs(instance.inst_rect.zw - texels) > vec2<f32>(0.001));
     let corner = glyph_quad_corner(vertex.uv, texels, resampled);
 
     var pixel_pos: vec2<f32>;
 
     if has_transform {
         let transform = build_transform(skew_x, rotation, scale);
-        let local = corner * instance.inst_size - origin;
+        let local = corner * instance.inst_rect.zw - origin;
         let transformed = transform * local + origin;
-        pixel_pos = instance.inst_position + transformed;
+        pixel_pos = instance.inst_rect.xy + transformed;
     } else {
-        pixel_pos = instance.inst_position + corner * instance.inst_size;
+        pixel_pos = instance.inst_rect.xy + corner * instance.inst_rect.zw;
     }
 
     // Convert to NDC
@@ -189,6 +197,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Pass through styling parameters
     out.color = instance.inst_color;
+    out.paper = instance.inst_paper;
     out.outline_color = instance.inst_outline_color;
     out.outline_width = instance.inst_outline_params.x;
     out.shadow_color = instance.inst_shadow_color;
@@ -197,7 +206,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // UV per pixel of the quad, for offsets measured in pixels
     let uv_range = (instance.inst_uv.zw - instance.inst_uv.xy) / atlas_texels;
-    out.uv_scale = uv_range / instance.inst_size;
+    out.uv_scale = uv_range / instance.inst_rect.zw;
 
     // Where samples may land: the glyph's own rect, not the padded quad's,
     // and the half texel past it that its filtered reconstruction reaches,
@@ -337,9 +346,28 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the filter; only the fill can land on a texel centre.
     let fill_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, sample_alpha_at(in.uv, in.uv_bounds));
 
+    // Colours in the target's encoding: on a raw target the hardware blends
+    // coverage on encoded bytes, as every platform's text is blended, so the
+    // fill mixes with the stroke there too. A target that blends in linear
+    // light is given the coverage that stores the same pixel: the ring's
+    // against the paper it borders, and the fill's too where no ring lies
+    // between them. A shadow is light falling off and keeps its coverage.
+    let raw = uniforms.blend_space == 1u;
+    let fill = select(in.color.rgb, srgb_encode(max(in.color.rgb, vec3<f32>(0.0))), raw);
+    let stroke = select(
+        in.outline_color.rgb,
+        srgb_encode(max(in.outline_color.rgb, vec3<f32>(0.0))),
+        raw
+    );
+    let shadow = select(
+        in.shadow_color.rgb,
+        srgb_encode(max(in.shadow_color.rgb, vec3<f32>(0.0))),
+        raw
+    );
+
     if in.layer == LAYER_SHADOW {
         let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
-        return vec4<f32>(in.shadow_color.rgb, in.shadow_color.a * shadow_a);
+        return vec4<f32>(shadow, in.shadow_color.a * shadow_a);
     }
 
     // The ring and the fill are nested coverages of one shape — their union
@@ -360,7 +388,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let ring_a = in.outline_color.a * ring;
     if in.layer == LAYER_OUTLINE {
-        return vec4<f32>(in.outline_color.rgb, ring_a);
+        let matched = gamma_matched_coverage(ring_a, in.outline_color.rgb, in.paper);
+        return vec4<f32>(stroke, select(matched, ring_a, raw));
     }
 
     // The fill completes the partition its ring began. The ring left
@@ -370,5 +399,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // ring leaves at least the fill's share of the pixel, so alpha stays at or
     // under the fill's own.
     let alpha = in.color.a * fill_alpha / max(1.0 - ring_a, 1e-6);
-    return vec4<f32>(mix(in.color.rgb, in.outline_color.rgb, ring_a), alpha);
+    let matched = gamma_matched_coverage(alpha, in.color.rgb, in.paper);
+    let on_paper = !raw && in.outline_width <= 0.0;
+    return vec4<f32>(mix(fill, stroke, ring_a), select(alpha, matched, on_paper));
 }

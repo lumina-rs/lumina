@@ -51,6 +51,7 @@ struct InstanceInput {
     @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
     @location(8) inst_z_index: vec4<f32>,      // [z_index, _, _, _]
     @location(9) inst_clip_rect: vec4<f32>,   // [x, y, w, h] physical pixels
+    @location(10) inst_paper: vec4<f32>,      // [r, g, b, strength] linear
 }
 
 // Vertex outputs
@@ -62,6 +63,9 @@ struct VertexOutput {
     // The sample point in texels from the glyph rect's corner (common.wgsl).
     @location(3) texel_pos: vec2<f32>,
     @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
+    // The colour the glyph is drawn over and how much to correct for it
+    // (common.wgsl, text on a target that blends in linear light).
+    @location(5) @interpolate(flat) paper: vec4<f32>,
 }
 
 // Build 2D affine transform matrix: scale -> shear -> rotate
@@ -154,6 +158,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.color = instance.inst_color;
     out.clip_rect = instance.inst_clip_rect;
+    out.paper = instance.inst_paper;
 
     return out;
 }
@@ -177,11 +182,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let glyph_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, filtered);
 
     // Multiply glyph alpha with text color. On raw targets the color is
-    // gamma-encoded so the hardware coverage blend runs on encoded bytes
-    // (heavier dark-on-light glyphs — the browser/legacy rendering).
+    // gamma-encoded so the hardware coverage blend runs on encoded bytes, as
+    // every platform's text is blended. A target that blends in linear light
+    // is given the coverage that stores the same pixel there.
     var rgb = in.color.rgb;
+    var alpha = in.color.a * glyph_alpha;
     if uniforms.blend_space == 1u {
         rgb = linear_to_srgb(max(rgb, vec3<f32>(0.0)));
+    } else {
+        alpha = gamma_matched_coverage(alpha, rgb, in.paper);
     }
-    return vec4<f32>(rgb, in.color.a * glyph_alpha);
+    return vec4<f32>(rgb, alpha);
 }

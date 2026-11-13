@@ -3114,9 +3114,8 @@ mod tests {
 
     #[test]
     fn text_instance_size() {
-        // TextInstance should be exactly 112 bytes for GPU alignment
-        // (includes z_index + clip_rect for fragment-shader clipping)
-        assert_eq!(std::mem::size_of::<TextInstance>(), 112);
+        // Eight attributes: position and size, then six vec4s.
+        assert_eq!(std::mem::size_of::<TextInstance>(), 128);
     }
 
     #[test]

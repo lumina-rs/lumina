@@ -752,6 +752,10 @@ pub struct QueuedText {
     pub line_height: f32,
     /// Text color (used when style is None).
     pub color: Color,
+    /// The solid colour the text is drawn over, where it is known; `None`
+    /// has one assumed from the ink. Read only where the target blends in
+    /// linear light (see [`QueuedText::blend_paper`]).
+    pub paper: Option<Color>,
     /// Maximum width for text wrapping (None = no wrapping).
     pub max_width: Option<f32>,
     /// Whether to use SDF rendering for resolution-independent scaling.
@@ -869,6 +873,22 @@ pub enum TextLane {
 
 #[cfg(feature = "text")]
 impl QueuedText {
+    /// The paper its glyph instances carry, [r, g, b, strength] in linear
+    /// light: the stated paper in full, or the one assumed from the ink at
+    /// the strength the ink allows (`math::text_blend`).
+    pub(crate) fn blend_paper(&self) -> [f32; 4] {
+        if let Some(paper) = self.paper {
+            return [paper.r, paper.g, paper.b, 1.0];
+        }
+        let ink = self.style.map_or(self.color, |style| {
+            let [r, g, b, a] = style.fill;
+            Color::linear(r, g, b, a)
+        });
+        let assumed = crate::math::text_blend::assumed_paper([ink.r, ink.g, ink.b]);
+        let [r, g, b] = assumed.paper;
+        [r, g, b, assumed.strength]
+    }
+
     /// The lane this non-vibrant text draws through, given whether the
     /// compositor has SDF resources.
     pub(crate) fn lane(
@@ -2080,6 +2100,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2135,6 +2156,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2179,6 +2201,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2294,6 +2317,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2350,6 +2374,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2625,6 +2650,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
