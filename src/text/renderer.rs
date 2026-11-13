@@ -1864,18 +1864,12 @@ impl TextRenderer {
                     Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
-                let mut instance = StyledTextInstance::with_style(
+                let mut instance = StyledTextInstance::with_transform(
                     [expanded_x, expanded_y],
                     [expanded_w, expanded_h],
                     [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
-                    style.fill,
                     [transform.skew, transform.rotation, 1.0, 1.0],
                     origin,
-                    style.outline_color,
-                    style.outline_width,
-                    style.shadow_color,
-                    style.shadow_offset,
-                    style.shadow_blur,
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;
@@ -2715,7 +2709,6 @@ impl TextRenderer {
     /// * `sdf_generator` - The SDF generator
     /// * `queue` - GPU command queue
     /// * `position` - Base position [x, y] in logical pixels
-    /// * `color` - Text color [r, g, b, a]
     /// * `target_size` - Desired display font size in logical pixels
     /// * `letter_spacing` - Tracking after every glyph, spaces included, in
     ///   logical pixels at `target_size`
@@ -2731,7 +2724,7 @@ impl TextRenderer {
     /// // Render at dynamic size (e.g., animated 48px)
     /// let instances = text_renderer.prepare_buffer_sdf(
     ///     &buffer, &mut sdf_atlas, &sdf_generator, &queue,
-    ///     [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], 48.0, 0.0,
+    ///     [100.0, 200.0], 48.0, 0.0,
     /// );
     /// ```
     #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
@@ -2742,7 +2735,6 @@ impl TextRenderer {
         sdf_generator: &SdfGenerator,
         queue: &wgpu::Queue,
         position: [f32; 2],
-        color: [f32; 4],
         target_size: f32,
         letter_spacing: f32,
     ) -> Vec<SdfTextInstance> {
@@ -2837,7 +2829,6 @@ impl TextRenderer {
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
                     uv,
-                    color,
                     screen_px_range,
                 ));
             }
@@ -2974,10 +2965,6 @@ impl TextRenderer {
                 let expanded_u1 = u1 + pad_x * uv_per_px_x;
                 let expanded_v1 = v1 + pad_y * uv_per_px_y;
 
-                // Convert shadow offset to atlas texels
-                let shadow_uv_offset_x = style.shadow_offset[0] * uv_per_px_x;
-                let shadow_uv_offset_y = style.shadow_offset[1] * uv_per_px_y;
-
                 // The pivot, from the padded quad's corner: by default the
                 // glyph's left edge on the baseline, which lies the plane
                 // bounds' top below the glyph's.
@@ -2986,19 +2973,13 @@ impl TextRenderer {
                     Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
-                let mut instance = SdfTextInstance::with_style(
+                let mut instance = SdfTextInstance::with_transform(
                     [expanded_x, expanded_y],
                     [expanded_w, expanded_h],
                     [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
-                    style.fill,
                     screen_px_range,
                     [transform.skew, transform.rotation, 1.0, 1.0], // Scale applied above
                     origin,
-                    style.outline_color,
-                    style.outline_width,
-                    style.shadow_color,
-                    [shadow_uv_offset_x, shadow_uv_offset_y],
-                    style.shadow_blur,
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;

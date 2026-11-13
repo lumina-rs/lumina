@@ -117,6 +117,47 @@ pub(crate) fn shader_time(seconds: f64) -> f32 {
     seconds.rem_euclid(SHADER_TIME_PERIOD) as f32
 }
 
+/// The layout of the glyph style table an outlined or distance-field glyph
+/// pipeline binds (group 2): the frame's
+/// [`GlyphStyle`](crate::backend::GlyphStyle) rows, which the vertex stage
+/// reads by the row each instance names.
+pub(crate) fn glyph_style_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Glyph Style Bind Group Layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<
+                    crate::backend::GlyphStyle,
+                >() as u64),
+            },
+            count: None,
+        }],
+    })
+}
+
+/// A bind group over the glyph style `table`, for a
+/// [`glyph_style_layout`]. Made for each pass: the table is replaced when it
+/// grows, and a group made earlier goes on reading the buffer it was made
+/// over.
+pub(crate) fn glyph_style_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    table: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Glyph Style Bind Group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: table.as_entire_binding(),
+        }],
+    })
+}
+
 /// A bind group over a uniform buffer of its own holding `uniforms`, for a
 /// `layout` whose one binding is that buffer.
 pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(

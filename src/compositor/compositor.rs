@@ -699,6 +699,12 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer,
                 #[cfg(feature = "text")]
+                glyph_styles: if enable_text {
+                    Some(crate::backend::GlyphStyleBuffer::new(&device)?)
+                } else {
+                    None
+                },
+                #[cfg(feature = "text")]
                 vibrant_text_instance_buffer,
                 #[cfg(feature = "text")]
                 extra_text_instance_buffer,
@@ -890,6 +896,8 @@ impl Compositor {
                 text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                glyph_styles: None,
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer: None,
                 #[cfg(feature = "text")]
@@ -1202,6 +1210,8 @@ impl Compositor {
             text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            glyph_styles: None,
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
@@ -1901,6 +1911,8 @@ impl Compositor {
             text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            glyph_styles: None,
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
@@ -3239,6 +3251,14 @@ impl Compositor {
         ));
         let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
         let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
+        let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+            device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
@@ -3285,6 +3305,7 @@ impl Compositor {
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         sdf_instance_buffer.draw(&mut render_pass, start..start + count);
 
@@ -3352,6 +3373,14 @@ impl Compositor {
             styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
+        let style_bind_group = styled_pipeline.create_style_bind_group(
+            device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         // Create render pass
         let load_op = if is_first {
@@ -3399,6 +3428,7 @@ impl Compositor {
         render_pass.set_pipeline(styled_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         styled_instance_buffer.draw(&mut render_pass, start..start + count);
 
@@ -6342,6 +6372,7 @@ impl Compositor {
             if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
                 buf.upload(&device, queue, &state.scaled_sdf_text_buffer);
             }
+            resources.sync_glyph_styles(&device, queue)?;
         }
 
         Ok(ClippedTextPlan {
@@ -9348,6 +9379,12 @@ impl Compositor {
             .fidelity
             .note_dropped(super::Dropped::TableFull, dropped);
         #[cfg(feature = "text")]
+        if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+            self.state
+                .fidelity
+                .note_dropped(super::Dropped::TableFull, glyph_styles.take_dropped());
+        }
+        #[cfg(feature = "text")]
         {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
@@ -9512,6 +9549,14 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {
                 resources.styles.clear();
+                #[cfg(feature = "text")]
+                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                    glyph_styles.begin_frame();
+                }
+                #[cfg(feature = "text")]
+                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                    glyph_styles.begin_frame();
+                }
             }
             resources.begin_frame();
         }
@@ -9542,6 +9587,10 @@ impl Compositor {
         self.state.frame_resources_prepared = true;
         if let Some(resources) = self.resources.as_mut() {
             resources.styles.clear();
+            #[cfg(feature = "text")]
+            if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                glyph_styles.begin_frame();
+            }
         }
     }
 
@@ -10002,13 +10051,22 @@ impl Compositor {
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
             let origin = text.position;
+            let enlarged = if has_ts { ts } else { 1.0 } * scale;
+            let style = self.resources.as_mut().map_or(0, |resources| {
+                crate::compositor::render::text_helpers::intern_glyph_style(
+                    resources,
+                    crate::compositor::render::text_helpers::glyph_style(
+                        text, text_blend, enlarged,
+                    ),
+                )
+            });
             glyphs.extend(instances.into_iter().map(|mut i| {
                 if has_ts {
                     i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.paper = text.blend_paper(text_blend);
+                i.style = style;
                 i
             }));
         }
@@ -10047,6 +10105,9 @@ impl Compositor {
         .ok_or(CompositorError::TextNotEnabled)?
         .append_writer(&device)
         .write(queue, glyphs);
+        if let Some(resources) = self.resources.as_mut() {
+            resources.sync_glyph_styles(&device, queue)?;
+        }
         Ok(base..base + glyphs.len() as u32)
     }
 
@@ -10392,6 +10453,14 @@ impl Compositor {
 
         let atlas_bind_group =
             sdf_text_pipeline.atlas_bind_group(&device, sdf_atlas.texture_view());
+        let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+            &device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(wgpu::Color {
@@ -10425,6 +10494,7 @@ impl Compositor {
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         rtt_sdf_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
@@ -11334,10 +11404,19 @@ fn draw_glyph_run(
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bind_group = pipeline.create_style_bind_group(
+                device,
+                resources
+                    .glyph_styles
+                    .as_ref()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .gpu_buffer(),
+            );
             let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_bind_group(2, &style_bind_group, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
             buffer.draw(&mut pass, instances);
         }
@@ -11364,10 +11443,19 @@ fn draw_glyph_run(
             .with_viewport_offset(viewport_offset);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bind_group = pipeline.create_style_bind_group(
+                device,
+                resources
+                    .glyph_styles
+                    .as_ref()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .gpu_buffer(),
+            );
             let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_bind_group(2, &style_bind_group, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
             buffer.draw(&mut pass, instances);
         }

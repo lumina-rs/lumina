@@ -2231,6 +2231,57 @@ mod tests {
         assert_eq!(white.blend_paper(BlendSpace::Linear), [0.0; 4]);
     }
 
+    /// A text's style row holds its colours as queued, the paper its
+    /// coverage blends for, and its outline and shadow at the size its
+    /// glyphs are drawn.
+    #[test]
+    fn a_texts_style_row_scales_its_lengths_with_its_glyphs() {
+        use crate::backend::{BlendSpace, GlyphStyle};
+        use crate::compositor::render::text_helpers::glyph_style;
+        use crate::text::{TextStyle, TextTransform};
+
+        let plain = QueuedText {
+            color: Color::linear(0.2, 0.4, 0.6, 0.8),
+            paper: Some(Color::WHITE),
+            ..lane_text(0.0)
+        };
+        assert_eq!(
+            glyph_style(&plain, BlendSpace::Srgb, 2.0),
+            GlyphStyle::plain([0.2, 0.4, 0.6, 0.8], [1.0; 4])
+        );
+        assert_eq!(
+            glyph_style(&plain, BlendSpace::Linear, 2.0).paper,
+            [0.0; 4],
+            "coverage blended as it is carries no paper"
+        );
+
+        let styled = QueuedText {
+            style: Some(TextStyle {
+                fill: [1.0, 0.0, 0.0, 1.0],
+                shadow_color: [0.0, 0.0, 0.0, 0.5],
+                shadow_offset: [3.0, -2.0],
+                shadow_blur: 2.5,
+                outline_color: [0.0, 0.0, 1.0, 1.0],
+                outline_width: 1.5,
+                transform: TextTransform::default(),
+                letter_spacing: 0.0,
+            }),
+            ..plain
+        };
+        assert_eq!(
+            glyph_style(&styled, BlendSpace::Srgb, 2.0),
+            GlyphStyle {
+                fill: [1.0, 0.0, 0.0, 1.0],
+                outline_color: [0.0, 0.0, 1.0, 1.0],
+                shadow_color: [0.0, 0.0, 0.0, 0.5],
+                paper: [1.0; 4],
+                shadow_offset: [6.0, -4.0],
+                shadow_blur: 5.0,
+                outline_width: 3.0,
+            }
+        );
+    }
+
     fn lane_text(z_index: f32) -> QueuedText {
         QueuedText {
             content: "lane".to_string(),

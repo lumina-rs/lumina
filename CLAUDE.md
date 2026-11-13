@@ -160,7 +160,7 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 ### GPU Constraints
 
-**Vertex Attributes:** 16 max (0-15). Unit-quad geometry takes 0-1, then per-instance attributes 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-15 (`StyledTextInstance`, `SdfTextInstance`, ending in the glyph `layer` at 15). The glyph instances have no location left.
+**Vertex Attributes:** 16 max (0-15). Unit-quad geometry takes 0-1, then per-instance attributes 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-10 (`TextInstance`, ending in `paper` at 10; `StyledTextInstance` and `SdfTextInstance`, ending in the glyph style row at 10). What a run of outlined or distance-field glyphs shares (colours, outline, shadow, paper) is one 80-byte `GlyphStyle` row in a storage buffer, group 2 of those two pipelines: per-run glyph data goes in the row, not in an attribute.
 
 **QuadInstance:** 168 bytes on the CPU side; the GPU sees a 68-byte `CompactInstance` plus a 128-byte `InstanceStyle` row per distinct appearance. For additional per-instance data, extend `InstanceStyle` (as `exposure` and `opacity` do); for per-material data, prefer storage buffers (follow `material_id` → `MaterialCache` pattern).
 

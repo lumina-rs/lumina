@@ -750,19 +750,7 @@ mod tests {
     #[test]
     fn a_styled_hit_names_its_glyph_bounds_rows_not_its_widened_uv() {
         let mut cache = TextInstanceCache::new();
-        let mut glyph = StyledTextInstance::with_style(
-            [0.0, 0.0],
-            [10.0, 10.0],
-            [8.0, 28.0, 30.0, 50.0],
-            [1.0; 4],
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0],
-            [0.0; 4],
-            1.0,
-            [0.0; 4],
-            [0.0, 0.0],
-            0.0,
-        );
+        let mut glyph = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [8.0, 28.0, 30.0, 50.0]);
         glyph.glyph_uv_bounds = [10.0, 32.0, 28.0, 46.0];
         cache.insert(42, CachedInstances::Styled(vec![glyph]), [0.0, 0.0], 0, 0);
         let (_, _, rows) = cache.get(42, 0, 0).expect("hit");
@@ -772,23 +760,7 @@ mod tests {
     #[test]
     fn cache_styled_instances() {
         let mut cache = TextInstanceCache::new();
-        let instance = StyledTextInstance {
-            position: [10.0, 20.0],
-            size: [8.0, 12.0],
-            uv: [0.0; 4],
-            color: [1.0; 4],
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0; 4],
-            outline_color: [0.0, 0.0, 0.0, 1.0],
-            outline_params: [2.0, 0.0, 0.0, 0.0],
-            shadow_color: [0.0; 4],
-            shadow_params: [0.0; 4],
-            glyph_uv_bounds: [0.0; 4],
-            z_index: [0.0; 4],
-            clip_rect: crate::backend::buffers::NO_CLIP,
-            layer: crate::backend::buffers::GlyphLayer::Fill as u32,
-            paper: [0.0; 4],
-        };
+        let instance = StyledTextInstance::new([10.0, 20.0], [8.0, 12.0], [0.0; 4]);
         cache.insert(
             42,
             CachedInstances::Styled(vec![instance]),

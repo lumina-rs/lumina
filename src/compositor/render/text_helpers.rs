@@ -75,6 +75,16 @@ pub(crate) fn accumulate_text_instances(
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = snapped.position;
+    // A styled text's glyphs name the row of its appearance; plain glyphs
+    // carry their own colour and paper.
+    let style_row = match (text.style.is_some(), resources.glyph_styles.as_mut()) {
+        (true, Some(table)) => {
+            let has_scale = (scale - 1.0).abs() >= 0.001;
+            let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
+            table.intern(glyph_style(text, state.text_blend_space, enlarged))
+        }
+        _ => 0,
+    };
 
     if let Some((cached_instances, base_pos)) =
         cached_run(state, glyph_atlas, content_hash, font_gen)
@@ -87,6 +97,7 @@ pub(crate) fn accumulate_text_instances(
             delta: if has_delta { Some(delta) } else { None },
             z_index: z,
             paper,
+            style: style_row,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -135,6 +146,7 @@ pub(crate) fn accumulate_text_instances(
             delta: None,
             z_index: z,
             paper,
+            style: style_row,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -165,6 +177,7 @@ pub(crate) fn accumulate_text_instances(
             delta: None,
             z_index: z,
             paper,
+            style: style_row,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -236,6 +249,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 delta: if has_delta { Some(delta) } else { None },
                 z_index: z,
                 paper: [0.0; 4],
+                style: 0,
                 text_scale: ts,
                 has_text_scale: has_ts,
                 origin,
@@ -275,6 +289,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         delta: None,
         z_index: z,
         paper: [0.0; 4],
+        style: 0,
         text_scale: ts,
         has_text_scale: has_ts,
         origin,
@@ -311,6 +326,7 @@ fn upload_text_instances(
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
     }
 
+    resources.sync_glyph_styles(device, queue)?;
     let raster = upload_glyphs(
         resources.text_instance_buffer.as_mut(),
         device,
@@ -395,6 +411,9 @@ struct TextTransformParams {
     /// All zero for vibrant text, which takes its colours from the backdrop
     /// it samples and reads no paper.
     paper: [f32; 4],
+    /// The row of the frame's glyph style table holding the text's
+    /// appearance, for the styled instances, which carry none of their own.
+    style: u32,
     text_scale: f32,
     has_text_scale: bool,
     origin: [f32; 2],
@@ -450,9 +469,48 @@ fn append_styled_instances(
             i = i.scaled(params.compositor_scale);
         }
         i.z_index[0] = params.z_index;
-        i.paper = params.paper;
+        i.style = params.style;
         i
     }));
+}
+
+/// The appearance row of `text`'s outlined or distance-field glyphs: its
+/// colours as it was queued with them, the paper its coverage blends for in
+/// `text_blend`, and its outline and shadow in target pixels. `enlarged` is
+/// how much its glyphs are drawn larger than the size those lengths are
+/// given at: its subtree's zoom times the display scale.
+#[cfg(feature = "text")]
+pub(crate) fn glyph_style(
+    text: &QueuedText,
+    text_blend: crate::backend::BlendSpace,
+    enlarged: f32,
+) -> crate::backend::GlyphStyle {
+    let paper = text.blend_paper(text_blend);
+    match text.style {
+        Some(style) => crate::backend::GlyphStyle {
+            fill: style.fill,
+            outline_color: style.outline_color,
+            shadow_color: style.shadow_color,
+            paper,
+            shadow_offset: style.shadow_offset.map(|offset| offset * enlarged),
+            shadow_blur: style.shadow_blur * enlarged,
+            outline_width: style.outline_width * enlarged,
+        },
+        None => crate::backend::GlyphStyle::plain(text.color.into(), paper),
+    }
+}
+
+/// The row of the frame's glyph style table that holds `style`. Without a
+/// table (text was never enabled) nothing draws glyphs to read one.
+#[cfg(feature = "text")]
+pub(crate) fn intern_glyph_style(
+    resources: &mut CompositorResources,
+    style: crate::backend::GlyphStyle,
+) -> u32 {
+    resources
+        .glyph_styles
+        .as_mut()
+        .map_or(0, |table| table.intern(style))
 }
 
 /// Maps a [`TextOverflow`](crate::api::TextOverflow) to the matching cosmic-text
@@ -608,7 +666,6 @@ pub(crate) fn sdf_text_instances(
             sdf_generator,
             queue,
             text.position,
-            text.color.into(),
             text.font_size,
             text.letter_spacing,
         ),
@@ -621,7 +678,8 @@ pub(crate) fn sdf_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
-    let paper = text.blend_paper(text_blend);
+    let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
+    let style = intern_glyph_style(resources, glyph_style(text, text_blend, enlarged));
     Ok(instances
         .into_iter()
         .map(|mut i| {
@@ -632,7 +690,7 @@ pub(crate) fn sdf_text_instances(
                 i = i.scaled(scale);
             }
             i.clip_rect = phys_clip;
-            i.paper = paper;
+            i.style = style;
             i
         })
         .collect())
@@ -1077,7 +1135,6 @@ mod sdf_placement_tests {
             &generator,
             ctx.queue(),
             text.position,
-            [1.0; 4],
             text.font_size,
             text.letter_spacing,
         );
@@ -1146,7 +1203,6 @@ mod sdf_placement_tests {
                 &generator,
                 ctx.queue(),
                 text.position,
-                [1.0; 4],
                 text.font_size,
                 spacing,
             )

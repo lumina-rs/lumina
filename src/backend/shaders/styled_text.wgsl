@@ -30,6 +30,11 @@ var glyph_atlas: texture_2d<f32>;
 @group(1) @binding(1)
 var glyph_sampler: sampler;
 
+// The frame's glyph style rows (common.wgsl), read by the row an instance
+// names.
+@group(2) @binding(0)
+var<storage, read> glyph_styles: array<GlyphStyle>;
+
 // Vertex inputs
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -39,19 +44,14 @@ struct VertexInput {
 // Instance inputs (StyledTextInstance)
 struct InstanceInput {
     @location(2) inst_rect: vec4<f32>,            // [x, y, width, height] pixels
-    @location(3) inst_paper: vec4<f32>,           // [r, g, b, strength] linear
-    @location(4) inst_uv: vec4<f32>,              // u0, v0, u1, v1 (may be expanded for outline/shadow)
-    @location(5) inst_color: vec4<f32>,
-    @location(6) inst_transform: vec4<f32>,       // [skew_x, rotation, scale_x, scale_y]
-    @location(7) inst_origin: vec4<f32>,          // [origin_x, origin_y, _, _]
-    @location(8) inst_outline_color: vec4<f32>,
-    @location(9) inst_outline_params: vec4<f32>,  // [width, _, _, _]
-    @location(10) inst_shadow_color: vec4<f32>,
-    @location(11) inst_shadow_params: vec4<f32>,  // [offset_x, offset_y, blur, _]
-    @location(12) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1] original glyph UV bounds
-    @location(13) inst_z_index: vec4<f32>,        // [z_index, _, _, _]
-    @location(14) inst_clip_rect: vec4<f32>,      // [x, y, w, h] physical pixels
-    @location(15) inst_layer: u32,                // GlyphLayer
+    @location(3) inst_uv: vec4<f32>,              // u0, v0, u1, v1 (may be expanded for outline/shadow)
+    @location(4) inst_transform: vec4<f32>,       // [skew_x, rotation, scale_x, scale_y]
+    @location(5) inst_origin: vec4<f32>,          // [origin_x, origin_y, _, _]
+    @location(6) inst_glyph_uv_bounds: vec4<f32>, // [u0, v0, u1, v1] the glyph's own
+    @location(7) inst_z_index: vec4<f32>,         // [z_index, _, _, _]
+    @location(8) inst_clip_rect: vec4<f32>,       // [x, y, w, h] physical pixels
+    @location(9) inst_layer: u32,                 // GlyphLayer
+    @location(10) inst_style: u32,                // row of glyph_styles
 }
 
 // GlyphLayer: which layer of its glyph an instance paints. A run's instances
@@ -196,13 +196,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.uv = mix(instance.inst_uv.xy, instance.inst_uv.zw, corner) / atlas_texels;
 
     // Pass through styling parameters
-    out.color = instance.inst_color;
-    out.paper = instance.inst_paper;
-    out.outline_color = instance.inst_outline_color;
-    out.outline_width = instance.inst_outline_params.x;
-    out.shadow_color = instance.inst_shadow_color;
-    out.shadow_offset = instance.inst_shadow_params.xy;
-    out.shadow_blur = instance.inst_shadow_params.z;
+    let style = glyph_styles[instance.inst_style];
+    out.color = style.fill;
+    out.paper = style.paper;
+    out.outline_color = style.outline_color;
+    out.outline_width = style.outline_width;
+    out.shadow_color = style.shadow_color;
+    out.shadow_offset = vec2<f32>(style.shadow_offset_x, style.shadow_offset_y);
+    out.shadow_blur = style.shadow_blur;
 
     // UV per pixel of the quad, for offsets measured in pixels
     let uv_range = (instance.inst_uv.zw - instance.inst_uv.xy) / atlas_texels;

@@ -185,23 +185,10 @@ pub struct StyledTextInstance {
     pub size: [f32; 2],
     /// UV rectangle [u0, v0, u1, v1] in glyph atlas texels (may be expanded for outline/shadow)
     pub uv: [f32; 4],
-    /// Text fill color [r, g, b, a]
-    pub color: [f32; 4],
     /// Transform parameters [skew_x, rotation, scale_x, scale_y]
     pub transform: [f32; 4],
     /// Transform origin offset [offset_x, offset_y, _, _]
     pub origin: [f32; 4],
-    /// Outline/stroke color [r, g, b, a]
-    pub outline_color: [f32; 4],
-    /// Outline parameters [width, _, _, _]
-    /// - width: Outline thickness in pixels (0 = no outline)
-    pub outline_params: [f32; 4],
-    /// Shadow color [r, g, b, a]
-    pub shadow_color: [f32; 4],
-    /// Shadow parameters [offset_x, offset_y, blur, _]
-    /// - offset_x/y: Shadow displacement in pixels
-    /// - blur: Shadow softness (0 = hard edge)
-    pub shadow_params: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
     /// This is the actual glyph region in the atlas (before any expansion for outline/shadow).
     pub glyph_uv_bounds: [f32; 4],
@@ -215,9 +202,10 @@ pub struct StyledTextInstance {
     pub clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
     pub layer: u32,
-    /// The paper under the glyph [r, g, b, strength], as
-    /// [`TextInstance::paper`] holds it.
-    pub paper: [f32; 4],
+    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer)
+    /// holding the appearance its run shares: colours, outline, shadow and
+    /// paper.
+    pub style: u32,
 }
 
 impl StyledTextInstance {
@@ -227,146 +215,89 @@ impl StyledTextInstance {
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
             // rect, the adjacent `position` and `size` as one attribute
-            // [x, y, width, height] - location 2. A glyph shader has sixteen
-            // locations and a rectangle needs only one of them.
+            // [x, y, width, height] - location 2
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 0,
                 shader_location: 2,
             },
-            // paper - location 3
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 196,
-                shader_location: 3,
-            },
-            // uv - location 4
+            // uv - location 3
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 16,
-                shader_location: 4,
+                shader_location: 3,
             },
-            // color - location 5
+            // transform - location 4
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 32,
-                shader_location: 5,
+                shader_location: 4,
             },
-            // transform - location 6
+            // origin - location 5
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 48,
-                shader_location: 6,
+                shader_location: 5,
             },
-            // origin - location 7
+            // glyph_uv_bounds - location 6
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 64,
-                shader_location: 7,
+                shader_location: 6,
             },
-            // outline_color - location 8
+            // z_index - location 7
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 80,
-                shader_location: 8,
+                shader_location: 7,
             },
-            // outline_params - location 9
+            // clip_rect - location 8
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 96,
-                shader_location: 9,
+                shader_location: 8,
             },
-            // shadow_color - location 10
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 112,
-                shader_location: 10,
-            },
-            // shadow_params - location 11
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 128,
-                shader_location: 11,
-            },
-            // glyph_uv_bounds - location 12
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 144,
-                shader_location: 12,
-            },
-            // z_index - location 13
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 160,
-                shader_location: 13,
-            },
-            // clip_rect - location 14
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 176,
-                shader_location: 14,
-            },
-            // layer - location 15
+            // layer - location 9
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Uint32,
-                offset: 192,
-                shader_location: 15,
+                offset: 112,
+                shader_location: 9,
+            },
+            // style - location 10
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 116,
+                shader_location: 10,
             },
         ],
     };
 
-    /// Creates a new StyledTextInstance with no effects (equivalent to TextInstance).
-    pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [f32; 4]) -> Self {
-        Self {
-            position,
-            size,
-            uv,
-            color,
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0, 0.0, 0.0, 0.0],
-            outline_color: [0.0, 0.0, 0.0, 0.0],
-            outline_params: [0.0, 0.0, 0.0, 0.0],
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_params: [0.0, 0.0, 0.0, 0.0],
-            glyph_uv_bounds: uv, // Same as uv when no expansion
-            z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: NO_CLIP,
-            layer: GlyphLayer::Fill as u32,
-            paper: [0.0; 4],
-        }
+    /// Creates a new StyledTextInstance with no transform, painting its
+    /// glyph's fill in the appearance of row 0.
+    pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4]) -> Self {
+        Self::with_transform(position, size, uv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0])
     }
 
-    /// Creates a StyledTextInstance with full styling parameters.
-    #[allow(clippy::too_many_arguments)]
-    pub const fn with_style(
+    /// Creates a StyledTextInstance with transform parameters
+    /// [skew_x, rotation, scale_x, scale_y] about `origin`.
+    pub const fn with_transform(
         position: [f32; 2],
         size: [f32; 2],
         uv: [f32; 4],
-        color: [f32; 4],
         transform: [f32; 4],
         origin: [f32; 2],
-        outline_color: [f32; 4],
-        outline_width: f32,
-        shadow_color: [f32; 4],
-        shadow_offset: [f32; 2],
-        shadow_blur: f32,
     ) -> Self {
         Self {
             position,
             size,
             uv,
-            color,
             transform,
             origin: [origin[0], origin[1], 0.0, 0.0],
-            outline_color,
-            outline_params: [outline_width, 0.0, 0.0, 0.0],
-            shadow_color,
-            shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
-            paper: [0.0; 4],
+            style: 0,
         }
     }
 
@@ -388,22 +319,6 @@ impl StyledTextInstance {
     // =========================================================================
     // Builder Methods
     // =========================================================================
-
-    /// Sets the outline/stroke color and width.
-    #[inline]
-    pub const fn outline(mut self, color: [f32; 4], width: f32) -> Self {
-        self.outline_color = color;
-        self.outline_params[0] = width;
-        self
-    }
-
-    /// Sets the drop shadow parameters.
-    #[inline]
-    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
-        self.shadow_color = color;
-        self.shadow_params = [offset[0], offset[1], blur, 0.0];
-        self
-    }
 
     /// Sets the skew/shear factor for italic effect.
     #[inline]
@@ -439,35 +354,15 @@ impl StyledTextInstance {
     // Utility Methods
     // =========================================================================
 
-    /// Returns a new StyledTextInstance with position, size, and origin scaled.
+    /// Returns a new StyledTextInstance with position, size, and origin
+    /// scaled. Its outline and shadow are its style row's, and scale there.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
             position: [self.position[0] * scale, self.position[1] * scale],
             size: [self.size[0] * scale, self.size[1] * scale],
-            uv: self.uv,
-            color: self.color,
-            transform: self.transform,
             origin: [self.origin[0] * scale, self.origin[1] * scale, 0.0, 0.0],
-            outline_color: self.outline_color,
-            outline_params: [
-                self.outline_params[0] * scale, // outline width scales
-                0.0,
-                0.0,
-                0.0,
-            ],
-            shadow_color: self.shadow_color,
-            shadow_params: [
-                self.shadow_params[0] * scale, // shadow offset x
-                self.shadow_params[1] * scale, // shadow offset y
-                self.shadow_params[2] * scale, // shadow blur
-                0.0,
-            ],
-            glyph_uv_bounds: self.glyph_uv_bounds, // UV bounds don't scale
-            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
-            clip_rect: self.clip_rect, // Already in physical pixels
-            layer: self.layer,
-            paper: self.paper,
+            ..*self
         }
     }
 }
@@ -1680,25 +1575,12 @@ pub struct SdfTextInstance {
     pub size: [f32; 2],
     /// UV rectangle [u0, v0, u1, v1] in MTSDF atlas texels
     pub uv: [f32; 4],
-    /// Text fill color [r, g, b, a]
-    pub color: [f32; 4],
     /// Transform parameters [skew_x, rotation, scale_x, scale_y]
     pub transform: [f32; 4],
     /// [origin_x, origin_y, screen_px_range, _]
     /// - origin_x/y: Transform origin offset
     /// - screen_px_range: Screen pixels per SDF range (for AA)
     pub origin: [f32; 4],
-    /// Outline/stroke color [r, g, b, a]
-    pub outline_color: [f32; 4],
-    /// Outline parameters [width, _, _, _]
-    /// - width: Outline thickness in target pixels
-    pub outline_params: [f32; 4],
-    /// Shadow color [r, g, b, a]
-    pub shadow_color: [f32; 4],
-    /// Shadow parameters [offset_x, offset_y, blur, _]
-    /// - offset_x/y: Shadow displacement in atlas texels
-    /// - blur: Blur radius in target pixels (under half a pixel draws hard)
-    pub shadow_params: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
     pub glyph_uv_bounds: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
@@ -1711,9 +1593,10 @@ pub struct SdfTextInstance {
     pub clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
     pub layer: u32,
-    /// The paper under the glyph [r, g, b, strength], as
-    /// [`TextInstance::paper`] holds it.
-    pub paper: [f32; 4],
+    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer)
+    /// holding the appearance its run shares: colours, outline, shadow and
+    /// paper.
+    pub style: u32,
 }
 
 impl SdfTextInstance {
@@ -1723,153 +1606,102 @@ impl SdfTextInstance {
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &[
             // rect, the adjacent `position` and `size` as one attribute
-            // [x, y, width, height] - location 2. A glyph shader has sixteen
-            // locations and a rectangle needs only one of them.
+            // [x, y, width, height] - location 2
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 0,
                 shader_location: 2,
             },
-            // paper - location 3
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 196,
-                shader_location: 3,
-            },
-            // uv - location 4
+            // uv - location 3
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 16,
-                shader_location: 4,
+                shader_location: 3,
             },
-            // color - location 5
+            // transform - location 4
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 32,
-                shader_location: 5,
+                shader_location: 4,
             },
-            // transform - location 6
+            // origin - location 5
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 48,
-                shader_location: 6,
+                shader_location: 5,
             },
-            // origin (with screen_px_range) - location 7
+            // glyph_uv_bounds - location 6
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 64,
-                shader_location: 7,
+                shader_location: 6,
             },
-            // outline_color - location 8
+            // z_index - location 7
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 80,
-                shader_location: 8,
+                shader_location: 7,
             },
-            // outline_params - location 9
+            // clip_rect - location 8
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
                 offset: 96,
-                shader_location: 9,
+                shader_location: 8,
             },
-            // shadow_color - location 10
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 112,
-                shader_location: 10,
-            },
-            // shadow_params - location 11
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 128,
-                shader_location: 11,
-            },
-            // glyph_uv_bounds - location 12
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 144,
-                shader_location: 12,
-            },
-            // z_index - location 13
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 160,
-                shader_location: 13,
-            },
-            // clip_rect - location 14
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 176,
-                shader_location: 14,
-            },
-            // layer - location 15
+            // layer - location 9
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Uint32,
-                offset: 192,
-                shader_location: 15,
+                offset: 112,
+                shader_location: 9,
+            },
+            // style - location 10
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 116,
+                shader_location: 10,
             },
         ],
     };
 
-    /// Creates a new SdfTextInstance with no effects.
+    /// Creates a new SdfTextInstance with no transform, painting its glyph's
+    /// fill in the appearance of row 0.
     pub const fn new(
         position: [f32; 2],
         size: [f32; 2],
         uv: [f32; 4],
-        color: [f32; 4],
         screen_px_range: f32,
     ) -> Self {
-        Self {
+        Self::with_transform(
             position,
             size,
             uv,
-            color,
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0, 0.0, screen_px_range, 0.0],
-            outline_color: [0.0, 0.0, 0.0, 0.0],
-            outline_params: [0.0, 0.0, 0.0, 0.0],
-            shadow_color: [0.0, 0.0, 0.0, 0.0],
-            shadow_params: [0.0, 0.0, 0.0, 0.0],
-            glyph_uv_bounds: uv,
-            z_index: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: NO_CLIP,
-            layer: GlyphLayer::Fill as u32,
-            paper: [0.0; 4],
-        }
+            screen_px_range,
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0],
+        )
     }
 
-    /// Creates an SdfTextInstance with full styling parameters.
-    #[allow(clippy::too_many_arguments)]
-    pub const fn with_style(
+    /// Creates an SdfTextInstance with transform parameters
+    /// [skew_x, rotation, scale_x, scale_y] about `origin`.
+    pub const fn with_transform(
         position: [f32; 2],
         size: [f32; 2],
         uv: [f32; 4],
-        color: [f32; 4],
         screen_px_range: f32,
         transform: [f32; 4],
         origin: [f32; 2],
-        outline_color: [f32; 4],
-        outline_width: f32,
-        shadow_color: [f32; 4],
-        shadow_offset: [f32; 2],
-        shadow_blur: f32,
     ) -> Self {
         Self {
             position,
             size,
             uv,
-            color,
             transform,
             origin: [origin[0], origin[1], screen_px_range, 0.0],
-            outline_color,
-            outline_params: [outline_width, 0.0, 0.0, 0.0],
-            shadow_color,
-            shadow_params: [shadow_offset[0], shadow_offset[1], shadow_blur, 0.0],
             glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
-            paper: [0.0; 4],
+            style: 0,
         }
     }
 
@@ -1885,23 +1717,6 @@ impl SdfTextInstance {
     #[must_use]
     pub const fn on_layer(mut self, layer: GlyphLayer) -> Self {
         self.layer = layer as u32;
-        self
-    }
-
-    /// Sets the outline/stroke color and width.
-    #[inline]
-    pub const fn outline(mut self, color: [f32; 4], width: f32) -> Self {
-        self.outline_color = color;
-        self.outline_params[0] = width;
-        self
-    }
-
-    /// Sets the drop shadow: its colour, its offset in atlas texels and its
-    /// blur radius in target pixels.
-    #[inline]
-    pub const fn shadow(mut self, color: [f32; 4], offset: [f32; 2], blur: f32) -> Self {
-        self.shadow_color = color;
-        self.shadow_params = [offset[0], offset[1], blur, 0.0];
         self
     }
 
@@ -1935,45 +1750,22 @@ impl SdfTextInstance {
         self
     }
 
-    /// This instance in physical pixels at display `scale`: everything
-    /// measured in target pixels scales, the field's span on screen
-    /// (`screen_px_range`), the outline width and the shadow's blur included,
-    /// so edges stay a physical pixel wide and effects keep their logical
-    /// size. The shadow offset is in atlas texels, which the glyph's larger
-    /// quad already spreads over more pixels.
+    /// This instance in physical pixels at display `scale`: its quad, its
+    /// pivot and the field's span on screen (`screen_px_range`), so edges
+    /// stay a physical pixel wide. Its outline and shadow are its style
+    /// row's, and scale there.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
             position: [self.position[0] * scale, self.position[1] * scale],
             size: [self.size[0] * scale, self.size[1] * scale],
-            uv: self.uv,
-            color: self.color,
-            transform: self.transform,
             origin: [
                 self.origin[0] * scale,
                 self.origin[1] * scale,
                 self.origin[2] * scale,
                 0.0,
             ],
-            outline_color: self.outline_color,
-            outline_params: [
-                self.outline_params[0] * scale,
-                self.outline_params[1],
-                self.outline_params[2],
-                self.outline_params[3],
-            ],
-            shadow_color: self.shadow_color,
-            shadow_params: [
-                self.shadow_params[0],
-                self.shadow_params[1],
-                self.shadow_params[2] * scale,
-                self.shadow_params[3],
-            ],
-            glyph_uv_bounds: self.glyph_uv_bounds,
-            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
-            clip_rect: self.clip_rect, // Already in physical pixels
-            layer: self.layer,
-            paper: self.paper,
+            ..*self
         }
     }
 }
@@ -2395,167 +2187,147 @@ mod tests {
     }
 
     // ==========================================================================
-    // StyledTextInstance Z-Index Tests
+    // StyledTextInstance Tests
     // ==========================================================================
 
     #[test]
     fn styled_text_instance_size_matches_expected() {
-        // StyledTextInstance: 11 vec4 + 2 vec2 = 176 bytes
-        // position(2) + size(2) + uv(4) + color(4) + transform(4) + origin(4) +
-        // outline_color(4) + outline_params(4) + shadow_color(4) + shadow_params(4) +
-        // glyph_uv_bounds(4) + z_index(4) + clip_rect(4) = 48 f32 = 192 bytes,
-        // + layer (u32) = 196 bytes, + paper(4) = 212 bytes
-        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 212);
+        // position(2) + size(2) + uv, transform, origin, glyph_uv_bounds,
+        // z_index and clip_rect (4 each) = 28 f32 = 112 bytes, + layer and
+        // style (u32 each) = 120 bytes.
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 120);
     }
 
     #[test]
-    fn styled_text_instance_default_z_index() {
-        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]);
+    fn a_styled_instance_starts_untransformed_on_the_fill_layer_of_row_zero() {
+        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(instance.transform, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(instance.glyph_uv_bounds, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(instance.clip_rect, NO_CLIP);
+        assert_eq!(
+            (instance.layer, instance.style),
+            (GlyphLayer::Fill as u32, 0)
+        );
     }
 
     #[test]
-    fn styled_text_instance_z_builder() {
-        let instance =
-            StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
-        assert_eq!(instance.z_index[0], 500.0);
-    }
-
-    #[test]
-    fn styled_text_instance_z_builder_chain() {
-        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4])
-            .outline([0.0, 0.0, 0.0, 1.0], 2.0)
+    fn styled_text_instance_builders_chain() {
+        let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4])
             .z(1000.0)
-            .shadow([0.0, 0.0, 0.0, 0.5], [2.0, 2.0], 4.0);
-
+            .skew(-0.2)
+            .on_layer(GlyphLayer::Outline);
         assert_eq!(instance.z_index[0], 1000.0);
-        assert_eq!(instance.outline_params[0], 2.0);
-        assert_eq!(instance.shadow_params[2], 4.0); // blur
+        assert_eq!(instance.transform[0], -0.2);
+        assert_eq!(instance.layer, GlyphLayer::Outline as u32);
     }
 
     #[test]
-    fn styled_text_instance_scaled_preserves_z_index() {
-        let instance =
-            StyledTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
+    fn styled_text_instance_scaled_scales_its_quad_and_pivot_only() {
+        let mut instance = StyledTextInstance::with_transform(
+            [100.0, 200.0],
+            [50.0, 50.0],
+            [0.0; 4],
+            [0.1, 0.2, 1.0, 1.0],
+            [4.0, 6.0],
+        )
+        .z(500.0);
+        instance.style = 7;
         let scaled = instance.scaled(2.0);
 
         assert_eq!(scaled.position, [200.0, 400.0]);
         assert_eq!(scaled.size, [100.0, 100.0]);
+        assert_eq!([scaled.origin[0], scaled.origin[1]], [8.0, 12.0]);
+        assert_eq!(scaled.transform, [0.1, 0.2, 1.0, 1.0]);
         assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
+        assert_eq!(scaled.style, 7);
     }
 
+    /// Both glyph instance types hand the shaders the same attributes: a
+    /// rectangle over `position` and `size`, six more vectors, and the layer
+    /// and the style row as integers at the end.
     #[test]
-    fn styled_text_instance_layout_z_index_offset() {
-        // z_index is at offset 160 (after glyph_uv_bounds at 144 + vec4 = 160)
-        let layout = &StyledTextInstance::LAYOUT;
-        let z_attr = layout
-            .attributes
-            .iter()
-            .find(|a| a.shader_location == 13)
-            .unwrap();
-        assert_eq!(z_attr.offset, 160);
-        assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
+    fn styled_and_sdf_layouts_declare_the_same_attributes() {
+        for layout in [&StyledTextInstance::LAYOUT, &SdfTextInstance::LAYOUT] {
+            let attributes: Vec<(u32, u64, wgpu::VertexFormat)> = layout
+                .attributes
+                .iter()
+                .map(|a| (a.shader_location, a.offset, a.format))
+                .collect();
+            use wgpu::VertexFormat::{Float32x4, Uint32};
+            assert_eq!(
+                attributes,
+                [
+                    (2, 0, Float32x4),
+                    (3, 16, Float32x4),
+                    (4, 32, Float32x4),
+                    (5, 48, Float32x4),
+                    (6, 64, Float32x4),
+                    (7, 80, Float32x4),
+                    (8, 96, Float32x4),
+                    (9, 112, Uint32),
+                    (10, 116, Uint32),
+                ]
+            );
+            assert_eq!(layout.array_stride, 120);
+        }
+        assert_eq!(std::mem::offset_of!(StyledTextInstance, z_index), 80);
+        assert_eq!(std::mem::offset_of!(StyledTextInstance, layer), 112);
+        assert_eq!(std::mem::offset_of!(StyledTextInstance, style), 116);
+        assert_eq!(std::mem::offset_of!(SdfTextInstance, z_index), 80);
+        assert_eq!(std::mem::offset_of!(SdfTextInstance, layer), 112);
+        assert_eq!(std::mem::offset_of!(SdfTextInstance, style), 116);
     }
 
     // ==========================================================================
-    // SdfTextInstance Z-Index Tests
+    // SdfTextInstance Tests
     // ==========================================================================
 
     #[test]
     fn sdf_text_instance_size_matches_expected() {
         // SdfTextInstance: StyledTextInstance's layout, field for field
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 212);
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 120);
     }
 
     #[test]
-    fn sdf_text_instance_default_z_index() {
-        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0);
+    fn an_sdf_instance_starts_untransformed_on_the_fill_layer_of_row_zero() {
+        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], 2.0);
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(instance.origin, [0.0, 0.0, 2.0, 0.0]);
+        assert_eq!(
+            (instance.layer, instance.style),
+            (GlyphLayer::Fill as u32, 0)
+        );
     }
 
     #[test]
-    fn sdf_text_instance_z_builder() {
-        let instance =
-            SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
-        assert_eq!(instance.z_index[0], 500.0);
-    }
-
-    #[test]
-    fn sdf_text_instance_z_builder_chain() {
-        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4], 2.0)
-            .outline([0.0, 0.0, 0.0, 1.0], 0.1)
+    fn sdf_text_instance_builders_chain() {
+        let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], 2.0)
             .z(1000.0)
             .skew(-0.2);
-
         assert_eq!(instance.z_index[0], 1000.0);
-        assert_eq!(instance.outline_params[0], 0.1);
         assert_eq!(instance.transform[0], -0.2); // skew
     }
 
     #[test]
-    fn sdf_text_instance_scaled_preserves_z_index() {
-        let instance =
-            SdfTextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4], 2.0).z(500.0);
+    fn sdf_text_instance_scaled_scales_its_quad_pivot_and_field_span() {
+        let mut instance = SdfTextInstance::with_transform(
+            [100.0, 200.0],
+            [50.0, 50.0],
+            [0.0; 4],
+            4.0,
+            [0.0, 0.0, 1.0, 1.0],
+            [3.0, 5.0],
+        )
+        .z(500.0);
+        instance.style = 3;
         let scaled = instance.scaled(2.0);
 
         assert_eq!(scaled.position, [200.0, 400.0]);
         assert_eq!(scaled.size, [100.0, 100.0]);
+        assert_eq!(scaled.origin, [6.0, 10.0, 8.0, 0.0]);
         assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
-    }
-
-    #[test]
-    fn sdf_text_instance_scaled_keeps_target_pixel_widths() {
-        let instance = SdfTextInstance::new([10.0, 20.0], [30.0, 40.0], [0.0; 4], [1.0; 4], 4.0)
-            .outline([0.0; 4], 1.5)
-            .shadow([0.0; 4], [3.0, -2.0], 2.5);
-        let scaled = instance.scaled(2.0);
-        assert_eq!(scaled.origin[2], 8.0, "the field spans twice the pixels");
-        assert_eq!(
-            scaled.shadow_params[2], 5.0,
-            "the blur keeps its logical radius"
-        );
-        assert_eq!(
-            scaled.outline_params[0], 3.0,
-            "the outline keeps its logical width"
-        );
-        assert_eq!(
-            [scaled.shadow_params[0], scaled.shadow_params[1]],
-            [3.0, -2.0],
-            "the shadow offset is in atlas texels"
-        );
-    }
-
-    #[test]
-    fn sdf_text_instance_layout_z_index_offset() {
-        // z_index is at offset 160 (same as StyledTextInstance)
-        let layout = &SdfTextInstance::LAYOUT;
-        let z_attr = layout
-            .attributes
-            .iter()
-            .find(|a| a.shader_location == 13)
-            .unwrap();
-        assert_eq!(z_attr.offset, 160);
-        assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
-    }
-
-    #[test]
-    fn sdf_text_instance_with_style_z_index() {
-        let instance = SdfTextInstance::with_style(
-            [0.0, 0.0],
-            [10.0, 10.0],
-            [0.0; 4],
-            [1.0; 4],
-            2.0,
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0],
-            [0.0; 4],
-            0.0,
-            [0.0; 4],
-            [0.0, 0.0],
-            0.0,
-        );
-        // with_style should also initialize z_index to 0
-        assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(scaled.style, 3);
     }
 
     // ==========================================================================

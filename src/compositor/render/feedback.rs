@@ -229,6 +229,14 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
     ));
     let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
     let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
+    let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+        device,
+        resources
+            .glyph_styles
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .gpu_buffer(),
+    );
 
     draw_to_feedback_target(
         encoder,
@@ -242,6 +250,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
             render_pass.set_pipeline(sdf_text_pipeline.pipeline());
             render_pass.set_bind_group(0, &uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_bind_group(2, &style_bind_group, &[]);
             render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
             sdf_instance_buffer.draw(render_pass, range.start..range.start + count);
         },
@@ -290,6 +299,14 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     let text_uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
     let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
+    let style_bind_group = styled_pipeline.create_style_bind_group(
+        device,
+        resources
+            .glyph_styles
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?
+            .gpu_buffer(),
+    );
 
     draw_to_feedback_target(
         encoder,
@@ -303,6 +320,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
             render_pass.set_pipeline(styled_pipeline.pipeline());
             render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
             render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_bind_group(2, &style_bind_group, &[]);
             render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
             styled_buffer.draw(render_pass, range.start..range.start + count);
         },

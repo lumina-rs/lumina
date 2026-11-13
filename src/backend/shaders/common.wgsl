@@ -152,3 +152,23 @@ fn gamma_matched_coverage(coverage: f32, ink: vec3<f32>, paper: vec4<f32>) -> f3
     let matched = clamp(along / max(length, 1e-12), 0.0, 1.0);
     return mix(coverage, select(coverage, matched, length > 0.0), paper.a);
 }
+
+// ============================================================================
+// Glyph style rows
+// ============================================================================
+//
+// What a run of outlined or distance-field glyphs shares, stored once: each
+// instance names its row of the frame's table. Matches Rust `GlyphStyle`
+// (80 bytes); its lengths are in target pixels. Scalars, not a vec2: a
+// storage buffer aligns vectors as Rust does not.
+struct GlyphStyle {
+    fill: vec4<f32>,
+    outline_color: vec4<f32>,
+    shadow_color: vec4<f32>,
+    // [r, g, b, strength], linear (see gamma_matched_coverage).
+    paper: vec4<f32>,
+    shadow_offset_x: f32,
+    shadow_offset_y: f32,
+    shadow_blur: f32,
+    outline_width: f32,
+}

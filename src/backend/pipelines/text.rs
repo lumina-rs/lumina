@@ -322,6 +322,9 @@ pub struct StyledTextPipeline {
     /// [creates](Self::create_uniform_bind_group).
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
+    /// Layout of the glyph style table each pass
+    /// [binds](Self::create_style_bind_group).
+    style_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     atlas_bind_group: ViewBindGroup,
 }
@@ -387,11 +390,14 @@ impl StyledTextPipeline {
                 ],
             });
 
+        let style_bind_group_layout = super::glyph_style_layout(device);
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Styled Text Pipeline Layout"),
             bind_group_layouts: &[
                 Some(&uniform_bind_group_layout),
                 Some(&atlas_bind_group_layout),
+                Some(&style_bind_group_layout),
             ],
             immediate_size: 0,
         });
@@ -459,6 +465,7 @@ impl StyledTextPipeline {
             vertex_buffer,
             uniform_bind_group_layout,
             atlas_bind_group_layout,
+            style_bind_group_layout,
             sampler,
             atlas_bind_group: ViewBindGroup::default(),
         }
@@ -537,6 +544,15 @@ impl StyledTextPipeline {
             "TextUniforms",
             uniforms,
         )
+    }
+
+    /// A bind group (group 2) over the frame's glyph style `table`.
+    pub fn create_style_bind_group(
+        &self,
+        device: &wgpu::Device,
+        table: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        super::glyph_style_bind_group(device, &self.style_bind_group_layout, table)
     }
 }
 

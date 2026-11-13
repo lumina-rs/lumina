@@ -97,6 +97,9 @@ pub struct SdfTextPipeline {
     /// [creates](Self::create_uniform_bind_group).
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
+    /// Layout of the glyph style table each pass
+    /// [binds](Self::create_style_bind_group).
+    style_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     atlas_bind_group: ViewBindGroup,
 }
@@ -160,11 +163,14 @@ impl SdfTextPipeline {
                 ],
             });
 
+        let style_bind_group_layout = super::glyph_style_layout(device);
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("SDF Text Pipeline Layout"),
             bind_group_layouts: &[
                 Some(&uniform_bind_group_layout),
                 Some(&atlas_bind_group_layout),
+                Some(&style_bind_group_layout),
             ],
             immediate_size: 0,
         });
@@ -233,6 +239,7 @@ impl SdfTextPipeline {
             vertex_buffer,
             uniform_bind_group_layout,
             atlas_bind_group_layout,
+            style_bind_group_layout,
             sampler,
             atlas_bind_group: ViewBindGroup::default(),
         }
@@ -310,6 +317,15 @@ impl SdfTextPipeline {
             uniforms,
         )
     }
+
+    /// A bind group (group 2) over the frame's glyph style `table`.
+    pub fn create_style_bind_group(
+        &self,
+        device: &wgpu::Device,
+        table: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        super::glyph_style_bind_group(device, &self.style_bind_group_layout, table)
+    }
 }
 
 #[cfg(test)]
@@ -334,10 +350,5 @@ mod tests {
     fn sdf_text_uniforms_size() {
         // Verify uniform struct is 48 bytes (12 x f32, aligned to 16)
         assert_eq!(std::mem::size_of::<SdfTextUniforms>(), 48);
-    }
-
-    #[test]
-    fn sdf_text_instance_size() {
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 212);
     }
 }
