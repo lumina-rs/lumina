@@ -632,13 +632,18 @@ pub(super) struct ClippedTextPlan {
 }
 
 impl ClippedTextPlan {
-    /// The plan for builds without the `text` feature: no instances, one
-    /// empty band per phase. With no text there are never z-band cuts, so
-    /// every phase keeps the single-band structure the draw loops expect.
+    /// The plan for builds without the `text` feature: no instances, every
+    /// band empty. The main phase has `main_bands` of them, because a cached
+    /// scroll container under a lifted quad cuts it with no text in the
+    /// scene, and the draw loops take their band count from here. Nothing
+    /// cuts a later phase without text, so each of those keeps its one band.
     #[cfg(not(feature = "text"))]
-    pub(super) fn empty(num_phases: usize) -> Self {
+    pub(super) fn empty(main_bands: usize, later_phases: usize) -> Self {
+        let phase = |bands: usize| vec![BandText::default(); bands];
         Self {
-            bands: (0..num_phases).map(|_| vec![BandText::default()]).collect(),
+            bands: std::iter::once(phase(main_bands))
+                .chain(std::iter::repeat_n(phase(1), later_phases))
+                .collect(),
             scroll: Vec::new(),
         }
     }
@@ -950,6 +955,17 @@ mod tests {
             assert!(cuts.main.is_empty());
             assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
         }
+    }
+
+    /// A container cuts the main phase with no text in the scene, so the
+    /// textless plan needs a band for each side of every such cut: the draw
+    /// loops run once per band of the plan.
+    #[cfg(not(feature = "text"))]
+    #[test]
+    fn the_textless_plan_has_every_band_of_the_main_phase() {
+        let plan = super::ClippedTextPlan::empty(3, 2);
+        let bands: Vec<usize> = plan.bands.iter().map(Vec::len).collect();
+        assert_eq!(bands, [3, 1, 1]);
     }
 
     // --- Alpha mask coalescing tests ---

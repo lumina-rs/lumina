@@ -1032,3 +1032,73 @@ fn sdf_viewport_offset_is_crop_equivalent() {
         );
     }
 }
+
+/// A cached scroll container under a lifted quad cuts the main phase in two
+/// with no text in the scene, and the quad draws in the second band. The
+/// visual suite holds this scene too but needs the `text` feature to build;
+/// here it also runs without it, where the second band once had no entry in
+/// the text plan.
+#[test]
+#[ignore = "requires GPU backend"]
+fn lifted_quad_covers_a_cached_container_in_a_scene_without_text() {
+    use crate::api::{Color, Quad, Style};
+    use crate::layout::{ClippedQuadGroup, ScrollContainerInfo};
+    use crate::testing::CompositorTestHarness;
+
+    const W: u32 = 200;
+    const H: u32 = 100;
+    /// The container's right half, where the cover overlaps it.
+    const OVERLAP_X: std::ops::Range<u32> = 84..156;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+
+    let quad = |x: f32, w: f32, z: f32, color: Color| Quad {
+        position: [x, 0.0, z],
+        size: [w, H as f32],
+        style: Style::new().background(color),
+        render_layer: Default::default(),
+        camera: None,
+    };
+    let groups = [
+        ClippedQuadGroup {
+            quads: vec![quad(0.0, W as f32, 0.0, Color::rgb(10, 10, 10))],
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            clip_rect: Some([0.0, 0.0, 160.0, H as f32]),
+            quads: vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))],
+            scroll_container_key: Some("scroller".to_string()),
+            ..Default::default()
+        },
+        ClippedQuadGroup {
+            quads: vec![quad(80.0, 100.0, 1.0, Color::rgb(30, 200, 30))],
+            ..Default::default()
+        },
+    ];
+    let containers = [ScrollContainerInfo {
+        key: "scroller".to_string(),
+        bounds: [0.0, 0.0, 160.0, H as f32],
+        clip: [0.0, 0.0, 160.0, H as f32],
+        offset: (0.0, 0.0),
+        overscan: [0.0; 4],
+        z: 0.0,
+    }];
+
+    let pixels = harness
+        .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &containers, true)
+        .expect("render the container scene");
+
+    // Flat fills well inside every edge: the cover's green, not the
+    // container's red, at each pixel. The margins are wide of any GPU's
+    // rounding of these colours.
+    for y in 4..(H - 4) {
+        for x in OVERLAP_X {
+            let at = ((y * W + x) * 4) as usize;
+            let (r, g, b) = (pixels[at], pixels[at + 1], pixels[at + 2]);
+            assert!(
+                g > 150 && r < 80 && b < 80,
+                "({x}, {y}) should be the cover's green over the container, got ({r}, {g}, {b})"
+            );
+        }
+    }
+}
