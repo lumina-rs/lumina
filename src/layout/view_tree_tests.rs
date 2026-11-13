@@ -14831,3 +14831,89 @@ fn a_pressed_state_replaces_the_hovers_adjustments() {
     assert_eq!(halfway.background, base);
     assert!((halfway.opacity - 0.65).abs() < 1e-6, "{}", halfway.opacity);
 }
+
+/// The paper each label of `root` is drawn over, by its text.
+fn papers(root: View) -> Vec<(String, Option<[f32; 3]>)> {
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(400.0, 300.0, &mut measurer)
+        .unwrap();
+    tree.generate_positioned_text(None)
+        .into_iter()
+        .map(|text| (text.text, text.paper))
+        .collect()
+}
+
+fn label(text: &str) -> View {
+    View::new().text(text).font_size(14.0)
+}
+
+#[test]
+fn text_takes_the_nearest_solid_fill_under_it_as_its_paper() {
+    let blue = Color::rgb(0, 65, 184);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .background(Color::WHITE),
+        )
+        .child(label("on the window"))
+        .child(
+            View::new()
+                .style(Style::new().background(blue))
+                .child(View::new().child(label("on the button"))),
+        )
+        .child(label("on itself").style(Style::new().background(Color::BLACK)));
+    assert_eq!(
+        papers(root),
+        [
+            ("on the window".to_string(), Some([1.0; 3])),
+            ("on the button".to_string(), Some([blue.r, blue.g, blue.b])),
+            ("on itself".to_string(), Some([0.0; 3])),
+        ]
+    );
+}
+
+#[test]
+fn text_over_no_one_colour_has_no_paper() {
+    let root = View::new()
+        .style(Style::new().width(400.0).height(300.0))
+        .child(label("on nothing"))
+        .child(
+            View::new()
+                .style(Style::new().gradient(Color::RED, Color::BLUE))
+                .child(label("on a gradient"))
+                .child(
+                    View::new()
+                        .style(Style::new().background(Color::WHITE))
+                        .child(label("on a card over it")),
+                ),
+        );
+    assert_eq!(
+        papers(root),
+        [
+            ("on nothing".to_string(), None),
+            ("on a gradient".to_string(), None),
+            ("on a card over it".to_string(), Some([1.0; 3])),
+        ]
+    );
+}
+
+#[test]
+fn a_see_through_fill_tints_the_paper_under_its_text() {
+    let scrim = Color::linear(0.0, 0.0, 0.0, 0.5);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .background(Color::WHITE),
+        )
+        .child(
+            View::new()
+                .style(Style::new().background(scrim))
+                .child(label("on a scrim")),
+        );
+    assert_eq!(papers(root), [("on a scrim".to_string(), Some([0.5; 3]))]);
+}

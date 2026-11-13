@@ -42,6 +42,7 @@ mod overlay;
 #[cfg(feature = "devtools")]
 mod painted;
 mod pan;
+mod paper;
 mod presence;
 pub(crate) mod scene_cache;
 mod screen_transition;

@@ -40,6 +40,7 @@ fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
         font_size: 20.0,
         line_height: 1.2,
         color: [1.0, 1.0, 1.0, 1.0],
+        paper: None,
         overflow: TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,

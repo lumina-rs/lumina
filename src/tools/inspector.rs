@@ -1569,6 +1569,7 @@ fn positioned_text(
         font_size,
         line_height: font_size * 1.25,
         color: [color.r, color.g, color.b, color.a],
+        paper: None,
         overflow: TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,

@@ -149,6 +149,7 @@ fn clipped_backdrop_scroll_container_renders_text() {
         font_size: 22.0,
         line_height: 1.2,
         color: [1.0, 1.0, 1.0, 1.0],
+        paper: None,
         overflow: TextOverflow::Clip,
         clip_bounds: Some(bounds),
         shadow: None,

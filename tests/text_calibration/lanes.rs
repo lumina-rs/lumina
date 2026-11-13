@@ -95,6 +95,7 @@ impl Lane {
             font_size: specimen.size,
             line_height: specimen.size * 1.25,
             color: [ink.r, ink.g, ink.b, 1.0],
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,

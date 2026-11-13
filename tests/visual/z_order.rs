@@ -187,6 +187,7 @@ fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::Position
         font_size: 32.0,
         line_height: 1.2,
         color: [1.0, 1.0, 1.0, 1.0],
+        paper: None,
         overflow: lumina::api::text_content::TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,

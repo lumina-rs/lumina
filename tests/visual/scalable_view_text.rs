@@ -36,6 +36,7 @@ fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> Positione
         font_size: SIZE,
         line_height: 34.0,
         color: colour.into(),
+        paper: None,
         overflow: TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,
