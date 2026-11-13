@@ -74,7 +74,10 @@ fn background_group() -> ClippedQuadGroup {
 }
 
 fn harness() -> CompositorTestHarness {
-    pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness")
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
+    harness
 }
 
 /// Renders `groups` with `text` on the clipped path over `clear`.
@@ -318,6 +321,7 @@ fn scalable_text_survives_a_scroll_container_s_texture() {
 fn at_scale(text: Vec<PositionedText>, scale: f32, width: u32, height: u32) -> Frame {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(width, height)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     harness.compositor_mut().set_scale_factor(scale);
     harness.compositor_mut().queue_positioned_text(text);
     Frame::new(
@@ -367,6 +371,7 @@ fn scalable_text_at_2x_is_the_label_drawn_twice_as_large() {
     let on_black = at_scale(vec![bar(Color::WHITE)], 2.0, 2 * W, 2 * H);
     let mut white_ground =
         pollster::block_on(CompositorTestHarness::new_with_text(2 * W, 2 * H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(white_ground.compositor_mut());
     white_ground.compositor_mut().set_scale_factor(2.0);
     white_ground
         .compositor_mut()

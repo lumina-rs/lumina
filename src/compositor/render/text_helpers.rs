@@ -51,6 +51,7 @@ pub(crate) fn accumulate_text_instances(
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
+    let paper = text.blend_paper(state.text_blend_space);
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
@@ -85,7 +86,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: if has_delta { Some(delta) } else { None },
             z_index: z,
-            paper: text.blend_paper(),
+            paper,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -133,7 +134,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
-            paper: text.blend_paper(),
+            paper,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -163,7 +164,7 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
-            paper: text.blend_paper(),
+            paper,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -234,7 +235,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
             let params = TextTransformParams {
                 delta: if has_delta { Some(delta) } else { None },
                 z_index: z,
-                paper: text.blend_paper(),
+                paper: [0.0; 4],
                 text_scale: ts,
                 has_text_scale: has_ts,
                 origin,
@@ -273,7 +274,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let params = TextTransformParams {
         delta: None,
         z_index: z,
-        paper: text.blend_paper(),
+        paper: [0.0; 4],
         text_scale: ts,
         has_text_scale: has_ts,
         origin,
@@ -391,6 +392,8 @@ struct TextTransformParams {
     z_index: f32,
     /// The text's paper, as [`QueuedText::blend_paper`] gives it. Stamped
     /// like the z-index, so cached instances serve a text on any paper.
+    /// All zero for vibrant text, which takes its colours from the backdrop
+    /// it samples and reads no paper.
     paper: [f32; 4],
     text_scale: f32,
     has_text_scale: bool,
@@ -570,6 +573,7 @@ pub(crate) fn sdf_text_instances(
     queue: &wgpu::Queue,
     text: &QueuedText,
     scale: f32,
+    text_blend: crate::backend::BlendSpace,
 ) -> Result<Vec<crate::backend::buffers::SdfTextInstance>, CompositorError> {
     let text_renderer = resources
         .text_renderer
@@ -617,7 +621,7 @@ pub(crate) fn sdf_text_instances(
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
-    let paper = text.blend_paper();
+    let paper = text.blend_paper(text_blend);
     Ok(instances
         .into_iter()
         .map(|mut i| {
@@ -653,7 +657,7 @@ pub(crate) fn accumulate_sdf_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
-    let instances = sdf_text_instances(resources, queue, text, scale)?;
+    let instances = sdf_text_instances(resources, queue, text, scale, state.text_blend_space)?;
     state
         .scaled_sdf_text_buffer
         .extend(instances.into_iter().map(|i| i.z(text.z_index)));

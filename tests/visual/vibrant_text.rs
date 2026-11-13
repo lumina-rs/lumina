@@ -160,12 +160,13 @@ impl Scene {
     fn new(width: u32, height: u32) -> Self {
         let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(width, height)))
             .expect("headless context");
-        let compositor = Compositor::builder()
+        let mut compositor = Compositor::builder()
             .size(width, height)
             .scale(1.0)
             .with_text()
             .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
             .expect("compositor");
+        crate::common::frame::blend_text_coverage_as_it_is(&mut compositor);
         Self {
             ctx,
             compositor,
@@ -414,6 +415,7 @@ fn vibrant_text_alone_adapts_to_the_clear_colour() {
 
     let config = HeadlessConfig::new(width, height).with_text();
     let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+    crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
     ctx.compositor_mut()
         .text(lines[0].text)
         .at(20.0, lines[0].y)
@@ -503,6 +505,7 @@ fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
 
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     // The scene's quads, and its text as laid out or, given an ink, plain in it.
     let mut render = |groups: &[ClippedQuadGroup], ink: Option<Color>, clear: Color| {
         let text = scene.text.iter().cloned().map(|mut text| {

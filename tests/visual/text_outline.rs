@@ -119,6 +119,7 @@ fn subpixel_same_color_stroke_is_crisp_fattening() {
     const WIDTH: f32 = 0.6;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     let base_px = render_h(&mut harness, |b| b);
     let stroked_px = render_h(&mut harness, |b| b.outline([0.0, 0.0, 0.0, 1.0], WIDTH));
 
@@ -199,6 +200,7 @@ fn wide_stroke_still_renders_correctly() {
     const WIDTH: f32 = 3.0;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     let base_px = render_h(&mut harness, |b| b);
     let stroked_px = render_h(&mut harness, |b| b.outline([0.0, 0.0, 0.0, 1.0], WIDTH));
 
@@ -252,6 +254,7 @@ fn contrasting_stroke_ring_is_stroke_color_fill_untouched() {
     const WIDTH: f32 = 3.0;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
 
     // White fill so the red ring is unambiguous in the readback.
     let render = |harness: &mut CompositorTestHarness, outline: bool| {
@@ -312,6 +315,7 @@ fn contrasting_stroke_ring_is_stroke_color_fill_untouched() {
 fn zero_width_outline_is_byte_identical() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     fn shadow(b: TextBuilder<'_>) -> TextBuilder<'_> {
         b.shadow_blur([0.1, 0.2, 0.8, 0.5], [3.0, 3.0], 2.0)
     }
@@ -377,6 +381,7 @@ fn sdf_subpixel_same_color_stroke_is_crisp_fattening() {
     const SIZE: f32 = 64.0;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     let render = |harness: &mut CompositorTestHarness, outline: bool| {
         let builder = harness
             .compositor_mut()

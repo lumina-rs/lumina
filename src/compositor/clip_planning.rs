@@ -782,8 +782,9 @@ pub(super) fn compute_phase_cuts(
 /// key translation-invariant, exactly as the quad fingerprint above does, so a
 /// pure move of a static filtered layer still reuses its cached blur. Covers
 /// everything that changes the rasterized, blurred text — the string, position,
-/// metrics, colour, font selection, overflow and clip, the lane it draws in,
-/// and the style: shadow, outline and transform.
+/// metrics, colour, the paper its coverage is blended for, font selection,
+/// overflow and clip, the lane it draws in, and the style: shadow, outline and
+/// transform.
 #[cfg(feature = "text")]
 pub(super) fn hash_filtered_text(
     t: &crate::compositor::state::QueuedText,
@@ -798,6 +799,9 @@ pub(super) fn hash_filtered_text(
     for c in [t.color.r, t.color.g, t.color.b, t.color.a] {
         c.to_bits().hash(hasher);
     }
+    t.paper
+        .map(|paper| [paper.r, paper.g, paper.b].map(f32::to_bits))
+        .hash(hasher);
     t.font_family.hash(hasher);
     t.font_weight.hash(hasher);
     t.font_style.hash(hasher);
@@ -855,6 +859,19 @@ mod tests {
             let mut hasher = crate::hash::FastHasher::default();
             hash_filtered_text(text, &mut hasher);
             hasher.finish()
+        }
+
+        /// A label's paper sets the coverage its glyphs blend with on a
+        /// target that blends in linear light, so the layer is drawn again
+        /// when it changes.
+        #[test]
+        fn a_filtered_label_s_paper_is_in_its_key() {
+            use crate::api::Color;
+            let bare = queued(|c| c.text("Blur").size(36.0).queue());
+            let on_white = queued(|c| c.text("Blur").size(36.0).paper(Color::WHITE).queue());
+            let on_black = queued(|c| c.text("Blur").size(36.0).paper(Color::BLACK).queue());
+            assert_ne!(hash(&bare), hash(&on_white));
+            assert_ne!(hash(&on_white), hash(&on_black));
         }
 
         /// A filtered label's lane and its style's transform each change

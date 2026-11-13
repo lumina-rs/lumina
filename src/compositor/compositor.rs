@@ -1365,6 +1365,32 @@ impl Compositor {
         }
     }
 
+    /// Sets the space glyph coverage is blended in on a target that blends
+    /// in linear light (an sRGB or float format). Takes effect on the next
+    /// frame.
+    ///
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb), the default,
+    /// gives text the weight every platform's has: a glyph's part-covered
+    /// pixels store what a blend of encoded values stores, from the text's
+    /// colour and its paper (`math::text_blend`).
+    /// [`BlendSpace::Linear`](crate::backend::BlendSpace::Linear) blends
+    /// coverage as it is, mixing light: dark text on light comes out
+    /// thinner and light text on dark heavier, the more the smaller it is.
+    ///
+    /// A target that blends encoded values (a raw 8-bit format) already
+    /// blends text as `Srgb` does and ignores this.
+    #[cfg(feature = "text")]
+    pub fn set_text_blend_space(&mut self, space: crate::backend::BlendSpace) {
+        self.state.text_blend_space = space;
+    }
+
+    /// The space glyph coverage is blended in (see
+    /// [`set_text_blend_space`](Self::set_text_blend_space)).
+    #[cfg(feature = "text")]
+    pub fn text_blend_space(&self) -> crate::backend::BlendSpace {
+        self.state.text_blend_space
+    }
+
     /// Registers a callback that is invoked after each frame render with
     /// a [`FrameCapture`](crate::compositor::frame_capture::FrameCapture)
     /// containing structured metadata about the frame.
@@ -6087,6 +6113,7 @@ impl Compositor {
                     use std::hash::{Hash, Hasher};
                     let mut h = crate::hash::FastHasher::default();
                     base.hash(&mut h);
+                    self.state.text_blend_space.hash(&mut h);
                     for t in &shifted {
                         hash_filtered_text(t, &mut h);
                     }
@@ -9886,6 +9913,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
 
+        let text_blend = self.state.text_blend_space;
         // Glyphs come out of shaping in logical units, and the target is in
         // device pixels, as the main text passes' glyphs and targets are.
         let scale = self.state.scale_factor;
@@ -9927,7 +9955,7 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.paper = text.blend_paper();
+                i.paper = text.blend_paper(text_blend);
                 i
             }));
         }
@@ -9952,6 +9980,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let scale = self.state.scale_factor;
+        let text_blend = self.state.text_blend_space;
         let mut glyphs = Vec::new();
         for text in texts {
             let Some(mut style) = text.style else {
@@ -9990,7 +10019,7 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.paper = text.blend_paper();
+                i.paper = text.blend_paper(text_blend);
                 i
             }));
         }
@@ -10308,7 +10337,11 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             // Clip bounds arrive already translated to RTT-local space.
             let instances = crate::compositor::render::text_helpers::sdf_text_instances(
-                resources, &queue, text, scale,
+                resources,
+                &queue,
+                text,
+                scale,
+                self.state.text_blend_space,
             )?;
             let z = if max_z > 0.0 {
                 (text.z_index / max_z) * 0.999 + 0.0005

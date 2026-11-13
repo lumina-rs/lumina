@@ -70,6 +70,9 @@ pub struct CompositorBuilder {
     /// Whether raster glyphs are fitted to the pixel grid.
     #[cfg(feature = "text")]
     glyph_hinting: crate::text::GlyphHinting,
+    /// The space glyph coverage is blended in.
+    #[cfg(feature = "text")]
+    text_blend_space: crate::backend::BlendSpace,
     /// Initial size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
     /// Whether the user explicitly set the glyph atlas size.
@@ -112,6 +115,8 @@ impl CompositorBuilder {
             locale: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
+            #[cfg(feature = "text")]
+            text_blend_space: crate::backend::BlendSpace::Srgb,
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
@@ -388,6 +393,16 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the space glyph coverage is blended in, as
+    /// [`Compositor::set_text_blend_space`] does. Default:
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn text_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.text_blend_space = space;
+        self
+    }
+
     /// Enables feedback effects (trails, tunnels, warp distortions).
     ///
     /// When enabled, you can use `compositor.enable_feedback(config)` to
@@ -469,6 +484,8 @@ impl CompositorBuilder {
         )?;
         #[cfg(feature = "text")]
         compositor.set_glyph_hinting(self.glyph_hinting);
+        #[cfg(feature = "text")]
+        compositor.set_text_blend_space(self.text_blend_space);
 
         Ok(compositor)
     }

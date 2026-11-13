@@ -6,6 +6,7 @@
 
 use lumina::api::{Color, srgb_u8_to_linear};
 use lumina::testing::capture;
+use lumina::{BlendSpace, Compositor};
 
 /// `width × height` RGBA8 pixels read back from an sRGB target.
 pub struct Frame {
@@ -176,6 +177,15 @@ pub fn stores(pixel: [u8; 4], expected: [f32; 3]) -> bool {
 
 pub fn linear_rgb(color: Color) -> [f32; 3] {
     [color.r, color.g, color.b]
+}
+
+/// Has `compositor` blend glyph coverage as it is, in linear light. A scene
+/// that reads a glyph's coverage off renders of it and predicts its frame
+/// with [`over`] is stating its geometry (where a shadow lands, how far an
+/// outline reaches) in that arithmetic. The blend text gets by default, which
+/// gives it the weight a blend of encoded values does, has its own tests.
+pub fn blend_text_coverage_as_it_is(compositor: &mut Compositor) {
+    compositor.set_text_blend_space(BlendSpace::Linear);
 }
 
 /// `top` laid over `bottom` at alpha `alpha`, in linear light.

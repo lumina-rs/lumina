@@ -9,7 +9,7 @@
 //! pixels.
 
 use lumina::testing::{Fuzz, compare_renders};
-use lumina::{Color, HeadlessConfig, HeadlessContext, Style, View, ViewTree};
+use lumina::{BlendSpace, Color, HeadlessConfig, HeadlessContext, Style, View, ViewTree};
 
 const W: u32 = 260;
 const H: u32 = 320;
@@ -74,7 +74,18 @@ fn band(ink: Color, paper: Color, lane: Lane) -> View {
 /// The bands under one another, drawn through a tree, which states each
 /// label's paper.
 fn bands(format: wgpu::TextureFormat, pairs: &[(Color, Color)], lane: Lane) -> Vec<u8> {
+    bands_blended(format, pairs, lane, BlendSpace::Srgb)
+}
+
+/// [`bands`] with glyph coverage blended in `text_blend`.
+fn bands_blended(
+    format: wgpu::TextureFormat,
+    pairs: &[(Color, Color)],
+    lane: Lane,
+    text_blend: BlendSpace,
+) -> Vec<u8> {
     let mut ctx = context(format);
+    ctx.compositor_mut().set_text_blend_space(text_blend);
     // No gap: the coloured test reads each band's rows by its height.
     let mut root = View::new().style(
         Style::new()
@@ -194,6 +205,47 @@ fn coloured_text_on_a_known_paper_lands_where_the_function_says() {
         assert!(
             stated < 32.0,
             "band {index}: the function itself leaves {stated:.1} levels"
+        );
+    }
+}
+
+/// Asked to blend coverage as it is, a linear target mixes light: white text
+/// at coverage `a` on black stores `a` of white's light, where the encoded
+/// target stores the byte `a` itself.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_blended_in_linear_light_stores_its_coverage_as_light() {
+    let pairs = [(Color::WHITE, Color::BLACK)];
+    for lane in LANES {
+        let coverage = bands(wgpu::TextureFormat::Rgba8Unorm, &pairs, lane);
+        let light = bands_blended(
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            &pairs,
+            lane,
+            BlendSpace::Linear,
+        );
+        let mut part_covered = 0;
+        for (covered, lit) in coverage
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(light.as_chunks::<4>().0)
+        {
+            let expected = (encoded(f32::from(covered[0]) / 255.0) * 255.0).round();
+            // A level for each target's rounding; the encoding is steep near
+            // black, where a level of coverage is several of light.
+            let slope = (encoded((f32::from(covered[0]) + 1.0) / 255.0) * 255.0 - expected).abs();
+            assert!(
+                (f32::from(lit[0]) - expected).abs() <= slope.max(1.0) + 1.0,
+                "{lane:?}: coverage {} stores {} where {expected} belongs",
+                covered[0],
+                lit[0]
+            );
+            part_covered += usize::from((1..255).contains(&covered[0]));
+        }
+        assert!(
+            part_covered > 200,
+            "{lane:?}: {part_covered} part-covered pixels"
         );
     }
 }

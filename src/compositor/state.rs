@@ -874,9 +874,16 @@ pub enum TextLane {
 #[cfg(feature = "text")]
 impl QueuedText {
     /// The paper its glyph instances carry, [r, g, b, strength] in linear
-    /// light: the stated paper in full, or the one assumed from the ink at
-    /// the strength the ink allows (`math::text_blend`).
-    pub(crate) fn blend_paper(&self) -> [f32; 4] {
+    /// light, for text whose coverage blends in `space`. In
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb): the stated
+    /// paper in full, or the one assumed from the ink at the strength the
+    /// ink allows (`math::text_blend`). In
+    /// [`BlendSpace::Linear`](crate::backend::BlendSpace::Linear): no
+    /// strength at all, which leaves coverage as it is.
+    pub(crate) fn blend_paper(&self, space: crate::backend::BlendSpace) -> [f32; 4] {
+        if space.is_linear() {
+            return [0.0; 4];
+        }
         if let Some(paper) = self.paper {
             return [paper.r, paper.g, paper.b, 1.0];
         }
@@ -1395,6 +1402,11 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
 
+    /// The space glyph coverage is blended in (see
+    /// [`Compositor::set_text_blend_space`](crate::compositor::Compositor::set_text_blend_space)).
+    #[cfg(feature = "text")]
+    pub text_blend_space: crate::backend::BlendSpace,
+
     /// Hit-test caches for the edited text the frame shows, keyed by the text
     /// content's view key: filed by the edit-decoration pass and by served
     /// content layers (`EditTextRecord`), cleared at the start of each frame.
@@ -1545,6 +1557,8 @@ impl CompositorState {
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
+            #[cfg(feature = "text")]
+            text_blend_space: crate::backend::BlendSpace::Srgb,
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
@@ -2193,6 +2207,30 @@ mod tests {
 
     /// An unstyled, non-vibrant raster text at `z_index`.
     #[cfg(feature = "text")]
+    /// A text's paper is carried in full where it is stated and at the
+    /// ink's strength where it is assumed, and not at all where coverage
+    /// blends in linear light.
+    #[test]
+    fn a_texts_paper_follows_what_is_stated_and_the_blend_space() {
+        use crate::backend::BlendSpace;
+        let white = QueuedText {
+            color: Color::WHITE,
+            ..lane_text(0.0)
+        };
+        let stated = QueuedText {
+            paper: Some(Color::linear_rgb(0.0, 0.1, 0.5)),
+            ..white.clone()
+        };
+        assert_eq!(stated.blend_paper(BlendSpace::Srgb), [0.0, 0.1, 0.5, 1.0]);
+
+        let [r, g, b, strength] = white.blend_paper(BlendSpace::Srgb);
+        assert_eq!(strength, 1.0, "white reads only on darker papers");
+        assert!(r == g && g == b && r < 0.1, "a dark grey: {r}");
+
+        assert_eq!(stated.blend_paper(BlendSpace::Linear), [0.0; 4]);
+        assert_eq!(white.blend_paper(BlendSpace::Linear), [0.0; 4]);
+    }
+
     fn lane_text(z_index: f32) -> QueuedText {
         QueuedText {
             content: "lane".to_string(),
