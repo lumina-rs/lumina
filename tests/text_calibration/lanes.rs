@@ -12,7 +12,7 @@ use crate::specimen::{Cell, DrawError, Renderer, Sheet, Specimen};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyphs {
     /// Coverage masks rasterized at the size drawn, outlines fitted to the
-    /// pixel grid by the font's hinting: the default.
+    /// pixel grid by the font's hinting.
     Raster,
     /// Coverage masks of the outlines as designed
     /// ([`GlyphHinting::Unhinted`]), as a platform that does not hint draws.

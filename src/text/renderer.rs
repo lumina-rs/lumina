@@ -3059,8 +3059,8 @@ fn sdf_pen(
 /// shifts the raster instead of the quad. The result's `x`/`y` are absolute
 /// physical pixels. Passing a zero offset and adding the origin afterwards
 /// would put whole-pixel rasters on fractional quads and blur every glyph.
-/// The key also carries the renderer's hinting, which the rasterizer reads
-/// from it.
+/// The key also carries whether the renderer's hinting fits a glyph of this
+/// size to the grid, which the rasterizer reads from it.
 fn place_on_grid(
     glyph: &cosmic_text::LayoutGlyph,
     run: &cosmic_text::LayoutRun<'_>,
@@ -3076,7 +3076,8 @@ fn place_on_grid(
         ),
         1.0,
     );
-    physical.cache_key.flags |= hinting.cache_key_flags();
+    let device_px_per_em = f32::from_bits(physical.cache_key.font_size_bits);
+    physical.cache_key.flags |= hinting.cache_key_flags(device_px_per_em);
     physical
 }
 

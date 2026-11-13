@@ -279,12 +279,12 @@ pub struct RendererConfig {
     /// ports. SDR only: the HDR feature path is linear by definition and
     /// ignores this with a warning.
     pub blend_space: crate::backend::BlendSpace,
-    /// Whether raster glyphs are fitted to the pixel grid. Default:
-    /// [`GlyphHinting::Hinted`](crate::text::GlyphHinting::Hinted), crisper
-    /// small text on a 1x screen; see [`GlyphHinting`](crate::text::GlyphHinting)
-    /// for what unhinted text trades it for.
+    /// Whether raster glyphs are fitted to the pixel grid; `None` is
+    /// [`GlyphHinting::platform`](crate::text::GlyphHinting::platform), what
+    /// the platform's own text does. See [`GlyphHinting`](crate::text::GlyphHinting)
+    /// for what each setting trades.
     #[cfg(feature = "text")]
-    pub glyph_hinting: crate::text::GlyphHinting,
+    pub glyph_hinting: Option<crate::text::GlyphHinting>,
 }
 
 impl RendererConfig {
@@ -331,7 +331,7 @@ impl RendererConfig {
     #[cfg(feature = "text")]
     #[must_use]
     pub fn with_glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
-        self.glyph_hinting = hinting;
+        self.glyph_hinting = Some(hinting);
         self
     }
 
@@ -841,9 +841,14 @@ impl<'window> Renderer<'window> {
             .scale(fit.factor) // The window's scale joins it in set_scale_factor()
             .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
 
+        // Renderer always has text support
         #[cfg(feature = "text")]
         {
-            builder = builder.with_text().glyph_hinting(config.glyph_hinting); // Renderer always has text support
+            builder = builder.with_text().glyph_hinting(
+                config
+                    .glyph_hinting
+                    .unwrap_or_else(crate::text::GlyphHinting::platform),
+            );
         }
 
         if enable_feedback {
