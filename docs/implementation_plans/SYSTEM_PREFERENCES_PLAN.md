@@ -243,8 +243,14 @@ follows the system with no further code.
      was set, one build each. `toggle_color_scheme` from the same timer went
      light over the system's dark, back to following it with the override
      dropped, and light again, with the system's reading still dark
-     throughout. A system setting switched under an idle lumina-ui app is
-     not yet checked.
+     throughout.
+   - Checked on macOS 27.2 with `navigation_demo` left idle on its Settings
+     screen behind System Settings: Light and Dark, Increase contrast on and
+     off twice, and Reduce motion on and off each reached the renderer once.
+     The window took the appearance at once, as winit reports it, and high
+     contrast and reduced motion when it was next hovered or focused, which
+     is what subscribing to nothing on macOS allows; its two switches moved
+     with the system's.
 5. **Linux reader (done 2026-11-01)** and its watcher. As built:
    - `platform/preferences/portal.rs` reads on every Linux build, not only
      with `desktop`; zbus becomes a plain Linux dependency, already in every
