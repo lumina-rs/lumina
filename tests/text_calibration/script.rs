@@ -16,6 +16,14 @@ use crate::specimen::{Cell, DrawError, Renderer, Sheet};
 
 const EX_UNAVAILABLE: i32 = 69;
 
+/// What runs a Swift script: part of Apple's developer tools, which a Mac
+/// that builds lumina has for its linker.
+#[cfg(target_os = "macos")]
+const SWIFT: &str = "swift";
+
+#[cfg(target_os = "macos")]
+const CORE_TEXT: &str = "scripts/text_reference_coretext.swift";
+
 /// One script, with the arguments that pick how it draws.
 pub struct Script {
     /// What the report calls it until it has said what it is.
@@ -42,6 +50,52 @@ impl Script {
             described: None,
         }
     }
+
+    /// Core Text and Core Graphics, as AppKit applications on a Mac draw
+    /// text, with `smoothing` (`smoothed` or `unsmoothed`) stated: Core
+    /// Graphics thickens glyphs unless the application drawing them turns
+    /// that off, and both kinds of application are common.
+    #[cfg(target_os = "macos")]
+    pub fn core_text(smoothing: &'static str) -> Self {
+        Self {
+            title: format!("Core Text, {smoothing}"),
+            program: SWIFT,
+            script: CORE_TEXT,
+            args: vec![smoothing],
+            described: None,
+        }
+    }
+}
+
+/// The face a Mac draws its own interface in, as the Core Text script
+/// answers `desktop-face`: the system font's family and file, and its
+/// default instance. `None` when the script cannot be run or names no face.
+#[cfg(target_os = "macos")]
+pub fn system_face() -> Option<crate::specimen::Face> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORE_TEXT);
+    let output = Command::new(SWIFT)
+        .arg(script)
+        .arg("desktop-face")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let answer = String::from_utf8(output.stdout).ok()?;
+    let mut lines = answer.lines();
+    let (family, file) = (lines.next()?, lines.next()?);
+    let instance = lines
+        .map(|line| {
+            let (axis, default) = line.split_once(' ')?;
+            Some((axis.to_string(), default.parse().ok()?))
+        })
+        .collect::<Option<Vec<(String, f32)>>>()?;
+    Some(crate::specimen::Face {
+        family: family.to_string(),
+        weight: 400,
+        file: file.into(),
+        instance,
+    })
 }
 
 fn failed(what: impl std::fmt::Display, error: impl std::fmt::Display) -> DrawError {

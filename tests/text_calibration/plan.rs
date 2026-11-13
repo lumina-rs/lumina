@@ -140,10 +140,19 @@ impl Plan {
     }
 }
 
+/// Whether `file` holds one face. A collection is not loaded from a file
+/// the same way by every renderer here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn single_face(file: &std::path::Path) -> bool {
+    matches!(
+        file.extension().and_then(|extension| extension.to_str()),
+        Some("ttf" | "otf")
+    )
+}
+
 /// The regular sans face fontconfig resolves for the desktop: the font
 /// native text on this machine is seen in. `None` when fontconfig is absent
-/// or names a collection or variable font, which the renderers here do not
-/// all load from a file the same way.
+/// or names a collection or a variable font.
 #[cfg(target_os = "linux")]
 fn desktop_face() -> Option<Face> {
     let output = std::process::Command::new("fc-match")
@@ -158,20 +167,27 @@ fn desktop_face() -> Option<Face> {
     let mut lines = answer.lines();
     let (family, file, variable) = (lines.next()?, lines.next()?, lines.next()?);
     let file = std::path::PathBuf::from(file);
-    let single = matches!(
-        file.extension().and_then(|extension| extension.to_str()),
-        Some("ttf" | "otf")
-    );
-    (single && variable == "False" && family != "Inter").then(|| Face {
+    (single_face(&file) && variable == "False" && family != "Inter").then(|| Face {
         family: family.to_string(),
         weight: 400,
         file,
+        instance: Vec::new(),
     })
 }
 
-/// No desktop face is measured off Linux yet: a platform adds its own with
-/// its reference.
-#[cfg(not(target_os = "linux"))]
+/// The system font, from the file Core Text names for it. It is a variable
+/// font, drawn by every renderer at its default instance ([`Face::instance`]):
+/// one optical size at every size drawn here, where the system's own
+/// interface text takes an optical size from its font size. `None` when Core
+/// Text cannot be asked or names a collection.
+#[cfg(target_os = "macos")]
+fn desktop_face() -> Option<Face> {
+    crate::script::system_face().filter(|face| single_face(&face.file))
+}
+
+/// No desktop face is measured on other platforms yet: a platform adds its
+/// own with its reference.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn desktop_face() -> Option<Face> {
     None
 }

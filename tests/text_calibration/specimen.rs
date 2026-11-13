@@ -14,11 +14,17 @@ const ADVANCE_EM: f32 = 0.8;
 
 /// A font face. Every renderer draws it from `file`, so all of them
 /// rasterize the same outlines whatever is installed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub family: String,
     pub weight: u16,
     pub file: PathBuf,
+    /// A variable font's axes other than `wght`, each with the font's
+    /// default for it; empty for a static font. Lumina sets no axis but
+    /// `wght`, so the default instance is the one every renderer can be held
+    /// to, and a reference that would choose another (an optical size from
+    /// the font size) is told these values.
+    pub instance: Vec<(String, f32)>,
 }
 
 impl Face {
@@ -30,6 +36,7 @@ impl Face {
             file: Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("fonts")
                 .join(file),
+            instance: Vec::new(),
         }
     }
 

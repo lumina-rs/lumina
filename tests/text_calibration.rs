@@ -35,7 +35,9 @@
 //!   Chrome or Chromium (`LUMINA_CHROME` names the binary).
 //! - `script.rs`: a script in a language the platform ships, handed the
 //!   sheet as a manifest (`manifest.rs`). Linux has
-//!   `scripts/text_reference_pango.py`, Pango and cairo over FreeType.
+//!   `scripts/text_reference_pango.py`, Pango and cairo over FreeType; macOS
+//!   has `scripts/text_reference_coretext.swift`, Core Text and Core
+//!   Graphics.
 //!
 //! A platform adds its own text by adding a script and a constructor for it
 //! to [`references`]. A reference the machine cannot run is named in the
@@ -77,6 +79,11 @@ fn references() -> Vec<Box<dyn Renderer>> {
     {
         references.push(Box::new(script::Script::pango("grayscale")));
         references.push(Box::new(script::Script::pango("subpixel")));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        references.push(Box::new(script::Script::core_text("smoothed")));
+        references.push(Box::new(script::Script::core_text("unsmoothed")));
     }
     references
 }

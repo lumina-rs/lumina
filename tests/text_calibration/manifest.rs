@@ -7,7 +7,8 @@
 //! {
 //!   "scale": 2,
 //!   "fonts": [{ "family": "Inter", "weight": 400,
-//!               "file": "/abs/fonts/Inter-Regular.ttf", "url": "/fonts/0" }],
+//!               "file": "/abs/fonts/Inter-Regular.ttf", "url": "/fonts/0",
+//!               "variations": {} }],
 //!   "cells": [{ "text": "Hamburgefonstiv", "family": "Inter", "weight": 400,
 //!               "size": 14, "ink": [0, 0, 0], "paper": [255, 255, 255],
 //!               "width": 184, "height": 37, "x": 8, "y": 22 }]
@@ -15,11 +16,13 @@
 //! ```
 //!
 //! `x`, `y` is the left end of the line's baseline in its cell. A font is
-//! read from `file`, or fetched from `url` by a page the harness serves. The
+//! read from `file`, or fetched from `url` by a page the harness serves. A
+//! variable font is drawn with `wght` at its `weight` and every other axis at
+//! the value `variations` gives it, as `{ "opsz": 28.0 }`. The
 //! answer is every cell's RGBA pixels, `width * scale` by `height * scale`,
 //! row by row and one cell after another in the manifest's order.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::specimen::{Cell, DrawError, Face, Sheet};
 
@@ -45,11 +48,17 @@ pub fn json(sheet: &Sheet) -> Value {
         .iter()
         .enumerate()
         .map(|(index, face)| {
+            let variations: Map<String, Value> = face
+                .instance
+                .iter()
+                .map(|(axis, value)| (axis.clone(), json!(value)))
+                .collect();
             json!({
                 "family": face.family,
                 "weight": face.weight,
                 "file": face.file,
                 "url": font_url(index),
+                "variations": variations,
             })
         })
         .collect();

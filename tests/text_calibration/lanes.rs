@@ -191,13 +191,25 @@ impl Renderer for Lane {
                 .compositor_mut()
                 .text_renderer_mut()
                 .ok_or_else(|| failed("headless context", "no text renderer"))?;
-            let known = renderer.font_system().db().faces().any(|face| {
-                face.families
-                    .iter()
-                    .any(|(name, _)| *name == specimen.face.family)
-            });
-            if !known && !renderer.load_font_data(data) {
+            let known = |renderer: &lumina::text::TextRenderer| {
+                renderer.font_system().db().faces().any(|face| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| *name == specimen.face.family)
+                })
+            };
+            if known(renderer) {
+                continue;
+            }
+            if !renderer.load_font_data(data) {
                 return Err(failed(&format!("font {}", file.display()), "not a font"));
+            }
+            // Asked for a family it does not know, lumina draws a fallback.
+            if !known(renderer) {
+                return Err(failed(
+                    &format!("font {}", file.display()),
+                    format!("not the family {}", specimen.face.family),
+                ));
             }
         }
 

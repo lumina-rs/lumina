@@ -32,7 +32,13 @@ async function draw() {
     throw new Error(`the page runs at ${window.devicePixelRatio}x, the sheet is ${sheet.scale}x`);
   }
   for (const font of sheet.fonts) {
-    const face = new FontFace(font.family, `url(${font.url})`, { weight: String(font.weight) });
+    // A browser sets a variable font's `wght` from the weight and its optical
+    // size from the font size; the sheet states every axis but `wght`.
+    const pinned = Object.entries(font.variations).map(([axis, value]) => `"${axis}" ${value}`);
+    const face = new FontFace(font.family, `url(${font.url})`, {
+      weight: String(font.weight),
+      variationSettings: pinned.join(", ") || "normal",
+    });
     document.fonts.add(await face.load());
   }
   await post("/agent", navigator.userAgent);
