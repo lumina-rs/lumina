@@ -119,6 +119,22 @@ pub fn assumed_paper(ink: [f32; 3]) -> AssumedPaper {
     }
 }
 
+/// The coverage a glyph is blended with on a target that mixes light:
+/// [`gamma_matched_coverage`] against `paper` where one is stated, and
+/// against the [`assumed_paper`] at its strength where none is. What the
+/// glyph shaders compute from the paper an instance carries.
+pub fn blended_coverage(coverage: f32, ink: [f32; 3], paper: Option<[f32; 3]>) -> f32 {
+    let coverage = coverage.clamp(0.0, 1.0);
+    match paper {
+        Some(paper) => gamma_matched_coverage(coverage, ink, paper),
+        None => {
+            let assumed = assumed_paper(ink);
+            let matched = gamma_matched_coverage(coverage, ink, assumed.paper);
+            coverage + assumed.strength * (matched - coverage)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +348,21 @@ mod tests {
             );
             assert!((0.0..=1.0).contains(&assumed.paper[0]), "{level}");
         }
+    }
+
+    #[test]
+    fn a_stated_paper_is_matched_in_full_and_an_assumed_one_at_its_strength() {
+        let stated = blended_coverage(0.5, WHITE, Some(BLACK));
+        assert_eq!(stated, gamma_matched_coverage(0.5, WHITE, BLACK));
+
+        // White is assumed on a dark grey in full: less taken off than on
+        // black, more than nothing.
+        let assumed = blended_coverage(0.5, WHITE, None);
+        assert!(assumed > stated && assumed < 0.5, "{assumed}");
+
+        // The mid grey that reads on both sides keeps its coverage, nearly.
+        let ambiguous = blended_coverage(0.5, grey(118.0 / 255.0), None);
+        assert!(close(ambiguous, 0.5, 0.01), "{ambiguous}");
     }
 
     #[test]

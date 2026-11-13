@@ -10,10 +10,12 @@
 //! Each scene lays an upper line over a lower one, queued first. The
 //! prediction is the scene drawn with the lower line alone, under the upper
 //! line's coverage (the upper line drawn alone in white on black) in its
-//! colour.
+//! colour. The target blends in linear light and the tree states the
+//! panel as each line's paper, so the upper line blends with the coverage
+//! `math::text_blend` gives its ink on the panel.
 
 use crate::common::frame::{Frame, linear_rgb, over};
-use lumina::api::{Color, Filter, FilterChain, Space, View, srgb_u8_to_linear};
+use lumina::api::{Color, Filter, FilterChain, Space, View};
 use lumina::layout::ViewTree;
 use lumina::{HeadlessConfig, HeadlessContext, Overflow};
 
@@ -173,8 +175,15 @@ fn upper_covers_lower(holder: Holder, lower: Lane, upper: Lane) {
         Holder::Filter => 3,
     };
     frame.assert_stores(tolerance, &name, |x, y| {
-        let coverage = srgb_u8_to_linear(mask.at(x, y)[0]);
-        Some(over(alone.linear(x, y), linear_rgb(upper.ink), coverage))
+        // White on a black panel stores the blend of the encoded values,
+        // which is the coverage itself.
+        let coverage = f32::from(mask.at(x, y)[0]) / 255.0;
+        let blended = lumina::math::text_blend::blended_coverage(
+            coverage,
+            linear_rgb(upper.ink),
+            Some(linear_rgb(PANEL)),
+        );
+        Some(over(alone.linear(x, y), linear_rgb(upper.ink), blended))
     });
 }
 

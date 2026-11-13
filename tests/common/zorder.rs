@@ -10,7 +10,7 @@
 
 use super::frame::{Frame, over};
 use lumina::TextOverflow;
-use lumina::api::{Color, View, srgb_u8_to_linear};
+use lumina::api::{Color, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::HeadlessContext;
 use lumina::layout::PositionedText;
@@ -73,8 +73,10 @@ impl<'a> Layer<'a> {
     }
 
     /// Text whose coverage `mask` holds, in the linear `color` it is queued
-    /// with. Panics if the mask holds no ink: text that never drew would
-    /// make every prediction about it vacuous.
+    /// with and with no paper stated: on this linear target it blends with
+    /// the coverage `math::text_blend` gives for a paper assumed from its
+    /// ink. Panics if the mask holds no ink: text that never drew would make
+    /// every prediction about it vacuous.
     pub fn text(mask: &'a Frame, z: f32, color: [f32; 4]) -> Self {
         let full = mask
             .coordinates()
@@ -87,8 +89,11 @@ impl<'a> Layer<'a> {
         Self {
             z,
             paint: Box::new(move |x, y| {
-                let coverage = srgb_u8_to_linear(mask.at(x, y)[0]);
-                Some(([color[0], color[1], color[2]], color[3] * coverage))
+                let ink = [color[0], color[1], color[2]];
+                let coverage = f32::from(mask.at(x, y)[0]) / 255.0;
+                let blended =
+                    lumina::math::text_blend::blended_coverage(color[3] * coverage, ink, None);
+                Some((ink, blended))
             }),
         }
     }
@@ -156,11 +161,14 @@ impl<'a> Scene<'a> {
 }
 
 /// `text` in white on black, drawn alone above a black quad (so a frame with
-/// quads, the common case), read back: its coverage of each pixel.
+/// quads, the common case), read back: its coverage of each pixel, as the
+/// byte stored. With its paper stated, white on black stores the blend of
+/// the encoded values, which is the coverage itself.
 pub fn mask(ctx: &mut HeadlessContext, text: &PositionedText) -> Frame {
     let (width, height) = ctx.dimensions();
     let white = PositionedText {
         color: [1.0; 4],
+        paper: Some([0.0; 3]),
         z_index: 1.0,
         vibrant: None,
         ..text.clone()

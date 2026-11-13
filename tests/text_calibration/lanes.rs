@@ -27,7 +27,8 @@ pub enum Glyphs {
 pub enum Target {
     /// Encoded bytes: lumina-ui's default.
     Gamma,
-    /// Linear light: lumina's default.
+    /// Linear light: lumina's default. Glyph coverage is corrected there
+    /// to store what a blend of encoded values stores.
     Linear,
 }
 
@@ -84,6 +85,8 @@ impl Lane {
         let [width, height] = specimen.cell().map(|side| side as f32);
         let [r, g, b] = specimen.colours.ink;
         let ink = Color::rgb(r, g, b);
+        let [r, g, b] = specimen.colours.paper;
+        let paper = Color::rgb(r, g, b);
         PositionedText {
             view_id: View::new().id(),
             text: specimen.text.to_string(),
@@ -95,7 +98,9 @@ impl Lane {
             font_size: specimen.size,
             line_height: specimen.size * 1.25,
             color: [ink.r, ink.g, ink.b, 1.0],
-            paper: None,
+            // Stated, as a tree states it for text on a solid fill: a
+            // linear target's lanes are measured as an interface draws them.
+            paper: Some([paper.r, paper.g, paper.b]),
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
