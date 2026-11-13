@@ -99,6 +99,9 @@ follows the system with no further code.
 
 - `Renderer::preferences()` is the effective value: the system's, with
   `Renderer::set_preference_overrides` applied over it.
+  `Renderer::system_preferences()` is the system's reading under them, so an
+  appearance setting can say what "follow the system" means and drop an
+  override that asks for what the system already prefers.
 - `HeadlessConfig::preferences` fixes a headless context's preferences
   (default: no preference anywhere); headless never reads the machine.
 - A `Compositor` driven directly takes the one preference it acts on,
@@ -202,6 +205,13 @@ follows the system with no further code.
      overrides for every axis, which `follow_renderer` hands to the renderer,
      so the theme, the glass fallback and motion act on one answer. An
      override made on the renderer in `on_setup` is adopted as the app's.
+   - **A switch and the system together.** `toggle_color_scheme()` shows the
+     other scheme: it overrides the system's, and a switch back onto what the
+     system prefers drops the override, so the app follows the system again.
+     That needs the system's reading under an override, which the renderer
+     did not give: `Renderer::system_preferences()` is new, published as
+     `lumina_ui::system_preferences()`. Every example with a dark-mode
+     shortcut uses the toggle and holds no scheme of its own.
    - A `ThemeContext` is not switched by anyone: the theme in effect is
      picked from `preferences()` each time it is read, so a context is in
      step from the moment it is made, and the build Effect reads the
@@ -230,8 +240,11 @@ follows the system with no further code.
      and dark with more contrast, light with more contrast, light with
      reduced motion and no override at all each reached the renderer, the
      rebuilt theme and the tree's motion preference in the frame after it
-     was set, one build each. A system setting switched under an idle
-     lumina-ui app is not yet checked.
+     was set, one build each. `toggle_color_scheme` from the same timer went
+     light over the system's dark, back to following it with the override
+     dropped, and light again, with the system's reading still dark
+     throughout. A system setting switched under an idle lumina-ui app is
+     not yet checked.
 5. **Linux reader (done 2026-11-01)** and its watcher. As built:
    - `platform/preferences/portal.rs` reads on every Linux build, not only
      with `desktop`; zbus becomes a plain Linux dependency, already in every

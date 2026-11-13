@@ -1652,6 +1652,16 @@ impl<'window> Renderer<'window> {
         self.preferences.overrides()
     }
 
+    /// The system's preferences as last read, under any override: what
+    /// [`preferences`](Self::preferences) goes back to on an axis whose
+    /// override is dropped. An appearance setting reads it to say what
+    /// "follow the system" currently means, or to drop an override that
+    /// asks for what the system already prefers.
+    #[inline]
+    pub fn system_preferences(&self) -> crate::SystemPreferences {
+        self.preferences.system()
+    }
+
     /// The colour scheme of [`preferences`](Self::preferences).
     #[inline]
     pub fn color_scheme(&self) -> crate::ColorScheme {
