@@ -125,7 +125,8 @@ impl Transition {
     }
 
     /// The spring of a unit mass on a `stiffness` with a `damping`
-    /// coefficient: the force on it is `−stiffness·x − damping·v`.
+    /// coefficient: the force on it is `−stiffness·x − damping·v`. A spring
+    /// given with a mass is this one with both numbers divided by the mass.
     ///
     /// A stiffness of zero or less has no period, and takes the longest
     /// duration there is: [`Duration::MAX`], which pulls on nothing a frame
