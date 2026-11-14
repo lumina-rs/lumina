@@ -29,6 +29,17 @@ const H: u32 = 200;
 /// than the GPU's single blend, so a pixel lands a level either side.
 const ROUNDING: u8 = 1;
 
+/// How far a pixel may sit from a prediction that composes two of a text's
+/// layers exactly, where the GPU blended one and then the other (two
+/// glyphs' shadows or rings where they overlap, a stroke and the fill on
+/// it): a level for each blend. A blend reads the byte under it to within
+/// half a level (`common::filter::srgb_read_error`) and rounds what it
+/// stores, and the second starts from the first's byte. Black blended twice
+/// over each of the 256 greys, at six pairs of alphas, stores 2 levels from
+/// the exact composite on 5 of the 1,536 on lavapipe and 1 on Metal, and
+/// never 3.
+const TWO_BLENDS: u8 = 2;
+
 const WHITE: [f32; 3] = [1.0; 3];
 const BLACK: [f32; 3] = [0.0; 3];
 
@@ -223,7 +234,7 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     // alone) and 1 − (1 − u)^0.6 (many glyphs' faint ones). It is read off the
     // frame, the three channels' readings combined by least squares (one
     // channel's 8 bits leave the others' prediction a level adrift), and held
-    // to those bounds; the fill lies over it to within a level.
+    // to those bounds; the fill lies over it.
     let mut ctx = context();
     let line = Label::new("Soft Shadow");
     let frame = draw(&mut ctx, background, &[(line, &shadowed)]);
@@ -233,7 +244,7 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     let ground = linear_rgb(background);
     let edge = 0.5 / 255.0;
     frame.assert_stores(
-        ROUNDING,
+        TWO_BLENDS,
         "white text over the shadows of all its glyphs",
         |x, y| {
             let (u, p) = (
@@ -398,7 +409,7 @@ fn assert_outlined(name: &str, label: Label, width: f32, fill: Color, background
     });
 
     frame.assert_stores(
-        ROUNDING,
+        TWO_BLENDS,
         "fill over stroke on the dilated glyphs",
         |x, y| {
             let (x, y) = (i64::from(x), i64::from(y));
@@ -609,10 +620,13 @@ const SKEW: f32 = -0.2;
 
 /// How far the glyph shader's filtered read of the 8-bit atlas, between taps
 /// spanning `spread` along `axes` axes, can sit from the exact sample: its
-/// weights' error and the format's rounding. Equal taps read exactly.
+/// weights' error, and the format's rounding once for each axis. A texture
+/// unit that filters in the atlas's own 8 bits, as lavapipe's does, rounds
+/// the lerp along each row and then the lerp between the rows. Equal taps
+/// read exactly.
 fn atlas_filter_error(spread: f32, axes: u32) -> f32 {
     if spread > 0.0 {
-        weight_error(spread, axes) + UNORM8_RESULT
+        weight_error(spread, axes) + UNORM8_RESULT * axes as f32
     } else {
         0.0
     }
