@@ -222,27 +222,37 @@ fn radii_past_their_box_scale_down_to_fit() {
 /// frame whose blue really does go on, cut back to the original's size. The
 /// frost runs without its noise grain there, since grain follows the screen
 /// position and the larger frame moves it; vibrancy and brightness stay.
+///
+/// Both frames are a power of two across and down, 256 and 512. A blur tap's
+/// position is a pixel's divided by its frame's size, which is then exact in
+/// both, so the two frames filter the same texels at the same weights. At
+/// other sizes the quotient rounds, differently in each frame, and a renderer
+/// that filters in floating point from the position it is given rounds a tap
+/// midway between two texels up in one frame and down in the other:
+/// lavapipe stored a level's difference in 3 pixels at 300 × 200 in
+/// 556 × 456, and in none at any pair of power-of-two sizes.
 #[test]
 #[ignore = "requires GPU backend"]
 fn backdrop_regions_at_the_frames_edges_blur_what_it_holds() {
     // Past the blur's reach (σ 20, so about 60 px), and a whole number of
     // the half-resolution capture's texels at every level of its pyramid.
     const MARGIN: f32 = 128.0;
+    const SQUARE: [f32; 4] = [56.0, 106.0, 100.0, 100.0];
     // Flush with the right edge, the bottom edge, and both.
     const REGIONS: [[f32; 4]; 3] = [
-        [200.0, 50.0, 100.0, 100.0],
-        [50.0, 100.0, 100.0, 100.0],
-        [200.0, 100.0, 100.0, 100.0],
+        [156.0, 106.0, 100.0, 100.0],
+        [6.0, 156.0, 100.0, 100.0],
+        [156.0, 156.0, 100.0, 100.0],
     ];
-    let (width, height) = (300.0, 200.0);
+    let (width, height) = (256.0, 256.0);
     let blue = Color::rgb(77, 128, 179);
     let yellow = Color::rgb(230, 204, 51);
     let scene_at = |dx: f32, dy: f32, frame: [f32; 2], config: &BackdropConfig| {
         let background = vec![
             QuadInstance::new().size(frame[0], frame[1]).color(blue),
             QuadInstance::new()
-                .at(100.0 + dx, 50.0 + dy)
-                .size(100.0, 100.0)
+                .at(SQUARE[0] + dx, SQUARE[1] + dy)
+                .size(SQUARE[2], SQUARE[3])
                 .color(yellow),
         ];
         let regions =
@@ -290,23 +300,23 @@ fn backdrop_regions_at_the_frames_edges_blur_what_it_holds() {
         [1.0; 3],
         vec![
             RoundedRect::uniform([0.0, 0.0, width, height], 0.0).layer(0.0, blue),
-            RoundedRect::uniform([100.0, 50.0, 100.0, 100.0], 0.0).layer(0.0, yellow),
+            RoundedRect::uniform(SQUARE, 0.0).layer(0.0, yellow),
         ],
     );
     at_edge.assert_stores(0, "outside the regions", |x, y| {
         (!in_region(x, y)).then(|| drawn.at(x, y)).flatten()
     });
 
-    // Inside, the yellow square's edge at x = 100 is spread across the
+    // Inside, the yellow square's edge at x = 56 is spread across the
     // lower-left region: ten pixels either side of it differ by a fraction
     // of the sharp step.
-    let red = |x: u32| f32::from(at_edge.at(x, 125)[0]);
+    let red = |x: u32| f32::from(at_edge.at(x, 181)[0]);
     let step = f32::from(srgb_byte(yellow.r)) - f32::from(srgb_byte(blue.r));
     assert!(
-        (red(105) - red(95)).abs() < step / 2.0,
+        (red(61) - red(51)).abs() < step / 2.0,
         "the frost blurs the square's edge: red {} then {} across it, where the sharp step is {step}",
-        red(95),
-        red(105)
+        red(51),
+        red(61)
     );
 }
 
