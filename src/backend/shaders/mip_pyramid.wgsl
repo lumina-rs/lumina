@@ -184,11 +184,20 @@ fn ramp_value(e: vec2<f32>) -> f32 {
     return clamp(dot(e - start, dir) / len_sq, 0.0, 1.0);
 }
 
+// Size of pyramid level `level`, halved from the base level's as a mip
+// chain's is. Not queried per level: the level differs from pixel to pixel,
+// and llvmpipe answers a size query for every pixel it shades together with
+// the first one's level, which put the taps of the others on the wrong grid.
+fn level_dimensions(level: u32) -> vec2<f32> {
+    let base = textureDimensions(input_texture, 0u);
+    return vec2<f32>(max(base >> vec2<u32>(level), vec2<u32>(1u)));
+}
+
 // Cubic B-spline reconstruction at integer `level` through four bilinear taps
 // (Sigg & Hadwiger): the 4×4 footprint collapses to 2×2 fetches at offsets
 // that make the hardware's linear weights reproduce the spline weights.
 fn bicubic(uv: vec2<f32>, level: f32, gamma: bool) -> vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(input_texture, u32(level)));
+    let dims = level_dimensions(u32(level));
     let texel = 1.0 / dims;
     let coord = uv * dims - 0.5;
     let i = floor(coord);
