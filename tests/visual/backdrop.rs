@@ -270,12 +270,17 @@ fn each_algorithm_blurs_its_region_into_a_gaussian() {
             sigma: 20.0,
             tolerance: 6,
         },
-        // DualFilter's pyramid likewise (4 levels measured).
+        // DualFilter's pyramid likewise (4 levels measured), and it reads an
+        // 8-bit intermediate back eleven times: five levels down, five up,
+        // and the composite. A decoder that is off carries its error through
+        // each read. lavapipe's, a cubic fitted to within a third of a
+        // level, can add 3.7 levels at the very most and measures 6 in all
+        // (5 on a target it does not decode).
         Case {
             name: "backdrop/blur_dual_filter",
             algorithm: BlurAlgorithm::DualFilter,
             sigma: 25.0,
-            tolerance: 5,
+            tolerance: 7,
         },
     ];
 
@@ -433,9 +438,15 @@ fn each_region_blurs_by_its_own_radius() {
             .collect();
         if sigma <= 15.0 {
             let fitted = fitted_sigma(&row, &measured, columns, sigma);
-            // Kawase lands within 8% of σ (see blur_plan); 7–9% measured here.
+            // Kawase lands within 8% of σ (see blur_plan); 7–9% measured
+            // here where the GPU decodes its intermediates exactly. lavapipe's
+            // decoder, a fitted cubic, runs a third of a level high in the
+            // dark mid-tones and a sixth low in the bright ones, pushing both
+            // shoulders of a blurred edge outward: through the three passes'
+            // reads and the composite's the σ 5 fit widens to 9.85% (8.75% on
+            // a target it does not decode).
             assert!(
-                (fitted / sigma - 1.0).abs() < 0.1,
+                (fitted / sigma - 1.0).abs() < 0.11,
                 "the σ {sigma} region blurs the comb like σ {fitted:.2}"
             );
         } else {
