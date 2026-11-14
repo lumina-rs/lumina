@@ -40,9 +40,10 @@ const LARGEST_FITTED_PX_PER_EM: f32 = 18.0;
 
 impl GlyphHinting {
     /// What this platform's own text does: [`SmallWholeSizes`](Self::SmallWholeSizes)
-    /// on macOS, [`Hinted`](Self::Hinted) elsewhere.
+    /// on macOS, a browser on a Mac included, and [`Hinted`](Self::Hinted)
+    /// elsewhere.
     pub fn platform() -> Self {
-        if cfg!(target_os = "macos") {
+        if crate::platform::host_is_macos() {
             Self::SmallWholeSizes
         } else {
             Self::Hinted

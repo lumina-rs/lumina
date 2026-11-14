@@ -192,6 +192,58 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether the host is macOS, whose text is fitted to pixel rows at small
+/// sizes and thickened by font smoothing, in its applications and in its
+/// browsers alike.
+///
+/// Native builds resolve this at compile time. Web builds resolve it at
+/// runtime from the browser, as [`mac_keyboard_conventions`] does and for
+/// the same reason. An iPhone or iPad is not macOS: its keyboard follows
+/// Apple's conventions, but its text was not measured, and an iPad that
+/// asks for desktop pages calls itself a Mac in every string and is told
+/// apart by its touch screen.
+pub fn host_is_macos() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static DETECTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        }
+        DETECTED.with(|cache| {
+            if let Some(known) = cache.get() {
+                return known;
+            }
+            let macos = web_sys::window().is_some_and(|window| {
+                let navigator = window.navigator();
+                names_macos(
+                    &navigator.platform().unwrap_or_default(),
+                    &navigator.user_agent().unwrap_or_default(),
+                    navigator.max_touch_points(),
+                )
+            });
+            cache.set(Some(macos));
+            macos
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
+/// Whether a browser's `navigator.platform`, user agent and touch points are
+/// those of a Mac. `platform` is the reliable string (`MacIntel` on every
+/// Mac, Apple silicon included); the user agent covers an engine that stubs
+/// it out. No Mac has a touch screen, and an iPad has five touch points.
+#[cfg(any(target_arch = "wasm32", test))]
+fn names_macos(platform: &str, user_agent: &str, touch_points: i32) -> bool {
+    let mac = if platform.is_empty() {
+        user_agent.contains("Macintosh")
+    } else {
+        platform.starts_with("Mac")
+    };
+    mac && touch_points <= 1
+}
+
 /// Overrides [`mac_keyboard_conventions`] for the current thread.
 ///
 /// `Some(value)` forces the answer; `None` restores platform detection.
@@ -259,6 +311,52 @@ thread_local! {
 /// passwords".
 pub fn set_password_echo(forced: Option<Option<std::time::Duration>>) {
     PASSWORD_ECHO_OVERRIDE.with(|cell| cell.set(forced));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod host_tests {
+    use super::{host_is_macos, names_macos};
+
+    const MAC_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+    const IPHONE_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)";
+
+    #[test]
+    fn a_native_build_knows_its_host_when_it_is_compiled() {
+        assert_eq!(host_is_macos(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_browser_on_a_mac_names_macos() {
+        assert!(names_macos("MacIntel", MAC_AGENT, 0));
+        assert!(
+            names_macos("", MAC_AGENT, 0),
+            "the agent stands in for a stubbed platform"
+        );
+    }
+
+    #[test]
+    fn other_hosts_do_not() {
+        assert!(!names_macos(
+            "Win32",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            0
+        ));
+        assert!(!names_macos(
+            "Linux x86_64",
+            "Mozilla/5.0 (X11; Linux x86_64)",
+            0
+        ));
+        assert!(!names_macos("iPhone", IPHONE_AGENT, 5));
+        assert!(!names_macos("", IPHONE_AGENT, 5));
+        assert!(!names_macos("", "", 0));
+    }
+
+    /// Asking for desktop pages, an iPad gives a Mac's platform and agent;
+    /// its touch screen is what a Mac does not have.
+    #[test]
+    fn an_ipad_calling_itself_a_mac_is_told_apart_by_its_touch_screen() {
+        assert!(!names_macos("MacIntel", MAC_AGENT, 5));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -34,13 +34,28 @@ pub enum GlyphDilation {
 
 impl GlyphDilation {
     /// What this platform's own text does: [`ByInkAndSize`](Self::ByInkAndSize)
-    /// on macOS, [`Undilated`](Self::Undilated) elsewhere.
+    /// on macOS, a browser on a Mac included, and [`Undilated`](Self::Undilated)
+    /// elsewhere.
     pub fn platform() -> Self {
-        if cfg!(target_os = "macos") {
+        if crate::platform::host_is_macos() {
             Self::ByInkAndSize
         } else {
             Self::Undilated
         }
+    }
+
+    /// This setting as a web page's own text has it: [`Undilated`](Self::Undilated)
+    /// where the page turns font smoothing off, and unchanged otherwise.
+    ///
+    /// The two arguments are the computed `-webkit-font-smoothing` and
+    /// `-moz-osx-font-smoothing` of the element the text is drawn into. Both
+    /// are inherited, so they carry what the page around it chose. A page
+    /// that sets `antialiased` (or `none`), which pages pair with Firefox's
+    /// `grayscale`, has asked for text as its outlines have it.
+    pub fn on_a_page(self, webkit_font_smoothing: &str, moz_osx_font_smoothing: &str) -> Self {
+        let off = matches!(webkit_font_smoothing, "antialiased" | "none")
+            || moz_osx_font_smoothing == "grayscale";
+        if off { Self::Undilated } else { self }
     }
 
     /// How far, in device pixels, every edge of a glyph drawn at
@@ -78,6 +93,30 @@ mod tests {
                 "{size}"
             );
         }
+    }
+
+    #[test]
+    fn a_page_that_turns_font_smoothing_off_is_not_dilated() {
+        let dilated = GlyphDilation::ByInkAndSize;
+        for (webkit, moz) in [("auto", "auto"), ("", ""), ("subpixel-antialiased", "auto")] {
+            assert_eq!(
+                dilated.on_a_page(webkit, moz),
+                dilated,
+                "{webkit:?} {moz:?}"
+            );
+        }
+        for (webkit, moz) in [("antialiased", "auto"), ("none", ""), ("", "grayscale")] {
+            assert_eq!(
+                dilated.on_a_page(webkit, moz),
+                GlyphDilation::Undilated,
+                "{webkit:?} {moz:?}"
+            );
+        }
+        assert_eq!(
+            GlyphDilation::Undilated.on_a_page("auto", "auto"),
+            GlyphDilation::Undilated,
+            "a page does not turn dilation on"
+        );
     }
 
     #[test]

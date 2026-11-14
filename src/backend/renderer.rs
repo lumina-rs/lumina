@@ -480,6 +480,11 @@ pub struct Renderer<'window> {
     // announced.
     preference_source: crate::platform::preferences::PreferenceSource,
 
+    // Whether glyph dilation was left to the platform, so that on the web
+    // it follows the page the canvas sits in.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    dilation_follows_page: bool,
+
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
     window: Option<Arc<winit::window::Window>>,
@@ -857,6 +862,8 @@ impl<'window> Renderer<'window> {
             .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
 
         // Renderer always has text support
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        let dilation_follows_page = config.glyph_dilation.is_none();
         #[cfg(feature = "text")]
         {
             builder = builder
@@ -956,6 +963,8 @@ impl<'window> Renderer<'window> {
             text_measurer: None,
             preferences,
             preference_source,
+            #[cfg(all(target_arch = "wasm32", feature = "text"))]
+            dilation_follows_page,
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
@@ -1009,7 +1018,28 @@ impl<'window> Renderer<'window> {
         // (setup callbacks often run first) — its wake-on-arrival hook
         // needs the window, so (re)install it now.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
-        self.install_font_fallback_redraw_hook();
+        {
+            self.install_font_fallback_redraw_hook();
+            self.follow_page_font_smoothing();
+        }
+    }
+
+    /// Draws text as the page around the window's canvas draws its own
+    /// where glyph dilation was left to the platform: a page that turns
+    /// font smoothing off gets undilated text. Read once, when the window
+    /// is set; an app that chose a dilation keeps it.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn follow_page_font_smoothing(&mut self) {
+        use winit::platform::web::WindowExtWebSys;
+        if !self.dilation_follows_page {
+            return;
+        }
+        let Some(canvas) = self.window.as_ref().and_then(|window| window.canvas()) else {
+            return;
+        };
+        let [webkit, moz] = crate::web::font_smoothing::of(&canvas);
+        self.compositor
+            .set_glyph_dilation(crate::text::GlyphDilation::platform().on_a_page(&webkit, &moz));
     }
 
     /// Creates the web accessibility bridge for the window's canvas.
