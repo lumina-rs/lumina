@@ -38,6 +38,12 @@ pub struct GlyphStyle {
     pub shadow_blur: f32,
     /// Outline width in pixels; 0 is no outline.
     pub outline_width: f32,
+    /// How far the shader moves the edges of a distance-field glyph outward,
+    /// in pixels (see [`GlyphDilation`](crate::text::GlyphDilation)). 0 for
+    /// raster glyphs, which are dilated when they are rasterized.
+    pub dilation: f32,
+    /// Fills the row out to the 16 bytes its colours align it to.
+    pub _pad_dilation: [f32; 3],
 }
 
 impl GlyphStyle {
@@ -51,6 +57,8 @@ impl GlyphStyle {
             shadow_offset: [0.0; 2],
             shadow_blur: 0.0,
             outline_width: 0.0,
+            dilation: 0.0,
+            _pad_dilation: [0.0; 3],
         }
     }
 
@@ -71,7 +79,7 @@ impl GlyphStyle {
 ///
 /// # Limit
 ///
-/// The table holds as many rows as the device binds, 1.6 million in the
+/// The table holds as many rows as the device binds, 1.3 million in the
 /// 128 MiB lumina asks for. A text whose appearance is past them draws with
 /// row 0's and is counted for the frame's fidelity report.
 pub struct GlyphStyleBuffer {
@@ -212,8 +220,9 @@ mod tests {
     const NO_PAPER: [f32; 4] = [0.0; 4];
 
     #[test]
-    fn a_row_is_eighty_bytes_with_its_scalars_last() {
-        assert_eq!(std::mem::size_of::<GlyphStyle>(), 80);
+    fn a_row_is_ninety_six_bytes_with_its_scalars_last() {
+        assert_eq!(std::mem::size_of::<GlyphStyle>(), 96);
+        assert_eq!(std::mem::offset_of!(GlyphStyle, dilation), 80);
         assert_eq!(std::mem::offset_of!(GlyphStyle, paper), 48);
         assert_eq!(std::mem::offset_of!(GlyphStyle, shadow_offset), 64);
         assert_eq!(std::mem::offset_of!(GlyphStyle, shadow_blur), 72);
@@ -327,7 +336,7 @@ mod tests {
         assert!(!table.sync(ctx.device(), ctx.queue()).expect("sync"));
     }
 
-    /// On a device whose buffers stop at 64 KiB the table holds 819 rows: a
+    /// On a device whose buffers stop at 64 KiB the table holds 682 rows: a
     /// text past them shares row 0 and is counted, while an appearance the
     /// table holds is still found.
     #[test]
@@ -335,7 +344,7 @@ mod tests {
         let ctx = software(64 * 1024);
         let mut table = GlyphStyleBuffer::new(ctx.device()).expect("table");
         let rows = 64 * 1024 / std::mem::size_of::<GlyphStyle>() as u32;
-        assert_eq!(rows, 819);
+        assert_eq!(rows, 682);
         let held: Vec<u32> = (0..rows).map(|i| table.intern(tinted(i))).collect();
         assert_eq!(table.take_dropped(), 0);
 

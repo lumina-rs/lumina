@@ -272,6 +272,9 @@ pub(crate) struct ContentHashParams<'a> {
     /// The renderer's hinting: a hinted and an unhinted raster of one glyph
     /// are different pixels.
     pub hinting: crate::text::GlyphHinting,
+    /// The renderer's dilation: a thickened and a plain raster of one glyph
+    /// are different pixels.
+    pub dilation: crate::text::GlyphDilation,
     pub style: Option<&'a crate::text::TextStyle>,
 }
 
@@ -292,6 +295,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
         overflow,
         scale_factor,
         hinting,
+        dilation,
         style,
     } = params;
     let mut hasher = crate::hash::FastHasher::default();
@@ -303,6 +307,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     max_width.map(|w| w.to_bits()).hash(&mut hasher);
     scale_factor.to_bits().hash(&mut hasher);
     hinting.hash(&mut hasher);
+    dilation.hash(&mut hasher);
 
     // Color as bits
     for c in color {
@@ -396,6 +401,7 @@ mod tests {
             overflow: TextOverflow::Clip,
             scale_factor: 1.0,
             hinting: crate::text::GlyphHinting::Hinted,
+            dilation: crate::text::GlyphDilation::Undilated,
             style: None,
         }
     }
@@ -539,6 +545,16 @@ mod tests {
             ..base_params()
         });
         assert_ne!(h1, h2, "An unhinted run is drawn from different rasters");
+    }
+
+    #[test]
+    fn content_hash_dilation_change() {
+        let h1 = base_hash();
+        let h2 = compute_content_hash(&ContentHashParams {
+            dilation: crate::text::GlyphDilation::ByInkAndSize,
+            ..base_params()
+        });
+        assert_ne!(h1, h2, "A thickened run is drawn from different rasters");
     }
 
     #[test]

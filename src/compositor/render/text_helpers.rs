@@ -68,6 +68,7 @@ pub(crate) fn accumulate_text_instances(
         overflow: text.overflow,
         scale_factor,
         hinting: text_renderer.glyph_hinting(),
+        dilation: text_renderer.glyph_dilation(),
         style: text.style.as_ref(),
     });
 
@@ -81,7 +82,12 @@ pub(crate) fn accumulate_text_instances(
         (true, Some(table)) => {
             let has_scale = (scale - 1.0).abs() >= 0.001;
             let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
-            table.intern(glyph_style(text, state.text_blend_space, enlarged))
+            table.intern(glyph_style(
+                text,
+                state.text_blend_space,
+                enlarged,
+                crate::text::GlyphDilation::Undilated,
+            ))
         }
         _ => 0,
     };
@@ -228,6 +234,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         overflow: text.overflow,
         scale_factor,
         hinting: text_renderer.glyph_hinting(),
+        dilation: text_renderer.glyph_dilation(),
         style: text.style.as_ref(),
     });
 
@@ -478,25 +485,36 @@ fn append_styled_instances(
 /// colours as it was queued with them, the paper its coverage blends for in
 /// `text_blend`, and its outline and shadow in target pixels. `enlarged` is
 /// how much its glyphs are drawn larger than the size those lengths are
-/// given at: its subtree's zoom times the display scale.
+/// given at: its subtree's zoom times the display scale. `dilation` is how
+/// the shader thickens the glyphs: the renderer's setting for distance-field
+/// glyphs, and `Undilated` for raster ones, which are thickened when they
+/// are rasterized.
 #[cfg(feature = "text")]
 pub(crate) fn glyph_style(
     text: &QueuedText,
     text_blend: crate::backend::BlendSpace,
     enlarged: f32,
+    dilation: crate::text::GlyphDilation,
 ) -> crate::backend::GlyphStyle {
     let paper = text.blend_paper(text_blend);
+    let plain: [f32; 4] = text.color.into();
+    let [r, g, b, _] = text.style.map_or(plain, |style| style.fill);
+    let dilation = dilation.px(text.font_size * enlarged, [r, g, b]);
     match text.style {
         Some(style) => crate::backend::GlyphStyle {
             fill: style.fill,
             outline_color: style.outline_color,
             shadow_color: style.shadow_color,
-            paper,
             shadow_offset: style.shadow_offset.map(|offset| offset * enlarged),
             shadow_blur: style.shadow_blur * enlarged,
             outline_width: style.outline_width * enlarged,
+            dilation,
+            ..crate::backend::GlyphStyle::plain(style.fill, paper)
         },
-        None => crate::backend::GlyphStyle::plain(text.color.into(), paper),
+        None => crate::backend::GlyphStyle {
+            dilation,
+            ..crate::backend::GlyphStyle::plain(plain, paper)
+        },
     }
 }
 
@@ -646,6 +664,7 @@ pub(crate) fn sdf_text_instances(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
+    let dilation = text_renderer.glyph_dilation();
     let buffer = create_sdf_text_buffer(text_renderer, text);
     let instances = match text.style {
         Some(mut style) => {
@@ -679,7 +698,7 @@ pub(crate) fn sdf_text_instances(
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
     let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
-    let style = intern_glyph_style(resources, glyph_style(text, text_blend, enlarged));
+    let style = intern_glyph_style(resources, glyph_style(text, text_blend, enlarged, dilation));
     Ok(instances
         .into_iter()
         .map(|mut i| {

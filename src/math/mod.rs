@@ -17,6 +17,7 @@ pub mod animation_events;
 mod blur;
 pub mod color_difference;
 pub mod corner_radius;
+pub mod glyph_dilation;
 pub mod hdr_transfer;
 pub mod keyframe;
 pub mod material;

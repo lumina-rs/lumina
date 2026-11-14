@@ -34,7 +34,9 @@ fn encoded(linear: [f32; 3]) -> [f32; 3] {
     linear.map(|channel| linear_to_srgb_f32(channel.clamp(0.0, 1.0)))
 }
 
-fn luminance(linear: [f32; 3]) -> f32 {
+/// The luminance of a linear RGB colour, its channels read as clamped to
+/// `0.0..=1.0`.
+pub(super) fn luminance(linear: [f32; 3]) -> f32 {
     (0..3)
         .map(|i| LUMINANCE[i] * linear[i].clamp(0.0, 1.0))
         .sum()

@@ -171,4 +171,6 @@ struct GlyphStyle {
     shadow_offset_y: f32,
     shadow_blur: f32,
     outline_width: f32,
+    // How far a distance-field glyph's edges move outward, in pixels.
+    dilation: f32,
 }

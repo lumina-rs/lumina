@@ -3,7 +3,7 @@
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
-use lumina::text::GlyphHinting;
+use lumina::text::{GlyphDilation, GlyphHinting};
 use lumina::{TextOverflow, View};
 
 use crate::specimen::{Cell, DrawError, Renderer, Sheet, Specimen};
@@ -46,10 +46,14 @@ impl Target {
 pub struct Lane {
     pub glyphs: Glyphs,
     pub target: Target,
+    /// Whether the glyphs are drawn heavier than their outlines.
+    pub dilation: GlyphDilation,
 }
 
 impl Lane {
-    /// Every lane this build can draw.
+    /// Every lane this build can draw: each pipeline on each target with
+    /// its outlines as designed, and again dilated on a platform whose own
+    /// text is (macOS, whose font smoothing a reference is drawn with).
     pub fn all() -> Vec<Self> {
         let glyphs = [
             Glyphs::Raster,
@@ -57,12 +61,23 @@ impl Lane {
             #[cfg(feature = "text-sdf")]
             Glyphs::Sdf,
         ];
-        glyphs
-            .into_iter()
-            .flat_map(|glyphs| {
-                [Target::Gamma, Target::Linear].map(|target| Self { glyphs, target })
-            })
-            .collect()
+        let mut dilations = vec![GlyphDilation::Undilated];
+        if GlyphDilation::platform() != GlyphDilation::Undilated {
+            dilations.push(GlyphDilation::platform());
+        }
+        let mut lanes = Vec::new();
+        for dilation in dilations {
+            for glyphs in glyphs {
+                for target in [Target::Gamma, Target::Linear] {
+                    lanes.push(Self {
+                        glyphs,
+                        target,
+                        dilation,
+                    });
+                }
+            }
+        }
+        lanes
     }
 
     fn scalable(self) -> bool {
@@ -165,7 +180,11 @@ impl Renderer for Lane {
             Target::Gamma => "gamma",
             Target::Linear => "linear",
         };
-        format!("lumina {glyphs}, {target} target")
+        let dilated = match self.dilation {
+            GlyphDilation::Undilated => "",
+            GlyphDilation::ByInkAndSize => " dilated",
+        };
+        format!("lumina {glyphs}{dilated}, {target} target")
     }
 
     fn draw(&mut self, sheet: &Sheet) -> Result<Vec<Cell>, DrawError> {
@@ -179,6 +198,7 @@ impl Renderer for Lane {
         let config = HeadlessConfig::new(frame[0], frame[1])
             .format(self.target.format())
             .glyph_hinting(self.hinting())
+            .glyph_dilation(self.dilation)
             .with_text();
         let mut ctx = pollster::block_on(HeadlessContext::new(config))
             .map_err(|error| failed("no headless context", error))?;

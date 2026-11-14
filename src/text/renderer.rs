@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use cosmic_text::{
     Attrs, Buffer, BufferLine, Family, FontSystem, LayoutGlyph, LayoutLine, Metrics, ShapeGlyph,
-    ShapeSpan, ShapeWord, Shaping, Style, SwashCache, Weight, Wrap,
+    ShapeSpan, ShapeWord, Shaping, Style, Weight, Wrap,
 };
 
 use super::SCREEN_GLYPHS;
@@ -505,8 +505,11 @@ impl TextSelection {
 use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
+use super::rasterizer::GlyphRasterizer;
 use super::snap::snap_origin;
-use super::{AtlasGlyph, GlyphAtlas, GlyphHinting, TextStyle, TextTransform};
+use super::{
+    AtlasGlyph, GlyphAtlas, GlyphDilation, GlyphHinting, GlyphKey, TextStyle, TextTransform,
+};
 
 #[cfg(feature = "text-sdf")]
 use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
@@ -548,15 +551,14 @@ fn in_paint_order<T: Copy>(
 /// call; without it every run belongs to one frame and none is evicted.
 pub struct TextRenderer {
     font_system: FontSystem,
-    /// Rasterizes a glyph the atlas does not hold. Only through
-    /// `get_image_uncached`: the atlas is where a glyph's pixels are kept, and
-    /// the cache this type is named for would keep every glyph at every size
-    /// for the renderer's life.
-    rasterizer: SwashCache,
+    /// Rasterizes a glyph the atlas does not hold.
+    rasterizer: GlyphRasterizer,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
     scale_factor: f32,
     /// Whether raster glyphs are fitted to the pixel grid.
     glyph_hinting: GlyphHinting,
+    /// Whether glyphs are drawn heavier than their outlines.
+    glyph_dilation: GlyphDilation,
     /// Shaped text buffers, one per run, each re-laid-out in place when a
     /// different width is asked for. A drag-resize therefore costs line
     /// breaking per run per frame, never shaping.
@@ -704,9 +706,10 @@ impl TextRenderer {
 
         Self {
             font_system,
-            rasterizer: SwashCache::new(),
+            rasterizer: GlyphRasterizer::new(),
             scale_factor: 1.0,
             glyph_hinting: GlyphHinting::default(),
+            glyph_dilation: GlyphDilation::default(),
             buffer_cache: HashMap::new(),
             unused_buffer_budget: UNUSED_BUFFER_BUDGET,
             current_frame: 0,
@@ -1166,6 +1169,28 @@ impl TextRenderer {
         self.glyph_hinting
     }
 
+    /// Sets whether glyphs are drawn heavier than their outlines. Takes
+    /// effect on the next frame: how far a glyph's outline is moved is part
+    /// of the key its raster is kept under, so thickened and plain glyphs can
+    /// be in the atlas at once.
+    pub fn set_glyph_dilation(&mut self, dilation: GlyphDilation) {
+        self.glyph_dilation = dilation;
+    }
+
+    /// Returns whether glyphs are drawn heavier than their outlines.
+    pub fn glyph_dilation(&self) -> GlyphDilation {
+        self.glyph_dilation
+    }
+
+    /// The atlas key of `glyph` drawn in `ink` (linear RGB, its alpha
+    /// unread): the glyph with its outline moved as far as the renderer's
+    /// dilation moves one of its size in that ink.
+    fn glyph_key(&self, glyph: cosmic_text::CacheKey, ink: [f32; 4]) -> GlyphKey {
+        let device_px_per_em = f32::from_bits(glyph.font_size_bits);
+        let [r, g, b, _] = ink;
+        GlyphKey::new(glyph, self.glyph_dilation.px(device_px_per_em, [r, g, b]))
+    }
+
     /// Creates a new text buffer for rendering.
     ///
     /// Font size and line height are in **logical pixels**. They will be
@@ -1560,14 +1585,12 @@ impl TextRenderer {
         &mut self,
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
-        key: cosmic_text::CacheKey,
+        key: GlyphKey,
     ) -> Option<AtlasGlyph> {
         if let Some(glyph) = atlas.get(&key) {
             return Some(glyph);
         }
-        let image = self
-            .rasterizer
-            .get_image_uncached(&mut self.font_system, key)?;
+        let image = self.rasterizer.image(&mut self.font_system, key)?;
         let placement = image.placement;
         if placement.width == 0 || placement.height == 0 {
             return None;
@@ -1612,9 +1635,9 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let cache_key = physical_glyph.cache_key;
+                let key = self.glyph_key(physical_glyph.cache_key, color);
 
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
                     continue;
                 };
                 let location = atlas_glyph.location;
@@ -1680,9 +1703,9 @@ impl TextRenderer {
             for glyph in run.glyphs.iter() {
                 let physical_glyph =
                     place_on_grid(glyph, &run, origin, 0.0, scale, self.glyph_hinting);
-                let cache_key = physical_glyph.cache_key;
+                let key = self.glyph_key(physical_glyph.cache_key, color);
 
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
                     continue;
                 };
                 let uv = atlas_glyph.location.uv();
@@ -1815,9 +1838,9 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let cache_key = physical_glyph.cache_key;
+                let key = self.glyph_key(physical_glyph.cache_key, style.fill);
 
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, cache_key) else {
+                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
                     continue;
                 };
                 let uv = atlas_glyph.location.uv();
@@ -3780,19 +3803,38 @@ mod tests {
     }
 
     #[test]
-    fn glyph_pixels_are_kept_only_in_the_atlas() {
-        let ctx = gpu();
-        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+    fn a_glyphs_key_carries_the_dilation_of_its_ink_and_size() {
         let mut renderer = TextRenderer::new();
-        let buffer = renderer.create_buffer("Pixels live in the atlas", 16.0, 20.0);
-        let position = [10.0, 10.0];
-        let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
-        let style = TextStyle::new().outline([0.0, 0.0, 0.0, 1.0], 1.0);
-        let styled =
-            renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
-        assert!(!plain.is_empty() && !styled.is_empty());
-        assert_eq!(renderer.rasterizer.image_cache.len(), 0);
-        assert_eq!(renderer.rasterizer.outline_command_cache.len(), 0);
+        let buffer = renderer.create_buffer("I", 16.0, 20.0);
+        let run = buffer.layout_runs().next().expect("one line");
+        let glyph = place_on_grid(
+            &run.glyphs[0],
+            &run,
+            [0.0; 2],
+            0.0,
+            1.0,
+            GlyphHinting::Hinted,
+        )
+        .cache_key;
+        let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(renderer.glyph_key(glyph, white), GlyphKey::from(glyph));
+
+        renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
+        let distance = |ink| renderer.glyph_key(glyph, ink).dilation();
+        assert_eq!(
+            distance(white),
+            GlyphDilation::ByInkAndSize.px(16.0, [1.0; 3])
+        );
+        assert_eq!(
+            distance(black),
+            GlyphDilation::ByInkAndSize.px(16.0, [0.0; 3])
+        );
+        assert!(distance(white) > distance(black) && distance(black) > 0.0);
+        assert_eq!(
+            distance([1.0, 1.0, 1.0, 0.25]),
+            distance(white),
+            "an ink's alpha moves nothing"
+        );
     }
 
     /// Letter spacing moves each glyph by its index in the line, the space
@@ -3962,7 +4004,7 @@ mod tests {
         // placement, read from a rasterization the atlas never saw.
         let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
         let origin = snap_origin(position, 1.0).position;
-        let mut rasterizer = SwashCache::new();
+        let mut rasterizer = cosmic_text::SwashCache::new();
         let expected: Vec<[f32; 2]> = buffer
             .layout_runs()
             .flat_map(|run| {

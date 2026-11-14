@@ -54,7 +54,8 @@ fontdb = { version = "0.23", optional = true }
 
 # SDF text generation (optional, for resolution-independent text)
 fontdf = { version = "0.1", path = "../fontdf", optional = true, features = ["swash"] }
-# Swash for font data access (used with fontdf for SDF generation)
+# Swash, which cosmic-text shapes with: rasterizes glyph outlines, and reads
+# them for fontdf's SDF generation
 swash = { version = "0.2", optional = true }
 
 # Accessibility - OS-level screen reader integration
@@ -258,7 +259,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:wuff"]
+text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash"]
 
 # Bundled Inter font — provides a guaranteed default on all platforms.
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.
@@ -341,7 +342,7 @@ desktop = ["rfd", "tray-icon", "clipboard"]
 
 # SDF text rendering for resolution-independent text (sharp at any scale)
 # Enables headlines, animated text, accessibility zoom without blur
-text-sdf = ["text", "dep:fontdf", "dep:swash"]
+text-sdf = ["text", "dep:fontdf"]
 
 # === Convenience Profiles ===
 

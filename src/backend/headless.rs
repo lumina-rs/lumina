@@ -106,6 +106,10 @@ pub struct HeadlessConfig {
     /// [`glyph_hinting`](Self::glyph_hinting).
     #[cfg(feature = "text")]
     pub glyph_hinting: crate::text::GlyphHinting,
+    /// Whether glyphs are drawn heavier than their outlines. See
+    /// [`glyph_dilation`](Self::glyph_dilation).
+    #[cfg(feature = "text")]
+    pub glyph_dilation: crate::text::GlyphDilation,
     /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
     /// mapping) on readback for a display of this encoding, the way the
     /// windowed renderer presents.
@@ -138,6 +142,8 @@ impl Default for HeadlessConfig {
             glyph_atlas: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
+            #[cfg(feature = "text")]
+            glyph_dilation: crate::text::GlyphDilation::default(),
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
@@ -255,6 +261,14 @@ impl HeadlessConfig {
     #[cfg(feature = "text")]
     pub fn glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
         self.glyph_hinting = hinting;
+        self
+    }
+
+    /// Sets whether glyphs are drawn heavier than their outlines, as
+    /// [`CompositorBuilder::glyph_dilation`] does.
+    #[cfg(feature = "text")]
+    pub fn glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
+        self.glyph_dilation = dilation;
         self
     }
 
@@ -517,7 +531,9 @@ impl HeadlessContext {
         }
         #[cfg(feature = "text")]
         {
-            builder = builder.glyph_hinting(config.glyph_hinting);
+            builder = builder
+                .glyph_hinting(config.glyph_hinting)
+                .glyph_dilation(config.glyph_dilation);
         }
         if let Some((size, max_size)) = config.glyph_atlas {
             builder = builder

@@ -2238,19 +2238,20 @@ mod tests {
     fn a_texts_style_row_scales_its_lengths_with_its_glyphs() {
         use crate::backend::{BlendSpace, GlyphStyle};
         use crate::compositor::render::text_helpers::glyph_style;
-        use crate::text::{TextStyle, TextTransform};
+        use crate::text::{GlyphDilation, TextStyle, TextTransform};
 
+        let undilated = GlyphDilation::Undilated;
         let plain = QueuedText {
             color: Color::linear(0.2, 0.4, 0.6, 0.8),
             paper: Some(Color::WHITE),
             ..lane_text(0.0)
         };
         assert_eq!(
-            glyph_style(&plain, BlendSpace::Srgb, 2.0),
+            glyph_style(&plain, BlendSpace::Srgb, 2.0, undilated),
             GlyphStyle::plain([0.2, 0.4, 0.6, 0.8], [1.0; 4])
         );
         assert_eq!(
-            glyph_style(&plain, BlendSpace::Linear, 2.0).paper,
+            glyph_style(&plain, BlendSpace::Linear, 2.0, undilated).paper,
             [0.0; 4],
             "coverage blended as it is carries no paper"
         );
@@ -2266,10 +2267,10 @@ mod tests {
                 transform: TextTransform::default(),
                 letter_spacing: 0.0,
             }),
-            ..plain
+            ..plain.clone()
         };
         assert_eq!(
-            glyph_style(&styled, BlendSpace::Srgb, 2.0),
+            glyph_style(&styled, BlendSpace::Srgb, 2.0, undilated),
             GlyphStyle {
                 fill: [1.0, 0.0, 0.0, 1.0],
                 outline_color: [0.0, 0.0, 1.0, 1.0],
@@ -2278,8 +2279,24 @@ mod tests {
                 shadow_offset: [6.0, -4.0],
                 shadow_blur: 5.0,
                 outline_width: 3.0,
+                ..GlyphStyle::plain([0.0; 4], [0.0; 4])
             }
         );
+
+        // A 16 px text drawn twice as large is 32 device px per em: the
+        // fill's colour and the size drawn set the distance.
+        let dilated = |text: &QueuedText| {
+            glyph_style(text, BlendSpace::Srgb, 2.0, GlyphDilation::ByInkAndSize).dilation
+        };
+        assert_eq!(
+            dilated(&styled),
+            GlyphDilation::ByInkAndSize.px(32.0, [1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            dilated(&plain),
+            GlyphDilation::ByInkAndSize.px(32.0, [0.2, 0.4, 0.6])
+        );
+        assert!(dilated(&plain) > 0.0);
     }
 
     /// An unstyled, non-vibrant raster text at `z_index`.

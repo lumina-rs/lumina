@@ -394,7 +394,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/backend/glyph_style_buffer.rs`
 
 - **Value:** `64`
-- **Unit:** count (80-byte `GlyphStyle` rows)
+- **Unit:** count (96-byte `GlyphStyle` rows)
 - **Bounds:** the starting size of the per-frame table of distinct appearances of outlined and
   distance-field text
 - **Derived from:** any value works: `sync` replaces the buffer with one of twice the row count
@@ -402,7 +402,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the moment; the table is emptied every frame
 - **Past it:** a 65th distinct appearance replaces the buffer once, and the capacity is kept. A
   pass recorded before that goes on reading the buffer it was recorded against, which holds
-  every row its glyphs name. The table grows to what one storage binding holds (1.6 million rows
+  every row its glyphs name. The table grows to what one storage binding holds (1.3 million rows
   in the 128 MiB lumina asks for); a text whose appearance is past that draws its glyphs in the
   table's first appearance and counts as `Dropped::TableFull`
 - **Tested by:** `the_table_grows_within_a_frame_and_uploads_only_what_is_new`,

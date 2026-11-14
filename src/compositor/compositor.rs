@@ -1375,6 +1375,18 @@ impl Compositor {
         }
     }
 
+    /// Sets whether glyphs are drawn heavier than their outlines (see
+    /// [`GlyphDilation`](crate::text::GlyphDilation)). Takes effect on the
+    /// next frame; does nothing without text support.
+    #[cfg(feature = "text")]
+    pub fn set_glyph_dilation(&mut self, dilation: crate::text::GlyphDilation) {
+        if let Some(ref mut resources) = self.resources
+            && let Some(ref mut text_renderer) = resources.text_renderer
+        {
+            text_renderer.set_glyph_dilation(dilation);
+        }
+    }
+
     /// Sets the space glyph coverage is blended in on a target that blends
     /// in linear light (an sRGB or float format). Takes effect on the next
     /// frame.
@@ -10056,7 +10068,10 @@ impl Compositor {
                 crate::compositor::render::text_helpers::intern_glyph_style(
                     resources,
                     crate::compositor::render::text_helpers::glyph_style(
-                        text, text_blend, enlarged,
+                        text,
+                        text_blend,
+                        enlarged,
+                        crate::text::GlyphDilation::Undilated,
                     ),
                 )
             });

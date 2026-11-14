@@ -66,10 +66,12 @@
 mod atlas;
 mod clipboard;
 mod commands;
+mod dilation;
 mod fallback;
 mod field;
 mod hinting;
 pub(crate) mod instance_cache;
+mod rasterizer;
 mod renderer;
 mod selection;
 pub(crate) mod shelf_packer;
@@ -95,9 +97,10 @@ const SCREEN_GLYPHS: usize = (3840 / 7) * (2160 / 16);
 mod sdf_generator;
 
 // Re-exports
-pub use atlas::{AtlasError, AtlasGlyph, AtlasStats, GlyphAtlas, GlyphLocation};
+pub use atlas::{AtlasError, AtlasGlyph, AtlasStats, GlyphAtlas, GlyphKey, GlyphLocation};
 pub use clipboard::{EditableText, TextClipboard};
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
+pub use dilation::GlyphDilation;
 pub use fallback::{
     CssFetch, FallbackEngine, FallbackResolver, FetchFailure, FetchPlan, FontFetch, FontSlice,
     FontSliceManifest,

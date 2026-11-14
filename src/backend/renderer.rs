@@ -285,6 +285,12 @@ pub struct RendererConfig {
     /// for what each setting trades.
     #[cfg(feature = "text")]
     pub glyph_hinting: Option<crate::text::GlyphHinting>,
+    /// Whether glyphs are drawn heavier than their outlines; `None` is
+    /// [`GlyphDilation::platform`](crate::text::GlyphDilation::platform),
+    /// what the platform's own text does: on macOS, the thickening it calls
+    /// font smoothing.
+    #[cfg(feature = "text")]
+    pub glyph_dilation: Option<crate::text::GlyphDilation>,
 }
 
 impl RendererConfig {
@@ -332,6 +338,15 @@ impl RendererConfig {
     #[must_use]
     pub fn with_glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
         self.glyph_hinting = Some(hinting);
+        self
+    }
+
+    /// Sets whether glyphs are drawn heavier than their outlines (see
+    /// [`RendererConfig::glyph_dilation`]).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
+        self.glyph_dilation = Some(dilation);
         self
     }
 
@@ -844,11 +859,18 @@ impl<'window> Renderer<'window> {
         // Renderer always has text support
         #[cfg(feature = "text")]
         {
-            builder = builder.with_text().glyph_hinting(
-                config
-                    .glyph_hinting
-                    .unwrap_or_else(crate::text::GlyphHinting::platform),
-            );
+            builder = builder
+                .with_text()
+                .glyph_hinting(
+                    config
+                        .glyph_hinting
+                        .unwrap_or_else(crate::text::GlyphHinting::platform),
+                )
+                .glyph_dilation(
+                    config
+                        .glyph_dilation
+                        .unwrap_or_else(crate::text::GlyphDilation::platform),
+                );
         }
 
         if enable_feedback {

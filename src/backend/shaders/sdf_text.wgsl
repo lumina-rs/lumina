@@ -92,6 +92,8 @@ struct VertexOutput {
     // The colour the glyph is drawn over and how much to correct for it
     // (common.wgsl, text on a target that blends in linear light).
     @location(12) @interpolate(flat) paper: vec4<f32>,
+    // How far the glyph's edges move outward, in atlas UV along each axis.
+    @location(13) dilation: vec2<f32>,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -156,19 +158,10 @@ fn median3(r: f32, g: f32, b: f32) -> f32 {
     return max(min(r, g), min(max(r, g), b));
 }
 
-// Zero outside the glyph's slot in the atlas, so neighbouring glyphs never
-// bleed in. Masked rather than branched: an early return would put the sample
-// in non-uniform control flow, which WebGPU rejects.
-fn sample_atlas_safe(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
-    let texel = textureSample(sdf_atlas, sdf_sampler, uv);
-    let in_bounds = step(bounds.x, uv.x) * step(uv.x, bounds.z)
-        * step(bounds.y, uv.y) * step(uv.y, bounds.w);
-    return texel * in_bounds;
-}
-
-// sample_atlas_safe at an explicit level, which WebGPU allows in non-uniform
-// control flow, so only the layer an instance paints takes its taps; the
-// atlas has one level.
+// The atlas at `uv`, zero outside the glyph's slot so neighbouring glyphs
+// never bleed in. Masked rather than branched, and read at an explicit level
+// (the atlas has one), which WebGPU allows in non-uniform control flow: only
+// the layer an instance paints takes its taps.
 fn sample_atlas_level(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
     let texel = textureSampleLevel(sdf_atlas, sdf_sampler, uv, 0.0);
     let in_bounds = step(bounds.x, uv.x) * step(uv.x, bounds.z)
@@ -176,19 +169,49 @@ fn sample_atlas_level(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
     return texel * in_bounds;
 }
 
+// The glyph's two fields at `uv` as stored, 0.5 on its edge: x from the
+// multi-channel field, y the true distance, both of the glyph as dilated.
+//
+// Dilation moves every edge `dilation` outward sideways and up or down, and
+// the whole glyph up by as much (math/glyph_dilation.rs). The dilated glyph
+// therefore covers a point wherever the plain one covers any of a box that
+// reaches `dilation` to either side of the point and twice that below it,
+// and its fields are the highest the plain glyph's are over the box. They
+// are read at the box's corners and its middle: exact for a stroke wider
+// than `dilation`, as the stems of every weight are.
+fn fields_at(uv: vec2<f32>, bounds: vec4<f32>, dilation: vec2<f32>) -> vec2<f32> {
+    let middle = uv + vec2<f32>(0.0, dilation.y);
+    let texel = sample_atlas_level(middle, bounds);
+    var fields = vec2<f32>(median3(texel.r, texel.g, texel.b), texel.a);
+    if dilation.x > 0.0 {
+        for (var i = 0; i < 4; i = i + 1) {
+            let corner = vec2<f32>(f32(i % 2), f32(i / 2)) * 2.0 - 1.0;
+            let tap = sample_atlas_level(middle + corner * dilation, bounds);
+            fields = max(fields, vec2<f32>(median3(tap.r, tap.g, tap.b), tap.a));
+        }
+    }
+    return fields;
+}
+
 // The glyph's coverage at `uv`, from the multi-channel field.
-fn coverage_at(uv: vec2<f32>, bounds: vec4<f32>, px_range: f32) -> f32 {
-    let t = sample_atlas_level(uv, bounds);
-    return clamp((median3(t.r, t.g, t.b) - 0.5) * px_range + 0.5, 0.0, 1.0);
+fn coverage_at(uv: vec2<f32>, bounds: vec4<f32>, px_range: f32, dilation: vec2<f32>) -> f32 {
+    let field = fields_at(uv, bounds, dilation).x;
+    return clamp((field - 0.5) * px_range + 0.5, 0.0, 1.0);
 }
 
 // The glyph grown by `grow` pixels at `uv`, from the true SDF. Exact while
 // the grown edge's anti-aliasing lies within the field's reach (px_range / 2
 // pixels past the outline): `grow` + 0.5 <= px_range / 2. Beyond the glyph's
 // slot the field reads as its reach, so a grow at that bound covers nothing.
-fn dilated_at(uv: vec2<f32>, bounds: vec4<f32>, px_range: f32, grow: f32) -> f32 {
-    let t = sample_atlas_level(uv, bounds);
-    return clamp((t.a - 0.5) * px_range + grow + 0.5, 0.0, 1.0);
+fn dilated_at(
+    uv: vec2<f32>,
+    bounds: vec4<f32>,
+    px_range: f32,
+    grow: f32,
+    dilation: vec2<f32>,
+) -> f32 {
+    let field = fields_at(uv, bounds, dilation).y;
+    return clamp((field - 0.5) * px_range + grow + 0.5, 0.0, 1.0);
 }
 
 // The glyph dilated by `width` pixels. Within the field's reach the true SDF
@@ -206,17 +229,18 @@ fn outline_coverage(
     px_range: f32,
     width: f32,
     uv_per_px: vec2<f32>,
+    dilation: vec2<f32>,
 ) -> f32 {
     let reach = px_range * 0.5;
     if width + 0.5 <= reach {
-        return dilated_at(uv, bounds, px_range, width);
+        return dilated_at(uv, bounds, px_range, width, dilation);
     }
     let grow = reach - 0.5;
     let rest = width - grow;
-    var dilated = dilated_at(uv, bounds, px_range, grow);
+    var dilated = dilated_at(uv, bounds, px_range, grow, dilation);
     for (var i = 0; i < 16; i = i + 1) {
         let tap = uv + outline_directions[i] * rest * uv_per_px;
-        dilated = max(dilated, dilated_at(tap, bounds, px_range, grow));
+        dilated = max(dilated, dilated_at(tap, bounds, px_range, grow, dilation));
     }
     return dilated;
 }
@@ -230,14 +254,16 @@ fn shadow_coverage(
     offset: vec2<f32>,
     blur: f32,
     uv_per_px: vec2<f32>,
+    dilation: vec2<f32>,
 ) -> f32 {
     let at = uv - offset;
     if blur < 0.5 {
-        return coverage_at(at, bounds, px_range);
+        return coverage_at(at, bounds, px_range, dilation);
     }
     var sum = 0.0;
     for (var i = 0; i < 32; i = i + 1) {
-        sum += coverage_at(at + vogel_offsets[i] * blur * uv_per_px, bounds, px_range);
+        let tap = at + vogel_offsets[i] * blur * uv_per_px;
+        sum += coverage_at(tap, bounds, px_range, dilation);
     }
     return sum / 32.0;
 }
@@ -337,6 +363,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // stage moves its sample by it in atlas UV.
     out.shadow_offset =
         vec2<f32>(style.shadow_offset_x, style.shadow_offset_y) * out.uv_per_px;
+    out.dilation = style.dilation * out.uv_per_px;
 
     return out;
 }
@@ -346,32 +373,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Fragment-shader clipping — replaces hardware scissor rects.
     // clip_position.xy is in render-target pixels; adding viewport_offset
     // maps it back to content space, where instance clip rects live.
-    // Mirrors the same mapping in text.wgsl. Discard demotes to a helper
-    // invocation (derivatives stay valid), so the textureSample below
-    // remains legal under WebGPU's uniformity analysis.
+    // Mirrors the same mapping in text.wgsl.
     let frag = in.clip_position.xy + uniforms.viewport_offset.xy;
     let cr = in.clip_rect;
     if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
         discard;
     }
 
-    // Sample MTSDF atlas safely
-    let mtsdf = sample_atlas_safe(in.uv, in.glyph_uv_bounds);
-
-    // Reconstruct signed distance from multi-channel (median of RGB)
-    let msdf_dist = median3(mtsdf.r, mtsdf.g, mtsdf.b);
-    // Convert from [0, 1] to signed distance
-    // Standard MSDF convention: >0.5 is inside the glyph, <0.5 is outside
-    // After subtraction: positive sd = inside, negative sd = outside
-    let sd = msdf_dist - 0.5;
-
-    // Screen-space anti-aliasing
-    // screen_px_range determines how many screen pixels the SDF range covers
+    // screen_px_range is how many screen pixels the field's range covers;
+    // under one, the edge's anti-aliasing would be wider than a pixel.
     let px_range = max(in.screen_px_range, 1.0);
-
-    // Compute alpha with anti-aliasing
-    // The 0.5 offset centers the AA on the edge
-    let fill_alpha = clamp(sd * px_range + 0.5, 0.0, 1.0);
+    let fill_alpha = coverage_at(in.uv, in.glyph_uv_bounds, px_range, in.dilation);
 
     // The dilated glyph and the fill are nested coverages of one shape —
     // ring ∪ fill IS the dilated glyph — not independent alpha layers.
@@ -392,6 +404,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             px_range,
             in.outline_width,
             in.uv_per_px,
+            in.dilation,
         );
         ring = max(dilated, fill_alpha) - fill_alpha;
     }
@@ -425,6 +438,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             in.shadow_offset,
             in.shadow_blur,
             in.uv_per_px,
+            in.dilation,
         );
         return vec4<f32>(shadow, in.shadow_color.a * shadow_alpha);
     }

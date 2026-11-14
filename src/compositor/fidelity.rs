@@ -64,7 +64,7 @@ pub enum Dropped {
     /// table being as long as the device binds (a million appearances, half
     /// a million polygons in the 128 MiB lumina asks for): it is not drawn.
     /// Or a text whose appearance has no row in the glyph style table, as
-    /// long as the device binds (1.6 million): its outlined or
+    /// long as the device binds (1.3 million): its outlined or
     /// distance-field glyphs draw in the table's first appearance.
     TableFull,
 }
