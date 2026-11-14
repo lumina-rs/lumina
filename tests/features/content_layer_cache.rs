@@ -841,6 +841,15 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
 /// path uses — previously it rendered *nowhere* (silent content loss).
 /// Integer offsets and texel-aligned textures make the path resample-free,
 /// so the comparison is exact.
+///
+/// The triangle is 120 × 50 so that no pixel centre lies on a slanted edge.
+/// The stencil is a binary inside/outside test, so a centre exactly on an
+/// edge falls to whichever side the last bit of its interpolated position
+/// says, and the window pass and the container-sized RTT pass need not agree
+/// on that bit. At 120 × 60 the edges run at 45° through a centre in every
+/// row. At 120 × 50 an edge passes `x + 0.5 = 1.2 · (y + 0.5)`, that is
+/// `5(2x + 1) = 6(2y + 1)`, odd against even: no centre is on it, and the
+/// nearest is 0.064 px away.
 #[test]
 #[ignore = "requires GPU backend"]
 fn stencil_content_matches_uncached_render() {
@@ -854,7 +863,7 @@ fn stencil_content_matches_uncached_render() {
             .key("clipped")
             .with_style(|s| {
                 s.width(120.0)
-                    .height(60.0)
+                    .height(50.0)
                     .clip_shape(Shape::triangle(TriangleDirection::Down))
             })
             .child(View::new().with_style(|s| {
@@ -888,7 +897,7 @@ fn stencil_content_matches_uncached_render() {
 
     let state = InteractionContext::new();
     let empty = std::collections::HashSet::new();
-    // Scroll down 60 so the clipped box (rows 80..140 of content) is in view.
+    // Scroll down 60 so the clipped box, below the 80 px filler, is in view.
     let render = |cache: bool| -> Vec<u8> {
         let mut harness =
             pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
@@ -911,28 +920,15 @@ fn stencil_content_matches_uncached_render() {
 
     let cached = render(true);
     let uncached = render(false);
-    // Two bounded, explained divergences remain; everything else is exact:
-    //
-    // * ±1 per channel on antialiased fringes — the RTT roundtrip quantizes
-    //   premultiplied coverage to u8 before the blit un-premultiplies, so a
-    //   fringe pixel can land one step off the direct blend.
-    // * A handful of whole-pixel flips exactly on the clip shape's edge —
-    //   the stencil is a binary write/discard, and half-ulp NDC differences
-    //   between the window pass and the container-sized RTT pass can flip
-    //   pixels sitting on the threshold.
-    let edge_flips = cached
-        .iter()
-        .zip(uncached.iter())
-        .enumerate()
-        .filter(|(_, (a, b))| (**a as i32 - **b as i32).unsigned_abs() > 1)
-        .map(|(i, _)| i / 4)
-        .collect::<std::collections::HashSet<_>>();
-    assert!(
-        edge_flips.len() <= 8,
-        "stencil-clipped content inside a cached container diverges from the uncached \
-         render beyond fringe quantization: {} pixels differ by more than 1",
-        edge_flips.len()
-    );
+    lumina::testing::compare_renders(
+        "stencil_content_in_a_cached_container",
+        &uncached,
+        &cached,
+        W,
+        H,
+        lumina::testing::Fuzz::EXACT,
+    )
+    .expect("stencil-clipped content in a cached container draws as it does uncached");
 }
 
 /// Cached-vs-uncached equivalence for alpha-masked content (slice 4.2): a
