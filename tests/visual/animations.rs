@@ -536,6 +536,20 @@ fn square(corners: [f32; 4]) -> View {
 /// Corner radii `[top-left, top-right, bottom-right, bottom-left]`.
 const SQUARE_CORNERS: [f32; 4] = [4.0, 4.0, 4.0, 30.0];
 
+/// How far a square turned a whole number of quarter turns may differ from
+/// the same square drawn unturned with its corners moved round. The two reach
+/// each pixel's coverage through different arithmetic (one through a
+/// rotation, the other not), so they agree to a small fraction of a level,
+/// not bit for bit, and a partly covered pixel that close to a rounding tie
+/// stores one level differently. Measured over corner radii 8 to 38 at each
+/// quarter turn: 7 of 2,982 partly covered pixels on lavapipe and 3 of 2,976
+/// on Metal, none by more than a level. `SQUARE_CORNERS` partly cover 74
+/// pixels, and the square's straight edges lie on pixel boundaries.
+const QUARTER_TURN: Fuzz = Fuzz {
+    max_difference: 1,
+    max_pixels: 74,
+};
+
 /// `ContinuousAnimation::Rotate(1.0)` turns the square a full turn a second,
 /// clockwise: each frame equals the square drawn still at the angle the clock
 /// implies, and a whole number of quarter turns equals the square unturned
@@ -588,7 +602,7 @@ fn continuous_rotation_turns_with_the_clock() {
                 &turned,
                 200,
                 200,
-                Fuzz::EXACT,
+                QUARTER_TURN,
             )
             .expect("a whole number of quarter turns moves the corners round");
         }
