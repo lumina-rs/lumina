@@ -2205,11 +2205,10 @@ mod tests {
         assert_eq!(batches, vec![(auto, 2), (blue, 1)]);
     }
 
-    /// An unstyled, non-vibrant raster text at `z_index`.
-    #[cfg(feature = "text")]
     /// A text's paper is carried in full where it is stated and at the
     /// ink's strength where it is assumed, and not at all where coverage
     /// blends in linear light.
+    #[cfg(feature = "text")]
     #[test]
     fn a_texts_paper_follows_what_is_stated_and_the_blend_space() {
         use crate::backend::BlendSpace;
@@ -2234,6 +2233,7 @@ mod tests {
     /// A text's style row holds its colours as queued, the paper its
     /// coverage blends for, and its outline and shadow at the size its
     /// glyphs are drawn.
+    #[cfg(feature = "text")]
     #[test]
     fn a_texts_style_row_scales_its_lengths_with_its_glyphs() {
         use crate::backend::{BlendSpace, GlyphStyle};
@@ -2282,6 +2282,8 @@ mod tests {
         );
     }
 
+    /// An unstyled, non-vibrant raster text at `z_index`.
+    #[cfg(feature = "text")]
     fn lane_text(z_index: f32) -> QueuedText {
         QueuedText {
             content: "lane".to_string(),
