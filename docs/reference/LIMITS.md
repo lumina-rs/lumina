@@ -389,6 +389,25 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   holds into further buffers, and everything draws
 - **Tested by:** untested
 
+### `GlyphStyleBuffer::INITIAL_CAPACITY`
+
+`src/backend/glyph_style_buffer.rs`
+
+- **Value:** `64`
+- **Unit:** count (96-byte `GlyphStyle` rows)
+- **Bounds:** the starting size of the per-frame table of distinct appearances of outlined and
+  distance-field text
+- **Derived from:** any value works: `sync` replaces the buffer with one of twice the row count
+  before it uploads, in the same frame, and each pass makes its bind group over the buffer of
+  the moment; the table is emptied every frame
+- **Past it:** a 65th distinct appearance replaces the buffer once, and the capacity is kept. A
+  pass recorded before that goes on reading the buffer it was recorded against, which holds
+  every row its glyphs name. The table grows to what one storage binding holds (1.3 million rows
+  in the 128 MiB lumina asks for); a text whose appearance is past that draws its glyphs in the
+  table's first appearance and counts as `Dropped::TableFull`
+- **Tested by:** `the_table_grows_within_a_frame_and_uploads_only_what_is_new`,
+  `a_full_table_gives_new_appearances_the_first_row_and_counts_them`
+
 ### `StyleBuffer::INITIAL_CAPACITY`
 
 `src/backend/style_buffer.rs`
@@ -713,7 +732,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** seconds
 - **Bounds:** the time step one frame advances the cursor-smoothing spring
 - **Derived from:** above the longest ordinary frame (50 ms at the 20 fps floor springs are tested
-  to), so normal frames are never clamped; `Spring::update` sub-steps, so it is no stability bound
+  to), so normal frames are never clamped; `Spring::update` is exact over any step, so it is no
+  stability bound
 - **Past it:** a frame longer than 0.1 s advances the spring by 0.1 s, so after a stall the
   highlight glides the rest of the way over the next frames instead of jumping
 - **Tested by:** `smoothed_cursor_clamps_hitched_frames`
@@ -858,7 +878,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   closed panel, the route navigated away from) draws again without regenerating:
   `SCREEN_GLYPHS` = 548 columns × 135 lines = 73,980 glyphs, a 3840 × 2160 display at scale 1
   filled with 12 px text (7 px advance, 16 px lines), at the larger cost per glyph: styled, an
-  instance of 196 bytes for each of its three layers (shadow, outline ring, fill): 41.5 MiB
+  instance of 120 bytes for each of its three layers (shadow, outline ring, fill): 25.4 MiB
 - **Past it:** at the start of each frame's text, runs the previous frame did not draw are evicted,
   least recently drawn first, until their bytes fit; an evicted run regenerates its instances
   (glyph iteration and atlas lookups) when next drawn. Nothing drawn changes

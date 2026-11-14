@@ -1354,6 +1354,14 @@ pub struct CompositorResources {
     pub styled_text_instance_buffer:
         Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
 
+    /// The appearance rows the frame's styled and distance-field glyphs
+    /// name. It shares the quad style table's epoch: emptied once a frame
+    /// and append-only within it, so a pass recorded earlier in the frame,
+    /// a transformed tree's among them, still reads the rows it was
+    /// recorded against.
+    #[cfg(feature = "text")]
+    pub glyph_styles: Option<crate::backend::GlyphStyleBuffer>,
+
     /// Instance buffer for vibrant text rendering (backdrop-aware text).
     /// Uses TextInstance (same as plain text) but needs separate buffer
     /// since vibrant text is rendered in a separate pass.
@@ -1553,6 +1561,21 @@ impl CompositorResources {
             (Some(pool), Some(pipeline)) => pool.capacity().min(pipeline.max_regions()),
             _ => 0,
         }
+    }
+
+    /// Uploads the glyph style rows added since the last call. Called
+    /// wherever outlined or distance-field glyph instances are uploaded: the
+    /// passes recorded after it read the rows those instances name.
+    #[cfg(feature = "text")]
+    pub(crate) fn sync_glyph_styles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        if let Some(table) = self.glyph_styles.as_mut() {
+            table.sync(device, queue)?;
+        }
+        Ok(())
     }
 
     /// Prepares every owned instance buffer for a new frame.

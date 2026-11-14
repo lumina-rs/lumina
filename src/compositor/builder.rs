@@ -70,6 +70,11 @@ pub struct CompositorBuilder {
     /// Whether raster glyphs are fitted to the pixel grid.
     #[cfg(feature = "text")]
     glyph_hinting: crate::text::GlyphHinting,
+    #[cfg(feature = "text")]
+    glyph_dilation: crate::text::GlyphDilation,
+    /// The space glyph coverage is blended in.
+    #[cfg(feature = "text")]
+    text_blend_space: crate::backend::BlendSpace,
     /// Initial size of the glyph atlas (default 1024, auto-scaled to 2048 on HiDPI).
     glyph_atlas_size: u32,
     /// Whether the user explicitly set the glyph atlas size.
@@ -112,6 +117,10 @@ impl CompositorBuilder {
             locale: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
+            #[cfg(feature = "text")]
+            glyph_dilation: crate::text::GlyphDilation::default(),
+            #[cfg(feature = "text")]
+            text_blend_space: crate::backend::BlendSpace::Srgb,
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
@@ -391,6 +400,25 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets whether glyphs are drawn heavier than their outlines. Default:
+    /// [`GlyphDilation::Undilated`](crate::text::GlyphDilation::Undilated).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
+        self.glyph_dilation = dilation;
+        self
+    }
+
+    /// Sets the space glyph coverage is blended in, as
+    /// [`Compositor::set_text_blend_space`] does. Default:
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn text_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.text_blend_space = space;
+        self
+    }
+
     /// Builds the feedback pipeline and its textures with the compositor, so
     /// the first `compositor.enable_feedback(config)` does not wait on them
     /// (it builds them otherwise). Feedback is a render-to-texture effect:
@@ -471,6 +499,10 @@ impl CompositorBuilder {
         )?;
         #[cfg(feature = "text")]
         compositor.set_glyph_hinting(self.glyph_hinting);
+        #[cfg(feature = "text")]
+        compositor.set_glyph_dilation(self.glyph_dilation);
+        #[cfg(feature = "text")]
+        compositor.set_text_blend_space(self.text_blend_space);
 
         Ok(compositor)
     }

@@ -261,7 +261,7 @@ graph TD
 * **Token Sync:** It automatically generates a `Theme` struct containing your color palette and typography settings.
 * **Benefit:** Keeps the "Liquid Glass" aesthetic consistent. If the designer changes the "Glass Blur" value in Figma, a quick `cargo run gen-styles` updates the app.
 
-####4. The "Physics Recorder"**The Pain:** Tuning spring animations (Stiffness/Damping) is hard. It usually involves changing a number, compiling, watching the animation, and repeating.
+####4. The "Physics Recorder"**The Pain:** Tuning spring animations (duration and bounce) is hard. It usually involves changing a number, compiling, watching the animation, and repeating.
 **The Lumina Solution:**
 
 * **Timeline Scrubber:** A built-in dev-tool that records the last 10 seconds of UI interaction.

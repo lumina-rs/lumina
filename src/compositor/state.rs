@@ -752,6 +752,10 @@ pub struct QueuedText {
     pub line_height: f32,
     /// Text color (used when style is None).
     pub color: Color,
+    /// The solid colour the text is drawn over, where it is known; `None`
+    /// has one assumed from the ink. Read only where the target blends in
+    /// linear light (see [`QueuedText::blend_paper`]).
+    pub paper: Option<Color>,
     /// Maximum width for text wrapping (None = no wrapping).
     pub max_width: Option<f32>,
     /// Whether to use SDF rendering for resolution-independent scaling.
@@ -869,6 +873,29 @@ pub enum TextLane {
 
 #[cfg(feature = "text")]
 impl QueuedText {
+    /// The paper its glyph instances carry, [r, g, b, strength] in linear
+    /// light, for text whose coverage blends in `space`. In
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb): the stated
+    /// paper in full, or the one assumed from the ink at the strength the
+    /// ink allows (`math::text_blend`). In
+    /// [`BlendSpace::Linear`](crate::backend::BlendSpace::Linear): no
+    /// strength at all, which leaves coverage as it is.
+    pub(crate) fn blend_paper(&self, space: crate::backend::BlendSpace) -> [f32; 4] {
+        if space.is_linear() {
+            return [0.0; 4];
+        }
+        if let Some(paper) = self.paper {
+            return [paper.r, paper.g, paper.b, 1.0];
+        }
+        let ink = self.style.map_or(self.color, |style| {
+            let [r, g, b, a] = style.fill;
+            Color::linear(r, g, b, a)
+        });
+        let assumed = crate::math::text_blend::assumed_paper([ink.r, ink.g, ink.b]);
+        let [r, g, b] = assumed.paper;
+        [r, g, b, assumed.strength]
+    }
+
     /// The lane this non-vibrant text draws through, given whether the
     /// compositor has SDF resources.
     pub(crate) fn lane(
@@ -1375,6 +1402,11 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub queued_text: Vec<QueuedText>,
 
+    /// The space glyph coverage is blended in (see
+    /// [`Compositor::set_text_blend_space`](crate::compositor::Compositor::set_text_blend_space)).
+    #[cfg(feature = "text")]
+    pub text_blend_space: crate::backend::BlendSpace,
+
     /// Hit-test caches for the edited text the frame shows, keyed by the text
     /// content's view key: filed by the edit-decoration pass and by served
     /// content layers (`EditTextRecord`), cleared at the start of each frame.
@@ -1525,6 +1557,8 @@ impl CompositorState {
             occlusion_tracker: None,
             #[cfg(feature = "text")]
             queued_text: Vec::new(),
+            #[cfg(feature = "text")]
+            text_blend_space: crate::backend::BlendSpace::Srgb,
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
@@ -2080,6 +2114,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2135,6 +2170,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2169,6 +2205,100 @@ mod tests {
         assert_eq!(batches, vec![(auto, 2), (blue, 1)]);
     }
 
+    /// A text's paper is carried in full where it is stated and at the
+    /// ink's strength where it is assumed, and not at all where coverage
+    /// blends in linear light.
+    #[cfg(feature = "text")]
+    #[test]
+    fn a_texts_paper_follows_what_is_stated_and_the_blend_space() {
+        use crate::backend::BlendSpace;
+        let white = QueuedText {
+            color: Color::WHITE,
+            ..lane_text(0.0)
+        };
+        let stated = QueuedText {
+            paper: Some(Color::linear_rgb(0.0, 0.1, 0.5)),
+            ..white.clone()
+        };
+        assert_eq!(stated.blend_paper(BlendSpace::Srgb), [0.0, 0.1, 0.5, 1.0]);
+
+        let [r, g, b, strength] = white.blend_paper(BlendSpace::Srgb);
+        assert_eq!(strength, 1.0, "white reads only on darker papers");
+        assert!(r == g && g == b && r < 0.1, "a dark grey: {r}");
+
+        assert_eq!(stated.blend_paper(BlendSpace::Linear), [0.0; 4]);
+        assert_eq!(white.blend_paper(BlendSpace::Linear), [0.0; 4]);
+    }
+
+    /// A text's style row holds its colours as queued, the paper its
+    /// coverage blends for, and its outline and shadow at the size its
+    /// glyphs are drawn.
+    #[cfg(feature = "text")]
+    #[test]
+    fn a_texts_style_row_scales_its_lengths_with_its_glyphs() {
+        use crate::backend::{BlendSpace, GlyphStyle};
+        use crate::compositor::render::text_helpers::glyph_style;
+        use crate::text::{GlyphDilation, TextStyle, TextTransform};
+
+        let undilated = GlyphDilation::Undilated;
+        let plain = QueuedText {
+            color: Color::linear(0.2, 0.4, 0.6, 0.8),
+            paper: Some(Color::WHITE),
+            ..lane_text(0.0)
+        };
+        assert_eq!(
+            glyph_style(&plain, BlendSpace::Srgb, 2.0, undilated),
+            GlyphStyle::plain([0.2, 0.4, 0.6, 0.8], [1.0; 4])
+        );
+        assert_eq!(
+            glyph_style(&plain, BlendSpace::Linear, 2.0, undilated).paper,
+            [0.0; 4],
+            "coverage blended as it is carries no paper"
+        );
+
+        let styled = QueuedText {
+            style: Some(TextStyle {
+                fill: [1.0, 0.0, 0.0, 1.0],
+                shadow_color: [0.0, 0.0, 0.0, 0.5],
+                shadow_offset: [3.0, -2.0],
+                shadow_blur: 2.5,
+                outline_color: [0.0, 0.0, 1.0, 1.0],
+                outline_width: 1.5,
+                transform: TextTransform::default(),
+                letter_spacing: 0.0,
+            }),
+            ..plain.clone()
+        };
+        assert_eq!(
+            glyph_style(&styled, BlendSpace::Srgb, 2.0, undilated),
+            GlyphStyle {
+                fill: [1.0, 0.0, 0.0, 1.0],
+                outline_color: [0.0, 0.0, 1.0, 1.0],
+                shadow_color: [0.0, 0.0, 0.0, 0.5],
+                paper: [1.0; 4],
+                shadow_offset: [6.0, -4.0],
+                shadow_blur: 5.0,
+                outline_width: 3.0,
+                ..GlyphStyle::plain([0.0; 4], [0.0; 4])
+            }
+        );
+
+        // A 16 px text drawn twice as large is 32 device px per em: the
+        // fill's colour and the size drawn set the distance.
+        let dilated = |text: &QueuedText| {
+            glyph_style(text, BlendSpace::Srgb, 2.0, GlyphDilation::ByInkAndSize).dilation
+        };
+        assert_eq!(
+            dilated(&styled),
+            GlyphDilation::ByInkAndSize.px(32.0, [1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            dilated(&plain),
+            GlyphDilation::ByInkAndSize.px(32.0, [0.2, 0.4, 0.6])
+        );
+        assert!(dilated(&plain) > 0.0);
+    }
+
     /// An unstyled, non-vibrant raster text at `z_index`.
     #[cfg(feature = "text")]
     fn lane_text(z_index: f32) -> QueuedText {
@@ -2179,6 +2309,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2294,6 +2425,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2350,6 +2482,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -2625,6 +2758,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,

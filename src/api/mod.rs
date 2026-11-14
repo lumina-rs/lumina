@@ -57,6 +57,7 @@ mod hdr;
 pub use child_animation::{ChildAnimation, ExitMode};
 pub(crate) use child_animation::{SizeTransition, ViewPresence};
 pub use color::{Color, srgb_u8_to_linear};
+pub(crate) use color::{linear_to_srgb_f32, srgb_f32_to_linear};
 pub use cursor::CursorStyle;
 pub use design::{
     Density, DesignTokens, MotionProfile, Radius, RadiusScale, Space, SpacingScale, TextDensity,

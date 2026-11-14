@@ -23,7 +23,9 @@
 //! tree.compute_layout_with_text(w, h, &mut measurer)?;
 //! ```
 
-use crate::api::{Color, ViewTransition};
+use std::time::Duration;
+
+use crate::api::{Color, Transition, ViewTransition};
 use crate::math::Spring1D;
 
 use super::layer_transform::LayerTransform;
@@ -370,7 +372,8 @@ impl OverlayLayer {
             z_index: 0,
             entry_transition: ViewTransition::default(),
             exit_transition: None,
-            animation_spring: Spring1D::new(0.0).configure(300.0, 1.0), // Smooth
+            animation_spring: Spring1D::new(0.0)
+                .configure(Transition::spring(Duration::from_millis(360), 0.0)),
             animation_progress: 0.0,
             is_closing: false,
             interactive_dismiss: None,
@@ -444,24 +447,9 @@ impl OverlayLayer {
         self
     }
 
-    /// Sets the spring physics for entry/exit animation.
-    pub fn spring(mut self, spring: Spring1D) -> Self {
-        // Preserve the current position but update spring config
-        let pos = self.animation_spring.current;
-        self.animation_spring = spring;
-        self.animation_spring.current = pos;
-        self
-    }
-
-    /// Sets spring stiffness and damping directly.
-    ///
-    /// # Arguments
-    ///
-    /// * `stiffness` - Higher = faster (typical: 100-500)
-    /// * `damping` - 1.0 = critically damped, <1.0 = bouncy
-    pub fn spring_config(mut self, stiffness: f32, damping: f32) -> Self {
-        self.animation_spring.stiffness = stiffness;
-        self.animation_spring.damping = damping;
+    /// Sets the spring the entry and exit animations run on.
+    pub fn spring(mut self, transition: Transition) -> Self {
+        self.animation_spring.transition = transition;
         self
     }
 
@@ -498,17 +486,17 @@ impl OverlayLayer {
     ///
     /// - Blocks pointer, traps focus
     /// - Dim backdrop
-    /// - Scale + fade transition with snappy spring
+    /// - Scale + fade transition on a 240 ms spring
     ///
-    /// Settles in ~150ms with immediate visual response (initial velocity
-    /// eliminates the slow acceleration phase of a spring starting from rest).
+    /// The spring starts already moving, so the modal responds at once
+    /// instead of easing out of rest.
     pub fn as_modal(self, dim_opacity: f32) -> Self {
         self.backdrop(Backdrop::dim(dim_opacity))
             .blocks_pointer(true)
             .traps_focus(true)
             // Start at 40% opacity, 97% scale - animates to 100%/100%
             .entry(ViewTransition::modal(0.97, 0.4))
-            .spring_config(700.0, 1.0)
+            .spring(Transition::spring(Duration::from_millis(240), 0.0))
             .initial_velocity(3.0)
     }
 
@@ -521,8 +509,7 @@ impl OverlayLayer {
         self.blocks_pointer(false)
             .traps_focus(false)
             .entry(ViewTransition::fade().with_offset(0.0, 4.0))
-            // ~300ms duration, critically damped for smooth approach
-            .spring_config(400.0, 1.0)
+            .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
 
     /// Convenience: configures as a dropdown with animation.
@@ -534,8 +521,7 @@ impl OverlayLayer {
         self.blocks_pointer(true)
             .traps_focus(true)
             .entry(ViewTransition::fade().with_offset(0.0, -8.0))
-            // ~300ms duration, critically damped for smooth approach
-            .spring_config(400.0, 1.0)
+            .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
 
     /// Returns the current transition to use based on closing state.

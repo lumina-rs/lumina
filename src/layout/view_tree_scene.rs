@@ -192,6 +192,7 @@ fn walk(
             alpha_mask: None,
             filter: None,
             inherited_text_color: None,
+            paper: None,
             scroll_key: None,
             apply_transform,
             alpha,
@@ -467,6 +468,7 @@ pub(super) fn generate_scoped_fragment(
             alpha_mask: None,
             filter: None,
             inherited_text_color: None,
+            paper: None,
             scroll_key: None,
             apply_transform,
             alpha,
@@ -709,6 +711,7 @@ fn generate_clipped_scene_recursive(
     let current_alpha_mask = ctx.alpha_mask;
     let current_filter = ctx.filter;
     let inherited_text_color = ctx.inherited_text_color;
+    let paper_beneath = ctx.paper;
     let current_scroll_key = ctx.scroll_key;
     let apply_transform = ctx.apply_transform;
     let alpha = ctx.alpha;
@@ -863,6 +866,7 @@ fn generate_clipped_scene_recursive(
             accumulated_opacity,
             ctx.pos.camera,
             ctx.scroll_content,
+            paper_beneath,
         );
 
         let context_matches = (x, y) == cached.position
@@ -1087,6 +1091,10 @@ fn generate_clipped_scene_recursive(
 
     let paints = effective_style.paints() || has_interaction_effects;
 
+    // What this view's text and its children are drawn over. Read here, where
+    // the style holds the fill as it draws and before the main quad takes it.
+    let paper = super::paper::paper_over(&effective_style, paper_beneath);
+
     let mut main_quad = Quad {
         position: [x, y, effective_z],
         size: [width, height],
@@ -1278,6 +1286,7 @@ fn generate_clipped_scene_recursive(
             font_size: tc.font_size * scale,
             line_height: tc.line_height * scale,
             color,
+            paper,
             overflow: tc.overflow,
             clip_bounds,
             shadow: tc.shadow,
@@ -1536,6 +1545,7 @@ fn generate_clipped_scene_recursive(
                 alpha_mask: child_alpha_mask,
                 filter: effective_filter,
                 inherited_text_color: child_text_color,
+                paper,
                 scroll_key: child_scroll_key,
                 apply_transform,
                 alpha,
@@ -1603,6 +1613,7 @@ fn generate_clipped_scene_recursive(
             accumulated_opacity,
             ctx.pos.camera,
             ctx.scroll_content,
+            paper_beneath,
         );
 
         cache.insert(

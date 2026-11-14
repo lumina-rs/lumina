@@ -14,6 +14,8 @@
 //! text so the text lanes morph too; how the scaled, cross-fading labels look
 //! is for review.
 
+use std::cmp::Ordering;
+
 use lumina::Space;
 use lumina::api::TransitionContent;
 use lumina::layout::{
@@ -31,7 +33,7 @@ const HERO_CLEAR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 /// Slow enough that ten frames at 20 fps sweep the whole flight.
-const HERO_SPRING: Transition = Transition::spring(150.0, 1.0);
+const HERO_SPRING: Transition = Transition::spring(Duration::from_millis(500), 0.0);
 
 fn card_page() -> Color {
     Color::srgb(0.16, 0.13, 0.19)
@@ -869,7 +871,9 @@ fn an_isolated_sum_of_one_content_is_that_content() {
 /// into the card → detail flight, the back navigation's first frame, drawn
 /// before any scene is regenerated, shows the container and both contents
 /// exactly where they were: no snap to rest, and no hole where the carried
-/// content must already be bound. Then the box flies back toward the card.
+/// content must already be bound. The flight was still heading for the detail
+/// when it turned and a retargeted spring keeps its velocity, so the box
+/// coasts one more frame outward, then flies back toward the card.
 #[test]
 #[ignore = "requires GPU backend"]
 fn reversed_hero_turns_back_where_it_is() {
@@ -933,12 +937,25 @@ fn reversed_hero_turns_back_where_it_is() {
         let what = format!("reversal frame {frame}");
         assert_hero_frame(&hero, &|_| Some(card_page()), &what);
         let sample = hero.sample();
-        assert!(
-            sample.rect.width < last.rect.width
-                && sample.rect.height < last.rect.height
-                && sample.corner_radii[0] > last.corner_radii[0],
-            "{what}: the box shrinks and rounds toward the card"
-        );
+        let widths = sample.rect.width.total_cmp(&last.rect.width);
+        let heights = sample.rect.height.total_cmp(&last.rect.height);
+        let radii = sample.corner_radii[0].total_cmp(&last.corner_radii[0]);
+        if frame == 2 {
+            // 50 ms on, a 500 ms spring that turned at this speed is still
+            // 2% of the flight past where it turned; from rest it would
+            // already be 7% of it back.
+            assert_eq!(
+                (widths, heights, radii),
+                (Ordering::Greater, Ordering::Greater, Ordering::Less),
+                "{what}: the box coasts outward on the velocity it turned with"
+            );
+        } else {
+            assert_eq!(
+                (widths, heights, radii),
+                (Ordering::Less, Ordering::Less, Ordering::Greater),
+                "{what}: the box shrinks and rounds toward the card"
+            );
+        }
         last = sample;
     }
 }

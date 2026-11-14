@@ -56,6 +56,7 @@ fn isolation_text_only_no_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -87,6 +88,7 @@ fn isolation_text_only_no_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -118,6 +120,7 @@ fn isolation_text_only_no_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -192,6 +195,7 @@ fn isolation_text_with_one_quad() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -223,6 +227,7 @@ fn isolation_text_with_one_quad() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -254,6 +259,7 @@ fn isolation_text_with_one_quad() {
             font_size: 18.0,
             line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -337,6 +343,7 @@ fn isolation_text_with_three_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 1.0, 1.0], // white
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -368,6 +375,7 @@ fn isolation_text_with_three_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [1.0, 1.0, 0.0, 1.0], // yellow
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -399,6 +407,7 @@ fn isolation_text_with_three_quads() {
             font_size: 18.0,
             line_height: 1.2,
             color: [0.0, 1.0, 1.0, 1.0], // cyan
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,

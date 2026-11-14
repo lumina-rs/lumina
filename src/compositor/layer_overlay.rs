@@ -227,6 +227,7 @@ mod tests {
                 font_size: 16.0,
                 line_height: 20.0,
                 color: crate::api::Color::WHITE,
+                paper: None,
                 max_width: None,
                 scalable: false,
                 style: None,

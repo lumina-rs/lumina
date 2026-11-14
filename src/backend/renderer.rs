@@ -279,12 +279,18 @@ pub struct RendererConfig {
     /// ports. SDR only: the HDR feature path is linear by definition and
     /// ignores this with a warning.
     pub blend_space: crate::backend::BlendSpace,
-    /// Whether raster glyphs are fitted to the pixel grid. Default:
-    /// [`GlyphHinting::Hinted`](crate::text::GlyphHinting::Hinted), crisper
-    /// small text on a 1x screen; see [`GlyphHinting`](crate::text::GlyphHinting)
-    /// for what unhinted text trades it for.
+    /// Whether raster glyphs are fitted to the pixel grid; `None` is
+    /// [`GlyphHinting::platform`](crate::text::GlyphHinting::platform), what
+    /// the platform's own text does. See [`GlyphHinting`](crate::text::GlyphHinting)
+    /// for what each setting trades.
     #[cfg(feature = "text")]
-    pub glyph_hinting: crate::text::GlyphHinting,
+    pub glyph_hinting: Option<crate::text::GlyphHinting>,
+    /// Whether glyphs are drawn heavier than their outlines; `None` is
+    /// [`GlyphDilation::platform`](crate::text::GlyphDilation::platform),
+    /// what the platform's own text does: on macOS, the thickening it calls
+    /// font smoothing.
+    #[cfg(feature = "text")]
+    pub glyph_dilation: Option<crate::text::GlyphDilation>,
 }
 
 impl RendererConfig {
@@ -331,7 +337,16 @@ impl RendererConfig {
     #[cfg(feature = "text")]
     #[must_use]
     pub fn with_glyph_hinting(mut self, hinting: crate::text::GlyphHinting) -> Self {
-        self.glyph_hinting = hinting;
+        self.glyph_hinting = Some(hinting);
+        self
+    }
+
+    /// Sets whether glyphs are drawn heavier than their outlines (see
+    /// [`RendererConfig::glyph_dilation`]).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
+        self.glyph_dilation = Some(dilation);
         self
     }
 
@@ -464,6 +479,11 @@ pub struct Renderer<'window> {
     // Where the system's preferences come from and how a change to them is
     // announced.
     preference_source: crate::platform::preferences::PreferenceSource,
+
+    // Whether glyph dilation was left to the platform, so that on the web
+    // it follows the page the canvas sits in.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    dilation_follows_page: bool,
 
     // Window reference for automatic platform output (cursor, IME).
     // Set by `from_arc_window`; None for raw surface targets.
@@ -841,9 +861,23 @@ impl<'window> Renderer<'window> {
             .scale(fit.factor) // The window's scale joins it in set_scale_factor()
             .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
 
+        // Renderer always has text support
+        #[cfg(all(target_arch = "wasm32", feature = "text"))]
+        let dilation_follows_page = config.glyph_dilation.is_none();
         #[cfg(feature = "text")]
         {
-            builder = builder.with_text().glyph_hinting(config.glyph_hinting); // Renderer always has text support
+            builder = builder
+                .with_text()
+                .glyph_hinting(
+                    config
+                        .glyph_hinting
+                        .unwrap_or_else(crate::text::GlyphHinting::platform),
+                )
+                .glyph_dilation(
+                    config
+                        .glyph_dilation
+                        .unwrap_or_else(crate::text::GlyphDilation::platform),
+                );
         }
 
         if enable_feedback {
@@ -929,6 +963,8 @@ impl<'window> Renderer<'window> {
             text_measurer: None,
             preferences,
             preference_source,
+            #[cfg(all(target_arch = "wasm32", feature = "text"))]
+            dilation_follows_page,
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
@@ -982,7 +1018,28 @@ impl<'window> Renderer<'window> {
         // (setup callbacks often run first) — its wake-on-arrival hook
         // needs the window, so (re)install it now.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
-        self.install_font_fallback_redraw_hook();
+        {
+            self.install_font_fallback_redraw_hook();
+            self.follow_page_font_smoothing();
+        }
+    }
+
+    /// Draws text as the page around the window's canvas draws its own
+    /// where glyph dilation was left to the platform: a page that turns
+    /// font smoothing off gets undilated text. Read once, when the window
+    /// is set; an app that chose a dilation keeps it.
+    #[cfg(all(target_arch = "wasm32", feature = "text"))]
+    fn follow_page_font_smoothing(&mut self) {
+        use winit::platform::web::WindowExtWebSys;
+        if !self.dilation_follows_page {
+            return;
+        }
+        let Some(canvas) = self.window.as_ref().and_then(|window| window.canvas()) else {
+            return;
+        };
+        let [webkit, moz] = crate::web::font_smoothing::of(&canvas);
+        self.compositor
+            .set_glyph_dilation(crate::text::GlyphDilation::platform().on_a_page(&webkit, &moz));
     }
 
     /// Creates the web accessibility bridge for the window's canvas.
@@ -1645,6 +1702,16 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn preference_overrides(&self) -> crate::PreferenceOverrides {
         self.preferences.overrides()
+    }
+
+    /// The system's preferences as last read, under any override: what
+    /// [`preferences`](Self::preferences) goes back to on an axis whose
+    /// override is dropped. An appearance setting reads it to say what
+    /// "follow the system" currently means, or to drop an override that
+    /// asks for what the system already prefers.
+    #[inline]
+    pub fn system_preferences(&self) -> crate::SystemPreferences {
+        self.preferences.system()
     }
 
     /// The colour scheme of [`preferences`](Self::preferences).

@@ -160,7 +160,7 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 
 ### GPU Constraints
 
-**Vertex Attributes:** 16 max (0-15). Unit-quad geometry takes 0-1, then per-instance attributes 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-15 (`StyledTextInstance`, `SdfTextInstance`, ending in the glyph `layer` at 15). The glyph instances have no location left.
+**Vertex Attributes:** 16 max (0-15). Unit-quad geometry takes 0-1, then per-instance attributes 2-7 (`CompactInstance`, ending in `clip_rect` at 7) and 2-10 (`TextInstance`, ending in `paper` at 10; `StyledTextInstance` and `SdfTextInstance`, ending in the glyph style row at 10). What a run of outlined or distance-field glyphs shares (colours, outline, shadow, paper) is one 96-byte `GlyphStyle` row in a storage buffer, group 2 of those two pipelines: per-run glyph data goes in the row, not in an attribute.
 
 **QuadInstance:** 168 bytes on the CPU side; the GPU sees a 68-byte `CompactInstance` plus a 128-byte `InstanceStyle` row per distinct appearance. For additional per-instance data, extend `InstanceStyle` (as `exposure` and `opacity` do); for per-material data, prefer storage buffers (follow `material_id` → `MaterialCache` pattern).
 
@@ -389,12 +389,12 @@ A test written on one GPU is not done until it has passed on another.
 incomplete, and passing assertions are not the same as looking right: open the
 review page and inspect what moved. Don't trust that "it runs."
 
-#### Spring Physics Stability
+#### Springs Are Exact
 
-Springs must converge at any reasonable framerate (20–240 fps). The `spring_step` function uses sub-stepping to maintain stability with large dt or high stiffness. When modifying spring physics or adding new spring-driven features, run the convergence proptest which verifies stability across multiple framerates:
+A spring is solved in closed form (`math/spring.rs`): `spring_step` evaluates where the spring is `dt` later, in every damping regime, from the position and velocity it is given. One spring therefore traces one curve at any frame rate, and a retargeted spring carries on from where it was. Never integrate a spring step by step. A spring is described by `Transition::spring(duration, bounce)`. After touching spring code or adding a spring-driven feature, run the spring tests, which check every frame against the closed form in f64:
 
 ```bash
-cargo test spring_step_converges  # Tests 20/30/60/120/240 fps, stiffness 50-1000
+cargo test --features testing --lib math::spring  # 20/30/60/120/240 fps, every damping regime
 ```
 
 ### Performance Design

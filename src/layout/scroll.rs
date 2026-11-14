@@ -20,9 +20,11 @@
 //! ```
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use web_time::Instant;
 
+use crate::api::Transition;
 use crate::api::events::{ScrollEvent, ScrollPhase};
 use crate::layout::Rect;
 use crate::math::spring_step;
@@ -61,6 +63,12 @@ pub const DECELERATION_FAST: f32 = 0.99;
 /// Coefficient for rubber-band overscroll resistance during active input.
 /// From Apple's UIScrollView implementation.
 pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
+
+/// The spring an animated scroll-to rides to its target.
+const SCROLL_TO_SPRING: Transition = Transition::spring(Duration::from_millis(440), 0.0);
+
+/// The spring an overscrolled edge returns in-bounds on.
+const BOUNCE_BACK_SPRING: Transition = Transition::spring(Duration::from_millis(360), 0.0);
 
 /// Sensitivity multiplier for edge glow intensity.
 /// Higher = glow appears faster from small overscroll amounts.
@@ -515,10 +523,8 @@ impl AxisState {
 
         // Animated scroll-to target takes priority over everything else
         if let Some(target) = self.scroll_target {
-            // Smooth spring animation toward target
-            // stiffness=200, damping=1.0 gives a ~0.35s smooth ease-out (Apple-like)
             (self.raw_offset, self.velocity) =
-                spring_step(self.raw_offset, self.velocity, target, 200.0, 1.0, dt);
+                spring_step(self.raw_offset, self.velocity, target, SCROLL_TO_SPRING, dt);
 
             // Settle when close enough
             if (self.raw_offset - target).abs() < 0.5 && self.velocity.abs() < 0.5 {
@@ -543,11 +549,16 @@ impl AxisState {
                         // The rubber-band formula compresses raw_offset nonlinearly,
                         // so springing raw_offset gives depth-dependent return times
                         // (deeper overscroll = slower return). Springing the display
-                        // offset directly gives consistent ~200ms snap-back regardless
-                        // of overscroll depth — matching Apple's UIScrollView.
+                        // offset directly gives the same snap-back at any depth,
+                        // matching Apple's UIScrollView.
                         let display_target = self.offset.clamp(0.0, max_scroll);
-                        (self.offset, self.velocity) =
-                            spring_step(self.offset, self.velocity, display_target, 300.0, 1.0, dt);
+                        (self.offset, self.velocity) = spring_step(
+                            self.offset,
+                            self.velocity,
+                            display_target,
+                            BOUNCE_BACK_SPRING,
+                            dt,
+                        );
 
                         // Settle when close enough
                         if (self.offset - display_target).abs() < 0.5 && self.velocity.abs() < 0.5 {

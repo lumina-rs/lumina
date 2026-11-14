@@ -343,6 +343,116 @@ fn batch_with_no_changes() {
     assert_eq!(run_count.get(), 1); // No additional runs
 }
 
+/// Stands in for the bug that stops a batch between two of its writes.
+fn value_that_panics(message: &'static str) -> i32 {
+    panic!("{message}")
+}
+
+/// Runs `f`, which has to panic, and returns the message it panicked with.
+fn panic_message_of(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .expect_err("the closure was meant to panic");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+/// Every `(x, y)` an effect made by [`record_pairs`] has run against.
+type SeenPairs = Rc<RefCell<Vec<(i32, i32)>>>;
+
+/// An effect recording each `(x, y)` it runs against, with what it recorded.
+fn record_pairs(x: &Signal<i32>, y: &Signal<i32>) -> (Effect, SeenPairs) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let effect = Effect::new({
+        let (x, y, seen) = (x.clone(), y.clone(), seen.clone());
+        move || seen.borrow_mut().push((x.get(), y.get()))
+    });
+    (effect, seen)
+}
+
+#[test]
+fn batch_whose_closure_panics_runs_no_effect() {
+    let x = Signal::new(0);
+    let y = Signal::new(0);
+    let (_effect, seen) = record_pairs(&x, &y);
+
+    let message = panic_message_of(|| {
+        batch(|| {
+            x.set(1);
+            y.set(value_that_panics("between the writes"));
+        });
+    });
+
+    assert_eq!(message, "between the writes");
+    // (1, 0) is the half-made pair, and nothing ran against it.
+    assert_eq!(*seen.borrow(), [(0, 0)]);
+}
+
+#[test]
+fn effects_marked_by_a_panicked_batch_run_with_the_next_transaction() {
+    let x = Signal::new(0);
+    let y = Signal::new(0);
+    let (_effect, seen) = record_pairs(&x, &y);
+
+    let _ = panic_message_of(|| {
+        batch(|| {
+            x.set(1);
+            y.set(value_that_panics("between the writes"));
+        });
+    });
+    assert_eq!(*seen.borrow(), [(0, 0)]);
+
+    // The batch closed: a write is its own transaction again, and its flush
+    // takes the effect the batch left queued. Were the depth still raised,
+    // this write would be deferred for good.
+    let unrelated = Signal::new(0);
+    unrelated.set(1);
+    assert_eq!(*seen.borrow(), [(0, 0), (1, 0)]);
+}
+
+#[test]
+fn panic_in_an_inner_batch_leaves_the_outer_one_open() {
+    let x = Signal::new(0);
+    let y = Signal::new(0);
+    let (_effect, seen) = record_pairs(&x, &y);
+
+    batch(|| {
+        let _ = panic_message_of(|| {
+            batch(|| {
+                x.set(1);
+                y.set(value_that_panics("in the inner batch"));
+            });
+        });
+        x.set(2);
+        assert_eq!(*seen.borrow(), [(0, 0)], "the outer batch still defers");
+    });
+
+    assert_eq!(*seen.borrow(), [(0, 0), (2, 0)]);
+}
+
+#[test]
+fn panic_in_a_batch_is_the_one_that_propagates() {
+    // An effect that would itself panic on the half-made state: were it run
+    // on the batch's way out, its panic would replace the closure's and the
+    // report would name the wrong bug.
+    let x = Signal::new(0);
+    let _effect = Effect::new({
+        let x = x.clone();
+        move || assert_ne!(x.get(), 1, "the effect's panic")
+    });
+
+    let message = panic_message_of(|| {
+        batch(|| {
+            x.set(1);
+            let _ = value_that_panics("the closure's panic");
+        });
+    });
+
+    assert_eq!(message, "the closure's panic");
+}
+
 #[test]
 fn effect_retracks_dynamic_dependencies() {
     // Simulates a UI where the build function conditionally reads different

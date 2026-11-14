@@ -20,7 +20,7 @@
 //! let mut recorder = PhysicsRecorder::new();
 //! let mut button_scale = Spring1D::new(1.0);
 //!
-//! let scale_id = recorder.register_1d("button_scale", 180.0, 1.0);
+//! let scale_id = recorder.register_1d("button_scale", button_scale.transition);
 //!
 //! // Start recording
 //! recorder.toggle();
@@ -43,6 +43,8 @@
 //! ```
 
 use std::time::{Duration, Instant};
+
+use crate::api::Transition;
 
 /// Maximum springs that can be tracked simultaneously.
 pub const MAX_SPRINGS: usize = 64;
@@ -71,10 +73,10 @@ impl Default for RecorderConfig {
 pub struct SpringInfo {
     /// Display name for the spring
     pub name: String,
-    /// Stiffness (stored here since it rarely changes)
-    pub stiffness: f32,
-    /// Damping (stored here since it rarely changes)
-    pub damping: f32,
+    /// The spring's duration in seconds
+    pub duration: f32,
+    /// The spring's bounce
+    pub bounce: f32,
     /// Whether this is a 2D spring
     pub is_2d: bool,
 }
@@ -335,25 +337,22 @@ impl PhysicsRecorder {
     }
 
     /// Register a 1D spring for tracking. Returns the spring index.
-    pub fn register_1d(&mut self, name: impl Into<String>, stiffness: f32, damping: f32) -> usize {
-        let index = self.registry.len();
-        self.registry.push(SpringInfo {
-            name: name.into(),
-            stiffness,
-            damping,
-            is_2d: false,
-        });
-        index
+    pub fn register_1d(&mut self, name: impl Into<String>, transition: Transition) -> usize {
+        self.register(name.into(), transition, false)
     }
 
     /// Register a 2D spring for tracking. Returns the spring index.
-    pub fn register_2d(&mut self, name: impl Into<String>, stiffness: f32, damping: f32) -> usize {
+    pub fn register_2d(&mut self, name: impl Into<String>, transition: Transition) -> usize {
+        self.register(name.into(), transition, true)
+    }
+
+    fn register(&mut self, name: String, transition: Transition, is_2d: bool) -> usize {
         let index = self.registry.len();
         self.registry.push(SpringInfo {
-            name: name.into(),
-            stiffness,
-            damping,
-            is_2d: true,
+            name,
+            duration: transition.duration().as_secs_f32(),
+            bounce: transition.bounce(),
+            is_2d,
         });
         index
     }
@@ -781,29 +780,29 @@ mod tests {
     #[test]
     fn register_1d_returns_sequential_indices() {
         let mut recorder = PhysicsRecorder::new();
-        assert_eq!(recorder.register_1d("scale", 180.0, 1.0), 0);
-        assert_eq!(recorder.register_1d("opacity", 200.0, 0.9), 1);
-        assert_eq!(recorder.register_1d("rotation", 150.0, 1.0), 2);
+        assert_eq!(recorder.register_1d("scale", Transition::SMOOTH), 0);
+        assert_eq!(recorder.register_1d("opacity", Transition::BOUNCY), 1);
+        assert_eq!(recorder.register_1d("rotation", Transition::GENTLE), 2);
         assert_eq!(recorder.spring_count(), 3);
     }
 
     #[test]
     fn register_2d_returns_sequential_indices() {
         let mut recorder = PhysicsRecorder::new();
-        assert_eq!(recorder.register_2d("position", 180.0, 1.0), 0);
-        assert_eq!(recorder.register_2d("offset", 200.0, 0.9), 1);
+        assert_eq!(recorder.register_2d("position", Transition::SMOOTH), 0);
+        assert_eq!(recorder.register_2d("offset", Transition::BOUNCY), 1);
         assert_eq!(recorder.spring_count(), 2);
     }
 
     #[test]
     fn spring_info_retrieval() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test_spring", 180.0, 1.0);
+        recorder.register_1d("test_spring", Transition::BOUNCY);
 
         let info = recorder.spring_info(0).unwrap();
         assert_eq!(info.name, "test_spring");
-        assert_eq!(info.stiffness, 180.0);
-        assert_eq!(info.damping, 1.0);
+        assert_eq!(info.duration, 0.3);
+        assert_eq!(info.bounce, 0.3);
         assert!(!info.is_2d);
     }
 
@@ -874,7 +873,7 @@ mod tests {
     #[test]
     fn record_when_disabled_is_noop() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
 
         recorder.record(0.5, |_| SpringSnapshot::from_1d(1.0, 0.0, 1.0, false));
         assert_eq!(recorder.frame_count(), 0);
@@ -883,7 +882,7 @@ mod tests {
     #[test]
     fn record_when_enabled_adds_frames() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
         recorder.toggle();
 
         // Record with no rate limiting for test
@@ -896,7 +895,7 @@ mod tests {
     #[test]
     fn zero_sample_rate_samples_every_call() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
         recorder.toggle();
         recorder.config_mut().sample_rate = 0;
 
@@ -929,7 +928,7 @@ mod tests {
     #[test]
     fn scrub_sets_proportional_position() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
 
         // Manually set up some frames to test scrubbing
         recorder.frames[0].timestamp_ms = 0;
@@ -991,7 +990,7 @@ mod tests {
     #[test]
     fn ring_buffer_wraps() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
 
         // Simulate filling past MAX_FRAMES
         recorder.total_frames = MAX_FRAMES + 100;
@@ -1074,7 +1073,7 @@ mod tests {
     #[test]
     fn export_creates_valid_data() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
 
         recorder.frames[0].timestamp_ms = 0;
         recorder.frames[0].spring_count = 1;
@@ -1095,8 +1094,8 @@ mod tests {
         let data = RecordingExport {
             springs: vec![SpringInfo {
                 name: "imported".to_string(),
-                stiffness: 200.0,
-                damping: 0.8,
+                duration: 0.45,
+                bounce: 0.2,
                 is_2d: false,
             }],
             frames: vec![PhysicsFrame {
@@ -1119,8 +1118,8 @@ mod tests {
     #[test]
     fn export_import_roundtrip() {
         let mut recorder1 = PhysicsRecorder::new();
-        recorder1.register_1d("spring_a", 180.0, 1.0);
-        recorder1.register_2d("spring_b", 200.0, 0.9);
+        recorder1.register_1d("spring_a", Transition::SMOOTH);
+        recorder1.register_2d("spring_b", Transition::BOUNCY);
 
         recorder1.frames[0].timestamp_ms = 0;
         recorder1.frames[0].alpha = 0.0;
@@ -1152,7 +1151,7 @@ mod tests {
     #[test]
     fn clear_resets_state() {
         let mut recorder = PhysicsRecorder::new();
-        recorder.register_1d("test", 180.0, 1.0);
+        recorder.register_1d("test", Transition::SMOOTH);
         recorder.toggle();
         recorder.seek(100);
 

@@ -474,6 +474,7 @@ mod tests {
             font_size: 16.0,
             line_height: 20.0,
             color: [1.0, 1.0, 1.0, 1.0],
+            paper: None,
             overflow: crate::api::text_content::TextOverflow::Clip,
             clip_bounds: Some([4.0, 6.0, 50.0, 20.0]),
             shadow: None,

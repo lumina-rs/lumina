@@ -15,13 +15,20 @@
 //!
 //! Recordings are saved to `.lumina/recordings/` which is gitignored by default.
 
+use std::time::Duration;
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::math::Spring1D;
 use lumina::tools::{PhysicsRecorder, SpringSnapshot, TimelineHit, TimelineOverlay};
-use lumina::{Color, Quad};
+use lumina::{Color, Quad, Transition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
+
+/// The spring a box's hover scale rides: a little bounce.
+const SCALE_SPRING: Transition = Transition::spring(Duration::from_millis(470), 0.2);
+/// The spring a box's press offset rides.
+const OFFSET_SPRING: Transition = Transition::spring(Duration::from_millis(440), 0.0);
 
 // ============================================================================
 // Animated Box
@@ -44,8 +51,8 @@ impl AnimatedBox {
             base_y: y,
             size,
             color,
-            scale_spring: Spring1D::new(1.0).configure(180.0, 0.8),
-            offset_spring: Spring1D::new(0.0).configure(200.0, 1.0),
+            scale_spring: Spring1D::new(1.0).configure(SCALE_SPRING),
+            offset_spring: Spring1D::new(0.0).configure(OFFSET_SPRING),
         }
     }
 
@@ -119,8 +126,8 @@ impl RecorderApp {
 
         // Register springs for tracking (6 boxes * 2 springs each)
         for i in 0..6 {
-            recorder.register_1d(format!("box{}_scale", i), 180.0, 0.8);
-            recorder.register_1d(format!("box{}_offset", i), 200.0, 1.0);
+            recorder.register_1d(format!("box{}_scale", i), SCALE_SPRING);
+            recorder.register_1d(format!("box{}_offset", i), OFFSET_SPRING);
         }
 
         Self {

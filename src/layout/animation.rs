@@ -67,10 +67,9 @@ pub struct ViewAnimationState {
 impl ViewAnimationState {
     /// Creates a new animation state with per-state transitions.
     ///
-    /// Each transition configures the spring physics (stiffness, damping)
-    /// for that particular state's animation.
+    /// Each transition is the spring that state's animation runs on.
     pub fn new(t: StateTransitions) -> Self {
-        let spring = |t: Transition| Spring1D::new(0.0).configure(t.stiffness, t.damping);
+        let spring = |t: Transition| Spring1D::new(0.0).configure(t);
         Self {
             hover: spring(t.hover),
             focused: spring(t.focused),
@@ -86,22 +85,15 @@ impl ViewAnimationState {
         Self::new(StateTransitions::uniform(transition))
     }
 
-    /// Re-configures the springs whose transition changed, keeping position
-    /// and velocity so a spring mid-flight continues under the new physics
-    /// rather than restarting.
+    /// Re-configures the springs, keeping position and velocity so a spring
+    /// mid-flight continues under the new physics rather than restarting.
     pub fn retune(&mut self, t: StateTransitions) {
-        let retune = |spring: &mut Spring1D, t: Transition| {
-            if spring.stiffness != t.stiffness || spring.damping != t.damping {
-                spring.stiffness = t.stiffness;
-                spring.damping = t.damping;
-            }
-        };
-        retune(&mut self.hover, t.hover);
-        retune(&mut self.focused, t.focused);
-        retune(&mut self.selected, t.selected);
-        retune(&mut self.pressed, t.pressed);
-        retune(&mut self.disabled, t.disabled);
-        retune(&mut self.value, t.value);
+        self.hover.transition = t.hover;
+        self.focused.transition = t.focused;
+        self.selected.transition = t.selected;
+        self.pressed.transition = t.pressed;
+        self.disabled.transition = t.disabled;
+        self.value.transition = t.value;
     }
 
     /// Updates all springs with the given delta time.
@@ -246,11 +238,12 @@ mod tests {
             value: Transition::SMOOTH,
         });
 
-        assert_eq!(state.hover.stiffness, 630.0);
-        assert_eq!(state.focused.stiffness, 1750.0);
-        assert_eq!(state.selected.stiffness, 440.0);
-        assert_eq!(state.pressed.stiffness, 15800.0);
-        assert_eq!(state.disabled.stiffness, 250.0);
+        assert_eq!(state.hover.transition, Transition::SMOOTH);
+        assert_eq!(state.focused.transition, Transition::SNAPPY);
+        assert_eq!(state.selected.transition, Transition::BOUNCY);
+        assert_eq!(state.pressed.transition, Transition::INSTANT);
+        assert_eq!(state.disabled.transition, Transition::GENTLE);
+        assert_eq!(state.value.transition, Transition::SMOOTH);
     }
 
     #[test]
@@ -269,11 +262,10 @@ mod tests {
             ..StateTransitions::uniform(Transition::SMOOTH)
         });
 
-        assert_eq!(state.hover.stiffness, Transition::BOUNCY.stiffness);
-        assert_eq!(state.hover.damping, Transition::BOUNCY.damping);
+        assert_eq!(state.hover.transition, Transition::BOUNCY);
         assert_eq!(state.hover.position(), position);
         assert_eq!(state.hover.velocity, velocity);
-        assert_eq!(state.focused.stiffness, Transition::SMOOTH.stiffness);
+        assert_eq!(state.focused.transition, Transition::SMOOTH);
     }
 
     #[test]

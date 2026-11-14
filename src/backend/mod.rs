@@ -88,6 +88,7 @@ pub mod blue_noise;
 pub mod buffers;
 pub mod cursors;
 mod frame_scene;
+pub mod glyph_style_buffer;
 pub mod gradients;
 #[cfg(feature = "hdr")]
 pub mod hdr_resolve;
@@ -119,6 +120,7 @@ pub mod web;
 pub use allocate::{DeviceLimit, OverDeviceLimit};
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
+pub use glyph_style_buffer::{GlyphStyle, GlyphStyleBuffer};
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientStop,
     GradientTile, GradientType,

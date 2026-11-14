@@ -300,7 +300,7 @@ pub const fn srgb_u8_to_linear(v: u8) -> f32 {
 ///
 /// Follows the IEC 61966-2-1 standard sRGB transfer function.
 #[inline]
-fn srgb_f32_to_linear(s: f32) -> f32 {
+pub(crate) fn srgb_f32_to_linear(s: f32) -> f32 {
     if s <= 0.04045 {
         s / 12.92
     } else {
@@ -312,7 +312,7 @@ fn srgb_f32_to_linear(s: f32) -> f32 {
 /// [`srgb_f32_to_linear`], on the same curve, so values outside 0.0–1.0
 /// come back as they went in.
 #[inline]
-fn linear_to_srgb_f32(c: f32) -> f32 {
+pub(crate) fn linear_to_srgb_f32(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
     } else {

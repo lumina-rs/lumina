@@ -26,6 +26,42 @@ use cosmic_text::{CacheKey, Placement};
 
 use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
 
+/// What the atlas keeps a glyph's pixels under: the glyph as cosmic-text
+/// keys it (its font, size, place between pixels and hinting) and how far
+/// its outline is moved outward. A thickened raster of a glyph is different
+/// pixels from a plain one, so the two are held apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlyphKey {
+    /// The glyph, its size and its place between pixels.
+    pub glyph: CacheKey,
+    dilation_bits: u32,
+}
+
+impl GlyphKey {
+    /// The key of `glyph` with every edge of its outline moved outward by
+    /// `dilation` device pixels. A distance that is not above zero moves
+    /// nothing.
+    pub fn new(glyph: CacheKey, dilation: f32) -> Self {
+        let dilation = if dilation > 0.0 { dilation } else { 0.0 };
+        Self {
+            glyph,
+            dilation_bits: dilation.to_bits(),
+        }
+    }
+
+    /// How far, in device pixels, the glyph's outline is moved outward.
+    pub fn dilation(&self) -> f32 {
+        f32::from_bits(self.dilation_bits)
+    }
+}
+
+/// A glyph drawn as its outline has it.
+impl From<CacheKey> for GlyphKey {
+    fn from(glyph: CacheKey) -> Self {
+        Self::new(glyph, 0.0)
+    }
+}
+
 /// Where a glyph sits in an atlas, in texels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlyphLocation {
@@ -263,7 +299,7 @@ pub struct GlyphAtlas {
     device: wgpu::Device,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
-    packer: ShelfPacker<CacheKey, Bearing>,
+    packer: ShelfPacker<GlyphKey, Bearing>,
 }
 
 impl GlyphAtlas {
@@ -353,7 +389,7 @@ impl GlyphAtlas {
     }
 
     /// Looks up a cached glyph, keeping it resident for the current frame.
-    pub fn get(&mut self, key: &CacheKey) -> Option<AtlasGlyph> {
+    pub fn get(&mut self, key: &GlyphKey) -> Option<AtlasGlyph> {
         self.packer
             .get(key)
             .map(|(location, &bearing)| AtlasGlyph::new(location, bearing))
@@ -391,7 +427,7 @@ impl GlyphAtlas {
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
-        key: CacheKey,
+        key: GlyphKey,
         placement: Placement,
         data: &[u8],
     ) -> Result<AtlasGlyph, AtlasError> {
@@ -500,6 +536,31 @@ impl GlyphAtlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn glyph() -> CacheKey {
+        let weight = cosmic_text::fontdb::Weight::NORMAL;
+        let flags = cosmic_text::CacheKeyFlags::empty();
+        CacheKey::new(Default::default(), 7, 16.0, (0.0, 0.0), weight, flags).0
+    }
+
+    #[test]
+    fn a_dilated_glyph_is_keyed_apart_from_a_plain_one() {
+        let plain = GlyphKey::from(glyph());
+        assert_eq!(plain.dilation(), 0.0);
+        assert_eq!(plain, GlyphKey::new(glyph(), 0.0));
+        let thick = GlyphKey::new(glyph(), 0.25);
+        assert_eq!(thick.dilation(), 0.25);
+        assert_ne!(thick, plain);
+        assert_ne!(thick, GlyphKey::new(glyph(), 0.2));
+    }
+
+    #[test]
+    fn a_distance_that_moves_nothing_is_the_plain_key() {
+        let plain = GlyphKey::from(glyph());
+        for distance in [-0.0, -0.25, f32::NAN] {
+            assert_eq!(GlyphKey::new(glyph(), distance), plain, "{distance}");
+        }
+    }
 
     #[test]
     fn a_location_reads_as_its_texel_rectangle() {

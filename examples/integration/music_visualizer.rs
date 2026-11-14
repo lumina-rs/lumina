@@ -27,6 +27,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use web_time::Instant;
 
@@ -38,7 +39,7 @@ use lumina::compositor::{
 use lumina::engine::Engine;
 use lumina::math::spring_step;
 use lumina::{
-    CLASSIC_STAR_RATIO, DecideInputs, FramePacer, Pace, Quad, Rotation3D, Shape, Style,
+    CLASSIC_STAR_RATIO, DecideInputs, FramePacer, Pace, Quad, Rotation3D, Shape, Style, Transition,
     TriangleDirection,
 };
 use winit::application::ApplicationHandler;
@@ -194,13 +195,22 @@ impl AudioSimulator {
             }
         };
 
-        (self.bass, self.bass_vel) = spring_step(self.bass, self.bass_vel, tb, 180.0, 0.75, dt);
-        (self.mids, self.mids_vel) = spring_step(self.mids, self.mids_vel, tm, 150.0, 0.8, dt);
-        (self.highs, self.highs_vel) = spring_step(self.highs, self.highs_vel, th, 220.0, 0.7, dt);
+        let follow = |level, velocity, target, millis, bounce| {
+            spring_step(
+                level,
+                velocity,
+                target,
+                Transition::spring(Duration::from_millis(millis), bounce),
+                dt,
+            )
+        };
+        (self.bass, self.bass_vel) = follow(self.bass, self.bass_vel, tb, 470, 0.25);
+        (self.mids, self.mids_vel) = follow(self.mids, self.mids_vel, tm, 510, 0.2);
+        (self.highs, self.highs_vel) = follow(self.highs, self.highs_vel, th, 420, 0.3);
 
         let target_energy = (self.bass * 0.5 + self.mids * 0.3 + self.highs * 0.2).clamp(0.0, 1.0);
         (self.energy, self.energy_vel) =
-            spring_step(self.energy, self.energy_vel, target_energy, 60.0, 0.9, dt);
+            follow(self.energy, self.energy_vel, target_energy, 810, 0.1);
     }
 
     fn bass(&self) -> f32 {
@@ -376,8 +386,7 @@ impl OrbitalParticle {
                     self.distance,
                     self.radial_velocity,
                     target_dist,
-                    100.0,
-                    0.85,
+                    Transition::spring(Duration::from_millis(630), 0.15),
                     dt,
                 );
                 self.size = self.base_size * (1.0 + audio_level * 0.4);
@@ -392,8 +401,7 @@ impl OrbitalParticle {
                     self.distance,
                     self.radial_velocity,
                     target_dist,
-                    200.0,
-                    0.7,
+                    Transition::spring(Duration::from_millis(440), 0.3),
                     dt,
                 );
                 self.size = self.base_size * (1.0 + audio_level * 0.6);
@@ -542,8 +550,9 @@ impl WanderingParticle {
         self.target_vy = noise_angle.sin() * speed;
 
         // Smooth velocity with springs
-        (self.vx, _) = spring_step(self.vx, 0.0, self.target_vx, 30.0, 0.9, dt);
-        (self.vy, _) = spring_step(self.vy, 0.0, self.target_vy, 30.0, 0.9, dt);
+        let drift = Transition::spring(Duration::from_millis(1150), 0.1);
+        (self.vx, _) = spring_step(self.vx, 0.0, self.target_vx, drift, dt);
+        (self.vy, _) = spring_step(self.vy, 0.0, self.target_vy, drift, dt);
 
         self.x += self.vx * dt;
         self.y += self.vy * dt;

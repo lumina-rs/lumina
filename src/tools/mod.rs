@@ -77,7 +77,7 @@
 //! let mut button_scale = Spring1D::new(1.0);
 //!
 //! // Register springs to track
-//! let scale_id = recorder.register_1d("button_scale", 180.0, 1.0);
+//! let scale_id = recorder.register_1d("button_scale", button_scale.transition);
 //!
 //! // Start recording
 //! recorder.toggle();

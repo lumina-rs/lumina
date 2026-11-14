@@ -48,6 +48,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use glam::Vec2;
 
+use crate::api::Transition;
 use crate::math::Spring;
 
 /// Thread-safe cursor position using atomic operations.
@@ -169,7 +170,7 @@ impl CursorPosition {
 /// Cursor-driven lighting (`LightingMode::Cursor`) normally tracks the pointer
 /// rigidly. For Liquid Glass surfaces the highlight should trail the pointer
 /// slightly, reading as fluid mass and surface tension. `SmoothedCursor` runs
-/// the raw position through a critically-damped spring once per frame; every
+/// the raw position through a spring once per frame; every
 /// render pass in that frame sees the same smoothed position.
 ///
 /// Enabled on the compositor via
@@ -188,14 +189,11 @@ impl SmoothedCursor {
     /// frame glides the highlight toward the pointer instead of teleporting.
     const MAX_STEP: f32 = 0.1;
 
-    /// Creates a smoother with the given spring parameters.
-    ///
-    /// `stiffness` and `damping` follow the same convention as
-    /// [`Transition`](crate::Transition): damping 1.0 is critically damped,
-    /// below 1.0 overshoots (the highlight "sloshes" past the pointer).
-    pub fn new(stiffness: f32, damping: f32) -> Self {
+    /// Creates a smoother that trails the pointer on `transition`. One with
+    /// bounce overshoots: the highlight "sloshes" past the pointer.
+    pub fn new(transition: Transition) -> Self {
         Self {
-            spring: Spring::new(Vec2::ZERO).configure(stiffness, damping),
+            spring: Spring::new(Vec2::ZERO).configure(transition),
             last_time: None,
         }
     }
@@ -396,14 +394,14 @@ mod tests {
 
     #[test]
     fn smoothed_cursor_first_sample_snaps_to_raw() {
-        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        let mut smoother = SmoothedCursor::new(Transition::SMOOTH);
         let (x, y) = smoother.sample(300.0, 400.0, 0.0);
         assert_eq!((x, y), (300.0, 400.0));
     }
 
     #[test]
     fn smoothed_cursor_lags_behind_a_jump() {
-        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        let mut smoother = SmoothedCursor::new(Transition::SMOOTH);
         smoother.sample(0.0, 0.0, 0.0);
         // Cursor jumps 100px; one 60fps frame later the highlight has moved
         // toward it but not caught up.
@@ -414,7 +412,7 @@ mod tests {
 
     #[test]
     fn smoothed_cursor_converges_to_stationary_target() {
-        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        let mut smoother = SmoothedCursor::new(Transition::SMOOTH);
         smoother.sample(0.0, 0.0, 0.0);
         let mut pos = (0.0, 0.0);
         for frame in 1..=120 {
@@ -428,7 +426,7 @@ mod tests {
 
     #[test]
     fn smoothed_cursor_same_timestamp_does_not_restep() {
-        let mut smoother = SmoothedCursor::new(630.0, 1.0);
+        let mut smoother = SmoothedCursor::new(Transition::SMOOTH);
         smoother.sample(0.0, 0.0, 0.0);
         let first = smoother.sample(100.0, 0.0, 1.0 / 60.0);
         // Second pass in the same frame: identical position.
@@ -438,13 +436,13 @@ mod tests {
 
     #[test]
     fn smoothed_cursor_clamps_hitched_frames() {
-        let mut fast = SmoothedCursor::new(630.0, 1.0);
+        let mut fast = SmoothedCursor::new(Transition::SMOOTH);
         fast.sample(0.0, 0.0, 0.0);
         // A 5-second stall steps the spring by at most MAX_STEP, so the
         // highlight glides in over subsequent frames instead of teleporting.
         let (x, _) = fast.sample(100.0, 0.0, 5.0);
 
-        let mut reference = SmoothedCursor::new(630.0, 1.0);
+        let mut reference = SmoothedCursor::new(Transition::SMOOTH);
         reference.sample(0.0, 0.0, 0.0);
         let (rx, _) = reference.sample(100.0, 0.0, f64::from(SmoothedCursor::MAX_STEP));
 

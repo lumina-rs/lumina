@@ -59,6 +59,7 @@ fn label<'c>(builder: TextBuilder<'c>) -> TextBuilder<'c> {
 fn harness(width: u32, height: u32, scale: f32) -> CompositorTestHarness {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(width, height)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
     harness.compositor_mut().set_scale_factor(scale);
     harness
 }

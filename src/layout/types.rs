@@ -779,6 +779,13 @@ pub struct PositionedText {
     pub line_height: f32,
     /// Text color as [r, g, b, a]
     pub color: [f32; 4],
+    /// The solid colour behind the text, linear RGB, where it is known: on a
+    /// tree's walk, what its ancestors' fills leave there. `None` where the
+    /// text sits on no one colour (a gradient, an image, glass, or nothing
+    /// the tree painted), and a paper is then assumed from the ink. Read
+    /// only where the target blends in linear light, to give the text the
+    /// weight a blend of encoded values gives it.
+    pub paper: Option<[f32; 3]>,
     /// Overflow mode for this text
     pub overflow: TextOverflow,
     /// Clip bounds [x, y, width, height] for rendering, if applicable
@@ -1315,6 +1322,7 @@ mod tests {
             font_size: 14.0,
             line_height: 16.8,
             color: [1.0, 1.0, 1.0, 1.0],
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,
@@ -1436,6 +1444,9 @@ pub struct TraversalContext<'a> {
     pub filter: Option<&'a FilterRegion>,
     /// Inherited text color cascading through ancestors.
     pub inherited_text_color: Option<Color>,
+    /// The solid colour the ancestors' fills leave behind this view, linear
+    /// RGB, where they leave one (see [`PositionedText::paper`]).
+    pub paper: Option<[f32; 3]>,
     /// Key of the nearest `Overflow::Scroll` ancestor.
     pub scroll_key: Option<&'a str>,
     /// Whether to apply render transforms (scale, opacity, translation).

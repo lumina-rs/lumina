@@ -60,6 +60,7 @@ fn overlay_layer_label() -> PositionedText {
         font_size: 32.0,
         line_height: 1.2,
         color: [1.0, 1.0, 1.0, 1.0],
+        paper: None,
         overflow: lumina::api::text_content::TextOverflow::Clip,
         clip_bounds: None,
         shadow: None,
@@ -115,12 +116,17 @@ fn overlay_layer_quads_and_text_draw_above_tree_overlays() {
     let frame = Frame::new(render(&groups, vec![overlay_layer_label()]), W, H);
     frame.capture("clipped_layer_overlay/badge_and_label");
 
-    // The label alone, white over black, stores its coverage.
+    // The label alone, white over black with that paper stated, stores its
+    // coverage as the byte.
     let black_floor = ClippedQuadGroup {
         quads: vec![solid([0, 0, W, H], 0.0, Color::BLACK)],
         ..Default::default()
     };
-    let mask = Frame::new(render(&[black_floor], vec![overlay_layer_label()]), W, H);
+    let on_black = PositionedText {
+        paper: Some([0.0; 3]),
+        ..overlay_layer_label()
+    };
+    let mask = Frame::new(render(&[black_floor], vec![on_black]), W, H);
 
     let rect = |r: [u32; 4]| r.map(|v| v as f32);
     // Layers listed in the order the phases draw them.

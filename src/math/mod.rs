@@ -11,11 +11,13 @@
 //! - 3D to 2D projection for game UI
 //! - Quaternion math for 3D rotations
 //! - SDF functions (Rust mirrors of WGSL shaders for correctness testing)
+//! - The coverage text blends with on a target that mixes light
 
 pub mod animation_events;
 mod blur;
 pub mod color_difference;
 pub mod corner_radius;
+pub mod glyph_dilation;
 pub mod hdr_transfer;
 pub mod keyframe;
 pub mod material;
@@ -24,6 +26,7 @@ pub mod projection;
 pub mod quaternion;
 pub mod sdf;
 mod spring;
+pub mod text_blend;
 pub mod timing;
 pub mod transform;
 

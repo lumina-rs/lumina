@@ -6138,23 +6138,23 @@ fn init_resolves_view_transitions_against_the_ambient_default() {
     let mut ctx = InteractionContext::new();
     ctx.init_animations_from_tree(&tree, Transition::GENTLE);
 
-    let stiffness = |key: &str| {
+    let hover_and_pressed = |key: &str| {
         let anim = ctx.get_animation(key).expect("animation");
-        (anim.hover.stiffness, anim.pressed.stiffness)
+        (anim.hover.transition, anim.pressed.transition)
     };
     assert_eq!(
-        stiffness("ambient"),
-        (Transition::GENTLE.stiffness, Transition::GENTLE.stiffness),
+        hover_and_pressed("ambient"),
+        (Transition::GENTLE, Transition::GENTLE),
         "a view without a transition follows the ambient default"
     );
     assert_eq!(
-        stiffness("own"),
-        (Transition::SNAPPY.stiffness, Transition::SNAPPY.stiffness),
+        hover_and_pressed("own"),
+        (Transition::SNAPPY, Transition::SNAPPY),
         "a view's own transition overrides the ambient default for every state"
     );
     assert_eq!(
-        stiffness("state"),
-        (Transition::INSTANT.stiffness, Transition::SNAPPY.stiffness),
+        hover_and_pressed("state"),
+        (Transition::INSTANT, Transition::SNAPPY),
         "a per-state transition overrides the view's own for that state only"
     );
 }
@@ -6180,12 +6180,12 @@ fn changing_the_ambient_default_retunes_tracked_views_in_flight() {
     ctx.init_animations_from_tree(&tree, Transition::SNAPPY);
 
     let after = &ctx.get_animation("ambient").unwrap().hover;
-    assert_eq!(after.stiffness, Transition::SNAPPY.stiffness, "retuned");
+    assert_eq!(after.transition, Transition::SNAPPY, "retuned");
     assert_eq!(after.position(), before.position(), "position kept");
     assert_eq!(after.velocity, before.velocity, "velocity kept");
     assert_eq!(
-        ctx.get_animation("own").unwrap().hover.stiffness,
-        Transition::SNAPPY.stiffness,
+        ctx.get_animation("own").unwrap().hover.transition,
+        Transition::SNAPPY,
         "a view's own transition is untouched by the ambient change"
     );
 }
@@ -14830,4 +14830,90 @@ fn a_pressed_state_replaces_the_hovers_adjustments() {
         .apply(&mut halfway);
     assert_eq!(halfway.background, base);
     assert!((halfway.opacity - 0.65).abs() < 1e-6, "{}", halfway.opacity);
+}
+
+/// The paper each label of `root` is drawn over, by its text.
+fn papers(root: View) -> Vec<(String, Option<[f32; 3]>)> {
+    let mut tree = ViewTree::new(root).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(400.0, 300.0, &mut measurer)
+        .unwrap();
+    tree.generate_positioned_text(None)
+        .into_iter()
+        .map(|text| (text.text, text.paper))
+        .collect()
+}
+
+fn label(text: &str) -> View {
+    View::new().text(text).font_size(14.0)
+}
+
+#[test]
+fn text_takes_the_nearest_solid_fill_under_it_as_its_paper() {
+    let blue = Color::rgb(0, 65, 184);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .background(Color::WHITE),
+        )
+        .child(label("on the window"))
+        .child(
+            View::new()
+                .style(Style::new().background(blue))
+                .child(View::new().child(label("on the button"))),
+        )
+        .child(label("on itself").style(Style::new().background(Color::BLACK)));
+    assert_eq!(
+        papers(root),
+        [
+            ("on the window".to_string(), Some([1.0; 3])),
+            ("on the button".to_string(), Some([blue.r, blue.g, blue.b])),
+            ("on itself".to_string(), Some([0.0; 3])),
+        ]
+    );
+}
+
+#[test]
+fn text_over_no_one_colour_has_no_paper() {
+    let root = View::new()
+        .style(Style::new().width(400.0).height(300.0))
+        .child(label("on nothing"))
+        .child(
+            View::new()
+                .style(Style::new().gradient(Color::RED, Color::BLUE))
+                .child(label("on a gradient"))
+                .child(
+                    View::new()
+                        .style(Style::new().background(Color::WHITE))
+                        .child(label("on a card over it")),
+                ),
+        );
+    assert_eq!(
+        papers(root),
+        [
+            ("on nothing".to_string(), None),
+            ("on a gradient".to_string(), None),
+            ("on a card over it".to_string(), Some([1.0; 3])),
+        ]
+    );
+}
+
+#[test]
+fn a_see_through_fill_tints_the_paper_under_its_text() {
+    let scrim = Color::linear(0.0, 0.0, 0.0, 0.5);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .background(Color::WHITE),
+        )
+        .child(
+            View::new()
+                .style(Style::new().background(scrim))
+                .child(label("on a scrim")),
+        );
+    assert_eq!(papers(root), [("on a scrim".to_string(), Some([0.5; 3]))]);
 }

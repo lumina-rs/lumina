@@ -55,6 +55,7 @@ pub struct TextBuilder<'c> {
     font_size: f32,
     line_height: f32,
     color: Color,
+    paper: Option<Color>,
     max_width: Option<f32>,
     scalable: bool,
     style: Option<TextStyle>,
@@ -81,6 +82,7 @@ impl<'c> TextBuilder<'c> {
             font_size: 16.0,
             line_height: 20.0,
             color: Color::WHITE,
+            paper: None,
             max_width: None,
             scalable: false,
             style: None,
@@ -149,6 +151,23 @@ impl<'c> TextBuilder<'c> {
     #[must_use]
     pub fn color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    /// States the solid colour the text is drawn over.
+    ///
+    /// Where the target blends in linear light (an sRGB or float format),
+    /// text drawn with the same coverage as on other targets comes out too
+    /// thin when dark on light and too heavy when light on dark. Knowing the
+    /// paper, the renderer gives it exactly the weight a blend of encoded
+    /// values gives it. Left unset, a paper is assumed from the text's
+    /// colour: right for black and white text, approximate for the rest.
+    /// Text placed by a [`ViewTree`](crate::layout::ViewTree) has its paper
+    /// stated for it wherever it sits on solid fills.
+    #[inline]
+    #[must_use]
+    pub fn paper(mut self, paper: Color) -> Self {
+        self.paper = Some(paper);
         self
     }
 
@@ -588,6 +607,7 @@ impl<'c> TextBuilder<'c> {
             font_size: self.font_size,
             line_height: self.line_height,
             color: self.color,
+            paper: self.paper,
             max_width: self.max_width,
             scalable: self.scalable,
             style: self.style,

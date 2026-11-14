@@ -286,6 +286,7 @@ mod tests {
             font_size,
             line_height: font_size * 1.2,
             color,
+            paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
             shadow: None,

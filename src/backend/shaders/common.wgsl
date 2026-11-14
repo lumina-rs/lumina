@@ -107,3 +107,70 @@ fn glyph_quad_corner(t: vec2<f32>, texels: vec2<f32>, resampled: bool) -> vec2<f
     let reach = select(vec2<f32>(0.0), 0.5 / max(texels, vec2<f32>(1.0)), resampled);
     return t * (1.0 + 2.0 * reach) - reach;
 }
+
+// ============================================================================
+// Text on a target that blends in linear light
+// ============================================================================
+//
+// A glyph's edge pixels are part ink and part paper. Every platform's text
+// mixes the two as encoded sRGB values; a target that blends in linear light
+// mixes them as light, which thins dark text and thickens light text. The
+// glyph shaders blend there with the coverage that stores what the encoded
+// mix would have. `math::text_blend` states the same function and tests it.
+
+// sRGB encode and decode (IEC 61966-2-1) of colours in 0 to 1.
+fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
+    let low = c * 12.92;
+    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, c <= vec3<f32>(0.0031308));
+}
+
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let low = c / 12.92;
+    let high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, low, c <= vec3<f32>(0.04045));
+}
+
+// How much each linear channel contributes to luminance (Rec. 709).
+const LUMINANCE_SHARE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// The coverage whose blend in linear light comes nearest the colour that
+// `coverage` of `ink` over `paper` gives when their encoded values are
+// blended; both colours linear, read clamped to 0 to 1. Exact between greys;
+// between colours, the nearest point on the line from paper to ink, each
+// channel weighed by its share of luminance. `paper.a` is how much of the
+// correction to apply: 1 for a paper that is known, less for one assumed
+// from the ink. An ink the colour of its paper keeps its coverage.
+fn gamma_matched_coverage(coverage: f32, ink: vec3<f32>, paper: vec4<f32>) -> f32 {
+    let ink_linear = clamp(ink, vec3<f32>(0.0), vec3<f32>(1.0));
+    let paper_linear = clamp(paper.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let mixed = mix(srgb_encode(paper_linear), srgb_encode(ink_linear), coverage);
+    let line = ink_linear - paper_linear;
+    let weighed = LUMINANCE_SHARE * line;
+    let length = dot(weighed, line);
+    let along = dot(weighed, srgb_decode(mixed) - paper_linear);
+    let matched = clamp(along / max(length, 1e-12), 0.0, 1.0);
+    return mix(coverage, select(coverage, matched, length > 0.0), paper.a);
+}
+
+// ============================================================================
+// Glyph style rows
+// ============================================================================
+//
+// What a run of outlined or distance-field glyphs shares, stored once: each
+// instance names its row of the frame's table. Matches Rust `GlyphStyle`
+// (80 bytes); its lengths are in target pixels. Scalars, not a vec2: a
+// storage buffer aligns vectors as Rust does not.
+struct GlyphStyle {
+    fill: vec4<f32>,
+    outline_color: vec4<f32>,
+    shadow_color: vec4<f32>,
+    // [r, g, b, strength], linear (see gamma_matched_coverage).
+    paper: vec4<f32>,
+    shadow_offset_x: f32,
+    shadow_offset_y: f32,
+    shadow_blur: f32,
+    outline_width: f32,
+    // How far a distance-field glyph's edges move outward, in pixels.
+    dilation: f32,
+}

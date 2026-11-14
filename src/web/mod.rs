@@ -42,6 +42,7 @@ mod clipboard;
 pub mod cursor;
 #[cfg(feature = "text")]
 mod font_loader;
+pub(crate) mod font_smoothing;
 pub mod ime;
 pub(crate) mod pointer;
 pub(crate) mod preferences;

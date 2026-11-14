@@ -55,8 +55,10 @@ impl Label {
 type Style<'a> = dyn Fn(TextBuilder<'_>) -> TextBuilder<'_> + 'a;
 
 fn context() -> HeadlessContext {
-    pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
-        .expect("headless context")
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
+        .expect("headless context");
+    crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
+    ctx
 }
 
 /// Draws each label, styled by its function, over `background`.
@@ -762,6 +764,7 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
         HeadlessConfig::new(W, H).with_vibrant_text(),
     ))
     .expect("headless context");
+    crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
     let origin = [24.0, 40.0];
     let text = |scale: f32, ink: f32, vibrant: Option<VibrantTextConfig>| PositionedText {
         text_scale: scale,

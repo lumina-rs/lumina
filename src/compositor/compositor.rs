@@ -701,6 +701,12 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer,
                 #[cfg(feature = "text")]
+                glyph_styles: if enable_text {
+                    Some(crate::backend::GlyphStyleBuffer::new(&device)?)
+                } else {
+                    None
+                },
+                #[cfg(feature = "text")]
                 vibrant_text_instance_buffer,
                 #[cfg(feature = "text")]
                 extra_text_instance_buffer,
@@ -892,6 +898,8 @@ impl Compositor {
                 text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                glyph_styles: None,
                 #[cfg(feature = "text")]
                 vibrant_text_instance_buffer: None,
                 #[cfg(feature = "text")]
@@ -1226,6 +1234,8 @@ impl Compositor {
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
             #[cfg(feature = "text")]
+            glyph_styles: None,
+            #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
             extra_text_instance_buffer: None,
@@ -1386,6 +1396,44 @@ impl Compositor {
         {
             text_renderer.set_glyph_hinting(hinting);
         }
+    }
+
+    /// Sets whether glyphs are drawn heavier than their outlines (see
+    /// [`GlyphDilation`](crate::text::GlyphDilation)). Takes effect on the
+    /// next frame; does nothing without text support.
+    #[cfg(feature = "text")]
+    pub fn set_glyph_dilation(&mut self, dilation: crate::text::GlyphDilation) {
+        if let Some(ref mut resources) = self.resources
+            && let Some(ref mut text_renderer) = resources.text_renderer
+        {
+            text_renderer.set_glyph_dilation(dilation);
+        }
+    }
+
+    /// Sets the space glyph coverage is blended in on a target that blends
+    /// in linear light (an sRGB or float format). Takes effect on the next
+    /// frame.
+    ///
+    /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb), the default,
+    /// gives text the weight every platform's has: a glyph's part-covered
+    /// pixels store what a blend of encoded values stores, from the text's
+    /// colour and its paper (`math::text_blend`).
+    /// [`BlendSpace::Linear`](crate::backend::BlendSpace::Linear) blends
+    /// coverage as it is, mixing light: dark text on light comes out
+    /// thinner and light text on dark heavier, the more the smaller it is.
+    ///
+    /// A target that blends encoded values (a raw 8-bit format) already
+    /// blends text as `Srgb` does and ignores this.
+    #[cfg(feature = "text")]
+    pub fn set_text_blend_space(&mut self, space: crate::backend::BlendSpace) {
+        self.state.text_blend_space = space;
+    }
+
+    /// The space glyph coverage is blended in (see
+    /// [`set_text_blend_space`](Self::set_text_blend_space)).
+    #[cfg(feature = "text")]
+    pub fn text_blend_space(&self) -> crate::backend::BlendSpace {
+        self.state.text_blend_space
     }
 
     /// Registers a callback that is invoked after each frame render with
@@ -1632,13 +1680,11 @@ impl Compositor {
     /// compositor.enable_cursor_smoothing(Transition::GENTLE);
     ///
     /// // Underdamped: highlight "sloshes" past the pointer
-    /// compositor.enable_cursor_smoothing(Transition::spring(250.0, 0.6));
+    /// compositor.enable_cursor_smoothing(Transition::spring(Duration::from_millis(400), 0.4));
     /// ```
     pub fn enable_cursor_smoothing(&mut self, transition: crate::Transition) {
-        self.state.cursor_smoothing = Some(crate::backend::cursors::SmoothedCursor::new(
-            transition.stiffness,
-            transition.damping,
-        ));
+        self.state.cursor_smoothing =
+            Some(crate::backend::cursors::SmoothedCursor::new(transition));
     }
 
     /// Disables cursor smoothing; shaders see the raw pointer position again.
@@ -1900,6 +1946,8 @@ impl Compositor {
             text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            glyph_styles: None,
             #[cfg(feature = "text")]
             vibrant_text_instance_buffer: None,
             #[cfg(feature = "text")]
@@ -3247,6 +3295,14 @@ impl Compositor {
         ));
         let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
         let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
+        let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+            device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
@@ -3293,6 +3349,7 @@ impl Compositor {
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         sdf_instance_buffer.draw(&mut render_pass, start..start + count);
 
@@ -3360,6 +3417,14 @@ impl Compositor {
             styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
         let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
+        let style_bind_group = styled_pipeline.create_style_bind_group(
+            device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         // Create render pass
         let load_op = if is_first {
@@ -3407,6 +3472,7 @@ impl Compositor {
         render_pass.set_pipeline(styled_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
         styled_instance_buffer.draw(&mut render_pass, start..start + count);
 
@@ -3953,7 +4019,6 @@ impl Compositor {
             overlay: Vec::new(),
             scroll: std::collections::HashMap::new(),
         };
-        let num_main_bands = phase_cuts.main.len() + 1;
 
         // Pre-convert all Quads to QuadInstances (registers materials)
         let mut converted_groups: Vec<(
@@ -5012,8 +5077,10 @@ impl Compositor {
             &mut group_ranges,
         )?;
         #[cfg(not(feature = "text"))]
-        let text_plan =
-            ClippedTextPlan::empty(1 + num_screen_layers + num_shared_phases + num_overlays);
+        let text_plan = ClippedTextPlan::empty(
+            phase_cuts.main.len() + 1,
+            num_screen_layers + num_shared_phases + num_overlays,
+        );
 
         // =====================================================================
         // EXECUTE: Interleaved quad passes and text draw calls
@@ -5371,8 +5438,7 @@ impl Compositor {
         // band(s) beneath it — quads and atomic filter layers that paint over
         // that text (the gel button's top shine washing its label) — followed
         // by the band's own text. Absent with no cuts (the common case).
-        for band in 1..num_main_bands {
-            let band_marker = band as u32;
+        for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
             self.render_clipped_quad_groups(
                 encoder,
                 &scene_view,
@@ -5405,14 +5471,7 @@ impl Compositor {
                 width,
                 height,
             )?;
-            self.draw_clipped_text_phase(
-                &device,
-                encoder,
-                &scene_view,
-                &text_plan.bands[0][band],
-                width,
-                height,
-            )?;
+            self.draw_clipped_text_phase(&device, encoder, &scene_view, band_text, width, height)?;
         }
 
         // Edit decoration quads (caret, selection) render AFTER text so the caret
@@ -5571,12 +5630,12 @@ impl Compositor {
 
             let layer_marker = composite.layer;
             let phase = 1 + layer_marker as usize;
-            let num_bands = text_plan.bands[phase].len();
             // The first band into this target clears it; later bands compose
             // over the earlier ones (and over any text band between them).
             let mut cleared = false;
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            // Without `text` no band's text is drawn, and `band_text` goes unread.
+            #[cfg_attr(not(feature = "text"), allow(unused_variables))]
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 let has_band_quads = group_ranges
                     .iter()
                     .any(|gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker);
@@ -5626,7 +5685,7 @@ impl Compositor {
                     queue,
                     encoder,
                     &target.view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     tex_w,
                     tex_h,
                     origin,
@@ -5662,9 +5721,7 @@ impl Compositor {
         // modal opened mid-morph still wins).
         if has_shared_phase {
             let phase = 1 + num_screen_layers;
-            let num_bands = text_plan.bands[phase].len();
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.render_clipped_quad_groups(
                     encoder,
                     &scene_view,
@@ -5683,7 +5740,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     width,
                     height,
                 )?;
@@ -5694,9 +5751,7 @@ impl Compositor {
         // interleaved per z-band.
         for overlay_idx in 0..num_overlays {
             let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
-            let num_bands = text_plan.bands[phase].len();
-            for band in 0..num_bands {
-                let band_marker = band as u32;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.render_clipped_quad_groups(
                     encoder,
                     &scene_view,
@@ -5715,7 +5770,7 @@ impl Compositor {
                     &device,
                     encoder,
                     &scene_view,
-                    &text_plan.bands[phase][band],
+                    band_text,
                     width,
                     height,
                 )?;
@@ -6125,6 +6180,7 @@ impl Compositor {
                     use std::hash::{Hash, Hasher};
                     let mut h = crate::hash::FastHasher::default();
                     base.hash(&mut h);
+                    self.state.text_blend_space.hash(&mut h);
                     for t in &shifted {
                         hash_filtered_text(t, &mut h);
                     }
@@ -6364,6 +6420,7 @@ impl Compositor {
             if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
                 buf.upload(&device, queue, &state.scaled_sdf_text_buffer);
             }
+            resources.sync_glyph_styles(&device, queue)?;
         }
 
         Ok(ClippedTextPlan {
@@ -8937,6 +8994,7 @@ impl Compositor {
                 font_size: item.font_size,
                 line_height: item.line_height,
                 color: Color::linear(item.color[0], item.color[1], item.color[2], item.color[3]),
+                paper: item.paper.map(|[r, g, b]| Color::linear_rgb(r, g, b)),
                 max_width: Some(item.width),
                 scalable: item.scalable,
                 style,
@@ -9370,6 +9428,12 @@ impl Compositor {
             .fidelity
             .note_dropped(super::Dropped::TableFull, dropped);
         #[cfg(feature = "text")]
+        if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+            self.state
+                .fidelity
+                .note_dropped(super::Dropped::TableFull, glyph_styles.take_dropped());
+        }
+        #[cfg(feature = "text")]
         {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
@@ -9534,6 +9598,14 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {
                 resources.styles.clear();
+                #[cfg(feature = "text")]
+                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                    glyph_styles.begin_frame();
+                }
+                #[cfg(feature = "text")]
+                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                    glyph_styles.begin_frame();
+                }
             }
             resources.begin_frame();
         }
@@ -9564,6 +9636,10 @@ impl Compositor {
         self.state.frame_resources_prepared = true;
         if let Some(resources) = self.resources.as_mut() {
             resources.styles.clear();
+            #[cfg(feature = "text")]
+            if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
+                glyph_styles.begin_frame();
+            }
         }
     }
 
@@ -9679,6 +9755,7 @@ impl Compositor {
                     font_size: p.font_size,
                     line_height: p.line_height,
                     color: Color::from_linear_array(p.color),
+                    paper: p.paper.map(|[r, g, b]| Color::linear_rgb(r, g, b)),
                     max_width: Some(p.width),
                     scalable: p.scalable,
                     style,
@@ -9923,6 +10000,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
 
+        let text_blend = self.state.text_blend_space;
         // Glyphs come out of shaping in logical units, and the target is in
         // device pixels, as the main text passes' glyphs and targets are.
         let scale = self.state.scale_factor;
@@ -9964,6 +10042,7 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.paper = text.blend_paper(text_blend);
                 i
             }));
         }
@@ -9988,6 +10067,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let scale = self.state.scale_factor;
+        let text_blend = self.state.text_blend_space;
         let mut glyphs = Vec::new();
         for text in texts {
             let Some(mut style) = text.style else {
@@ -10020,12 +10100,25 @@ impl Compositor {
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
             let origin = text.position;
+            let enlarged = if has_ts { ts } else { 1.0 } * scale;
+            let style = self.resources.as_mut().map_or(0, |resources| {
+                crate::compositor::render::text_helpers::intern_glyph_style(
+                    resources,
+                    crate::compositor::render::text_helpers::glyph_style(
+                        text,
+                        text_blend,
+                        enlarged,
+                        crate::text::GlyphDilation::Undilated,
+                    ),
+                )
+            });
             glyphs.extend(instances.into_iter().map(|mut i| {
                 if has_ts {
                     i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.style = style;
                 i
             }));
         }
@@ -10064,6 +10157,9 @@ impl Compositor {
         .ok_or(CompositorError::TextNotEnabled)?
         .append_writer(&device)
         .write(queue, glyphs);
+        if let Some(resources) = self.resources.as_mut() {
+            resources.sync_glyph_styles(&device, queue)?;
+        }
         Ok(base..base + glyphs.len() as u32)
     }
 
@@ -10343,7 +10439,11 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             // Clip bounds arrive already translated to RTT-local space.
             let instances = crate::compositor::render::text_helpers::sdf_text_instances(
-                resources, &queue, text, scale,
+                resources,
+                &queue,
+                text,
+                scale,
+                self.state.text_blend_space,
             )?;
             let z = if max_z > 0.0 {
                 (text.z_index / max_z) * 0.999 + 0.0005
@@ -10405,6 +10505,14 @@ impl Compositor {
 
         let atlas_bind_group =
             sdf_text_pipeline.atlas_bind_group(&device, sdf_atlas.texture_view());
+        let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+            &device,
+            resources
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?
+                .gpu_buffer(),
+        );
 
         let load_op = if is_first {
             wgpu::LoadOp::Clear(wgpu::Color {
@@ -10438,6 +10546,7 @@ impl Compositor {
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_bind_group(2, &style_bind_group, &[]);
         render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
         rtt_sdf_instance_buffer.draw(&mut render_pass, rtt_instances);
         Ok(())
@@ -11347,10 +11456,19 @@ fn draw_glyph_run(
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bind_group = pipeline.create_style_bind_group(
+                device,
+                resources
+                    .glyph_styles
+                    .as_ref()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .gpu_buffer(),
+            );
             let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_bind_group(2, &style_bind_group, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
             buffer.draw(&mut pass, instances);
         }
@@ -11377,10 +11495,19 @@ fn draw_glyph_run(
             .with_viewport_offset(viewport_offset);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bind_group = pipeline.create_style_bind_group(
+                device,
+                resources
+                    .glyph_styles
+                    .as_ref()
+                    .ok_or(CompositorError::TextNotEnabled)?
+                    .gpu_buffer(),
+            );
             let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_bind_group(2, &style_bind_group, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
             buffer.draw(&mut pass, instances);
         }

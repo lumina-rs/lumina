@@ -151,7 +151,7 @@ Everything below already exists and is reused verbatim:
   Reused unchanged, run twice (once per screen tree). Headless parity already
   lives at `src/backend/headless.rs:1112`.
 - **`Spring1D`** (`src/math/spring.rs`) and **`Transition`** presets
-  (`src/api/transition.rs` — `SNAPPY`/`SMOOTH`/`BOUNCY`, stiffness/damping).
+  (`src/api/transition.rs` — `SNAPPY`/`SMOOTH`/`BOUNCY`, duration/bounce).
   One `Spring1D` per transition drives the shared progress.
 - **The per-frame tick** (`ViewTree::update_overlay_animations`,
   `view_tree.rs:2513`, called from the app runner at `app.rs:1562` with

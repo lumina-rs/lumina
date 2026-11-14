@@ -133,6 +133,7 @@ pub(super) fn hash_traversal_context(
     accumulated_opacity: f32,
     camera: Option<crate::api::PerspectiveCamera>,
     scroll_content: super::types::ScrollContent,
+    paper: Option<[f32; 3]>,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -207,6 +208,11 @@ pub(super) fn hash_traversal_context(
     // or clipped to the viewport inline. A tree walked both ways must not
     // replay one walk's fragment in the other.
     scroll_content.hash(&mut hasher);
+
+    // Inherited paper: a keyed subtree's cached text bakes in the colour its
+    // ancestors' fills left behind it, so an ancestor recoloured must
+    // invalidate the fragment even when the keyed view is clean.
+    paper.map(|rgb| rgb.map(f32::to_bits)).hash(&mut hasher);
 
     hasher.finish()
 }
@@ -685,7 +691,7 @@ mod tests {
         use crate::api::PerspectiveCamera;
         use crate::layout::types::ScrollContent::Layered;
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered);
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, None);
         let cam_a = hash_traversal_context(
             None,
             &[],
@@ -698,6 +704,7 @@ mod tests {
                 vanishing_point: [200.0, 150.0],
             }),
             Layered,
+            None,
         );
         let cam_b = hash_traversal_context(
             None,
@@ -711,6 +718,7 @@ mod tests {
                 vanishing_point: [200.0, 300.0],
             }),
             Layered,
+            None,
         );
         // A cached fragment bakes the camera its quads were emitted under;
         // declaring, moving, or removing an ancestor camera must miss.
@@ -726,11 +734,29 @@ mod tests {
         let region_a = FilterRegion::new(Filter::Blur(2.0).into(), [0.0, 0.0, 10.0, 10.0]);
         let region_b = FilterRegion::new(Filter::Blur(4.0).into(), [0.0, 0.0, 10.0, 10.0]);
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered);
-        let with_a =
-            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None, Layered);
-        let with_b =
-            hash_traversal_context(None, &[], None, Some(&region_b), 1.0, 1.0, None, Layered);
+        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, None);
+        let with_a = hash_traversal_context(
+            None,
+            &[],
+            None,
+            Some(&region_a),
+            1.0,
+            1.0,
+            None,
+            Layered,
+            None,
+        );
+        let with_b = hash_traversal_context(
+            None,
+            &[],
+            None,
+            Some(&region_b),
+            1.0,
+            1.0,
+            None,
+            Layered,
+            None,
+        );
 
         // Gaining a filter, and changing its chain, both shift the hash — so a
         // keyed subtree under an animating filter ancestor re-renders instead of
@@ -739,7 +765,17 @@ mod tests {
         assert_ne!(with_a, with_b, "a different blur radius changes the hash");
         assert_eq!(
             with_a,
-            hash_traversal_context(None, &[], None, Some(&region_a), 1.0, 1.0, None, Layered),
+            hash_traversal_context(
+                None,
+                &[],
+                None,
+                Some(&region_a),
+                1.0,
+                1.0,
+                None,
+                Layered,
+                None
+            ),
             "stable for an unchanged region"
         );
     }
@@ -760,10 +796,32 @@ mod tests {
             1.0,
             None,
             ScrollContent::Layered,
+            None,
         );
-        let inline =
-            hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, ScrollContent::Inline);
+        let inline = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            1.0,
+            None,
+            ScrollContent::Inline,
+            None,
+        );
         assert_ne!(layered, inline);
+    }
+
+    /// A keyed view's cached text bakes in the paper its ancestors left it.
+    #[test]
+    fn context_hash_tracks_inherited_paper() {
+        use crate::layout::types::ScrollContent::Layered;
+
+        let on =
+            |paper| hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, paper);
+        assert_ne!(on(None), on(Some([1.0; 3])));
+        assert_ne!(on(Some([1.0; 3])), on(Some([0.0, 0.0, 0.5])));
+        assert_eq!(on(Some([0.2; 3])), on(Some([0.2; 3])));
     }
 
     // =========================================================================

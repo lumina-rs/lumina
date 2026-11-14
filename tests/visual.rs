@@ -81,6 +81,12 @@ mod text;
 #[path = "visual/text_outline.rs"]
 mod text_outline;
 
+#[path = "visual/text_dilation.rs"]
+mod text_dilation;
+
+#[path = "visual/text_paper.rs"]
+mod text_paper;
+
 #[path = "visual/type_ramp.rs"]
 mod type_ramp;
 

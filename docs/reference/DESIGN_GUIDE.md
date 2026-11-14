@@ -126,7 +126,7 @@ different application.
 
 ## Motion is a spring
 
-`MotionProfile` is a response time and a damping ratio, never a duration:
+`MotionProfile` is a spring's duration and bounce, never a timed curve:
 a spring interrupted mid-flight retargets from where it is rather than
 restarting a clock. The tokens' profile is the ambient motion, and every
 hover, press, focus, selection and value animation follows it unless a

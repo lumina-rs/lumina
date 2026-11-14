@@ -71,8 +71,7 @@ impl SizeSpring {
     /// Points the spring at this frame's natural size. `start` is whether a
     /// change may start the spring rather than land at once.
     fn aim(&mut self, natural: Vec2, transition: Transition, start: bool) {
-        self.spring.stiffness = transition.stiffness;
-        self.spring.damping = transition.damping;
+        self.spring.transition = transition;
         let moved = (natural - self.spring.target).abs().max_element() > RESIZE_EPSILON;
         if !(self.spring.is_animating() || (start && moved)) {
             self.land(natural);

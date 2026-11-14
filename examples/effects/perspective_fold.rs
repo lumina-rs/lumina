@@ -30,10 +30,12 @@
 //! - **Move the pointer vertically** over the strip to roll the belt
 //! - **Q/Escape**: Quit
 
+use std::time::Duration;
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::math::spring_step;
-use lumina::{Color, PerspectiveCamera, Quad, Rotation3D};
+use lumina::{Color, PerspectiveCamera, Quad, Rotation3D, Transition};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -51,6 +53,8 @@ const CAMERA_DISTANCE: f32 = 900.0;
 const FLAT_RADIUS: f32 = 2.0;
 /// Hard cap on the fold, shy of edge-on.
 const MAX_FOLD_DEG: f32 = 78.0;
+/// The spring the focus follows the pointer on.
+const FOCUS_SPRING: Transition = Transition::spring(Duration::from_millis(480), 0.0);
 
 /// Fold angle (degrees, unsigned) for an icon `dist` slots from the focus,
 /// with `strength` scaling how fast the fold ramps past the flat window.
@@ -215,8 +219,7 @@ impl App for PerspectiveFoldApp {
             self.focus,
             self.focus_velocity,
             self.focus_target,
-            170.0,
-            1.0,
+            FOCUS_SPRING,
             frame.dt,
         );
 
