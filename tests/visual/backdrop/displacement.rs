@@ -4,17 +4,26 @@
 //! gradient in encoded sRGB whose red byte counts the columns from 72 on, so
 //! each pixel centre stores a whole byte, and in a second render the green
 //! byte counts the rows from 22 on. The colour a region pixel shows then
-//! reads back as the scene position it sampled, to within the blur's
-//! softening of the ramp (under half a pixel here), and each
+//! reads back as the scene position it sampled, and each
 //! shape's documented geometry is checked against that: the lenses magnify or
 //! minify about the centre and refract at the edge, the ripple pushes along
 //! the radius in waves, the swirl turns about the centre. The striped scenes
 //! the shapes used to be judged by still go to review under their old names.
+//!
+//! The ramps are drawn to a target that holds its bytes as they are,
+//! `Rgba8Unorm`, so the region reads a byte back as the byte: a sample
+//! between two columns is the fraction between their bytes, and a blur of the
+//! ramp is the ramp. Through an sRGB target the GPU decodes each byte on the
+//! way, to within half a level, and where a decoder runs high or low a
+//! sample between columns reads as lying further along or back: lavapipe's,
+//! a fitted cubic, as up to 0.4 px, toward the centre at both ends of the
+//! ramp, which is what a lens that is too weak or too strong looks like.
 
 use super::{Frame, Panel, harness, render, render_plain};
 use lumina::Gradient;
 use lumina::api::{Color, Quad, Style};
 use lumina::backend::buffers::QuadInstance;
+use lumina::backend::headless::HeadlessConfig;
 use lumina::compositor::BackdropConfig;
 use lumina::testing::CompositorTestHarness;
 
@@ -59,20 +68,18 @@ fn ramp(harness: &mut CompositorTestHarness, horizontal: bool) -> Vec<QuadInstan
 struct Sampled {
     x: Frame,
     y: Frame,
-    /// How far a reading runs past the true position, by column and by row.
-    /// The blur averages the ramp in linear light, where its bytes are not
-    /// evenly spaced, so a blurred reading runs high: by half a pixel at the
-    /// ramp's dark end, a fifth at its bright end.
-    offset: [Vec<f32>; 2],
 }
 
 impl Sampled {
-    /// The readings as the region leaves them. The capture runs at full
+    /// The readings a region of `config` leaves. The capture runs at full
     /// density: at half density its texels straddle pairs of the ramp's
     /// pixels, and which pairs depends on where the capture starts, so a
     /// reading could step a pixel with the capture's padding alone.
-    fn raw(config: &BackdropConfig) -> Self {
-        let mut harness = harness(W, H);
+    fn take(config: &BackdropConfig) -> Self {
+        let mut harness = pollster::block_on(CompositorTestHarness::with_config(
+            HeadlessConfig::new(W, H).format(wgpu::TextureFormat::Rgba8Unorm),
+        ))
+        .expect("harness");
         let region = [PANEL.region(BackdropConfig {
             capture_scale: 1.0,
             ..*config
@@ -81,63 +88,15 @@ impl Sampled {
         let x = render(&mut harness, &columns, &region, &[]);
         let rows = ramp(&mut harness, false);
         let y = render(&mut harness, &rows, &region, &[]);
-        Self {
-            x,
-            y,
-            offset: [vec![0.0; W as usize], vec![0.0; H as usize]],
-        }
-    }
-
-    /// The readings corrected by the offsets the same region shows with its
-    /// displacement off, averaged down each column and along each row.
-    fn take(config: &BackdropConfig) -> Self {
-        let still = Self::raw(&BackdropConfig {
-            displacement_shape: 0,
-            displacement_strength: 0.0,
-            ..*config
-        });
-        let mut sums = [
-            vec![(0.0_f32, 0.0_f32); W as usize],
-            vec![(0.0, 0.0); H as usize],
-        ];
-        for (p, s) in still.inside() {
-            for axis in 0..2 {
-                let line = &mut sums[axis][p[axis] as usize];
-                *line = (line.0 + s[axis] - p[axis], line.1 + 1.0);
-            }
-        }
-        let offset = sums.map(|lines| {
-            let means: Vec<Option<f32>> = lines
-                .iter()
-                .map(|&(sum, n)| (n > 0.0).then(|| sum / n))
-                .collect();
-            // Lines the region does not cross take the nearest line's offset.
-            (0..means.len())
-                .map(|i| {
-                    let nearest = (0..means.len())
-                        .filter_map(|j| means[j].map(|m| (i.abs_diff(j), m)))
-                        .min_by_key(|&(d, _)| d);
-                    nearest.map_or(0.0, |(_, m)| m)
-                })
-                .collect()
-        });
-        Self {
-            offset,
-            ..Self::raw(config)
-        }
+        Self { x, y }
     }
 
     /// The scene position pixel `(x, y)` sampled, as a pixel-centre coordinate.
     fn at(&self, x: u32, y: u32) -> [f32; 2] {
-        let read = [
+        [
             RAMP_X + f32::from(self.x.at(x, y)[0]),
             RAMP_Y + f32::from(self.y.at(x, y)[1]),
-        ];
-        [0, 1].map(|axis| {
-            let lines = &self.offset[axis];
-            let line = (read[axis] as usize).min(lines.len() - 1);
-            read[axis] - lines[line]
-        })
+        ]
     }
 
     /// Every region pixel clear of the edge, with its centre and the position
@@ -171,16 +130,18 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// How far, in px on each axis, a reading may lie from where a sample was
-/// predicted: a reading is a whole pixel, so up to half a pixel off; the blur
-/// and the half-density capture soften the ramp by up to half a pixel more
-/// (0.4 px on average at σ 6, measured without displacement); and the rest
-/// is room for the GPU's float arithmetic to differ from the CPU's.
-const READING: f32 = 1.25;
+/// predicted: half a pixel twice. A reading is a whole pixel, so up to half a
+/// pixel off, and the blurred capture the region samples was itself stored
+/// in whole levels, half a level off at most, which on a ramp of a level a
+/// pixel is half a pixel more. The worst reading measured is 0.53 px off, on
+/// Metal, and 0.50 on lavapipe.
+const READING: f32 = 1.0;
 
 /// How far the mean reading may fall short of or overshoot the predicted
-/// displacement, along it, in px. The softening above shifts every reading
-/// one way, which cancels over a field symmetric about the centre; a shape
-/// whose strength is off by a fifth misses by 0.25 px or more.
+/// displacement, along it, in px. A reading rounds either way, which
+/// averages away over a region's thousands of pixels (the lenses' means
+/// measure 0.11 px at most on Metal and 0.08 on lavapipe); a shape whose
+/// strength is off by a fifth misses by 0.25 px or more.
 const MEAN_ALONG: f32 = 0.2;
 
 /// Asserts that every region pixel sampled within `READING` px, on each axis,
@@ -288,7 +249,7 @@ fn review(name: &str, scene: &[QuadInstance], config: &BackdropConfig) {
 #[test]
 #[ignore = "requires GPU backend"]
 fn without_displacement_each_pixel_samples_its_own_position() {
-    let sampled = Sampled::raw(&shape(0, 6.0, 0.0, 1.5));
+    let sampled = Sampled::take(&shape(0, 6.0, 0.0, 1.5));
     assert_samples(&sampled, Some, "no displacement");
 }
 
@@ -297,7 +258,7 @@ fn without_displacement_each_pixel_samples_its_own_position() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_strength_without_a_shape_moves_nothing() {
-    let sampled = Sampled::raw(&shape(0, 6.0, 0.8, 2.0));
+    let sampled = Sampled::take(&shape(0, 6.0, 0.8, 2.0));
     assert_samples(&sampled, Some, "no shape at strength 0.8");
 }
 
