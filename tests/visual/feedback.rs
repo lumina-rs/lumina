@@ -231,9 +231,10 @@ fn disabling_feedback_draws_the_plain_scene() {
 }
 
 /// A particle moving 20 px a frame leaves a trail whose every ghost has
-/// faded by `decay` once per frame since it was drawn: the trail equals the
-/// same fade computed here, frame by frame, in linear light and rounded to
-/// the buffer's 8 bits as the GPU stores it.
+/// faded by `decay` once per frame since it was drawn: the newest is the
+/// particle's own colour, and each older one is the ghost drawn a frame
+/// after it, faded once more in linear light and stored in the buffer's
+/// 8 bits.
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_ghost_fades_by_decay_each_frame() {
@@ -255,16 +256,26 @@ fn a_ghost_fades_by_decay_each_frame() {
 
     // Each particle's left part, 7 px from its centre, is never covered by
     // a later one (they step 20 px; the next starts 5 px further right).
-    let mut expected = PARTICLE;
-    for age in 0..FRAMES {
-        let frame = FRAMES - 1 - age;
-        let x = 58 + 20 * frame;
-        let actual = rgb(&pixels, x, 150);
+    let ghost = |age: u32| rgb(&pixels, 58 + 20 * (FRAMES - 1 - age), 150);
+    assert_eq!(ghost(0), PARTICLE, "the particle just drawn");
+    // A ghost has been through every frame the next younger one has, and one
+    // more, so it is that ghost's stored colour faded once. The fade is
+    // predicted from the stored byte, not from the particle's colour through
+    // every frame since: a GPU reads a byte back to within half a level
+    // (`common::filter::srgb_read_error`), not exactly, and a prediction
+    // carried through fourteen reads would let those add up. lavapipe, which
+    // decodes with a fitted cubic, is 4 levels under the exact chain by the
+    // fifth ghost back. Half a level read is a little under half a level
+    // stored at this decay, and storing rounds once more: a level.
+    for age in 1..FRAMES {
+        let younger = ghost(age - 1);
+        let expected = younger.map(|channel| encode(decode(channel) * DECAY));
+        let actual = ghost(age);
         assert!(
             near(actual, expected, 1),
-            "the ghost drawn {age} frames ago at x {x}: {actual:?}, expected {expected:?}"
+            "the ghost drawn {age} frames ago is {actual:?}, where the one drawn a frame \
+             later, {younger:?}, fades to {expected:?}"
         );
-        expected = expected.map(|channel| encode(decode(channel) * DECAY));
     }
     capture("feedback/trails", &pixels, W, H).expect("capture");
 }
