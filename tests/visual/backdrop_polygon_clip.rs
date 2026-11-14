@@ -52,6 +52,14 @@ fn scene() -> Vec<Quad> {
     quads
 }
 
+/// The bars' colour.
+const BAR: [u8; 3] = [0xE0, 0x74, 0x2A];
+
+/// The least red a bar shows where no glass covers it. The dark tooltip's
+/// halo is black at 0.07 alpha at its strongest, so the halo alone takes at
+/// most 7% off the bar's 224; the glass's body takes it to 100, as measured.
+const BAR_UNDER_HALO: u8 = 208;
+
 fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
     let i = ((y * W + x) * 4) as usize;
     [px[i], px[i + 1], px[i + 2]]
@@ -85,21 +93,32 @@ fn polygon_backdrop_composites_on_the_clipped_path() {
         .expect("clipped path");
     lumina::testing::capture("backdrop_polygon_clip/clipped", &clipped, W, H).expect("capture");
 
-    // Inside the pill over a bar, and in the pointer over the same bar.
-    for (x, y, what) in [(160, 60, "pill"), (150, 94, "pointer")] {
-        let bar = [0xE0, 0x74, 0x2A];
+    // The callout's box is 80 × 50 at (110, 40): the pill fills rows 40..78
+    // and the 30 × 12 pointer rows 78..90, narrowing to its tip at x 150, so
+    // in row 82 the pointer spans x 140..160. The bar under it spans x 150..175.
+    for (x, y, what) in [(160, 60, "pill"), (154, 82, "pointer")] {
         let a = at(&auto, x, y);
         let c = at(&clipped, x, y);
-        assert_ne!(a, bar, "auto path: the {what} must composite over the bar");
-        assert_ne!(
-            c, bar,
-            "clipped path: the {what} must composite over the bar"
+        assert!(
+            a[0] < BAR_UNDER_HALO,
+            "auto path: the {what} must composite over the bar, which shows {a:?}"
+        );
+        assert!(
+            c[0] < BAR_UNDER_HALO,
+            "clipped path: the {what} must composite over the bar, which shows {c:?}"
         );
         assert!(
             (0..3).all(|i| a[i].abs_diff(c[i]) <= 2),
             "{what}: paths disagree, auto {a:?} vs clipped {c:?}"
         );
     }
-    // Beside the pointer the bar is untouched: the mask is the polygon.
-    assert_eq!(at(&clipped, 122, 94), [0xE0, 0x74, 0x2A]);
+    // In the same row beside the pointer, still inside the callout's box,
+    // the bar shows under the halo alone: the mask is the polygon.
+    for (path, frame) in [("auto", &auto), ("clipped", &clipped)] {
+        let beside = at(frame, 168, 82);
+        assert!(
+            beside[0] >= BAR_UNDER_HALO && beside[0] <= BAR[0],
+            "{path} path: glass composited beside the pointer, where the bar shows {beside:?}"
+        );
+    }
 }
