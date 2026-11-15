@@ -450,7 +450,13 @@ See `docs/implementation_plans/` for active plans; fully finished plans live in 
 
 ## Visual Verification with MCP Server
 
-An MCP server is available in `lumina-devtools` (`<workspace>/lumina-devtools`) that enables AI agents to visually verify demos and examples. **When creating or modifying examples, use the MCP server to confirm they render and behave correctly.**
+An MCP server in `lumina-devtools` (`<workspace>/lumina-devtools`) lets an agent drive a running app: list its elements, click, type, press keys and read back its frame. It drives an app that hosts the devtools server (`lumina_devtools::DevToolsServer`, a WebSocket on port 9229). lumina-ui's app runner hosts it under lumina-ui's `devtools` feature, so every lumina-ui app and example can be driven.
+
+**A lumina example cannot be driven.** `lumina-devtools` depends on lumina, so lumina cannot depend on it, and `AppLoop` hosts only the in-process F12 inspector. `launch` on a lumina example opens its window and reports that devtools is not available, with the `devtools` feature or with `devtools-server`. Verify a change to a lumina example or to the engine this way instead:
+
+- **How it looks at rest:** capture the example's own frame with `./scripts/capture_example.sh <example>` and look at the image.
+- **How it behaves:** tests that send input through the tree's dispatch (`handle_key_event`, `handle_pointer_event`) and tick the springs, as `src/layout/pointer_bubbling_tests.rs` does, and a visual test for what it draws.
+- **Live, when the change reaches widgets:** a lumina-ui app running against this checkout, through the MCP server. `launch` runs cargo inside the project directory, so it builds against the lumina checkout that directory's `../lumina` resolves to; for a lumina worktree, run the lumina-ui app yourself against it and `connect`.
 
 ### Setup
 
@@ -467,16 +473,16 @@ Add to your MCP configuration:
 }
 ```
 
-### Workflow for Examples
+### Workflow for a lumina-ui app
 
-1. **`launch`** — start an example (`example: "my_example"`)
+1. **`launch`** — start a lumina-ui example (`project_dir` the lumina-ui checkout, `example: "widgets_demo"`, `features: "example-scenes,devtools"`)
 2. **`screenshot`** — capture what's on screen and visually inspect it
 3. **`list_elements`** — get the widget tree with IDs, types, labels, and bounds
 4. **`click`/`hover`/`type_text`/`press_key`/`scroll`** — interact with the UI by element ID, label, or coordinates
 5. **`wait_for_idle`** — wait for animations to settle before taking screenshots
 6. **`screenshot`** again — verify the result after interaction
 
-This is not optional for visual work. If you're building an example or demo, use the MCP server to confirm it looks right rather than guessing.
+This is not optional for visual work. Look at what you built, by one of the routes above, rather than guessing.
 
 Input and window screenshots travel over the devtools protocol into the app
 itself: clicks are addressed in window-content coordinates and replayed
