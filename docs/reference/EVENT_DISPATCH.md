@@ -46,8 +46,9 @@ in Qt and AppKit. That settles the two shapes single-view dispatch got wrong:
   `on_pointer_down` sees it.
 
 While the press is held, every keyed view from the deepest view up to and including the owner is
-pressed, with its `pressed_delegates` and ripple, as `:active` applies along the DOM's chain; with
-no owner, the whole path is. A new press first clears what the last one left pressed, and a release
+pressed, with its ripple, as `:active` applies along the DOM's chain; with no owner, the whole path
+is. A part beside the path (a slider's thumb, while the press is on its track) shows the press by
+following its interaction group, below. A new press first clears what the last one left pressed, and a release
 anywhere, even outside every view, ends the press.
 
 ## Releases and clicks

@@ -287,15 +287,6 @@ pub struct InteractiveStyles {
     /// Override transition for the value spring (None = use default).
     pub value_transition: Option<Transition>,
 
-    /// Additional keys to mark as pressed when this view is pressed.
-    ///
-    /// This enables compound widgets (e.g., sliders) where a container owns
-    /// pointer capture but a child (e.g., thumb) needs pressed visual state.
-    /// When the container is pressed, the delegate keys are also set as pressed
-    /// in the `InteractionContext`, enabling the child's `pressed_style` and
-    /// animation spring to activate automatically.
-    pub pressed_delegates: Vec<Cow<'static, str>>,
-
     /// The states this view takes from its interaction group instead of from
     /// itself. Added to by [`View::follow_group`].
     pub group_states: InteractionStateSet,
@@ -2911,29 +2902,6 @@ impl View {
         self
     }
 
-    /// Delegates pressed state to additional view keys.
-    ///
-    /// When this view becomes pressed (pointer down), the specified keys are
-    /// also marked as pressed in the `InteractionContext`. This enables
-    /// compound widgets where a parent captures pointer events but a child
-    /// needs its own pressed visual state and animation.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Slider container delegates pressed to thumb
-    /// View::new()
-    ///     .key("slider")
-    ///     .pressed_also("slider__thumb")
-    ///     .pressed_style(StyleOverride::new())
-    ///     .on_pointer_down(|_| EventResult::ConsumeAndCapture)
-    /// ```
-    #[inline]
-    pub fn pressed_also(mut self, key: impl Into<Cow<'static, str>>) -> Self {
-        self.ensure_interactive().pressed_delegates.push(key.into());
-        self
-    }
-
     /// Sets the style to apply when the view is disabled.
     ///
     /// Disabled state is managed via `ViewTree::set_disabled()`.
@@ -3020,6 +2988,13 @@ impl View {
     ///     .hover_style(StyleOverride::new().text_color(Color::WHITE))
     ///     .follow_group(InteractionState::Selected)
     ///     .follow_group(InteractionState::Hover)
+    ///
+    /// // A slider's thumb: the container takes the press and the capture
+    /// // wherever on the slider it lands, and the thumb shows it.
+    /// View::new()
+    ///     .style(Style::new().pointer_events(false))
+    ///     .pressed_style(StyleOverride::new().scale(1.2))
+    ///     .follow_group(InteractionState::Pressed)
     /// ```
     #[inline]
     pub fn follow_group(mut self, state: InteractionState) -> Self {
