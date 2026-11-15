@@ -11,7 +11,7 @@ use crate::api::events::{
     PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
 use crate::api::shortcuts::Key;
-use crate::api::{View, ViewId};
+use crate::api::{InteractionState, View, ViewId};
 
 use super::types::{FocusDirection, Rect};
 use super::view_tree::ViewTree;
@@ -1926,13 +1926,13 @@ impl ViewTree {
         let in_state = |key: &str| {
             let slots = interactive?;
             let overrides = [
-                (state.is_disabled(key), slots.disabled.as_ref()),
-                (state.is_pressed(key), slots.pressed.as_ref()),
-                (state.is_hovered(key), slots.hover.as_ref()),
+                (InteractionState::Disabled, slots.disabled.as_ref()),
+                (InteractionState::Pressed, slots.pressed.as_ref()),
+                (InteractionState::Hover, slots.hover.as_ref()),
             ];
             overrides
                 .into_iter()
-                .filter(|(active, _)| *active)
+                .filter(|(which, _)| state.in_state(key, *which))
                 .find_map(|(_, slot)| slot.and_then(|o| o.cursor))
         };
         view.get_key()

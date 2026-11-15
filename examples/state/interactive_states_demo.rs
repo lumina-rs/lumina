@@ -7,19 +7,23 @@
 //! This is the recommended pattern for interactive UIs:
 //! 1. Define base styles with `View::style()`
 //! 2. Add state overrides with `hover_style()`, `focused_style()`, etc.
-//! 3. The renderer handles state management and animation; every change
-//!    moves on the ambient spring from the design tokens, so no view here
-//!    names a transition
+//! 3. Where one view takes the input and another shows it (a checkbox's row
+//!    and its box), mark the first `interaction_group()` and have the second
+//!    `follow_group()` the states it shows
+//! 4. Hand every event to the tree; the renderer handles state management
+//!    and animation, and every change moves on the ambient spring from the
+//!    design tokens, so no view here names a transition
 //!
 //! Controls:
-//! - Mouse: Hover and click buttons
+//! - Mouse: Hover and click buttons, cards and option rows
+//! - Tab / Shift+Tab: Move keyboard focus
 //! - Q/Escape: Quit
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, FlexDirection, JustifyContent, LayoutError, Radius, Space, Style,
-    StyleOverride, TextTier, View, ViewTree,
+    AlignItems, Color, FlexDirection, InteractionState, JustifyContent, LayoutError, Radius, Space,
+    Style, StyleOverride, TextTier, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -60,6 +64,7 @@ fn create_button(label: &str, base_color: Color, hover_color: Color, pressed_col
                 .shadow(8.0, Color::srgba(0.0, 0.0, 0.0, 0.3), [0.0, 4.0])
                 .center(),
         )
+        .focusable(true)
         // Hover: lighten and lift
         .hover_style(
             StyleOverride::new()
@@ -126,6 +131,52 @@ fn create_hover_card(title: &str, description: &str) -> View {
         ])
 }
 
+/// Creates an option row, the shape of a checkbox: the whole row takes the
+/// pointer and Tab, and the box inside it shows the row's state.
+///
+/// A state style reads the state of the view it is set on, and the box is
+/// never focused and is hovered only while the pointer is on it. The row is
+/// an interaction group, and the box follows the group for all three states.
+fn create_option_row(label: &str) -> View {
+    let option_box = View::new()
+        .style(
+            Style::new()
+                .width(20.0)
+                .height(20.0)
+                .background(CARD_BG)
+                .border(2.0, TEXT_MUTED)
+                .corner_radius(Radius::Sm),
+        )
+        .hover_style(StyleOverride::new().border_color(BLUE_LIGHT))
+        .pressed_style(StyleOverride::new().background(BLUE_DARK).scale(0.92))
+        .focused_style(
+            StyleOverride::new()
+                .outline(2.0, FOCUS_RING)
+                .outline_offset(2.0),
+        )
+        .follow_group(InteractionState::Hover)
+        .follow_group(InteractionState::Pressed)
+        .follow_group(InteractionState::Focused);
+
+    View::new()
+        .style(
+            Style::new()
+                .flex_direction(FlexDirection::Row)
+                .align(AlignItems::Center)
+                .gap(Space::Md)
+                .padding(Space::Sm),
+        )
+        .interaction_group()
+        .focusable(true)
+        .children([
+            option_box,
+            View::new()
+                .text(label)
+                .text_tier(TextTier::Control)
+                .text_color(TEXT_WHITE),
+        ])
+}
+
 /// Creates the main UI layout.
 fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
     let button1 = create_button("Primary", BLUE, BLUE_LIGHT, BLUE_DARK).key("btn-1");
@@ -151,7 +202,7 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .text_tier(TextTier::Title)
                 .text_color(TEXT_WHITE),
             View::new()
-                .text("Hover over buttons and cards to see transitions")
+                .text("Hover, press, or Tab through the buttons, cards and option rows")
                 .text_tier(TextTier::Caption)
                 .text_color(TEXT_MUTED),
             View::new()
@@ -174,6 +225,17 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                     create_hover_card("Hover Card 2", "Smooth shadow animation").key("card-2"),
                     create_hover_card("Hover Card 3", "Spring-based transitions").key("card-3"),
                 ]),
+            View::new()
+                .style(
+                    Style::new()
+                        .flex_direction(FlexDirection::Row)
+                        .gap(Space::Xl),
+                )
+                .children([
+                    create_option_row("The box follows its row").key("option-1"),
+                    create_option_row("Tab rings the box").key("option-2"),
+                    create_option_row("Press anywhere on the row").key("option-3"),
+                ]),
         ]);
 
     ViewTree::new(root)
@@ -182,22 +244,9 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
 #[derive(Default)]
 struct InteractiveStatesApp {
     view_tree: Option<ViewTree>,
-    mouse_pos: (f32, f32),
 }
 
 impl InteractiveStatesApp {
-    /// Resolves the interactive view under the cursor and updates the
-    /// renderer's hover state so transitions animate.
-    fn update_hover(&mut self, renderer: &mut lumina::Renderer) {
-        let Some(tree) = &self.view_tree else {
-            return;
-        };
-        let key = tree
-            .interactive_key_at(self.mouse_pos.0, self.mouse_pos.1)
-            .map(|s| s.to_owned());
-        renderer.interaction_state_mut().set_hovered(key);
-    }
-
     /// Rebuilds the UI view tree for the renderer's current logical size.
     fn do_layout(&mut self, renderer: &mut lumina::Renderer) {
         let (w, h) = renderer.size();
@@ -214,7 +263,7 @@ impl App for InteractiveStatesApp {
         self.view_tree = Some(create_ui(w, h).expect("Failed to create UI"));
 
         println!("Lumina v{} - Interactive States Demo", lumina::VERSION);
-        println!("Hover over buttons and cards to see smooth transitions.");
+        println!("Hover, press, or Tab through the controls to see smooth transitions.");
         println!("Press Q or Escape to quit.");
         Ok(())
     }
@@ -239,11 +288,6 @@ impl App for InteractiveStatesApp {
                 }
             }
 
-            WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
-                self.update_hover(cx.renderer);
-            }
-
             WindowEvent::Resized(_) => {
                 // The runner already forwarded the resize to the renderer;
                 // rebuild the view tree for the new dimensions.
@@ -251,6 +295,11 @@ impl App for InteractiveStatesApp {
             }
 
             _ => {}
+        }
+
+        // The tree tracks hover, press and focus from the events themselves.
+        if let Some(tree) = &mut self.view_tree {
+            cx.renderer.dispatch_to_tree(tree, event);
         }
     }
 

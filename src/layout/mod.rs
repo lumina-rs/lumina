@@ -34,6 +34,7 @@
 mod animation;
 mod drag;
 mod focus;
+mod interaction_group;
 mod interaction_state;
 mod layer_transform;
 #[cfg(debug_assertions)]

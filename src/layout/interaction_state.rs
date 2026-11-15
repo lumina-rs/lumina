@@ -43,13 +43,15 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::api::{Transition, ViewId};
+use crate::api::{InteractionState, Transition, ViewId};
 use crate::ripple::{RevealState, ViewRipples};
 
 use super::animation::ViewAnimationState;
+use super::interaction_group::GroupFollower;
 use super::presence::PresenceState;
 use super::timer::{TimerHandle, TimerManager};
 use super::view_tree::ViewTree;
+use super::view_tree_hit_test::for_each_view_with_group;
 
 /// Ephemeral interaction state, keyed by stable strings.
 ///
@@ -93,6 +95,10 @@ pub struct InteractionContext {
 
     /// Animation states for views with interactive styles (by stable key).
     animations: HashMap<Cow<'static, str>, ViewAnimationState>,
+
+    /// Views that take some of their states from an interaction group (by
+    /// stable key).
+    pub(super) group_followers: HashMap<Cow<'static, str>, GroupFollower>,
 
     /// Presence (enter/move) springs for children of `animate_children`
     /// containers (by stable key). Exit ghosts live on the [`ViewTree`].
@@ -167,6 +173,7 @@ impl InteractionContext {
             selected: HashSet::new(),
             disabled: HashSet::new(),
             animations: HashMap::new(),
+            group_followers: HashMap::new(),
             presence: HashMap::new(),
             ripples: HashMap::new(),
             reveals: HashMap::new(),
@@ -189,6 +196,7 @@ impl InteractionContext {
         self.selected.clear();
         self.disabled.clear();
         self.animations.clear();
+        self.group_followers.clear();
         self.presence.clear();
         self.ripples.clear();
         self.reveals.clear();
@@ -618,19 +626,25 @@ impl InteractionContext {
 
     /// Points every spring at the target its interaction state implies.
     fn aim_animations(&mut self) {
-        for (key, anim) in &mut self.animations {
-            let is_hovered = self.hovered.contains(key);
-            let is_focused = self.focused.as_deref() == Some(key.as_ref()) && self.focus_visible;
-            let is_pressed = self.pressed.contains(key);
-            let is_selected = self.selected.contains(key);
-            let is_disabled = self.disabled.contains(key);
-            anim.set_targets(is_hovered, is_focused, is_selected, is_pressed, is_disabled);
+        // Held outside `self` while aimed, so each target reads `&self`.
+        let mut animations = std::mem::take(&mut self.animations);
+        for (key, anim) in &mut animations {
+            let follower = self.group_followers.get(key);
+            let active = |state| self.in_state_as(follower, key, state);
+            anim.set_targets(
+                active(InteractionState::Hover),
+                active(InteractionState::Focused),
+                active(InteractionState::Selected),
+                active(InteractionState::Pressed),
+                active(InteractionState::Disabled),
+            );
 
             // The value spring is driven by `set_value`, not by state flags.
             if let Some(&target) = self.values.get(key) {
                 anim.value.set_target(target);
             }
         }
+        self.animations = animations;
     }
 
     /// Returns whether any animation is currently in progress.
@@ -686,6 +700,8 @@ impl InteractionContext {
     pub fn prune_animations(&mut self, tree: &ViewTree) {
         self.animations
             .retain(|key, _| tree.presence_key_alive(key));
+        self.group_followers
+            .retain(|key, _| tree.presence_key_alive(key));
         self.presence.retain(|key, _| tree.presence_key_alive(key));
         self.scroll_progress
             .retain(|key, _| tree.presence_key_alive(key));
@@ -699,13 +715,16 @@ impl InteractionContext {
     /// with `default_transition` as the ambient fallback. Views already
     /// tracked are retuned in place when their resolved transitions changed
     /// (a theme switch, or a rebuild that set a different `.transition()`),
-    /// keeping any spring mid-flight moving.
+    /// keeping any spring mid-flight moving. Each view's interaction group
+    /// is recorded on the same walk, for the states the view
+    /// [follows](crate::api::View::follow_group).
     pub fn init_animations_from_tree(&mut self, tree: &ViewTree, default_transition: Transition) {
         // Collect new entries first to avoid borrowing conflicts with self.values
         let mut new_entries: Vec<(Cow<'static, str>, ViewAnimationState)> = Vec::new();
 
-        tree.for_each_view(|view| {
+        for_each_view_with_group(tree.root(), |view, group| {
             if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
+                self.set_group_follower(key, group, interactive.group_states);
                 let transitions = interactive.state_transitions(default_transition);
                 match self.animations.get_mut(key) {
                     Some(anim) => anim.retune(transitions),
@@ -886,17 +905,18 @@ impl InteractionContext {
     // Bulk State Queries
     // =========================================================================
 
-    /// Gets the complete interaction state for a view by key.
+    /// Gets the complete interaction state a view's styles see, by key:
+    /// [`in_state`](Self::in_state) for every state.
     ///
     /// Returns a tuple of (hovered, focused, pressed, selected, disabled).
     #[must_use]
     pub fn state_for_key(&self, key: &str) -> (bool, bool, bool, bool, bool) {
         (
-            self.is_hovered(key),
-            self.is_focused(key) && self.focus_visible,
-            self.is_pressed(key),
-            self.is_selected(key),
-            self.is_disabled(key),
+            self.in_state(key, InteractionState::Hover),
+            self.in_state(key, InteractionState::Focused),
+            self.in_state(key, InteractionState::Pressed),
+            self.in_state(key, InteractionState::Selected),
+            self.in_state(key, InteractionState::Disabled),
         )
     }
 }

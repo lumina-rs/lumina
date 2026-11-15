@@ -176,6 +176,60 @@ pub enum InteractionState {
     Disabled,
 }
 
+impl InteractionState {
+    /// Every state, in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::Hover,
+        Self::Focused,
+        Self::Selected,
+        Self::Pressed,
+        Self::Disabled,
+    ];
+}
+
+/// A set of [`InteractionState`]s.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct InteractionStateSet(u8);
+
+impl InteractionStateSet {
+    /// The set with `state` added.
+    #[inline]
+    #[must_use]
+    pub const fn with(self, state: InteractionState) -> Self {
+        Self(self.0 | Self::bit(state))
+    }
+
+    /// Whether `state` is in the set.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, state: InteractionState) -> bool {
+        self.0 & Self::bit(state) != 0
+    }
+
+    /// Whether the set holds no state.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    const fn bit(state: InteractionState) -> u8 {
+        1 << state as u8
+    }
+}
+
+impl std::fmt::Debug for InteractionStateSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set()
+            .entries(
+                InteractionState::ALL
+                    .into_iter()
+                    .filter(|&state| self.contains(state)),
+            )
+            .finish()
+    }
+}
+
 /// State-based style overrides for interactive views.
 ///
 /// This struct holds style overrides for different interaction states
@@ -241,6 +295,10 @@ pub struct InteractiveStyles {
     /// in the `InteractionContext`, enabling the child's `pressed_style` and
     /// animation spring to activate automatically.
     pub pressed_delegates: Vec<Cow<'static, str>>,
+
+    /// The states this view takes from its interaction group instead of from
+    /// itself. Added to by [`View::follow_group`].
+    pub group_states: InteractionStateSet,
 }
 
 impl InteractiveStyles {
@@ -569,6 +627,11 @@ pub struct View {
     /// bubbling. Set by [`hit_testable`](Self::hit_testable).
     pub(crate) hit_testable: bool,
 
+    /// Whether descendants that [`follow_group`](Self::follow_group) take
+    /// their state from this view. Set by
+    /// [`interaction_group`](Self::interaction_group).
+    pub(crate) interaction_group: bool,
+
     /// Scroll progress source, evaluated by the tree after layout each frame.
     /// Boxed: most views carry none.
     pub(crate) scroll_timeline: Option<Box<ScrollTimeline>>,
@@ -698,6 +761,7 @@ impl View {
             raster_image: None,
             presence: None,
             hit_testable: false,
+            interaction_group: false,
             scroll_timeline: None,
             scroll_keyframes: None,
         }
@@ -1427,7 +1491,9 @@ impl View {
     /// - Interactive styles (hover_style, pressed_style, etc.), OR
     /// - Event handlers or drag configuration, OR
     /// - User data (e.g., tooltip/dropdown registrations that need hover tracking), OR
-    /// - An explicit [`hit_testable`](Self::hit_testable) opt-in.
+    /// - An explicit [`hit_testable`](Self::hit_testable) opt-in, OR
+    /// - The [`interaction_group`](Self::interaction_group) mark, whose hover
+    ///   its followers read.
     ///
     /// This decides hover tracking: a label inside a button hovers the button.
     /// It does not decide where a press or a click goes — those walk from the
@@ -1441,6 +1507,7 @@ impl View {
             || self.drag.is_some()
             || self.pan.is_some()
             || self.hit_testable
+            || self.interaction_group
     }
 
     /// Marks this view as a hit-test target for the app's own interaction logic,
@@ -2783,10 +2850,16 @@ impl View {
         self
     }
 
-    /// Sets the style to apply when the view has focus.
+    /// Sets the style to apply when the view has keyboard focus.
     ///
     /// Focus styles typically include an outline (focus ring) for accessibility.
-    /// ViewTree tracks focus state.
+    /// ViewTree tracks focus state, and the style applies only to focus that
+    /// arrived by keyboard, as CSS `:focus-visible` does: a click focuses a
+    /// view without ringing it.
+    ///
+    /// The style follows the view's own focus. A part of a larger control (a
+    /// checkbox's box, when the whole row takes Tab) never has focus itself:
+    /// have it [`follow_group`](Self::follow_group) instead.
     ///
     /// # Example
     ///
@@ -2876,6 +2949,82 @@ impl View {
     #[inline]
     pub fn disabled_style(mut self, style: StyleOverride) -> Self {
         self.ensure_interactive().disabled = Some(style);
+        self
+    }
+
+    // === Interaction Groups ===
+
+    /// Marks this view as an interaction group: a control whose hover, focus,
+    /// press, selection and disabled state its parts can follow.
+    ///
+    /// A control is often one view that takes the input and other views that
+    /// show it: a checkbox row takes Tab and the click, and the box inside it
+    /// draws the focus ring. A state style reads the state of the view it is
+    /// set on, so the box's `focused_style` alone would never apply. Marking
+    /// the row a group lets any descendant take a state from the row with
+    /// [`follow_group`](Self::follow_group), which is what CSS writes as
+    /// `.row:focus-visible .box`.
+    ///
+    /// A group is tracked for hover like any interactive view, so its
+    /// followers have a hover to read; the mark changes nothing else about
+    /// the view, and which view takes Tab or a click is decided as before.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Color, InteractionState, Style, StyleOverride, View};
+    ///
+    /// let checkbox_box = View::new()
+    ///     .style(Style::new().size(18.0, 18.0))
+    ///     .focused_style(StyleOverride::new().outline(2.0, Color::hex(0x93C5FD)))
+    ///     .follow_group(InteractionState::Focused);
+    ///
+    /// // Tab lands on the row; the ring draws on the box.
+    /// View::new()
+    ///     .interaction_group()
+    ///     .focusable(true)
+    ///     .child(checkbox_box)
+    ///     .child(View::new().text("Remember me"))
+    /// ```
+    #[inline]
+    pub fn interaction_group(mut self) -> Self {
+        self.interaction_group = true;
+        self
+    }
+
+    /// Takes `state` from this view's interaction group instead of from the
+    /// view itself.
+    ///
+    /// The group is the nearest ancestor marked
+    /// [`interaction_group`](Self::interaction_group). This view's style for
+    /// `state` ([`hover_style`](Self::hover_style),
+    /// [`focused_style`](Self::focused_style),
+    /// [`selected_style`](Self::selected_style),
+    /// [`pressed_style`](Self::pressed_style) or
+    /// [`disabled_style`](Self::disabled_style)) then applies while the group
+    /// is in that state, on this view's own transition, and the view's own
+    /// state no longer drives it. States not followed stay the view's own, so
+    /// a part can keep its own hover and still ring with its group's focus.
+    /// Call once per state to follow several.
+    ///
+    /// With no group among its ancestors the followed state never applies,
+    /// and a warning is logged.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // A caption that brightens while its row is selected or hovered.
+    /// View::new()
+    ///     .text("Edited yesterday")
+    ///     .selected_style(StyleOverride::new().text_color(Color::WHITE))
+    ///     .hover_style(StyleOverride::new().text_color(Color::WHITE))
+    ///     .follow_group(InteractionState::Selected)
+    ///     .follow_group(InteractionState::Hover)
+    /// ```
+    #[inline]
+    pub fn follow_group(mut self, state: InteractionState) -> Self {
+        let interactive = self.ensure_interactive();
+        interactive.group_states = interactive.group_states.with(state);
         self
     }
 
@@ -4052,6 +4201,52 @@ mod tests {
         assert_eq!(interactive.hover_transition, Some(Transition::SMOOTH));
         assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
         assert!(view.handlers().is_some());
+    }
+
+    // === Interaction Group Tests ===
+
+    #[test]
+    fn interaction_states_hold_what_was_added() {
+        let none = InteractionStateSet::default();
+        assert!(none.is_empty());
+        assert!(InteractionState::ALL.into_iter().all(|s| !none.contains(s)));
+
+        let some = none
+            .with(InteractionState::Focused)
+            .with(InteractionState::Disabled)
+            .with(InteractionState::Focused);
+        assert!(!some.is_empty());
+        for state in InteractionState::ALL {
+            let added = matches!(
+                state,
+                InteractionState::Focused | InteractionState::Disabled
+            );
+            assert_eq!(some.contains(state), added, "{state:?}");
+        }
+        assert_eq!(format!("{some:?}"), "{Focused, Disabled}");
+    }
+
+    #[test]
+    fn follow_group_adds_one_state_per_call() {
+        let view = View::new()
+            .follow_group(InteractionState::Focused)
+            .follow_group(InteractionState::Hover);
+        let followed = view
+            .interactive_styles()
+            .expect("following registers interactive styles")
+            .group_states;
+        assert_eq!(
+            followed,
+            InteractionStateSet::default()
+                .with(InteractionState::Hover)
+                .with(InteractionState::Focused)
+        );
+    }
+
+    #[test]
+    fn an_interaction_group_is_tracked_for_hover() {
+        assert!(!View::new().is_interactive());
+        assert!(View::new().interaction_group().is_interactive());
     }
 
     // === InteractiveStyles Tests ===

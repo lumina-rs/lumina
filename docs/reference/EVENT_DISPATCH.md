@@ -84,6 +84,19 @@ Hover is the hit path's **interactive** views (`View::is_interactive`), deepest 
 every view on the path, so `hover_style` and hover springs apply to all of them. A row keeps its
 highlight while the pointer is on its trailing button.
 
+## Interaction groups
+
+Hover, press and focus go to the views on a path, and a state style reads the state of the view it
+is set on. A part of a control that sits beside the path rather than on it gets none of them: a
+checkbox's box is not focused when Tab lands on its row, and is neither hovered nor pressed while
+the pointer is on the row's label. `View::interaction_group()` marks the view that takes the input,
+and a descendant's `follow_group(state)` makes that descendant's style for `state` read the nearest
+group above it instead of itself, which is CSS's `.row:focus-visible .box`. Dispatch is unchanged:
+only where a state style looks differs, through `InteractionContext::in_state(key, state)`, and the
+follower's spring for the state still runs on the follower's own transition. A group is interactive,
+so it is on the hover path whether or not it has a handler. A state that is not followed stays the
+view's own, and a follower with no group above it never enters the followed state.
+
 `on_mouse_enter` fires when the pointer crosses into a view's subtree and `on_mouse_leave` when it
 crosses out, as DOM `mouseenter` does: moving from a container onto its child enters the child and
 leaves nothing. Their results are ignored; they never propagate. On each move, leaves fire before

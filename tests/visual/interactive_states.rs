@@ -5,10 +5,10 @@
 //! The outline that draws it is a band on the element's own SDF, so these
 //! tests pin the band's geometry on rotated, non-rect and glass shapes.
 
-use lumina::Radius;
-use lumina::api::{Color, Style, StyleOverride, Transition, View};
+use lumina::api::{AlignItems, Color, InteractionState, Style, StyleOverride, Transition, View};
 use lumina::layout::{InteractionContext, ViewTree};
 use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
+use lumina::{Key, KeyEvent, Modifiers, Radius};
 
 const FOCUS_W: u32 = 200;
 const FOCUS_H: u32 = 100;
@@ -128,6 +128,121 @@ fn hidden_focus_draws_no_ring() {
         ring_drawn(&render_focus(&mut harness, &tree, Some(true))),
         "the focus this test hides is focus that draws a ring when visible"
     );
+}
+
+// ============================================================================
+// Focus on an interaction group
+// ============================================================================
+
+/// A 140×40 row centred in the frame that takes Tab, holding a 24×24 box and
+/// a label bar: the shape of a checkbox. The box follows the row's focus and
+/// is ringed 3 px while the row has keyboard focus. With `ring_in_base_style`
+/// the box carries the same ring in its own style, which draws the focused
+/// look with no focus involved.
+fn group_focus_scene(ring_in_base_style: bool) -> ViewTree {
+    let box_style = Style::new()
+        .width(24.0)
+        .height(24.0)
+        .background(BUTTON)
+        .corner_radius(Radius::Px(6.0));
+    let box_style = if ring_in_base_style {
+        box_style.outline(3.0, FOCUS_RING)
+    } else {
+        box_style
+    };
+    let part = View::new()
+        .style(box_style)
+        .focused_style(StyleOverride::new().outline(3.0, FOCUS_RING))
+        .follow_group(InteractionState::Focused)
+        .transition(Transition::INSTANT);
+    let label = View::new().style(
+        Style::new()
+            .width(80.0)
+            .height(12.0)
+            .margin_left(12.0)
+            .background(Color::rgb(200, 200, 210)),
+    );
+    let row = View::new()
+        .style(
+            Style::new()
+                .row()
+                .align(AlignItems::Center)
+                .width(140.0)
+                .height(40.0),
+        )
+        .interaction_group()
+        .focusable(true)
+        .child(part)
+        .child(label);
+    let mut tree = ViewTree::new(
+        View::new()
+            .style(
+                Style::new()
+                    .width(FOCUS_W as f32)
+                    .height(FOCUS_H as f32)
+                    .background(Color::srgb(0.1, 0.1, 0.15))
+                    .center(),
+            )
+            .child(row),
+    )
+    .expect("tree");
+    tree.compute_layout(FOCUS_W as f32, FOCUS_H as f32)
+        .expect("layout");
+    tree
+}
+
+/// Renders `tree` at rest, after pressing Tab in it when `tab` is set.
+fn render_group_focus(
+    harness: &mut CompositorTestHarness,
+    tree: &mut ViewTree,
+    tab: bool,
+) -> Vec<u8> {
+    let mut ctx = InteractionContext::new();
+    ctx.init_animations_from_tree(tree, Transition::INSTANT);
+    if tab {
+        tree.handle_key_event(&mut ctx, KeyEvent::down(Key::Tab, Modifiers::default()));
+        assert!(ctx.is_focus_visible(), "Tab landed on the row");
+    }
+    ctx.update_animations(1.0 / 60.0);
+    harness
+        .render_quads(&tree.generate_animated_quads(&ctx), CLEAR)
+        .expect("render")
+}
+
+/// Tab onto a row rings the box inside it that follows the row's focus, and
+/// rings nothing else: the frame equals the unfocused row whose box carries
+/// the ring in its own style.
+#[test]
+#[ignore = "requires GPU backend"]
+fn keyboard_focus_on_a_group_rings_the_part_that_follows_it() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
+    let focused = render_group_focus(&mut harness, &mut group_focus_scene(false), true);
+    let reference = render_group_focus(&mut harness, &mut group_focus_scene(true), false);
+
+    // The row spans x 30..170 and the box x 30..54, so the ring's left side
+    // is x 27..30: outside the row the box sits flush in.
+    let ring_px = rgb_at(&reference, FOCUS_W, 28, FOCUS_H / 2);
+    assert!(
+        ring_px
+            .iter()
+            .zip(FOCUS_RING_RGB)
+            .all(|(channel, ring)| channel.abs_diff(ring) <= 2),
+        "the reference rings the box: {ring_px:?}"
+    );
+    compare_renders(
+        "interactive/group_focus_ring",
+        &reference,
+        &focused,
+        FOCUS_W,
+        FOCUS_H,
+        Fuzz::EXACT,
+    )
+    .expect("Tab on the row = ring in the box's base style");
+
+    let unfocused = render_group_focus(&mut harness, &mut group_focus_scene(false), false);
+    assert_ne!(unfocused, focused, "the ring is drawn only by focus");
+    capture("interactive/group_focus_ring", &focused, FOCUS_W, FOCUS_H).expect("capture");
 }
 
 // ============================================================================
