@@ -612,7 +612,7 @@ mod tests {
     fn what_hangs_under_the_baseline_is_not_squeezed() {
         // A stem from three under the baseline to seven over it.
         let stem = polygon(&[[0.0, -3.0], [2.0, -3.0], [2.0, 7.0], [0.0, 7.0]]);
-        let moved = dilated_to_height(&[stem.clone()], 0.25);
+        let moved = dilated_to_height(std::slice::from_ref(&stem), 0.25);
         assert_near(&bounds(&moved[0]), &[-0.25, 2.25, -3.0, 7.0], 1e-6);
         // Its sides start a quarter above its foot, as unsqueezed.
         let lowest_side = |contours: &[Contour]| {
@@ -632,7 +632,7 @@ mod tests {
     fn an_outline_under_the_baseline_is_dilated_as_any_other() {
         let comma = polygon(&[[0.0, -3.0], [2.0, -3.0], [2.0, -1.0], [0.0, -1.0]]);
         assert_eq!(
-            dilated_to_height(&[comma.clone()], 0.25),
+            dilated_to_height(std::slice::from_ref(&comma), 0.25),
             dilated(&[comma], 0.25)
         );
     }
@@ -656,7 +656,7 @@ mod tests {
     fn a_round_shape_gains_more_than_a_stem_its_size() {
         let (radius, distance) = (10.0, 0.25);
         let round = circle(radius);
-        let moved = dilated(&[round.clone()], distance);
+        let moved = dilated(std::slice::from_ref(&round), distance);
         assert_near(&bounds(&moved[0]), &[-10.25, 10.25, -10.0, 10.5], 1e-5);
         // Each quarter moves a quarter out both ways, leaving a strip
         // `2 d` wide across each of the two diameters and a square in the

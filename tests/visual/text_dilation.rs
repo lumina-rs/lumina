@@ -53,7 +53,9 @@ fn coverage(pixels: &[u8], width: u32, greys: Greys) -> Vec<Vec<f32>> {
     pixels
         .chunks_exact(width as usize * 4)
         .map(|row| {
-            row.chunks_exact(4)
+            row.as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| (f32::from(pixel[0]) - paper) / (ink - paper))
                 .collect()
         })

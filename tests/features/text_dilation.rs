@@ -77,7 +77,9 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
 fn light(pixels: &[u8], rows: std::ops::Range<u32>) -> u64 {
     let row = W as usize * 4;
     pixels[rows.start as usize * row..rows.end as usize * row]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| u64::from(pixel[0]))
         .sum()
 }
