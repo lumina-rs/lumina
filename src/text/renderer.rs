@@ -512,7 +512,7 @@ use super::{
 };
 
 #[cfg(feature = "text-sdf")]
-use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphMetrics};
+use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphLocation, SdfGlyphMetrics};
 
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
@@ -598,6 +598,9 @@ pub struct TextRenderer {
     ///
     /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
     skipped_glyphs: usize,
+    /// Glyphs turned into texels, as coverage or as a distance field, since
+    /// the renderer was made.
+    glyphs_rasterized: u64,
 }
 
 impl TextRenderer {
@@ -719,6 +722,7 @@ impl TextRenderer {
             font_generation: 0,
             missing_coverage: BTreeSet::new(),
             skipped_glyphs: 0,
+            glyphs_rasterized: 0,
         }
     }
 
@@ -919,6 +923,17 @@ impl TextRenderer {
     /// for them.
     pub(crate) fn take_skipped_glyphs(&mut self) -> usize {
         std::mem::take(&mut self.skipped_glyphs)
+    }
+
+    /// How many glyphs the renderer has turned into texels, as coverage or as
+    /// a distance field, since it was made.
+    ///
+    /// Rasterizing is what a glyph costs the first time it is drawn. A glyph
+    /// an atlas holds costs none, and neither does one an atlas has refused
+    /// and still has no room for, so over frames of unchanging text the count
+    /// stands still.
+    pub fn glyphs_rasterized(&self) -> u64 {
+        self.glyphs_rasterized
     }
 
     /// Records codepoints that shaped to `.notdef` (glyph id 0), meaning
@@ -1560,9 +1575,11 @@ impl TextRenderer {
     /// glyphs. Prepare instances in each frame that draws them.
     ///
     /// A glyph is left out only when the glyphs one frame draws fill the atlas
-    /// at its maximum size; the compositor counts it as
-    /// [`Dropped::Glyph`](crate::Dropped::Glyph). Animating size with
-    /// [`TextTransform::scaled()`] rather than font size keeps that set small.
+    /// at its maximum size, or the glyph alone is larger than it; the
+    /// compositor counts it as [`Dropped::Glyph`](crate::Dropped::Glyph), and
+    /// it is rasterized once, not every frame it is missing. Animating size
+    /// with [`TextTransform::scaled()`] rather than font size keeps that set
+    /// small.
     pub fn prepare_buffer(
         &mut self,
         buffer: &Buffer,
@@ -1579,6 +1596,7 @@ impl TextRenderer {
     ///
     /// `None` for a glyph with no texels, such as a space, and for one the
     /// atlas has no room for, which counts toward the skipped glyphs. A glyph
+    /// the atlas refused is not rasterized again while it has no room. A glyph
     /// with no texels is rasterized again each time it is asked for: finding
     /// it empty costs about what drawing a held glyph does.
     fn atlas_glyph(
@@ -1590,11 +1608,16 @@ impl TextRenderer {
         if let Some(glyph) = atlas.get(&key) {
             return Some(glyph);
         }
+        if atlas.refuses(&key) {
+            self.skipped_glyphs += 1;
+            return None;
+        }
         let image = self.rasterizer.image(&mut self.font_system, key)?;
         let placement = image.placement;
         if placement.width == 0 || placement.height == 0 {
             return None;
         }
+        self.glyphs_rasterized += 1;
         match atlas.insert(queue, key, placement, &coverage(image)) {
             Ok(glyph) => Some(glyph),
             Err(_) => {
@@ -2779,53 +2802,9 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                // Create SDF cache key (font_id + glyph_id, size-independent)
-                let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
-
-                // Try to get from SDF atlas or generate
-                let location = match sdf_atlas.get(&sdf_key) {
-                    Some(location) => location,
-                    None => {
-                        // Need to generate - get font data
-                        let font_data = match self.get_font_data(glyph.font_id) {
-                            Some(data) => data,
-                            None => continue,
-                        };
-
-                        // Generate MTSDF with plane_bounds for positioning
-                        let generated = match sdf_generator.generate_glyph(
-                            &font_data,
-                            0, // font index
-                            glyph.glyph_id,
-                        ) {
-                            Some(g) => g,
-                            None => continue, // No outline (e.g., space)
-                        };
-
-                        // Insert into atlas with plane_bounds metadata
-                        let metrics = SdfGlyphMetrics {
-                            width: generated.width,
-                            height: generated.height,
-                            sdf_size,
-                            range: sdf_range,
-                            plane_bounds: generated.plane_bounds,
-                        };
-
-                        match sdf_atlas.insert(
-                            queue,
-                            sdf_key,
-                            generated.width,
-                            generated.height,
-                            &generated.data,
-                            metrics,
-                        ) {
-                            Ok(location) => location,
-                            Err(_) => {
-                                self.skipped_glyphs += 1;
-                                continue;
-                            }
-                        }
-                    }
+                let Some(location) = self.sdf_atlas_glyph(sdf_atlas, sdf_generator, queue, glyph)
+                else {
+                    continue;
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
 
@@ -2903,45 +2882,9 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                let sdf_key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
-
-                let location = match sdf_atlas.get(&sdf_key) {
-                    Some(location) => location,
-                    None => {
-                        let font_data = match self.get_font_data(glyph.font_id) {
-                            Some(data) => data,
-                            None => continue,
-                        };
-
-                        let generated =
-                            match sdf_generator.generate_glyph(&font_data, 0, glyph.glyph_id) {
-                                Some(g) => g,
-                                None => continue,
-                            };
-
-                        let metrics = SdfGlyphMetrics {
-                            width: generated.width,
-                            height: generated.height,
-                            sdf_size,
-                            range: sdf_range,
-                            plane_bounds: generated.plane_bounds,
-                        };
-
-                        match sdf_atlas.insert(
-                            queue,
-                            sdf_key,
-                            generated.width,
-                            generated.height,
-                            &generated.data,
-                            metrics,
-                        ) {
-                            Ok(location) => location,
-                            Err(_) => {
-                                self.skipped_glyphs += 1;
-                                continue;
-                            }
-                        }
-                    }
+                let Some(location) = self.sdf_atlas_glyph(sdf_atlas, sdf_generator, queue, glyph)
+                else {
+                    continue;
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
 
@@ -3011,6 +2954,53 @@ impl TextRenderer {
         }
 
         in_paint_order(&instances, &style, SdfTextInstance::on_layer)
+    }
+
+    /// The glyph `glyph` in `sdf_atlas`, its distance field generated and
+    /// inserted when the atlas does not hold it.
+    ///
+    /// `None` for a glyph with no outline, such as a space, and for one the
+    /// atlas has no room for, which counts toward the skipped glyphs. A glyph
+    /// the atlas refused is not generated again while it has no room.
+    fn sdf_atlas_glyph(
+        &mut self,
+        sdf_atlas: &mut SdfAtlas,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        glyph: &cosmic_text::LayoutGlyph,
+    ) -> Option<SdfGlyphLocation> {
+        let key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
+        if let Some(location) = sdf_atlas.get(&key) {
+            return Some(location);
+        }
+        if sdf_atlas.refuses(&key) {
+            self.skipped_glyphs += 1;
+            return None;
+        }
+        let font_data = self.get_font_data(glyph.font_id)?;
+        let generated = sdf_generator.generate_glyph(&font_data, 0, glyph.glyph_id)?;
+        self.glyphs_rasterized += 1;
+        let metrics = SdfGlyphMetrics {
+            width: generated.width,
+            height: generated.height,
+            sdf_size: sdf_generator.glyph_size() as f32,
+            range: sdf_generator.range(),
+            plane_bounds: generated.plane_bounds,
+        };
+        match sdf_atlas.insert(
+            queue,
+            key,
+            generated.width,
+            generated.height,
+            &generated.data,
+            metrics,
+        ) {
+            Ok(location) => Some(location),
+            Err(_) => {
+                self.skipped_glyphs += 1;
+                None
+            }
+        }
     }
 
     /// Gets font data bytes for a font ID.
@@ -3088,6 +3078,7 @@ fn place_on_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::AtlasStats;
 
     #[test]
     fn coverage_is_one_byte_per_pixel() {
@@ -4027,6 +4018,200 @@ mod tests {
             .collect();
         let corners: Vec<[f32; 2]> = plain.iter().map(|glyph| glyph.position).collect();
         assert_eq!(corners, expected);
+    }
+
+    /// Twenty glyphs, each with texels.
+    const CAPITALS: &str = "ABCDEFGHKMNOPQRSTUVW";
+
+    /// What one frame of a run cost and drew.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FrameOfGlyphs {
+        drawn: usize,
+        skipped: usize,
+        rasterized: u64,
+        /// Glyphs the atlas took in.
+        placed: u64,
+    }
+
+    /// The glyphs `renderer` has rasterized, and the glyphs an atlas with
+    /// `stats` has taken in: each of those is still held or counted evicted.
+    fn glyph_counts(renderer: &TextRenderer, stats: AtlasStats) -> (u64, u64) {
+        (
+            renderer.glyphs_rasterized(),
+            stats.glyph_count as u64 + stats.glyphs_evicted_total,
+        )
+    }
+
+    impl FrameOfGlyphs {
+        /// Ends the frame of `renderer` that drew `drawn` glyphs and began at
+        /// the counts `before`.
+        fn ending(
+            renderer: &mut TextRenderer,
+            stats: AtlasStats,
+            before: (u64, u64),
+            drawn: usize,
+        ) -> Self {
+            let after = glyph_counts(renderer, stats);
+            renderer.end_frame();
+            Self {
+                drawn,
+                skipped: renderer.take_skipped_glyphs(),
+                rasterized: after.0 - before.0,
+                placed: after.1 - before.1,
+            }
+        }
+
+        /// The frame after this one, when nothing about the text changed: the
+        /// same glyphs drawn and missing, and nothing rasterized or placed.
+        fn repeated(self) -> Self {
+            Self {
+                rasterized: 0,
+                placed: 0,
+                ..self
+            }
+        }
+    }
+
+    /// A frame whose glyphs fill the atlas pays for each glyph it cannot
+    /// place once: not again for the second run that draws it, and not again
+    /// in the frames after, which still count every place it is missing from.
+    #[test]
+    fn a_glyph_the_atlas_has_no_room_for_is_rasterized_once() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer(CAPITALS, 100.0, 120.0);
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            let before = glyph_counts(&renderer, atlas.stats());
+            let mut drawn = 0;
+            for _run in 0..2 {
+                drawn += renderer
+                    .prepare_buffer(&buffer, &mut atlas, ctx.queue(), [0.0; 2], [1.0; 4])
+                    .len();
+            }
+            frames.push(FrameOfGlyphs::ending(
+                &mut renderer,
+                atlas.stats(),
+                before,
+                drawn,
+            ));
+            atlas.end_frame();
+        }
+
+        let first = frames[0];
+        assert!(first.drawn > 0 && first.skipped > 0, "{first:?}");
+        assert_eq!(first.drawn + first.skipped, 40, "{first:?}");
+        assert_eq!(first.rasterized, 20, "each glyph once: {first:?}");
+        assert_eq!(frames[1..], [first.repeated(); 3]);
+    }
+
+    /// A glyph larger than the whole atlas can never be placed, in any frame.
+    #[test]
+    fn a_glyph_larger_than_the_atlas_is_rasterized_once() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+        let mut renderer = TextRenderer::new();
+        let buffer = renderer.create_buffer("Ag", 400.0, 480.0);
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            let before = glyph_counts(&renderer, atlas.stats());
+            let drawn = renderer
+                .prepare_buffer(&buffer, &mut atlas, ctx.queue(), [0.0; 2], [1.0; 4])
+                .len();
+            frames.push(FrameOfGlyphs::ending(
+                &mut renderer,
+                atlas.stats(),
+                before,
+                drawn,
+            ));
+            atlas.end_frame();
+        }
+        let first = FrameOfGlyphs {
+            drawn: 0,
+            skipped: 2,
+            rasterized: 2,
+            placed: 0,
+        };
+        assert_eq!(frames, [first, first.repeated(), first.repeated()]);
+    }
+
+    /// A refusal is about one frame's glyphs: the frame that leaves room for
+    /// the glyph draws it.
+    #[test]
+    fn a_refused_glyph_draws_in_the_frame_that_has_room_for_it() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+        let mut renderer = TextRenderer::new();
+        let crowd = renderer.create_buffer("ABCDEFGHKMNOPQRSTUV", 100.0, 120.0);
+        let alone = renderer.create_buffer("W", 100.0, 120.0);
+        let prepare = |renderer: &mut TextRenderer, atlas: &mut GlyphAtlas, buffer| {
+            let drawn = renderer
+                .prepare_buffer(buffer, atlas, ctx.queue(), [0.0; 2], [1.0; 4])
+                .len();
+            (drawn, renderer.take_skipped_glyphs())
+        };
+
+        prepare(&mut renderer, &mut atlas, &crowd);
+        assert_eq!(
+            prepare(&mut renderer, &mut atlas, &alone),
+            (0, 1),
+            "the crowd must fill the atlas for the test to mean anything"
+        );
+        let rasterized = renderer.glyphs_rasterized();
+        atlas.end_frame();
+
+        assert_eq!(prepare(&mut renderer, &mut atlas, &alone), (1, 0));
+        assert_eq!(renderer.glyphs_rasterized(), rasterized + 1);
+    }
+
+    /// The distance-field atlas refuses as the raster atlas does, on both of
+    /// its paths: a field it has no room for is generated once.
+    #[cfg(feature = "text-sdf")]
+    #[test]
+    fn a_distance_field_the_atlas_has_no_room_for_is_generated_once() {
+        let ctx = gpu();
+        let generator = SdfGenerator::new();
+        for styled in [false, true] {
+            let mut atlas = SdfAtlas::new(ctx.device(), 128, 128);
+            let mut renderer = TextRenderer::new();
+            let buffer = renderer.create_buffer(CAPITALS, 24.0, 30.0);
+            let mut frames = Vec::new();
+            for _ in 0..4 {
+                let before = glyph_counts(&renderer, atlas.stats());
+                let (queue, position, size) = (ctx.queue(), [0.0; 2], 48.0);
+                let mut drawn = 0;
+                for _run in 0..2 {
+                    drawn += if styled {
+                        let style = TextStyle::new();
+                        renderer
+                            .prepare_buffer_sdf_styled(
+                                &buffer, &mut atlas, &generator, queue, position, style, size,
+                            )
+                            .len()
+                    } else {
+                        renderer
+                            .prepare_buffer_sdf(
+                                &buffer, &mut atlas, &generator, queue, position, size, 0.0,
+                            )
+                            .len()
+                    };
+                }
+                frames.push(FrameOfGlyphs::ending(
+                    &mut renderer,
+                    atlas.stats(),
+                    before,
+                    drawn,
+                ));
+                atlas.end_frame();
+            }
+
+            let first = frames[0];
+            assert!(first.drawn > 0 && first.skipped > 0, "{first:?}");
+            assert_eq!(first.drawn + first.skipped, 40, "{first:?}");
+            assert_eq!(first.rasterized, 20, "each glyph once: {first:?}");
+            assert_eq!(frames[1..], [first.repeated(); 3], "styled: {styled}");
+        }
     }
 
     #[test]

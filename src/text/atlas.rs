@@ -19,8 +19,15 @@
 //! but never one the current frame uses: the frame's draws are recorded and
 //! not yet submitted, and a texel write lands before them. The frame ends at
 //! [`end_frame`](GlyphAtlas::end_frame), which the compositor calls once a
-//! frame's commands are recorded. A glyph is refused only when the frame's own
-//! glyphs fill the largest atlas.
+//! frame's commands are recorded.
+//!
+//! # Refusal
+//!
+//! A glyph is refused only when the frame's own glyphs fill the largest atlas,
+//! or it is larger than the atlas alone. The atlas remembers such a glyph
+//! while frames keep asking for it: [`refuses`](GlyphAtlas::refuses) says
+//! whether it would be refused again, so it is rasterized once, not for every
+//! place and frame it is missing from.
 
 use cosmic_text::{CacheKey, Placement};
 
@@ -395,6 +402,18 @@ impl GlyphAtlas {
             .map(|(location, &bearing)| AtlasGlyph::new(location, bearing))
     }
 
+    /// Whether the atlas refused `key` before and still has no room for it.
+    ///
+    /// Ask after a [`get`](Self::get) that found nothing and before rasterizing:
+    /// `true` means an [`insert`](Self::insert) would fail, so the glyph's
+    /// pixels are not worth making. A refusal lasts the frame it happened in.
+    /// In a later frame the glyph's size is tried against what that frame has
+    /// drawn so far, evicting nothing, and `false` means it now fits. A
+    /// refusal no frame asks about is forgotten.
+    pub fn refuses(&mut self, key: &GlyphKey) -> bool {
+        self.packer.refuses(key)
+    }
+
     /// Keeps the glyphs on `rows` resident for the current frame: a run drawn
     /// from cached instances uses them without looking them up.
     pub(crate) fn keep(&mut self, rows: &AtlasRows) {
@@ -423,7 +442,8 @@ impl GlyphAtlas {
     /// # Errors
     ///
     /// Returns [`AtlasError::Full`] when the glyphs the current frame uses fill
-    /// the atlas at its maximum size.
+    /// the atlas at its maximum size, or the glyph is larger than it. The atlas
+    /// [`refuses`](Self::refuses) the glyph from then on.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,

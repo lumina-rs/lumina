@@ -12,9 +12,10 @@
 //!   but not yet submitted, and a texel write lands before them.
 //! - **Eviction.** At its maximum, the packer frees whole shelves the frame
 //!   has not used, least recently used first, until the glyph fits.
-//!
-//! So a glyph is refused only when the frame's own glyphs fill the largest
-//! square.
+//! - **Refusals.** A glyph is refused only when the frame's own glyphs fill the
+//!   largest square, or it is larger than the square. Its size is remembered
+//!   while frames keep asking for it, so [`refuses`](ShelfPacker::refuses)
+//!   answers the next request without the glyph's texels being made again.
 //!
 //! Every glyph has `padding` blank texels on all four sides, the square's edges
 //! included: a sampler clamps to the texture's edge, so a glyph touching it
@@ -58,6 +59,15 @@ struct Entry<V> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Full;
 
+/// A glyph that was asked for and had no room.
+#[derive(Debug, Clone, Copy)]
+struct Refusal {
+    width: u32,
+    height: u32,
+    /// The last frame that asked for the glyph and found no room.
+    frame: u64,
+}
+
 /// The shelves a run's glyphs sit on, by top edge: what drawing the run again
 /// from cached placements must [keep](ShelfPacker::keep) resident.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +101,8 @@ pub(crate) struct ShelfPacker<K, V> {
     /// keep the order.
     shelves: Vec<Shelf>,
     entries: HashMap<K, Entry<V>>,
+    /// Glyphs refused, each kept while every frame asks for it.
+    refused: HashMap<K, Refusal>,
     /// Rows of evicted shelves the atlas has not cleared yet.
     freed_rows: Vec<Range<u32>>,
     frame: u64,
@@ -111,6 +123,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             padding,
             shelves: Vec::new(),
             entries: HashMap::new(),
+            refused: HashMap::new(),
             freed_rows: Vec::new(),
             frame: 0,
             texels_used: 0,
@@ -177,6 +190,8 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     /// until the glyph fits. A key already placed returns its location.
     ///
     /// The [side](Self::side) may have grown even when the glyph is refused.
+    /// A refused glyph is remembered: [`refuses`](Self::refuses) answers for
+    /// it from then on.
     pub(crate) fn insert(
         &mut self,
         key: K,
@@ -200,7 +215,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         if self.padding.saturating_add(padded.0) > self.max_side
             || self.padding.saturating_add(padded.1) > self.max_side
         {
-            return Err(Full);
+            return Err(self.refuse(key, width, height));
         }
         let location = loop {
             if let Some(location) = self.allocate(width, height, padded) {
@@ -210,12 +225,46 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                 self.side = grown_size(self.side, self.max_side);
                 self.growth_events += 1;
             } else if !self.evict_least_recent() {
-                return Err(Full);
+                return Err(self.refuse(key, width, height));
             }
         };
         self.texels_used += u64::from(width) * u64::from(height);
+        if !self.refused.is_empty() {
+            self.refused.remove(&key);
+        }
         self.entries.insert(key, Entry { location, value });
         Ok(location)
+    }
+
+    /// Whether `key` was refused and still has no room, so that making its
+    /// texels would only have them refused again. `false` for a glyph never
+    /// refused, and for one that now fits, which [`insert`](Self::insert)
+    /// will place.
+    ///
+    /// Nothing a frame has used is evicted, so room only shrinks while it
+    /// runs: a glyph refused in the current frame stays refused to its end.
+    /// In a later frame its size is tried against what that frame has used so
+    /// far, as `insert` would try it, without growing or evicting.
+    pub(crate) fn refuses(&mut self, key: &K) -> bool {
+        let Some(&Refusal {
+            width,
+            height,
+            frame,
+        }) = self.refused.get(key)
+        else {
+            return false;
+        };
+        if frame == self.frame {
+            return true;
+        }
+        if self.has_room(width, height) {
+            self.refused.remove(key);
+            return false;
+        }
+        if let Some(refusal) = self.refused.get_mut(key) {
+            refusal.frame = self.frame;
+        }
+        true
     }
 
     /// The rows of shelves evicted since the last call, which still hold the
@@ -228,8 +277,11 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     }
 
     /// Ends the frame: from the next one on, what this frame used may be
-    /// evicted.
+    /// evicted. A refusal the frame did not ask about is forgotten, so the
+    /// refusals held are never more than the glyphs one frame asked for.
     pub(crate) fn end_frame(&mut self) {
+        let frame = self.frame;
+        self.refused.retain(|_, refusal| refusal.frame == frame);
         self.frame += 1;
     }
 
@@ -256,6 +308,64 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             return 0.0;
         }
         (self.texels_used as f64 / total as f64 * 100.0) as f32
+    }
+
+    /// Records that `key`, `width` × `height` texels, has no room in the
+    /// current frame.
+    fn refuse(&mut self, key: K, width: u32, height: u32) -> Full {
+        let frame = self.frame;
+        self.refused.insert(
+            key,
+            Refusal {
+                width,
+                height,
+                frame,
+            },
+        );
+        Full
+    }
+
+    /// Whether [`insert`](Self::insert) would place a glyph `width` × `height`
+    /// texels under a key not yet placed.
+    ///
+    /// Growing and evicting only ever add room, so the answer is read off the
+    /// square at its maximum with every shelf the frame has not used freed: the
+    /// glyph fits beside the glyphs of a shelf the frame uses, in a band of
+    /// freed and empty shelves, or below the last shelf the frame uses.
+    fn has_room(&self, width: u32, height: u32) -> bool {
+        if width == 0 || height == 0 {
+            return true;
+        }
+        let padded_width = width.saturating_add(self.padding);
+        let padded_height = height.saturating_add(self.padding);
+        if self.padding.saturating_add(padded_width) > self.max_side
+            || self.padding.saturating_add(padded_height) > self.max_side
+        {
+            return false;
+        }
+        // Shelves tile the square from its top padding down, so a band of free
+        // shelves runs from where the last used shelf ended.
+        let mut used_end = self.padding;
+        for shelf in &self.shelves {
+            let end = shelf.y.saturating_add(shelf.height);
+            if shelf.is_empty() || shelf.last_used < self.frame {
+                if end.saturating_sub(used_end) >= padded_height {
+                    return true;
+                }
+            } else {
+                if shelf.height >= padded_height
+                    && self
+                        .padding
+                        .saturating_add(shelf.x_cursor)
+                        .saturating_add(padded_width)
+                        <= self.max_side
+                {
+                    return true;
+                }
+                used_end = end;
+            }
+        }
+        used_end.saturating_add(padded_height) <= self.max_side
     }
 
     /// Room for a glyph without growing or evicting: on the shelf it wastes the
@@ -596,6 +706,96 @@ mod tests {
         assert_eq!(packer.len(), 2);
     }
 
+    /// Two glyphs that fill a 32-texel square, and a third refused beside them.
+    fn full_with_one_refused() -> ShelfPacker<u32, ()> {
+        let mut packer = packer(32);
+        place(&mut packer, 1, (30, 14));
+        place(&mut packer, 2, (30, 14));
+        assert_eq!(packer.insert(3, 30, 14, ()), Err(Full));
+        packer
+    }
+
+    #[test]
+    fn a_glyph_never_refused_is_not_refused() {
+        let mut packer = full_with_one_refused();
+        assert!(!packer.refuses(&1), "a placed glyph");
+        assert!(!packer.refuses(&4), "a glyph never asked for");
+    }
+
+    #[test]
+    fn a_refusal_lasts_the_frame() {
+        let mut packer = full_with_one_refused();
+        assert!(packer.refuses(&3));
+        assert!(packer.refuses(&3));
+    }
+
+    #[test]
+    fn a_refusal_holds_in_a_frame_whose_own_glyphs_leave_no_room() {
+        let mut packer = full_with_one_refused();
+        for _ in 0..3 {
+            packer.end_frame();
+            packer.get(&1);
+            packer.get(&2);
+            assert!(packer.refuses(&3));
+        }
+        assert_eq!(packer.generation(), 0, "asking evicts nothing");
+        assert_eq!(packer.len(), 2);
+    }
+
+    #[test]
+    fn a_refusal_ends_once_a_frame_has_room() {
+        let mut packer = full_with_one_refused();
+        packer.end_frame();
+        packer.get(&1);
+        assert!(!packer.refuses(&3), "the second glyph's shelf can go");
+        assert_eq!(
+            (packer.generation(), packer.len()),
+            (0, 2),
+            "asking evicts nothing"
+        );
+        assert_eq!(at(place(&mut packer, 3, (30, 14))), (1, 16));
+    }
+
+    #[test]
+    fn a_refused_glyph_is_tried_against_what_the_frame_has_used_so_far() {
+        let mut packer = full_with_one_refused();
+        packer.end_frame();
+        packer.get(&1);
+        packer.get(&2);
+        assert!(packer.refuses(&3));
+        packer.end_frame();
+        // Asked first this time, before the frame has used either shelf.
+        assert!(!packer.refuses(&3));
+    }
+
+    #[test]
+    fn a_glyph_larger_than_the_square_stays_refused_in_an_empty_one() {
+        let mut packer = packer(32);
+        assert_eq!(packer.insert(1, 31, 4, ()), Err(Full));
+        for _ in 0..3 {
+            assert!(packer.refuses(&1));
+            packer.end_frame();
+        }
+    }
+
+    #[test]
+    fn a_refusal_no_frame_asks_about_is_forgotten() {
+        let mut packer = full_with_one_refused();
+        packer.end_frame();
+        assert_eq!(packer.refused.len(), 1, "the frame that refused it asked");
+        packer.end_frame();
+        assert!(packer.refused.is_empty());
+        assert!(!packer.refuses(&3));
+    }
+
+    #[test]
+    fn a_placed_glyph_is_no_longer_refused() {
+        let mut packer = full_with_one_refused();
+        packer.end_frame();
+        place(&mut packer, 3, (30, 14));
+        assert!(packer.refused.is_empty());
+    }
+
     #[test]
     fn kept_rows_pin_their_shelves() {
         let mut packer = packer(32);
@@ -756,6 +956,46 @@ mod proptests {
                     for b in &placed[i + 1..] {
                         prop_assert!(!overlap(*a, *b, PADDING), "{:?} overlaps {:?}", a, b);
                     }
+                }
+            }
+        }
+
+        /// `has_room` answers what `insert` then does, whatever came before,
+        /// and a size refused in a frame has no room until the frame ends:
+        /// the two facts `refuses` answers from.
+        #[test]
+        fn room_is_foretold_and_only_shrinks_within_a_frame(
+            ops in proptest::collection::vec(op(), 1..300),
+        ) {
+            let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(16, 64, 1);
+            let mut refused: Vec<(u32, u32)> = Vec::new();
+            for op in ops {
+                match op {
+                    Op::Insert(key, width, height) => {
+                        if !packer.entries.contains_key(&key) {
+                            let room = packer.has_room(width, height);
+                            let placed = packer.insert(key, width, height, ()).is_ok();
+                            prop_assert_eq!(room, placed, "{}x{} under key {}", width, height, key);
+                            if !placed {
+                                refused.push((width, height));
+                            }
+                        }
+                    }
+                    Op::Get(key) => {
+                        packer.get(&key);
+                    }
+                    Op::EndFrame => {
+                        packer.end_frame();
+                        refused.clear();
+                    }
+                }
+                for &(width, height) in &refused {
+                    prop_assert!(
+                        !packer.has_room(width, height),
+                        "{}x{} was refused this frame and now has room",
+                        width,
+                        height
+                    );
                 }
             }
         }

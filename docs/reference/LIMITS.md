@@ -844,11 +844,16 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   WebGPU's default 8192. `GlyphAtlas::new` also clamps to the device's own limit, with a warning.
 - **Past it:** growth stops, and a full atlas evicts the least recently used shelves the frame does
   not draw. Only when the glyphs one frame draws fill the atlas — packed in shelves, which are
-  evicted whole — is a glyph skipped, counted as `Dropped::Glyph` every frame it is missing (audit
-  L11).
+  evicted whole — or a glyph alone is larger than the atlas, is a glyph skipped, counted as
+  `Dropped::Glyph` every frame it is missing (audit L11). A skipped glyph is rasterized once: the
+  atlas remembers its size while frames keep asking for it, and it is rasterized again only in a
+  frame that has room for it.
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `the_previous_frames_glyphs_make_room_for_this_frames`,
-  `still_text_draws_as_itself_while_the_atlas_evicts`, `glyphs_past_the_atlas_are_reported_dropped`
+  `still_text_draws_as_itself_while_the_atlas_evicts`, `glyphs_past_the_atlas_are_reported_dropped`,
+  `a_glyph_the_atlas_has_no_room_for_is_rasterized_once`,
+  `a_glyph_larger_than_the_atlas_is_rasterized_once`,
+  `a_refused_glyph_draws_in_the_frame_that_has_room_for_it`
 
 ### `SdfAtlas::DEFAULT_MAX_SIZE`
 
@@ -861,10 +866,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   WebGPU's default 8192. `SdfAtlas::new` also clamps to the device's own limit, with a warning.
 - **Past it:** as `GlyphAtlas::DEFAULT_MAX_SIZE`: both atlases evict through one shelf packer. Only
   when the glyphs one frame draws fill the atlas is a glyph skipped, counted as `Dropped::Glyph`
-  every frame it is missing (audit L11).
+  every frame it is missing (audit L11), its distance field generated once.
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
-  `a_shelf_the_frame_uses_is_never_evicted`
+  `a_shelf_the_frame_uses_is_never_evicted`,
+  `a_distance_field_the_atlas_has_no_room_for_is_generated_once`
 
 ### `UNUSED_INSTANCE_BUDGET`
 

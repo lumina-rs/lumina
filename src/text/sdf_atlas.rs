@@ -251,6 +251,13 @@ impl SdfAtlas {
             .map(|(location, &metrics)| SdfGlyphLocation::new(location, metrics))
     }
 
+    /// Whether the atlas refused `key` before and still has no room for it:
+    /// `true` means its distance field is not worth generating. See
+    /// [`GlyphAtlas::refuses`](super::GlyphAtlas::refuses).
+    pub fn refuses(&mut self, key: &SdfCacheKey) -> bool {
+        self.packer.refuses(key)
+    }
+
     /// Ends the frame: glyphs it drew may be evicted from the next one on.
     /// See [`GlyphAtlas::end_frame`](super::GlyphAtlas::end_frame).
     pub fn end_frame(&mut self) {
@@ -268,7 +275,8 @@ impl SdfAtlas {
     /// # Errors
     ///
     /// Returns [`SdfAtlasError::Full`] when the glyphs the current frame uses
-    /// fill the atlas at its maximum size.
+    /// fill the atlas at its maximum size. The atlas
+    /// [`refuses`](Self::refuses) the glyph from then on.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,

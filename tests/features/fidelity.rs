@@ -660,14 +660,21 @@ fn glyphs_past_the_atlas_are_reported_dropped() {
     let tree = laid_out(&mut ctx, window(runs));
 
     // Every frame that draws short says so, not only the one that first
-    // found the atlas full.
-    for frame in 0..5 {
+    // found the atlas full, and only that first one rasterizes the glyphs
+    // that are missing.
+    let mut frames = Vec::new();
+    for _ in 0..5 {
         let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
-        assert!(
-            report.dropped(Dropped::Glyph) > 0,
-            "frame {frame}: {report}"
-        );
+        let text = ctx.compositor_mut().text_renderer_mut().expect("text");
+        frames.push((report.dropped(Dropped::Glyph), text.glyphs_rasterized()));
     }
+    let (dropped, rasterized) = frames[0];
+    assert!(dropped > 0, "the scene must outgrow the atlas");
+    assert_eq!(
+        frames[1..],
+        [(dropped, rasterized); 4],
+        "(glyphs dropped, glyphs rasterized so far) after each later frame"
+    );
 
     ctx.allow_dropped(Dropped::Glyph, "more glyph area than the atlas's maximum");
     ctx.render_clipped_view_tree(&tree, CLEAR)
