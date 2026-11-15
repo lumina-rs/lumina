@@ -82,11 +82,6 @@ impl RasterPlacement {
         f32::from_bits(self.raster.font_size_bits)
     }
 
-    /// The size the glyph is drawn at, in device pixels per em.
-    pub(super) fn drawn_px_per_em(&self) -> f32 {
-        self.raster_px_per_em() * self.stretch
-    }
-
     /// Whether the glyph is drawn from fewer texels than the pixels it covers.
     pub(super) fn is_stretched(&self) -> bool {
         self.stretch > 1.0
@@ -181,7 +176,6 @@ mod tests {
             assert_eq!(placement.pen, [10.0, 20.0], "{px_per_em}");
             assert_eq!(placement.stretch, 1.0, "{px_per_em}");
             assert!(!placement.is_stretched(), "{px_per_em}");
-            assert_eq!(placement.drawn_px_per_em(), px_per_em);
         }
     }
 
@@ -207,7 +201,6 @@ mod tests {
         );
         assert_eq!(placement.stretch, 4.0);
         assert!(placement.is_stretched());
-        assert_eq!(placement.drawn_px_per_em(), 2048.0);
         // The quarter pixel cosmic-text put in the key's bin moves the quad.
         assert_eq!(placement.pen, [10.25, 20.0]);
 

@@ -28,7 +28,11 @@ pub enum GlyphDilation {
     /// macOS's font smoothing does: at most 0.3 device pixels on each side,
     /// which white ink reaches at 19 device pixels per em and black at 52.
     /// Text in one colour is one weight; text whose colour animates changes
-    /// weight at four luminances on the way from black to white.
+    /// weight at four luminances on the way from black to white. A raster
+    /// glyph drawn larger than
+    /// [`MAX_RASTER_PX_PER_EM`](crate::text::MAX_RASTER_PX_PER_EM) is the
+    /// dilated glyph of that size enlarged, so its outline moves as many
+    /// times farther as it is stretched.
     ByInkAndSize,
 }
 

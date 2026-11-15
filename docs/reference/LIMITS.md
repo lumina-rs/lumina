@@ -872,16 +872,17 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   drawn texel for pixel; a smaller one softens text that draws whole at its own size
 - **Past it:** the glyph is drawn from its raster at 512, stretched by its size over 512: in its own
   place, size and shape, each edge that many pixels wide, counted as `Degraded::Glyph` every frame
-  it is drawn. A stretched raster is hinted as a glyph of 512 is, and dilated by its on-screen
-  distance over the stretch. A raster the atlas still has no room for (the frame's glyphs at 512
-  fill it) is skipped as `GlyphAtlas::DEFAULT_MAX_SIZE` says. Scalable text is drawn from distance
-  fields and has no such size
+  it is drawn. A stretched raster is hinted and dilated as a glyph of 512 is, so every size shares
+  it on a Mac too; its dilation is enlarged with it, under a third of an edge's width. A raster the
+  atlas still has no room for (the frame's glyphs at 512 fill it) is skipped as
+  `GlyphAtlas::DEFAULT_MAX_SIZE` says. Scalable text is drawn from distance fields and has no such
+  size
 - **Tested by:** `a_weight_of_ascii_fits_the_atlas_at_the_largest_raster_and_draws_at_any_size_past_it`,
   `a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster`,
   `a_larger_glyph_is_drawn_from_the_largest_raster_stretched`,
   `every_size_and_place_past_the_limit_shares_one_raster`,
   `a_stretched_glyph_the_atlas_has_no_room_for_is_left_out`,
-  `a_stretched_glyphs_raster_is_dilated_by_its_distance_over_the_stretch`,
+  `a_stretched_glyphs_raster_is_dilated_as_a_glyph_of_its_own_size_is`,
   `the_largest_raster_is_measured_in_device_pixels`,
   `text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated`,
   `text_past_the_largest_raster_draws_on_every_raster_path`,

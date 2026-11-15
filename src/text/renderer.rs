@@ -1219,17 +1219,20 @@ impl TextRenderer {
         self.glyph_dilation
     }
 
-    /// The atlas key of a glyph placed as `placement` and drawn in `ink`
-    /// (linear RGB, its alpha unread): its raster with the outline moved as
-    /// far as the renderer's dilation moves a glyph of the size it is drawn
-    /// at in that ink. The distance is device pixels on screen, so a raster
-    /// that is stretched moves its outline that much less.
-    fn glyph_key(&self, placement: &RasterPlacement, ink: [f32; 4]) -> GlyphKey {
+    /// The atlas key of the raster `glyph` drawn in `ink` (linear RGB, its
+    /// alpha unread): the glyph with its outline moved as far as the
+    /// renderer's dilation moves one of the raster's size in that ink.
+    ///
+    /// A raster drawn stretched is dilated as a glyph of its own size is, not
+    /// by the distance on screen of the size it is drawn at: that distance
+    /// would put the drawn size into the key, and every size past the largest
+    /// raster would need rasters of its own. Its edges sit the stretch times
+    /// as far out instead, less than a third of the width the stretch gives
+    /// them.
+    fn glyph_key(&self, glyph: cosmic_text::CacheKey, ink: [f32; 4]) -> GlyphKey {
+        let raster_px_per_em = f32::from_bits(glyph.font_size_bits);
         let [r, g, b, _] = ink;
-        let on_screen = self
-            .glyph_dilation
-            .px(placement.drawn_px_per_em(), [r, g, b]);
-        GlyphKey::new(placement.raster, on_screen / placement.stretch)
+        GlyphKey::new(glyph, self.glyph_dilation.px(raster_px_per_em, [r, g, b]))
     }
 
     /// The quad, in device pixels, that draws a glyph placed as `placement`
@@ -1245,7 +1248,7 @@ impl TextRenderer {
         placement: RasterPlacement,
         ink: [f32; 4],
     ) -> Option<RasterQuad> {
-        let key = self.glyph_key(&placement, ink);
+        let key = self.glyph_key(placement.raster, ink);
         let glyph = self.atlas_glyph(atlas, queue, key)?;
         self.degraded_glyphs += usize::from(placement.is_stretched());
         Some(placement.quad(glyph))
@@ -3842,13 +3845,11 @@ mod tests {
             GlyphHinting::Hinted,
         );
         let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(
-            renderer.glyph_key(&glyph, white),
-            GlyphKey::from(glyph.raster)
-        );
+        let glyph = glyph.raster;
+        assert_eq!(renderer.glyph_key(glyph, white), GlyphKey::from(glyph));
 
         renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
-        let distance = |ink| renderer.glyph_key(&glyph, ink).dilation();
+        let distance = |ink| renderer.glyph_key(glyph, ink).dilation();
         assert_eq!(
             distance(white),
             GlyphDilation::ByInkAndSize.px(16.0, [1.0; 3])
@@ -4403,39 +4404,37 @@ mod tests {
         assert_eq!(renderer.glyphs_rasterized(), 2);
     }
 
-    /// Dilation is a distance on screen. A raster stretched to twice its size
-    /// moves its outline half as far, so the drawn glyph gains what one
-    /// rasterized at its own size would.
+    /// A stretched glyph is the dilated glyph of the largest raster,
+    /// enlarged: its raster is dilated as a glyph of that size is, whatever
+    /// size it is drawn at, so dilated text past the limit shares one raster
+    /// as undilated text does.
     #[test]
-    fn a_stretched_glyphs_raster_is_dilated_by_its_distance_over_the_stretch() {
+    fn a_stretched_glyphs_raster_is_dilated_as_a_glyph_of_its_own_size_is() {
         let mut renderer = TextRenderer::new();
         renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
         let white = [1.0; 4];
-        let placement = |renderer: &mut TextRenderer, size: f32| {
+        let key = |renderer: &mut TextRenderer, size: f32| {
             let buffer = renderer.create_buffer("I", size, size);
             let run = buffer.layout_runs().next().expect("one line");
-            place_on_grid(
+            let placement = place_on_grid(
                 &run.glyphs[0],
                 &run,
                 [0.0; 2],
                 0.0,
                 1.0,
                 GlyphHinting::Unhinted,
-            )
+            );
+            renderer.glyph_key(placement.raster, white)
         };
-        let on_screen = GlyphDilation::ByInkAndSize.px(2048.0, [1.0; 3]);
-        assert!(on_screen > 0.0);
-        let stretched = placement(&mut renderer, 2048.0);
-        assert_eq!(stretched.stretch, 4.0);
+        let at_the_limit = key(&mut renderer, MAX_RASTER_PX_PER_EM);
         assert_eq!(
-            renderer.glyph_key(&stretched, white).dilation(),
-            on_screen / 4.0
-        );
-        let at_the_limit = placement(&mut renderer, MAX_RASTER_PX_PER_EM);
-        assert_eq!(
-            renderer.glyph_key(&at_the_limit, white).dilation(),
+            at_the_limit.dilation(),
             GlyphDilation::ByInkAndSize.px(MAX_RASTER_PX_PER_EM, [1.0; 3])
         );
+        assert!(at_the_limit.dilation() > 0.0);
+        for size in [640.0, 1024.0, 4096.0] {
+            assert_eq!(key(&mut renderer, size), at_the_limit, "{size}");
+        }
     }
 
     /// The distance-field atlas refuses as the raster atlas does, on both of
