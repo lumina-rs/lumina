@@ -1539,9 +1539,13 @@ impl Compositor {
             .and_then(|r| r.text_renderer.as_mut())
         {
             let skipped = text.take_skipped_glyphs();
+            let stretched = text.take_degraded_glyphs();
             self.state
                 .fidelity
                 .note_dropped(super::Dropped::Glyph, skipped);
+            self.state
+                .fidelity
+                .note_degraded(super::Degraded::Glyph, stretched);
         }
         std::mem::take(&mut self.state.fidelity)
     }

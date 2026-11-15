@@ -23,6 +23,13 @@
 //! that lost glyphs to a full atlas must try again, and report the loss, the
 //! next frame.
 //!
+//! # Fidelity
+//!
+//! A hit also skips the place a stretched glyph is counted, and a frame
+//! reports what it drew approximately every time it draws it. Each entry
+//! carries how many of its glyphs are stretched, for the caller drawing a hit
+//! to report.
+//!
 //! Entries also record the text renderer's font generation. Loading a font at
 //! runtime bumps it, which invalidates every entry shaped before the load —
 //! glyphs that previously fell back (or shaped to `.notdef`) may now resolve
@@ -83,6 +90,9 @@ struct TextInstanceCacheEntry {
     base_position: [f32; 2],
     /// The atlas rows the glyphs sit on, kept resident on every hit.
     rows: AtlasRows,
+    /// How many of the glyphs are drawn stretched from a smaller raster,
+    /// reported on every hit.
+    degraded_glyphs: usize,
     /// Atlas generation when instances were created.
     atlas_generation: u64,
     /// Text renderer font generation when instances were created.
@@ -101,6 +111,20 @@ impl Stamped for TextInstanceCacheEntry {
     fn bytes(&self) -> u64 {
         (std::mem::size_of::<(u64, Self)>() + self.instances.bytes()) as u64
     }
+}
+
+/// A run the cache holds, as a hit returns it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CachedRun<'a> {
+    /// The run's glyph instances.
+    pub instances: &'a CachedInstances,
+    /// The position the instances were made at.
+    pub base_position: [f32; 2],
+    /// The atlas rows a caller drawing the run must keep resident.
+    pub rows: &'a AtlasRows,
+    /// How many of the run's glyphs are drawn stretched from a smaller
+    /// raster, for a caller drawing the run to report.
+    pub degraded_glyphs: usize,
 }
 
 /// Per-frame cache statistics.
@@ -166,8 +190,7 @@ impl TextInstanceCache {
         self.frame_stale_misses = 0;
     }
 
-    /// Looks up cached instances by content hash, with the position they were
-    /// made at and the atlas rows a caller drawing them must keep resident.
+    /// Looks up a cached run by content hash.
     ///
     /// Returns `None` if:
     /// - No entry exists for this hash
@@ -179,7 +202,7 @@ impl TextInstanceCache {
         content_hash: u64,
         atlas_generation: u64,
         font_generation: u64,
-    ) -> Option<(&CachedInstances, [f32; 2], &AtlasRows)> {
+    ) -> Option<CachedRun<'_>> {
         // Check generations first to decide hit vs stale
         let generations_match = self.entries.get(&content_hash).is_some_and(|e| {
             e.atlas_generation == atlas_generation && e.font_generation == font_generation
@@ -205,7 +228,12 @@ impl TextInstanceCache {
         if let Some(entry) = self.entries.get_mut(&content_hash) {
             entry.last_access_frame = current_frame;
             self.frame_hits += 1;
-            Some((&entry.instances, entry.base_position, &entry.rows))
+            Some(CachedRun {
+                instances: &entry.instances,
+                base_position: entry.base_position,
+                rows: &entry.rows,
+                degraded_glyphs: entry.degraded_glyphs,
+            })
         } else {
             self.frame_misses += 1;
             None
@@ -213,7 +241,7 @@ impl TextInstanceCache {
     }
 
     /// Inserts generated instances into the cache: a complete run, every
-    /// glyph of it in the atlas.
+    /// glyph of it in the atlas, `degraded_glyphs` of them drawn stretched.
     pub fn insert(
         &mut self,
         content_hash: u64,
@@ -221,6 +249,7 @@ impl TextInstanceCache {
         base_position: [f32; 2],
         atlas_generation: u64,
         font_generation: u64,
+        degraded_glyphs: usize,
     ) {
         self.entries.insert(
             content_hash,
@@ -228,6 +257,7 @@ impl TextInstanceCache {
                 rows: instances.atlas_rows(),
                 instances,
                 base_position,
+                degraded_glyphs,
                 atlas_generation,
                 font_generation,
                 last_access_frame: self.current_frame,
@@ -595,13 +625,14 @@ mod tests {
             [100.0, 200.0],
             atlas_gen,
             0,
+            0,
         );
 
         let result = cache.get(hash, atlas_gen, 0);
         assert!(result.is_some());
-        let (cached, base_pos, _) = result.unwrap();
-        assert_eq!(base_pos, [100.0, 200.0]);
-        match cached {
+        let run = result.unwrap();
+        assert_eq!(run.base_position, [100.0, 200.0]);
+        match run.instances {
             CachedInstances::Plain(insts) => assert_eq!(insts.len(), 1),
             CachedInstances::Styled(_) => panic!("Expected plain instances"),
         }
@@ -617,7 +648,7 @@ mod tests {
     fn cache_atlas_invalidation() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0, 0);
 
         // Same atlas generation → hit
         assert!(cache.get(42, 0, 0).is_some());
@@ -631,7 +662,7 @@ mod tests {
     fn cache_font_generation_invalidation() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0, 0);
 
         // Same font generation → hit
         assert!(cache.get(42, 0, 0).is_some());
@@ -649,13 +680,21 @@ mod tests {
             make_test_instance(110.0, 205.0),
             make_test_instance(120.0, 205.0),
         ];
-        cache.insert(42, CachedInstances::Plain(instances), [100.0, 200.0], 0, 0);
+        cache.insert(
+            42,
+            CachedInstances::Plain(instances),
+            [100.0, 200.0],
+            0,
+            0,
+            0,
+        );
 
-        let (cached, base_pos, _) = cache.get(42, 0, 0).unwrap();
+        let run = cache.get(42, 0, 0).unwrap();
+        let base_pos = run.base_position;
         let new_pos = [150.0, 300.0];
         let delta = [new_pos[0] - base_pos[0], new_pos[1] - base_pos[1]];
 
-        match cached {
+        match run.instances {
             CachedInstances::Plain(insts) => {
                 let adjusted: Vec<_> = insts
                     .iter()
@@ -684,7 +723,7 @@ mod tests {
 
     fn insert_one_glyph_run(cache: &mut TextInstanceCache, hash: u64) {
         let instances = CachedInstances::Plain(vec![make_test_instance(0.0, 0.0)]);
-        cache.insert(hash, instances, [0.0, 0.0], 0, 0);
+        cache.insert(hash, instances, [0.0, 0.0], 0, 0, 0);
     }
 
     #[test]
@@ -728,7 +767,7 @@ mod tests {
     fn cache_frame_stats() {
         let mut cache = TextInstanceCache::new();
         let instances = vec![make_test_instance(0.0, 0.0)];
-        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0);
+        cache.insert(42, CachedInstances::Plain(instances), [0.0, 0.0], 0, 0, 0);
 
         cache.advance_frame();
         cache.get(42, 0, 0); // hit
@@ -755,12 +794,28 @@ mod tests {
             [0.0, 0.0],
             0,
             0,
+            0,
         );
-        let (_, _, rows) = cache.get(42, 0, 0).expect("hit");
+        let rows = cache.get(42, 0, 0).expect("hit").rows;
         assert_eq!(
             *rows,
             AtlasRows::of([[0.0, 0.0, 0.0, 0.0], [0.0, 64.0, 0.0, 0.0]])
         );
+    }
+
+    /// A hit draws without preparing, where a stretched glyph is counted, so
+    /// the entry says how many of its glyphs are.
+    #[test]
+    fn a_hit_says_how_many_of_its_glyphs_are_stretched() {
+        let mut cache = TextInstanceCache::new();
+        let glyphs = vec![make_test_instance(0.0, 0.0); 3];
+        cache.insert(42, CachedInstances::Plain(glyphs), [0.0, 0.0], 0, 0, 2);
+        insert_one_glyph_run(&mut cache, 43);
+        for _frame in 0..2 {
+            assert_eq!(cache.get(42, 0, 0).expect("hit").degraded_glyphs, 2);
+            assert_eq!(cache.get(43, 0, 0).expect("hit").degraded_glyphs, 0);
+            cache.advance_frame();
+        }
     }
 
     #[test]
@@ -768,8 +823,15 @@ mod tests {
         let mut cache = TextInstanceCache::new();
         let mut glyph = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [8.0, 28.0, 30.0, 50.0]);
         glyph.glyph_uv_bounds = [10.0, 32.0, 28.0, 46.0];
-        cache.insert(42, CachedInstances::Styled(vec![glyph]), [0.0, 0.0], 0, 0);
-        let (_, _, rows) = cache.get(42, 0, 0).expect("hit");
+        cache.insert(
+            42,
+            CachedInstances::Styled(vec![glyph]),
+            [0.0, 0.0],
+            0,
+            0,
+            0,
+        );
+        let rows = cache.get(42, 0, 0).expect("hit").rows;
         assert_eq!(*rows, AtlasRows::of([[0.0, 32.0, 0.0, 0.0]]));
     }
 
@@ -783,11 +845,12 @@ mod tests {
             [0.0, 0.0],
             0,
             0,
+            0,
         );
 
         let result = cache.get(42, 0, 0);
         assert!(result.is_some());
-        match result.unwrap().0 {
+        match result.unwrap().instances {
             CachedInstances::Plain(_) => panic!("Expected styled instances"),
             CachedInstances::Styled(insts) => assert_eq!(insts.len(), 1),
         }

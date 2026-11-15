@@ -133,6 +133,7 @@ pub(crate) fn accumulate_text_instances(
     let buffer = create_text_buffer(text_renderer, text);
 
     let skipped_before = text_renderer.skipped_glyphs();
+    let degraded_before = text_renderer.degraded_glyphs();
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
         let instances =
@@ -145,6 +146,7 @@ pub(crate) fn accumulate_text_instances(
                 origin,
                 glyph_atlas.generation(),
                 font_gen,
+                text_renderer.degraded_glyphs() - degraded_before,
             );
         }
 
@@ -176,6 +178,7 @@ pub(crate) fn accumulate_text_instances(
                 origin,
                 glyph_atlas.generation(),
                 font_gen,
+                text_renderer.degraded_glyphs() - degraded_before,
             );
         }
 
@@ -273,6 +276,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let buffer = create_text_buffer(text_renderer, text);
 
     let skipped_before = text_renderer.skipped_glyphs();
+    let degraded_before = text_renderer.degraded_glyphs();
     let instances = text_renderer.prepare_buffer_spaced(
         &buffer,
         glyph_atlas,
@@ -289,6 +293,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
             origin,
             glyph_atlas.generation(),
             font_gen,
+            text_renderer.degraded_glyphs() - degraded_before,
         );
     }
 
@@ -393,6 +398,8 @@ fn upload_glyphs<T: bytemuck::Pod>(
 ///
 /// Runs reach the cache only whole, so a miss is also how a run that lost
 /// glyphs to a full atlas retries them — and reports the loss — every frame.
+/// A run with stretched glyphs is whole and is cached; a hit never reaches
+/// the renderer that counts them, so they are counted here.
 #[cfg(feature = "text")]
 fn cached_run(
     state: &mut CompositorState,
@@ -400,12 +407,17 @@ fn cached_run(
     content_hash: u64,
     font_generation: u64,
 ) -> Option<(CachedInstances, [f32; 2])> {
-    let (instances, base_position, rows) =
+    let run =
         state
             .text_instance_cache
             .get(content_hash, glyph_atlas.generation(), font_generation)?;
-    glyph_atlas.keep(rows);
-    Some((instances.clone(), base_position))
+    glyph_atlas.keep(run.rows);
+    let hit = (run.instances.clone(), run.base_position);
+    let stretched = run.degraded_glyphs;
+    state
+        .fidelity
+        .note_degraded(crate::compositor::Degraded::Glyph, stretched);
+    Some(hit)
 }
 
 /// Transform parameters applied to cached text instances.

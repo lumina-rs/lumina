@@ -847,13 +847,45 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   evicted whole — or a glyph alone is larger than the atlas, is a glyph skipped, counted as
   `Dropped::Glyph` every frame it is missing (audit L11). A skipped glyph is rasterized once: the
   atlas remembers its size while frames keep asking for it, and it is rasterized again only in a
-  frame that has room for it.
+  frame that has room for it. No glyph's raster is larger than `MAX_RASTER_PX_PER_EM`, so one is
+  larger than the atlas only where the atlas was made or clamped smaller than its default.
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `the_previous_frames_glyphs_make_room_for_this_frames`,
   `still_text_draws_as_itself_while_the_atlas_evicts`, `glyphs_past_the_atlas_are_reported_dropped`,
   `a_glyph_the_atlas_has_no_room_for_is_rasterized_once`,
   `a_glyph_larger_than_the_atlas_is_rasterized_once`,
   `a_refused_glyph_draws_in_the_frame_that_has_room_for_it`
+
+### `MAX_RASTER_PX_PER_EM`
+
+`src/text/raster_placement.rs`
+
+- **Value:** `512.0`
+- **Unit:** device pixels per em (the size a glyph's raster is filled at)
+- **Bounds:** the largest raster a glyph is given in the R8 glyph atlas. A glyph drawn larger shares
+  the raster of this size, in no subpixel bin, whatever its size and place between pixels
+- **Derived from:** the atlas, one texture of at most 4096² texels that every raster glyph a frame
+  draws has to fit together. Measured with lumina's packer on an empty atlas, Inter, one frame:
+  the 92 printable ASCII glyphs of one weight that have texels all fit at 512, in 44% of the atlas
+  (they fit up to 544, lose one at 560 and two at 640). The value was chosen among 256, 384, 512,
+  640 and 1024 as the largest of them that keeps a weight of ASCII whole, so that text up to it is
+  drawn texel for pixel; a smaller one softens text that draws whole at its own size
+- **Past it:** the glyph is drawn from its raster at 512, stretched by its size over 512: in its own
+  place, size and shape, each edge that many pixels wide, counted as `Degraded::Glyph` every frame
+  it is drawn. A stretched raster is hinted as a glyph of 512 is, and dilated by its on-screen
+  distance over the stretch. A raster the atlas still has no room for (the frame's glyphs at 512
+  fill it) is skipped as `GlyphAtlas::DEFAULT_MAX_SIZE` says. Scalable text is drawn from distance
+  fields and has no such size
+- **Tested by:** `a_weight_of_ascii_fits_the_atlas_at_the_largest_raster_and_draws_at_any_size_past_it`,
+  `a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster`,
+  `a_larger_glyph_is_drawn_from_the_largest_raster_stretched`,
+  `every_size_and_place_past_the_limit_shares_one_raster`,
+  `a_stretched_glyph_the_atlas_has_no_room_for_is_left_out`,
+  `a_stretched_glyphs_raster_is_dilated_by_its_distance_over_the_stretch`,
+  `the_largest_raster_is_measured_in_device_pixels`,
+  `text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated`,
+  `text_past_the_largest_raster_draws_on_every_raster_path`,
+  `a_letter_past_the_largest_raster_is_that_raster_enlarged`
 
 ### `SdfAtlas::DEFAULT_MAX_SIZE`
 

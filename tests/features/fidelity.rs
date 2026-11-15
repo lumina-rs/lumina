@@ -681,6 +681,112 @@ fn glyphs_past_the_atlas_are_reported_dropped() {
         .expect("an allowed drop returns the frame");
 }
 
+/// A sentence of 30 glyphs with texels, 27 of them different. Each rasterized
+/// at 2048 px per em, they hold several times the texels of a 4096² atlas.
+const PANGRAM: &str = "Sphinx of black quartz, judge my vow";
+const PANGRAM_GLYPHS: u32 = 30;
+
+/// The pangram at `size`, placed so that its first letter covers the window.
+fn pangram(size: f32) -> View {
+    View::new()
+        .text(PANGRAM)
+        .font_size(size)
+        .text_color(Color::WHITE)
+        .style(Style::new().absolute().left(-0.1 * size).top(-0.5 * size))
+}
+
+/// How many of a frame's pixels are white.
+fn white_pixels(pixels: &[u8]) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[..3].iter().all(|&channel| channel > 240))
+        .count()
+}
+
+/// Asserts that the frame `pixels` drew every glyph of the pangram, each
+/// stretched from the largest raster, and that its ink shows.
+#[track_caller]
+fn assert_pangram_drew_stretched(ctx: &HeadlessContext, pixels: &[u8], what: &str) {
+    let report = ctx.last_fidelity_report();
+    assert_eq!(report.dropped(Dropped::Glyph), 0, "{what}: {report}");
+    assert_eq!(
+        report.degraded(Degraded::Glyph),
+        PANGRAM_GLYPHS,
+        "{what}: {report}"
+    );
+    let inked = white_pixels(pixels);
+    assert!(
+        inked > (W * H / 8) as usize,
+        "{what}: {inked} pixels of a letter that covers the window are inked"
+    );
+}
+
+/// Text larger than the largest raster a glyph is given keeps every glyph,
+/// at any size: each is drawn from that raster, stretched, and the frame says
+/// so every time it draws them, from the instance cache as when it prepared
+/// them. Rasters of the glyphs' own sizes do not fit the atlas together.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated() {
+    for size in [1024.0, 2048.0, 4096.0] {
+        let mut ctx = text_context();
+        let tree = laid_out(&mut ctx, window(vec![pangram(size)]));
+        let mut rasterized = Vec::new();
+        for frame in 0..3 {
+            let pixels = ctx
+                .render_clipped_view_tree(&tree, CLEAR)
+                .expect("no glyph is dropped");
+            assert_pangram_drew_stretched(&ctx, &pixels, &format!("{size} px, frame {frame}"));
+            let text = ctx.compositor_mut().text_renderer_mut().expect("text");
+            rasterized.push(text.glyphs_rasterized());
+        }
+        assert_eq!(
+            rasterized, [rasterized[0]; 3],
+            "{size} px: a still frame rasterizes nothing"
+        );
+    }
+}
+
+/// Every route a raster glyph takes to the frame draws the large pangram
+/// whole and reports it: a tree drawn flat, a tree drawn as one image, and
+/// the outlined and vibrant glyph shaders.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_past_the_largest_raster_draws_on_every_raster_path() {
+    const SIZE: f32 = 2048.0;
+
+    let mut ctx = text_context();
+    let tree = laid_out(&mut ctx, window(vec![pangram(SIZE)]));
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("the flat frame");
+    assert_pangram_drew_stretched(&ctx, &pixels, "a tree drawn flat");
+
+    let mut ctx = text_context();
+    let tree = as_image(laid_out(&mut ctx, window(vec![pangram(SIZE)])), (0.0, 0.0));
+    let pixels = draw_trees(&mut ctx, &[tree]).expect("the tree's image");
+    assert_pangram_drew_stretched(&ctx, &pixels, "a tree drawn as one image");
+
+    let mut ctx = text_context();
+    let outlined = pangram(SIZE).text_outline(Color::WHITE, 2.0);
+    let tree = laid_out(&mut ctx, window(vec![outlined]));
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("the outlined frame");
+    assert_pangram_drew_stretched(&ctx, &pixels, "outlined text");
+
+    let mut ctx = context(HeadlessConfig::new(W, H).with_vibrant_text());
+    let config = lumina::VibrantTextConfig {
+        primary_color: [1.0; 4],
+        ..Default::default()
+    };
+    let tree = laid_out(&mut ctx, window(vec![pangram(SIZE).text_vibrant(config)]));
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("the vibrant frame");
+    assert_pangram_drew_stretched(&ctx, &pixels, "vibrant text");
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_blur_past_the_chains_reach_is_reported_approximated() {

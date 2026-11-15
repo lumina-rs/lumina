@@ -87,6 +87,9 @@ mod text_dilation;
 #[path = "visual/text_paper.rs"]
 mod text_paper;
 
+#[path = "visual/large_text.rs"]
+mod large_text;
+
 #[path = "visual/type_ramp.rs"]
 mod type_ramp;
 

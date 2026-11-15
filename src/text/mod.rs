@@ -71,6 +71,7 @@ mod fallback;
 mod field;
 mod hinting;
 pub(crate) mod instance_cache;
+mod raster_placement;
 mod rasterizer;
 mod renderer;
 mod selection;
@@ -108,6 +109,7 @@ pub use fallback::{
 pub use field::TextField;
 pub use hinting::GlyphHinting;
 pub use instance_cache::TextInstanceCacheStats;
+pub use raster_placement::MAX_RASTER_PX_PER_EM;
 pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
 pub use selection::{
     SelectionGranularity, expand_selection, find_line_boundaries, find_paragraph_boundaries,

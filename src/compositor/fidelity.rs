@@ -171,15 +171,21 @@ pub enum Degraded {
     /// is longer than the device's largest texture: the surface presents it
     /// scaled up, softer.
     Resolution,
+    /// A raster glyph larger than `text::MAX_RASTER_PX_PER_EM`, drawn from
+    /// its raster at that size, stretched: in its own place and shape,
+    /// softer. Scalable text is drawn from distance fields and has no such
+    /// size.
+    Glyph,
 }
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::BlurReach,
         Self::TransformedTree,
         Self::Image,
         Self::Resolution,
+        Self::Glyph,
     ];
 
     fn describe(self) -> (&'static str, &'static str, &'static str) {
@@ -203,6 +209,11 @@ impl Degraded {
                 "frame",
                 "frames",
                 "rendered smaller than its window, which is longer than the device's largest texture",
+            ),
+            Self::Glyph => (
+                "glyph",
+                "glyphs",
+                "past the largest glyph raster, drawn from it stretched",
             ),
         }
     }

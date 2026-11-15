@@ -24,10 +24,13 @@
 //! # Refusal
 //!
 //! A glyph is refused only when the frame's own glyphs fill the largest atlas,
-//! or it is larger than the atlas alone. The atlas remembers such a glyph
-//! while frames keep asking for it: [`refuses`](GlyphAtlas::refuses) says
-//! whether it would be refused again, so it is rasterized once, not for every
-//! place and frame it is missing from.
+//! or it is larger than the atlas alone, which takes an atlas smaller than
+//! the default: the text renderer fills no raster past
+//! [`MAX_RASTER_PX_PER_EM`](super::MAX_RASTER_PX_PER_EM). The atlas remembers
+//! a refused glyph while frames keep asking for it:
+//! [`refuses`](GlyphAtlas::refuses) says whether it would be refused again,
+//! so it is rasterized once, not for every place and frame it is missing
+//! from.
 
 use cosmic_text::{CacheKey, Placement};
 

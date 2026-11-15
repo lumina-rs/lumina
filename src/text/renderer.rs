@@ -505,6 +505,7 @@ impl TextSelection {
 use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
+use super::raster_placement::{RasterPlacement, RasterQuad};
 use super::rasterizer::GlyphRasterizer;
 use super::snap::snap_origin;
 use super::{
@@ -598,6 +599,11 @@ pub struct TextRenderer {
     ///
     /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
     skipped_glyphs: usize,
+    /// Glyphs drawn stretched from a smaller raster since the last
+    /// [`take_degraded_glyphs`].
+    ///
+    /// [`take_degraded_glyphs`]: Self::take_degraded_glyphs
+    degraded_glyphs: usize,
     /// Glyphs turned into texels, as coverage or as a distance field, since
     /// the renderer was made.
     glyphs_rasterized: u64,
@@ -722,6 +728,7 @@ impl TextRenderer {
             font_generation: 0,
             missing_coverage: BTreeSet::new(),
             skipped_glyphs: 0,
+            degraded_glyphs: 0,
             glyphs_rasterized: 0,
         }
     }
@@ -923,6 +930,21 @@ impl TextRenderer {
     /// for them.
     pub(crate) fn take_skipped_glyphs(&mut self) -> usize {
         std::mem::take(&mut self.skipped_glyphs)
+    }
+
+    /// Glyphs drawn stretched since the last [`take_degraded_glyphs`], left
+    /// counted.
+    ///
+    /// [`take_degraded_glyphs`]: Self::take_degraded_glyphs
+    pub(crate) fn degraded_glyphs(&self) -> usize {
+        self.degraded_glyphs
+    }
+
+    /// Glyphs drawn since the last call from a raster smaller than their size
+    /// on screen, stretched: those past
+    /// [`MAX_RASTER_PX_PER_EM`](super::MAX_RASTER_PX_PER_EM).
+    pub(crate) fn take_degraded_glyphs(&mut self) -> usize {
+        std::mem::take(&mut self.degraded_glyphs)
     }
 
     /// How many glyphs the renderer has turned into texels, as coverage or as
@@ -1197,13 +1219,36 @@ impl TextRenderer {
         self.glyph_dilation
     }
 
-    /// The atlas key of `glyph` drawn in `ink` (linear RGB, its alpha
-    /// unread): the glyph with its outline moved as far as the renderer's
-    /// dilation moves one of its size in that ink.
-    fn glyph_key(&self, glyph: cosmic_text::CacheKey, ink: [f32; 4]) -> GlyphKey {
-        let device_px_per_em = f32::from_bits(glyph.font_size_bits);
+    /// The atlas key of a glyph placed as `placement` and drawn in `ink`
+    /// (linear RGB, its alpha unread): its raster with the outline moved as
+    /// far as the renderer's dilation moves a glyph of the size it is drawn
+    /// at in that ink. The distance is device pixels on screen, so a raster
+    /// that is stretched moves its outline that much less.
+    fn glyph_key(&self, placement: &RasterPlacement, ink: [f32; 4]) -> GlyphKey {
         let [r, g, b, _] = ink;
-        GlyphKey::new(glyph, self.glyph_dilation.px(device_px_per_em, [r, g, b]))
+        let on_screen = self
+            .glyph_dilation
+            .px(placement.drawn_px_per_em(), [r, g, b]);
+        GlyphKey::new(placement.raster, on_screen / placement.stretch)
+    }
+
+    /// The quad, in device pixels, that draws a glyph placed as `placement`
+    /// in `ink`, its raster in `atlas`.
+    ///
+    /// `None` for a glyph with no texels and for one the atlas has no room
+    /// for, as [`atlas_glyph`](Self::atlas_glyph) has them. A glyph drawn
+    /// stretched counts toward the degraded glyphs.
+    fn raster_quad(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        placement: RasterPlacement,
+        ink: [f32; 4],
+    ) -> Option<RasterQuad> {
+        let key = self.glyph_key(&placement, ink);
+        let glyph = self.atlas_glyph(atlas, queue, key)?;
+        self.degraded_glyphs += usize::from(placement.is_stretched());
+        Some(placement.quad(glyph))
     }
 
     /// Creates a new text buffer for rendering.
@@ -1580,6 +1625,15 @@ impl TextRenderer {
     /// it is rasterized once, not every frame it is missing. Animating size
     /// with [`TextTransform::scaled()`] rather than font size keeps that set
     /// small.
+    ///
+    /// # Large Text
+    ///
+    /// A glyph drawn larger than
+    /// [`MAX_RASTER_PX_PER_EM`](super::MAX_RASTER_PX_PER_EM) device pixels
+    /// per em is not rasterized at its size: its instance draws the raster of
+    /// that size, stretched, so its `size` is larger than the texels its `uv`
+    /// spans. The compositor counts it as
+    /// [`Degraded::Glyph`](crate::Degraded::Glyph).
     pub fn prepare_buffer(
         &mut self,
         buffer: &Buffer,
@@ -1650,7 +1704,7 @@ impl TextRenderer {
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
-                let physical_glyph = place_on_grid(
+                let placement = place_on_grid(
                     glyph,
                     &run,
                     origin,
@@ -1658,26 +1712,12 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let key = self.glyph_key(physical_glyph.cache_key, color);
-
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
+                let Some(quad) = self.raster_quad(atlas, queue, placement, color) else {
                     continue;
                 };
-                let location = atlas_glyph.location;
+                let quad = quad.scaled(inv_scale);
 
-                let glyph_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale;
-                let glyph_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale;
-
-                // Glyph size also converted to logical for consistent scaling
-                let glyph_w = location.width as f32 * inv_scale;
-                let glyph_h = location.height as f32 * inv_scale;
-
-                instances.push(TextInstance::new(
-                    [glyph_x, glyph_y],
-                    [glyph_w, glyph_h],
-                    location.uv(),
-                    color,
-                ));
+                instances.push(TextInstance::new(quad.position, quad.size, quad.uv, color));
             }
         }
 
@@ -1724,31 +1764,29 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for glyph in run.glyphs.iter() {
-                let physical_glyph =
-                    place_on_grid(glyph, &run, origin, 0.0, scale, self.glyph_hinting);
-                let key = self.glyph_key(physical_glyph.cache_key, color);
-
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
+                let placement = place_on_grid(glyph, &run, origin, 0.0, scale, self.glyph_hinting);
+                let Some(quad) = self.raster_quad(atlas, queue, placement, color) else {
                     continue;
                 };
-                let uv = atlas_glyph.location.uv();
+                let quad = quad.scaled(inv_scale);
+                let uv = quad.uv;
 
                 // Offsets from the snapped origin, so the scale (applied CPU-side
                 // to positions as well as sizes, which keeps kerning) grows the
                 // run from its origin rather than from the page corner.
-                let offset_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale - origin[0];
-                let offset_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale - origin[1];
+                let offset_x = quad.position[0] - origin[0];
+                let offset_y = quad.position[1] - origin[1];
                 let glyph_x = origin[0] + offset_x * scale_x;
                 let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = atlas_glyph.location.width as f32 * inv_scale * scale_x;
-                let glyph_h = atlas_glyph.location.height as f32 * inv_scale * scale_y;
+                let glyph_w = quad.size[0] * scale_x;
+                let glyph_h = quad.size[1] * scale_y;
 
                 // The pivot for skew and rotation, from the quad's corner. By
                 // default the glyph's left edge on the baseline, which lies
                 // `top` below the corner: a skew then leans every glyph about
                 // the line it sits on, as an oblique face does.
                 let origin = match transform.origin {
-                    None => [0.0, atlas_glyph.top as f32 * inv_scale * scale_y],
+                    None => [0.0, quad.baseline * scale_y],
                     Some((x, y)) => [x * scale_x, y * scale_y],
                 };
 
@@ -1853,7 +1891,7 @@ impl TextRenderer {
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let spacing_offset = glyph_index as f32 * letter_spacing;
-                let physical_glyph = place_on_grid(
+                let placement = place_on_grid(
                     glyph,
                     &run,
                     origin,
@@ -1861,19 +1899,18 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let key = self.glyph_key(physical_glyph.cache_key, style.fill);
-
-                let Some(atlas_glyph) = self.atlas_glyph(atlas, queue, key) else {
+                let Some(quad) = self.raster_quad(atlas, queue, placement, style.fill) else {
                     continue;
                 };
-                let uv = atlas_glyph.location.uv();
+                let quad = quad.scaled(inv_scale);
+                let uv = quad.uv;
 
-                let offset_x = (physical_glyph.x + atlas_glyph.left) as f32 * inv_scale - origin[0];
-                let offset_y = (physical_glyph.y - atlas_glyph.top) as f32 * inv_scale - origin[1];
+                let offset_x = quad.position[0] - origin[0];
+                let offset_y = quad.position[1] - origin[1];
                 let glyph_x = origin[0] + offset_x * scale_x;
                 let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = atlas_glyph.location.width as f32 * inv_scale * scale_x;
-                let glyph_h = atlas_glyph.location.height as f32 * inv_scale * scale_y;
+                let glyph_w = quad.size[0] * scale_x;
+                let glyph_h = quad.size[1] * scale_y;
 
                 // Calculate padding needed for outline and shadow
                 // The quad needs to be expanded to have room for effects outside the glyph
@@ -1906,7 +1943,7 @@ impl TextRenderer {
                 // glyph's left edge on the baseline (see
                 // `prepare_buffer_with_transform`).
                 let origin = match transform.origin {
-                    None => [pad_x, atlas_glyph.top as f32 * inv_scale * scale_y + pad_y],
+                    None => [pad_x, quad.baseline * scale_y + pad_y],
                     Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
@@ -3050,11 +3087,11 @@ fn sdf_pen(
 /// letter-spacing advance and the run's baseline are folded into the position
 /// that cosmic-text quantises: it truncates y to a whole physical pixel and
 /// moves the fractional x into the cache key's subpixel bin, so the fraction
-/// shifts the raster instead of the quad. The result's `x`/`y` are absolute
+/// shifts the raster instead of the quad. The placement's pen is in absolute
 /// physical pixels. Passing a zero offset and adding the origin afterwards
 /// would put whole-pixel rasters on fractional quads and blur every glyph.
-/// The key also carries whether the renderer's hinting fits a glyph of this
-/// size to the grid, which the rasterizer reads from it.
+/// The raster's key also carries whether the renderer's hinting fits it to
+/// the grid, which the rasterizer reads from it.
 fn place_on_grid(
     glyph: &cosmic_text::LayoutGlyph,
     run: &cosmic_text::LayoutRun<'_>,
@@ -3062,23 +3099,21 @@ fn place_on_grid(
     spacing_offset: f32,
     scale: f32,
     hinting: GlyphHinting,
-) -> cosmic_text::PhysicalGlyph {
-    let mut physical = glyph.physical(
+) -> RasterPlacement {
+    let physical = glyph.physical(
         (
             (origin[0] + spacing_offset) * scale,
             origin[1] * scale + run.line_y,
         ),
         1.0,
     );
-    let device_px_per_em = f32::from_bits(physical.cache_key.font_size_bits);
-    physical.cache_key.flags |= hinting.cache_key_flags(device_px_per_em);
-    physical
+    RasterPlacement::on_grid(physical, hinting)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::AtlasStats;
+    use crate::text::{AtlasStats, MAX_RASTER_PX_PER_EM};
 
     #[test]
     fn coverage_is_one_byte_per_pixel() {
@@ -3805,13 +3840,15 @@ mod tests {
             0.0,
             1.0,
             GlyphHinting::Hinted,
-        )
-        .cache_key;
+        );
         let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(renderer.glyph_key(glyph, white), GlyphKey::from(glyph));
+        assert_eq!(
+            renderer.glyph_key(&glyph, white),
+            GlyphKey::from(glyph.raster)
+        );
 
         renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
-        let distance = |ink| renderer.glyph_key(glyph, ink).dilation();
+        let distance = |ink| renderer.glyph_key(&glyph, ink).dilation();
         assert_eq!(
             distance(white),
             GlyphDilation::ByInkAndSize.px(16.0, [1.0; 3])
@@ -3898,7 +3935,7 @@ mod tests {
 
         let origin = snap_origin(position, 1.0).position;
         let baseline =
-            place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0, GlyphHinting::Hinted).y as f32;
+            place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0, GlyphHinting::Hinted).pen[1];
         let raster_baseline = origin[1] + (baseline - origin[1]) * scale_y;
         let plain = renderer.prepare_buffer_with_transform(
             &buffer,
@@ -4004,14 +4041,14 @@ mod tests {
                     .map(|glyph| place_on_grid(glyph, &run, origin, 0.0, 1.0, GlyphHinting::Hinted))
                     .collect::<Vec<_>>()
             })
-            .filter_map(|physical| {
+            .filter_map(|placed| {
                 let image =
-                    rasterizer.get_image_uncached(&mut renderer.font_system, physical.cache_key)?;
+                    rasterizer.get_image_uncached(&mut renderer.font_system, placed.raster)?;
                 let placement = image.placement;
                 (placement.width > 0 && placement.height > 0).then(|| {
                     [
-                        (physical.x + placement.left) as f32,
-                        (physical.y - placement.top) as f32,
+                        placed.pen[0] + placement.left as f32,
+                        placed.pen[1] - placement.top as f32,
                     ]
                 })
             })
@@ -4163,6 +4200,242 @@ mod tests {
 
         assert_eq!(prepare(&mut renderer, &mut atlas, &alone), (1, 0));
         assert_eq!(renderer.glyphs_rasterized(), rasterized + 1);
+    }
+
+    /// A glyph past the largest raster is drawn where a raster of its own
+    /// size would put it, from the raster at the limit: each edge of its quad
+    /// is within one texel of that raster, as many pixels as it is stretched,
+    /// of the edge its own raster has. Every raster path draws it so and
+    /// counts it.
+    #[test]
+    fn a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::with_default_size(ctx.device());
+        let mut renderer = TextRenderer::new();
+        let stretch = 2.0;
+        let size = MAX_RASTER_PX_PER_EM * stretch;
+        let buffer = renderer.create_buffer("Ag", size, size);
+        let position = [10.25, 10.0];
+        let origin = snap_origin(position, 1.0).position;
+
+        let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
+        assert_eq!(renderer.take_skipped_glyphs(), 0);
+        assert_eq!(renderer.take_degraded_glyphs(), 2);
+        assert_eq!(renderer.glyphs_rasterized(), 2);
+
+        let mut rasterizer = cosmic_text::SwashCache::new();
+        let own: Vec<[f32; 4]> = buffer
+            .layout_runs()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| glyph.physical((origin[0], origin[1] + run.line_y), 1.0))
+                    .collect::<Vec<_>>()
+            })
+            .map(|physical| {
+                let image = rasterizer
+                    .get_image_uncached(&mut renderer.font_system, physical.cache_key)
+                    .expect("Inter draws both letters");
+                let placement = image.placement;
+                [
+                    (physical.x + placement.left) as f32,
+                    (physical.y - placement.top) as f32,
+                    placement.width as f32,
+                    placement.height as f32,
+                ]
+            })
+            .collect();
+        assert_eq!(plain.len(), own.len());
+        for (glyph, own) in plain.iter().zip(&own) {
+            let [u0, v0, u1, v1] = glyph.uv;
+            assert_eq!(glyph.size, [(u1 - u0) * stretch, (v1 - v0) * stretch]);
+            let edges = |[x, y, width, height]: [f32; 4]| [x, y, x + width, y + height];
+            let [x, y] = glyph.position;
+            let [width, height] = glyph.size;
+            for (drawn, own) in edges([x, y, width, height]).into_iter().zip(edges(*own)) {
+                assert!(
+                    (drawn - own).abs() <= stretch + 0.25,
+                    "an edge at {drawn}, its own raster's at {own}"
+                );
+            }
+        }
+
+        // The other raster paths draw the same quads from the same texels.
+        let unmoved = renderer.prepare_buffer_with_transform(
+            &buffer,
+            &mut atlas,
+            ctx.queue(),
+            position,
+            [1.0; 4],
+            TextTransform::default(),
+        );
+        let styled = renderer.prepare_buffer_styled(
+            &buffer,
+            &mut atlas,
+            ctx.queue(),
+            position,
+            TextStyle::new(),
+        );
+        let quads = |glyphs: &[TextInstance]| -> Vec<([f32; 2], [f32; 2], [f32; 4])> {
+            glyphs
+                .iter()
+                .map(|glyph| (glyph.position, glyph.size, glyph.uv))
+                .collect()
+        };
+        assert_eq!(quads(&unmoved), quads(&plain));
+        let styled: Vec<_> = styled
+            .iter()
+            .map(|glyph| (glyph.position, glyph.size, glyph.glyph_uv_bounds))
+            .collect();
+        assert_eq!(styled, quads(&plain));
+        assert_eq!(renderer.take_degraded_glyphs(), 4);
+        assert_eq!(renderer.glyphs_rasterized(), 2, "one raster serves all");
+    }
+
+    /// The limit is in device pixels. On a screen of scale 2, text of 256 px
+    /// is at it and drawn texel for pixel; text of 512 px is stretched by
+    /// two, which its quad, in logical pixels, shows as a size equal to its
+    /// texels.
+    #[test]
+    fn the_largest_raster_is_measured_in_device_pixels() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::with_default_size(ctx.device());
+        let mut renderer = TextRenderer::new();
+        renderer.set_scale_factor(2.0);
+        let mut letter_at = |size: f32| {
+            let buffer = renderer.create_buffer("A", size, size);
+            let glyphs =
+                renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), [0.0; 2], [1.0; 4]);
+            (glyphs[0], renderer.take_degraded_glyphs())
+        };
+        let texels = |glyph: &TextInstance| [glyph.uv[2] - glyph.uv[0], glyph.uv[3] - glyph.uv[1]];
+
+        let (at_the_limit, stretched) = letter_at(MAX_RASTER_PX_PER_EM / 2.0);
+        assert_eq!(stretched, 0);
+        assert_eq!(
+            at_the_limit.size,
+            texels(&at_the_limit).map(|side| side / 2.0)
+        );
+
+        let (past_it, stretched) = letter_at(MAX_RASTER_PX_PER_EM);
+        assert_eq!(stretched, 1);
+        assert_eq!(past_it.size, texels(&past_it));
+    }
+
+    /// The printable ASCII characters, a weight of which is what the largest
+    /// raster is sized to keep in the atlas together.
+    fn printable_ascii() -> String {
+        ('!'..='~').collect()
+    }
+
+    /// One frame of `text` at `size`: glyphs drawn, glyphs left out, glyphs
+    /// drawn stretched.
+    fn frame_at(
+        renderer: &mut TextRenderer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        text: &str,
+        size: f32,
+    ) -> (usize, usize, usize) {
+        let buffer = renderer.create_buffer(text, size, size);
+        let drawn = renderer
+            .prepare_buffer(&buffer, atlas, queue, [0.0; 2], [1.0; 4])
+            .len();
+        renderer.end_frame();
+        atlas.end_frame();
+        (
+            drawn,
+            renderer.take_skipped_glyphs(),
+            renderer.take_degraded_glyphs(),
+        )
+    }
+
+    /// What the largest raster is derived from: at it, a weight of printable
+    /// ASCII fits an atlas in one frame. Past it the same glyphs draw at any
+    /// size, every size from the one set of rasters.
+    #[test]
+    fn a_weight_of_ascii_fits_the_atlas_at_the_largest_raster_and_draws_at_any_size_past_it() {
+        let ctx = gpu();
+        let mut renderer = TextRenderer::new();
+        let ascii = printable_ascii();
+
+        let mut atlas = GlyphAtlas::with_default_size(ctx.device());
+        let (drawn, skipped, stretched) = frame_at(
+            &mut renderer,
+            &mut atlas,
+            ctx.queue(),
+            &ascii,
+            MAX_RASTER_PX_PER_EM,
+        );
+        assert!(drawn >= 90, "{drawn} of the set have texels");
+        assert_eq!((skipped, stretched), (0, 0));
+
+        let mut atlas = GlyphAtlas::with_default_size(ctx.device());
+        let before = renderer.glyphs_rasterized();
+        for size in [640.0, 1024.0, 2048.0, 4096.0] {
+            assert_eq!(
+                frame_at(&mut renderer, &mut atlas, ctx.queue(), &ascii, size),
+                (drawn, 0, drawn),
+                "{size}"
+            );
+        }
+        assert_eq!(
+            renderer.glyphs_rasterized() - before,
+            drawn as u64,
+            "every size past the limit draws from one set of rasters"
+        );
+    }
+
+    /// A stretched glyph's raster is still a glyph the atlas needs room for:
+    /// one it cannot hold is left out and counted dropped, not stretched, and
+    /// is rasterized once.
+    #[test]
+    fn a_stretched_glyph_the_atlas_has_no_room_for_is_left_out() {
+        let ctx = gpu();
+        let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+        let mut renderer = TextRenderer::new();
+        for _frame in 0..3 {
+            assert_eq!(
+                frame_at(&mut renderer, &mut atlas, ctx.queue(), "Ag", 1024.0),
+                (0, 2, 0)
+            );
+        }
+        assert_eq!(renderer.glyphs_rasterized(), 2);
+    }
+
+    /// Dilation is a distance on screen. A raster stretched to twice its size
+    /// moves its outline half as far, so the drawn glyph gains what one
+    /// rasterized at its own size would.
+    #[test]
+    fn a_stretched_glyphs_raster_is_dilated_by_its_distance_over_the_stretch() {
+        let mut renderer = TextRenderer::new();
+        renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
+        let white = [1.0; 4];
+        let placement = |renderer: &mut TextRenderer, size: f32| {
+            let buffer = renderer.create_buffer("I", size, size);
+            let run = buffer.layout_runs().next().expect("one line");
+            place_on_grid(
+                &run.glyphs[0],
+                &run,
+                [0.0; 2],
+                0.0,
+                1.0,
+                GlyphHinting::Unhinted,
+            )
+        };
+        let on_screen = GlyphDilation::ByInkAndSize.px(2048.0, [1.0; 3]);
+        assert!(on_screen > 0.0);
+        let stretched = placement(&mut renderer, 2048.0);
+        assert_eq!(stretched.stretch, 4.0);
+        assert_eq!(
+            renderer.glyph_key(&stretched, white).dilation(),
+            on_screen / 4.0
+        );
+        let at_the_limit = placement(&mut renderer, MAX_RASTER_PX_PER_EM);
+        assert_eq!(
+            renderer.glyph_key(&at_the_limit, white).dilation(),
+            GlyphDilation::ByInkAndSize.px(MAX_RASTER_PX_PER_EM, [1.0; 3])
+        );
     }
 
     /// The distance-field atlas refuses as the raster atlas does, on both of
