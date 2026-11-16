@@ -7,8 +7,8 @@
 # Weekly, and by hand before merging a branch that changes what renders:
 #   gh workflow run gpu.yml --ref <branch>
 # Off the per-push path for the reason extended.yml gives: the org's Actions
-# minutes are the free tier's, and a cold run here was billed 75 of them when
-# last measured (2026-11-06).
+# minutes are the free tier's, and a run with no dependency cache is billed
+# 43 of them (measured 2026-11-16).
 
 name: GPU Tests
 
@@ -32,9 +32,10 @@ jobs:
     # Pinned, not ubuntu-latest: lavapipe's output moves with Mesa, and the
     # image decides which Mesa apt installs, so it changes only on purpose.
     runs-on: ubuntu-24.04
-    # Above the 75 minutes a cold run was billed, with room for a slow
-    # runner; a hung run stops at two hours.
-    timeout-minutes: 120
+    # A run with no dependency cache takes 42 minutes (2026-11-16). This
+    # leaves room for a runner three quarters slower, and a hung run stops
+    # here.
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: lumina
