@@ -1126,6 +1126,9 @@ impl TextContent {
     ///
     /// Line height follows the size at the tier's leading ratio, and any
     /// line height set before this is dropped; set one after it to keep it.
+    ///
+    /// A size below zero, an infinite one, or one that is not a number
+    /// counts as zero, and text of no size draws nothing and takes no width.
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
         self.overrides.size = Some(size);
@@ -1136,7 +1139,9 @@ impl TextContent {
 
     /// Sets the line height in logical pixels.
     ///
-    /// Use this to override the tier's leading.
+    /// Use this to override the tier's leading. A height below zero, an
+    /// infinite one, or one that is not a number counts as zero: the text
+    /// draws about its line and takes no height.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
         self.overrides.line_height = Some(height);

@@ -7,8 +7,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, Buffer, BufferLine, Family, FontSystem, LayoutGlyph, LayoutLine, Metrics, ShapeGlyph,
-    ShapeSpan, ShapeWord, Shaping, Style, Weight, Wrap,
+    Attrs, Buffer, BufferLine, Family, FontSystem, LayoutGlyph, LayoutLine, ShapeGlyph, ShapeSpan,
+    ShapeWord, Shaping, Style, Weight, Wrap,
 };
 
 use super::SCREEN_GLYPHS;
@@ -507,6 +507,9 @@ use crate::layout::TextMeasurer;
 
 use super::raster_placement::{RasterPlacement, RasterQuad, on_pixel_grid};
 use super::rasterizer::GlyphRasterizer;
+#[cfg(feature = "text-sdf")]
+use super::size::drawable_size;
+use super::size::shaping_metrics;
 use super::snap::snap_origin;
 use super::{
     AtlasGlyph, GlyphAtlas, GlyphDilation, GlyphHinting, GlyphKey, TextStyle, TextTransform,
@@ -1111,8 +1114,7 @@ impl TextRenderer {
     /// Shapes a run from scratch and lays it out at `width` (physical bits).
     /// The one place shaping happens for cached runs.
     fn shape_buffer(&mut self, run: &RunSpec<'_>, width: LaidOutWidth) -> Buffer {
-        let scale = self.scale_factor;
-        let metrics = Metrics::new(run.font_size * scale, run.line_height * scale);
+        let metrics = shaping_metrics(run.font_size, run.line_height, self.scale_factor);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         // Words never break inside (CSS `overflow-wrap: normal`): a run's
         // min-content width is its longest word, so a shrinkable label
@@ -1258,6 +1260,10 @@ impl TextRenderer {
     ///
     /// Font size and line height are in **logical pixels**. They will be
     /// internally scaled for crisp rendering on HiDPI displays.
+    ///
+    /// Either one below zero, infinite or not a number counts as zero, here
+    /// and in every other `create_buffer` function: a run of no size has
+    /// glyphs that cover no pixel, and lines of no height lie on one another.
     ///
     /// # Arguments
     /// * `text` - The text content to render
@@ -1509,8 +1515,7 @@ impl TextRenderer {
     where
         I: IntoIterator<Item = (&'a str, Attrs<'a>)>,
     {
-        let scale = self.scale_factor;
-        let metrics = Metrics::new(font_size * scale, line_height * scale);
+        let metrics = shaping_metrics(font_size, line_height, self.scale_factor);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
 
         buffer.set_rich_text(spans, &Attrs::new(), Shaping::Advanced, None);
@@ -2800,7 +2805,8 @@ impl TextRenderer {
     ///   logical pixels at `target_size`
     ///
     /// # Returns
-    /// Vector of SDF text instances ready for rendering, or empty if generation fails.
+    /// Vector of SDF text instances ready for rendering, or empty if generation fails
+    /// or `target_size` is no size above zero.
     ///
     /// # Example
     /// ```ignore
@@ -2824,6 +2830,10 @@ impl TextRenderer {
         target_size: f32,
         letter_spacing: f32,
     ) -> Vec<SdfTextInstance> {
+        let target_size = drawable_size(target_size);
+        if target_size == 0.0 {
+            return Vec::new();
+        }
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
@@ -2890,7 +2900,8 @@ impl TextRenderer {
     /// * `queue` - GPU command queue
     /// * `position` - Base position [x, y] in logical pixels
     /// * `style` - Text styling (fill, outline, shadow, transform)
-    /// * `target_size` - Desired display font size in logical pixels
+    /// * `target_size` - Desired display font size in logical pixels; no
+    ///   size above zero draws nothing
     #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
     pub fn prepare_buffer_sdf_styled(
         &mut self,
@@ -2902,6 +2913,10 @@ impl TextRenderer {
         style: TextStyle,
         target_size: f32,
     ) -> Vec<SdfTextInstance> {
+        let target_size = drawable_size(target_size);
+        if target_size == 0.0 {
+            return Vec::new();
+        }
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;

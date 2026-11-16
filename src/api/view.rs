@@ -1647,6 +1647,9 @@ impl View {
     /// a size is the override, for the value the ramp has no tier for.
     /// If no text content exists, creates one with an empty string.
     ///
+    /// A size below zero, an infinite one, or one that is not a number
+    /// counts as zero, and text of no size draws nothing and takes no width.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -1665,6 +1668,9 @@ impl View {
     ///
     /// Use this to override the tier's leading.
     /// If no text content exists, creates one with an empty string.
+    ///
+    /// A height below zero, an infinite one, or one that is not a number
+    /// counts as zero: the text draws about its line and takes no height.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
         let tc = self.text_content.take().unwrap_or_default();

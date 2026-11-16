@@ -124,6 +124,8 @@ impl<'c> TextBuilder<'c> {
     /// Sets the font size in logical pixels.
     ///
     /// Default is 16.0. Line height is automatically adjusted to 1.25x font size.
+    /// A size below zero, an infinite one, or one that is not a number counts
+    /// as zero, and text of no size draws nothing.
     #[inline]
     #[must_use]
     pub fn size(mut self, font_size: f32) -> Self {
@@ -136,7 +138,9 @@ impl<'c> TextBuilder<'c> {
     /// Sets the line height in logical pixels.
     ///
     /// Default is 1.25x the font size. Call this after [`size()`](Self::size)
-    /// if you want a custom line height.
+    /// if you want a custom line height. A height below zero, an infinite
+    /// one, or one that is not a number counts as zero: the text draws about
+    /// its line.
     #[inline]
     #[must_use]
     pub fn line_height(mut self, height: f32) -> Self {

@@ -77,6 +77,7 @@ mod renderer;
 mod selection;
 pub(crate) mod shelf_packer;
 mod shortcuts;
+pub(crate) mod size;
 pub(crate) mod snap;
 mod style;
 mod transform;

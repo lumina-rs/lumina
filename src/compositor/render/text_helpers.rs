@@ -627,16 +627,20 @@ pub(crate) fn create_buffer_for_overflow(
 /// size at render time, so the atlas stays size-independent. Metrics (font
 /// size, line height, and any wrap/ellipsize width) are expressed in that
 /// layout space, then the shared overflow decision is applied.
+///
+/// `font_size` is the size the text is drawn at, above zero: the layout
+/// space is a multiple of it.
 #[cfg(feature = "text-sdf")]
 pub(crate) fn create_sdf_text_buffer(
     text_renderer: &mut crate::text::TextRenderer,
     text: &QueuedText,
+    font_size: f32,
 ) -> cosmic_text::Buffer {
     // Laid out at a fixed size and scaled to the text's. Its line height and
     // wrap width scale with it, so its baselines fall where the raster
     // lane's do.
     let base_size = 24.0;
-    let layout_scale = base_size / text.font_size;
+    let layout_scale = base_size / font_size;
     create_buffer_for_overflow(
         text_renderer,
         &text.content,
@@ -676,8 +680,12 @@ pub(crate) fn sdf_text_instances(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
+    let font_size = crate::text::size::drawable_size(text.font_size);
+    if font_size == 0.0 {
+        return Ok(Vec::new());
+    }
     let dilation = text_renderer.glyph_dilation();
-    let buffer = create_sdf_text_buffer(text_renderer, text);
+    let buffer = create_sdf_text_buffer(text_renderer, text, font_size);
     let instances = match text.style {
         Some(mut style) => {
             style.letter_spacing = text.letter_spacing;
@@ -688,7 +696,7 @@ pub(crate) fn sdf_text_instances(
                 queue,
                 text.position,
                 style,
-                text.font_size,
+                font_size,
             )
         }
         None => text_renderer.prepare_buffer_sdf(
@@ -697,7 +705,7 @@ pub(crate) fn sdf_text_instances(
             sdf_generator,
             queue,
             text.position,
-            text.font_size,
+            font_size,
             text.letter_spacing,
         ),
     };
@@ -1159,7 +1167,7 @@ mod sdf_placement_tests {
         let mut renderer = TextRenderer::new();
         let mut atlas = SdfAtlas::new(ctx.device(), 512, 2048);
         let generator = SdfGenerator::new();
-        let buffer = create_sdf_text_buffer(&mut renderer, &text);
+        let buffer = create_sdf_text_buffer(&mut renderer, &text, text.font_size);
         let glyphs = renderer.prepare_buffer_sdf(
             &buffer,
             &mut atlas,
@@ -1223,7 +1231,7 @@ mod sdf_placement_tests {
             .scalable()
             .queue();
         let text = compositor.state.queued_text[0].clone();
-        let buffer = create_sdf_text_buffer(&mut renderer, &text);
+        let buffer = create_sdf_text_buffer(&mut renderer, &text, text.font_size);
         // The space at 5 draws nothing but is tracked.
         let indices = [0, 1, 2, 3, 4, 6, 7, 8, 9];
 

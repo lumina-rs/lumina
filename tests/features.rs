@@ -106,6 +106,9 @@ mod glyph_atlas;
 #[path = "features/text_caches.rs"]
 mod text_caches;
 
+#[path = "features/text_sizes.rs"]
+mod text_sizes;
+
 #[path = "features/text_dilation.rs"]
 mod text_dilation;
 
