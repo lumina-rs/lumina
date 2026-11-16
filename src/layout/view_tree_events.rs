@@ -1646,21 +1646,23 @@ impl ViewTree {
     /// the currently focused view in `state`. Does not modify `state` -
     /// caller should use the returned ViewId to update focus if desired.
     ///
-    /// Views are ordered by (tab_index, tree_order). Views with
-    /// `tab_index(-1)` are skipped.
+    /// The order is the web's for `tabindex`: views with a positive
+    /// [tab index](crate::api::View::tab_index) come first, lowest first,
+    /// then every view with an index of zero or none, in tree order. A view
+    /// with a negative index is skipped.
     pub fn focus_next(&self, state: &super::InteractionContext, reverse: bool) -> Option<ViewId> {
         let mut focusable = self.collect_focusable_views();
-        focusable.retain(|(_, tab_index, _, _, _)| *tab_index != Some(-1));
+        focusable.retain(|(_, tab_index, _, _, _)| tab_index.is_none_or(|index| index >= 0));
 
         if focusable.is_empty() {
             return None;
         }
 
-        focusable.sort_by(|a, b| {
-            let a_idx = a.1.unwrap_or(i32::MAX);
-            let b_idx = b.1.unwrap_or(i32::MAX);
-            a_idx.cmp(&b_idx).then(a.2.cmp(&b.2))
-        });
+        // Only a positive index moves a view: zero asks for the place the
+        // view already has in the tree.
+        let rank =
+            |tab_index: Option<i32>| tab_index.filter(|&index| index > 0).unwrap_or(i32::MAX);
+        focusable.sort_by_key(|(_, tab_index, tree_order, _, _)| (rank(*tab_index), *tree_order));
 
         // Find current position using external state
         let current_pos = state.focused().and_then(|key| {

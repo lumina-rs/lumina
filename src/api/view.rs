@@ -3121,21 +3121,25 @@ impl View {
 
     // === Focus Navigation ===
 
-    /// Sets the tab index for keyboard navigation order.
+    /// Sets where Tab and Shift+Tab reach this view, with the meaning of the
+    /// web's `tabindex`.
     ///
-    /// Controls how Tab/Shift+Tab navigation moves between focusable elements.
+    /// - Positive: ahead of every view without a positive index, lowest
+    ///   first; views that share an index keep their tree order.
+    /// - Zero: in tree order, where a view with no index sits. This is the
+    ///   default, so zero only undoes another index.
+    /// - Negative: out of the Tab order. The view can still be focused by a
+    ///   click or from code.
     ///
-    /// - Positive values: Custom order (lower numbers focused first)
-    /// - Zero: First in tab order
-    /// - Negative (-1): Excluded from tab order but still focusable programmatically
-    ///
-    /// Views without an explicit tab_index are sorted last in tree order.
+    /// The index orders views and does not make one focusable: that is
+    /// [`focusable`](Self::focusable).
     ///
     /// # Example
     ///
     /// ```ignore
+    /// // Tab reaches the search field before anything else in the window.
     /// View::new()
-    ///     .tab_index(1)  // Second in custom order (after 0)
+    ///     .tab_index(1)
     ///     .on_click(|| {})
     /// ```
     #[inline]

@@ -1804,6 +1804,69 @@ fn focus_next_respects_tab_index_order() {
     assert_eq!(third, Some(btn3_id));
 }
 
+/// The keys of the views Tab lands on, in order, when it is pressed once
+/// for every view in `views` and once more: a full lap and the wrap.
+fn tab_lap(views: Vec<View>) -> Vec<String> {
+    use crate::api::events::KeyEvent;
+    use crate::api::shortcuts::Key;
+
+    let presses = views.len() + 1;
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0))
+        .children(views);
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 100.0).expect("layout");
+    let mut state = InteractionContext::new();
+    (0..presses)
+        .map(|_| {
+            tree.handle_key_event(&mut state, KeyEvent::down(Key::Tab, Modifiers::default()));
+            state.focused().expect("Tab focuses a view").to_owned()
+        })
+        .collect()
+}
+
+/// A view Tab can land on, keyed `key`.
+fn tab_stop(key: &'static str) -> View {
+    View::new().key(key).on_click(|| {})
+}
+
+/// A tab index of zero places a view where it sits in the tree, as leaving
+/// the index unset does: it does not move the view ahead of its neighbours.
+#[test]
+fn tab_reaches_a_zero_index_in_tree_order() {
+    let lap = tab_lap(vec![
+        tab_stop("first"),
+        tab_stop("zero").tab_index(0),
+        tab_stop("last"),
+    ]);
+    assert_eq!(lap, ["first", "zero", "last", "first"]);
+}
+
+/// Positive tab indexes come first, lowest first, and every other view
+/// follows in tree order.
+#[test]
+fn tab_reaches_positive_indexes_before_the_rest() {
+    let lap = tab_lap(vec![
+        tab_stop("unset"),
+        tab_stop("two").tab_index(2),
+        tab_stop("zero").tab_index(0),
+        tab_stop("one").tab_index(1),
+    ]);
+    assert_eq!(lap, ["one", "two", "unset", "zero", "one"]);
+}
+
+/// Any negative tab index takes a view out of the Tab order, not only -1.
+#[test]
+fn tab_skips_every_negative_index() {
+    let lap = tab_lap(vec![
+        tab_stop("first"),
+        tab_stop("minus one").tab_index(-1),
+        tab_stop("minus two").tab_index(-2),
+        tab_stop("last"),
+    ]);
+    assert_eq!(lap[..3], ["first", "last", "first"]);
+}
+
 #[test]
 fn focus_next_skips_negative_tab_index() {
     let btn1 = View::new().key("btn1").tab_index(1).on_click(|| {});

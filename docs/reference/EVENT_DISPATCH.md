@@ -178,7 +178,9 @@ A pinch goes to the nearest view on the hit path with `on_magnify`.
 In order:
 
 1. Escape cancels an active pan or drag.
-2. Tab moves focus.
+2. Tab moves focus, in the web's `tabindex` order: views with a positive `tab_index` first, lowest
+   first, then every other focusable view in tree order. A negative `tab_index` takes a view out
+   of the order.
 3. Arrows move focus within a focus group.
 4. The key goes to the focused view's `on_key_down` (`on_key_up` for a release), then bubbles
    through its ancestors until one consumes it, as DOM `keydown` does. A `Char` bubbles through
