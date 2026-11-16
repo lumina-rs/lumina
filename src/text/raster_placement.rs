@@ -2,7 +2,7 @@
 //! of the size it is drawn at, or, past [`MAX_RASTER_PX_PER_EM`], from one of
 //! that size stretched.
 
-use cosmic_text::{CacheKey, PhysicalGlyph, SubpixelBin};
+use cosmic_text::{CacheKey, LayoutGlyph, PhysicalGlyph, SubpixelBin};
 
 use super::atlas::AtlasGlyph;
 use super::hinting::GlyphHinting;
@@ -25,6 +25,38 @@ use super::hinting::GlyphHinting;
 /// fit up to 544 and lose one at 560): text within it is drawn texel for
 /// pixel, and a line of any size keeps its letters.
 pub const MAX_RASTER_PX_PER_EM: f32 = 512.0;
+
+/// The farthest from its target's origin a raster glyph's pen is placed, in
+/// device pixels along each axis: the reach of the `i32` cosmic-text keeps a
+/// placed glyph's pixel in. A pen past it is held at it.
+///
+/// A target's side is a texture's, tens of thousands of pixels at most, so a
+/// glyph held here reaches a pixel only if it is itself billions of pixels
+/// across, far past [`MAX_RASTER_PX_PER_EM`]: it is drawn stretched and
+/// counted as [`Degraded::Glyph`](crate::Degraded::Glyph) already.
+pub const MAX_PEN_PX: f32 = 2_147_483_648.0;
+
+/// `glyph` on the device pixel grid, its buffer's corner at `offset`.
+///
+/// What [`LayoutGlyph::physical`] gives at a scale of 1, except that a pen
+/// past [`MAX_PEN_PX`] is held at it: one pixel further and cosmic-text's
+/// arithmetic on the pen's pixel overflows.
+pub(super) fn on_pixel_grid(glyph: &LayoutGlyph, offset: (f32, f32)) -> PhysicalGlyph {
+    let pen_x = glyph.x + glyph.font_size * glyph.x_offset + offset.0;
+    let pen_y = (glyph.y - glyph.font_size * glyph.y_offset + offset.1).trunc();
+    let (cache_key, x, y) = CacheKey::new(
+        glyph.font_id,
+        glyph.glyph_id,
+        glyph.font_size,
+        (
+            pen_x.clamp(-MAX_PEN_PX, MAX_PEN_PX),
+            pen_y.clamp(-MAX_PEN_PX, MAX_PEN_PX),
+        ),
+        glyph.font_weight,
+        glyph.cache_key_flags,
+    );
+    PhysicalGlyph { cache_key, x, y }
+}
 
 /// How a glyph placed on the pixel grid is drawn from the raster atlas.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,6 +195,60 @@ mod tests {
             },
             left,
             top,
+        }
+    }
+
+    /// The glyphs of a shaped line of Inter.
+    fn shaped_glyphs() -> Vec<LayoutGlyph> {
+        let mut renderer = crate::text::TextRenderer::new();
+        let buffer = renderer.create_buffer("fjord Wave", 17.5, 22.0);
+        let glyphs: Vec<LayoutGlyph> = buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.to_vec())
+            .collect();
+        assert_eq!(glyphs.len(), 10);
+        glyphs
+    }
+
+    /// Within the pen's reach the grid is cosmic-text's own, bit for bit:
+    /// either side of zero, between pixels, and on the eighths where a
+    /// subpixel bin ends.
+    #[test]
+    fn a_glyph_is_put_on_the_grid_as_cosmic_text_puts_it() {
+        let offsets = [
+            (0.0, 0.0),
+            (10.3, 20.7),
+            (-10.3, -20.7),
+            (0.125, 0.875),
+            (-0.125, -0.875),
+            (-250.375, 3.625),
+            (1e6 + 0.25, -1e6 - 0.5),
+            (MAX_PEN_PX / 4.0, -MAX_PEN_PX / 4.0),
+        ];
+        for glyph in shaped_glyphs() {
+            for offset in offsets {
+                let ours = on_pixel_grid(&glyph, offset);
+                let theirs = glyph.physical(offset, 1.0);
+                assert_eq!(
+                    (ours.cache_key, ours.x, ours.y),
+                    (theirs.cache_key, theirs.x, theirs.y),
+                    "glyph {} at {offset:?}",
+                    glyph.glyph_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pen_past_its_reach_is_held_at_it() {
+        let far = [3e9, 1e30, f32::MAX, f32::INFINITY];
+        for glyph in shaped_glyphs() {
+            for distance in far {
+                let held = on_pixel_grid(&glyph, (distance, -distance));
+                assert_eq!((held.x, held.y), (i32::MAX, i32::MIN), "{distance}");
+                let held = on_pixel_grid(&glyph, (-distance, distance));
+                assert_eq!((held.x, held.y), (i32::MIN, i32::MAX), "{distance}");
+            }
         }
     }
 

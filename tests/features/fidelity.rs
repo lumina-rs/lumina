@@ -14,7 +14,7 @@ use lumina::layout::{
     InteractionContext, NavDirection, OverlayLayer, RenderTransform, ScreenTransition,
     ScreenTransitionStyle, ViewTree,
 };
-use lumina::testing::CompositorTestHarness;
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{
     Degraded, Dropped, FidelityReport, HeadlessConfig, HeadlessContext, HeadlessError, Overflow,
     Radius, Transition,
@@ -746,6 +746,54 @@ fn text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated()
             rasterized, [rasterized[0]; 3],
             "{size} px: a still frame rasterizes nothing"
         );
+    }
+}
+
+/// Text put further from the window than cosmic-text can place a glyph has
+/// its pens held at their reach, still off the window: the frame is the one
+/// drawn without it, and nothing is reported missing.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_placed_past_its_pens_reach_leaves_the_frame_whole() {
+    let label = || {
+        View::new()
+            .text(PANGRAM)
+            .font_size(16.0)
+            .text_color(Color::WHITE)
+    };
+    let root = |children: Vec<View>| {
+        View::new()
+            .style(Style::new().width(W as f32).height(H as f32))
+            .children(children)
+    };
+    let draw = |children: Vec<View>, what: &str| {
+        let mut ctx = text_context();
+        let tree = laid_out(&mut ctx, root(children));
+        let pixels = ctx
+            .frame(CLEAR)
+            .view_tree(&tree)
+            .render()
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        let report = ctx.last_fidelity_report();
+        assert!(report.is_complete(), "{what}: {report}");
+        pixels
+    };
+
+    let alone = draw(vec![label()], "the label alone");
+    assert!(white_pixels(&alone) > 100, "the label draws");
+    for far in [3e9, -3e9, 1e30, -1e30] {
+        let what = format!("with text {far} px away");
+        let distant = label().style(Style::new().absolute().left(far).top(far));
+        let both = draw(vec![label(), distant], &what);
+        compare_renders(
+            &format!("fidelity/text_{far}_px_away"),
+            &alone,
+            &both,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .unwrap_or_else(|mismatch| panic!("{what}: {mismatch}"));
     }
 }
 

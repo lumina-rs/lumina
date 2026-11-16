@@ -505,7 +505,7 @@ impl TextSelection {
 use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
-use super::raster_placement::{RasterPlacement, RasterQuad};
+use super::raster_placement::{RasterPlacement, RasterQuad, on_pixel_grid};
 use super::rasterizer::GlyphRasterizer;
 use super::snap::snap_origin;
 use super::{
@@ -3103,12 +3103,12 @@ fn place_on_grid(
     scale: f32,
     hinting: GlyphHinting,
 ) -> RasterPlacement {
-    let physical = glyph.physical(
+    let physical = on_pixel_grid(
+        glyph,
         (
             (origin[0] + spacing_offset) * scale,
             origin[1] * scale + run.line_y,
         ),
-        1.0,
     );
     RasterPlacement::on_grid(physical, hinting)
 }

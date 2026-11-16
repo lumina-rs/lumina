@@ -888,6 +888,27 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `text_past_the_largest_raster_draws_on_every_raster_path`,
   `a_letter_past_the_largest_raster_is_that_raster_enlarged`
 
+### `MAX_PEN_PX`
+
+`src/text/raster_placement.rs`
+
+- **Value:** `2_147_483_648.0`
+- **Unit:** device pixels from the render target's origin, along each axis (where a raster glyph's
+  pen is placed)
+- **Bounds:** how far from its target's origin a raster glyph's pen is put on the pixel grid
+- **Derived from:** cosmic-text, which keeps a placed glyph's pixel in an `i32` and steps one pixel
+  past it when it bins the pen's fraction: 2³¹ is the farthest pen that does not overflow that
+  arithmetic, which panics in a build that checks overflow and wraps to the far side otherwise
+- **Past it:** the pen is held at the limit, so the glyph is drawn 2³¹ pixels out rather than
+  where it was put. No frame shows the difference that is not already counted: a target's side is
+  a texture's, tens of thousands of pixels at most, so a glyph held here reaches one of its pixels
+  only if it is itself billions of pixels across, and a glyph that size is past
+  `MAX_RASTER_PX_PER_EM`, drawn stretched and counted as `Degraded::Glyph`. Scalable text places
+  its glyphs in `f32` and has no such limit
+- **Tested by:** `a_pen_past_its_reach_is_held_at_it`,
+  `a_glyph_is_put_on_the_grid_as_cosmic_text_puts_it`,
+  `text_placed_past_its_pens_reach_leaves_the_frame_whole`
+
 ### `SdfAtlas::DEFAULT_MAX_SIZE`
 
 `src/text/sdf_atlas.rs`
