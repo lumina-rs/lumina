@@ -6,7 +6,7 @@ use super::*;
 use crate::a11y::Role;
 use crate::api::events::{EventResult, Modifiers, PointerEvent, PointerEventKind, PointerType};
 use crate::api::{Color, Overflow, Style, View};
-use crate::layout::InteractionContext;
+use crate::layout::{InteractionContext, OverlayFocus};
 use std::time::Duration;
 
 // === Construction Tests ===
@@ -3284,12 +3284,12 @@ fn overlay_layer_builder_methods() {
     let layer = OverlayLayer::new("test", overlay_tree)
         .backdrop(Backdrop::dim(0.5))
         .blocks_pointer(true)
-        .traps_focus(true);
+        .focus(OverlayFocus::Trapped);
 
     assert_eq!(layer.key, "test");
     assert!(layer.backdrop.is_some());
     assert!(layer.blocks_pointer);
-    assert!(layer.traps_focus);
+    assert_eq!(layer.focus, OverlayFocus::Trapped);
 }
 
 #[test]
@@ -3303,7 +3303,7 @@ fn overlay_layer_as_modal_convenience() {
     assert!(layer.backdrop.is_some());
     assert_eq!(layer.backdrop.as_ref().unwrap().color.unwrap().a, 0.5);
     assert!(layer.blocks_pointer);
-    assert!(layer.traps_focus);
+    assert_eq!(layer.focus, OverlayFocus::Trapped);
 }
 
 #[test]
@@ -3315,7 +3315,7 @@ fn overlay_layer_as_tooltip_convenience() {
     let layer = OverlayLayer::new("tooltip", overlay_tree).as_tooltip();
 
     assert!(!layer.blocks_pointer);
-    assert!(!layer.traps_focus);
+    assert_eq!(layer.focus, OverlayFocus::Unreachable);
 }
 
 #[test]
@@ -3327,7 +3327,7 @@ fn overlay_layer_as_dropdown_convenience() {
     let layer = OverlayLayer::new("dropdown", overlay_tree).as_dropdown();
 
     assert!(layer.blocks_pointer);
-    assert!(layer.traps_focus);
+    assert_eq!(layer.focus, OverlayFocus::Trapped);
 }
 
 #[test]
@@ -3604,7 +3604,7 @@ fn overlay_key_event_routes_to_focus_trap() {
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     // Add focus-trapping overlay
-    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).traps_focus(true));
+    tree.set_overlay(OverlayLayer::new("modal", overlay_tree).focus(OverlayFocus::Trapped));
 
     // Tab key should be routed to overlay
     let event = KeyEvent::Down {
@@ -3640,7 +3640,7 @@ fn overlay_key_event_passes_through_without_focus_trap() {
     overlay_tree.compute_layout(200.0, 200.0).unwrap();
 
     // Add non-focus-trapping overlay (like a tooltip)
-    tree.set_overlay(OverlayLayer::new("tooltip", overlay_tree).traps_focus(false));
+    tree.set_overlay(OverlayLayer::new("tooltip", overlay_tree).focus(OverlayFocus::Unreachable));
 
     // Tab key should go to main tree
     let event = KeyEvent::Down {

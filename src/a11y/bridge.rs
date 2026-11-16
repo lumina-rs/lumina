@@ -318,7 +318,7 @@ mod tests {
     use crate::a11y::tree::node_id_for_key;
     use crate::api::design::Space;
     use crate::api::{Style, View};
-    use crate::layout::{OverlayLayer, RenderTransform};
+    use crate::layout::{OverlayFocus, OverlayLayer, RenderTransform};
 
     fn make_view() -> View {
         View::new()
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn a_focus_trap_hides_everything_beneath_it() {
         let mut tree = tree_with_layer(layer("toast"));
-        tree.set_overlay(layer("dialog").traps_focus(true));
+        tree.set_overlay(layer("dialog").focus(OverlayFocus::Trapped));
         tree.set_overlay(layer("tooltip"));
         tree.compute_layout(400.0, 300.0).expect("layout");
         let mut builder = AccessibilityTreeBuilder::new();
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn focus_inside_a_layer_is_published() {
-        let tree = tree_with_layer(layer("dialog").traps_focus(true));
+        let tree = tree_with_layer(layer("dialog").focus(OverlayFocus::Trapped));
         let mut state = crate::layout::InteractionContext::new();
         state.set_focused(Some(std::borrow::Cow::Borrowed("save")));
         let focused = tree.accessibility_focus(&state);

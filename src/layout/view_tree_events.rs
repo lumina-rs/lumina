@@ -13,6 +13,7 @@ use crate::api::events::{
 use crate::api::shortcuts::Key;
 use crate::api::{InteractionState, View, ViewId};
 
+use super::overlay::OverlayFocus;
 use super::types::{FocusDirection, Rect};
 use super::view_tree::ViewTree;
 use super::view_tree_hit_test::{hit_path, path_to_root};
@@ -41,6 +42,22 @@ pub(super) struct PressOwner {
     /// An owner that only [claimed](claims_press) the press — it has click
     /// handlers — passes what they propagate to its ancestors.
     pub(super) consumed_press: bool,
+}
+
+/// A stop in the Tab order: a focusable view and the key focus knows it by.
+type TabStop = (ViewId, String);
+
+/// What a walk of a tree gathers for its Tab order.
+struct FocusWalk<'a> {
+    views: Vec<super::view_tree::FocusableViewInfo>,
+    /// The layers in the Tab order, by index among the overlays, and their
+    /// keys.
+    layers: Vec<(usize, &'a str)>,
+    /// Where the walk met the view that registered a layer: the view's
+    /// place in tree order, and the layer's index.
+    anchors: Vec<(usize, usize)>,
+    /// The place in tree order of the next view the walk visits.
+    tree_order: usize,
 }
 
 /// Whether a view takes a press it does not consume in `on_pointer_down`:
@@ -495,18 +512,18 @@ impl ViewTree {
             return;
         }
 
-        // Fire on_blur for the previously focused view
-        if let Some(ref old) = old_key
-            && let Some(old_id) = self.find_view_by_key(old)
+        // Either view may be in a layer in this tree's Tab order.
+        if let Some(old) = &old_key
+            && let Some(tree) = self.tree_holding(old)
+            && let Some(old_id) = tree.find_view_by_key(old)
         {
-            let _ = self.call_focus_handler(old_id, |h| h.on_blur.as_ref());
+            let _ = tree.call_focus_handler(old_id, |h| h.on_blur.as_ref());
         }
-
-        // Fire on_focus for the newly focused view
         if let Some(new) = new_key_str
-            && let Some(new_id) = self.find_view_by_key(new)
+            && let Some(tree) = self.tree_holding(new)
+            && let Some(new_id) = tree.find_view_by_key(new)
         {
-            let _ = self.call_focus_handler(new_id, |h| h.on_focus.as_ref());
+            let _ = tree.call_focus_handler(new_id, |h| h.on_focus.as_ref());
         }
 
         state.set_focused(new_key);
@@ -1450,7 +1467,9 @@ impl ViewTree {
     /// that layer alone, so nothing beneath it — lower layers, the main tree —
     /// can be reached from the keyboard.
     pub(super) fn focus_trap_layer(&self) -> Option<usize> {
-        self.overlays.iter().rposition(|layer| layer.traps_focus)
+        self.overlays
+            .iter()
+            .rposition(|layer| layer.focus == OverlayFocus::Trapped)
     }
 
     fn handle_key_event_internal(
@@ -1486,23 +1505,39 @@ impl ViewTree {
         } = &event
         {
             state.set_focus_visible(true);
-            if let Some(next_id) = self.focus_next(state, modifiers.shift) {
-                // Update external state with new focus (fires on_blur/on_focus)
-                if let Some(view) = self.view_at(next_id)
-                    && let Some(key) = view.get_key()
-                {
-                    self.change_focus(state, Some(key.to_owned().into()));
-                }
+            if let Some((_, key)) = self.next_tab_stop(state, modifiers.shift) {
+                self.change_focus(state, Some(key.into()));
                 return true;
             }
         }
 
-        // Get focused view from external state
+        self.deliver_key_to_focus(state, event)
+    }
+
+    /// Gives a key to the focused view: arrows move focus within its focus
+    /// group, its key handlers get the key, and Space or Enter nobody took
+    /// activates it. The view is in this tree or in a layer in its Tab
+    /// order.
+    fn deliver_key_to_focus(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: KeyEvent,
+    ) -> bool {
         let Some(focused_key) = state.focused() else {
             return false;
         };
         let Some(focused_id) = self.find_view_by_key(focused_key) else {
-            return false;
+            let holder = self
+                .layers_in_tab_order()
+                .map(|(index, _)| index)
+                .find(|&index| {
+                    self.overlays[index]
+                        .tree
+                        .tree_holding(focused_key)
+                        .is_some()
+                });
+            return holder
+                .is_some_and(|index| self.overlays[index].tree.deliver_key_to_focus(state, event));
         };
 
         // Arrow key navigation within focus groups
@@ -1614,7 +1649,8 @@ impl ViewTree {
     pub fn dismiss_topmost_overlay(&mut self) -> bool {
         let Some(idx) = (0..self.overlays.len()).rev().find(|&i| {
             let overlay = &self.overlays[i];
-            (overlay.blocks_pointer || overlay.traps_focus) && !overlay.is_closing
+            (overlay.blocks_pointer || overlay.focus == OverlayFocus::Trapped)
+                && !overlay.is_closing
         }) else {
             return false;
         };
@@ -1649,37 +1685,91 @@ impl ViewTree {
     /// The order is the web's for `tabindex`: views with a positive
     /// [tab index](crate::api::View::tab_index) come first, lowest first,
     /// then every view with an index of zero or none, in tree order. A view
-    /// with a negative index is skipped.
+    /// with a negative index is skipped. The views of a layer
+    /// [in the Tab order](OverlayFocus::InTabOrder) are stops too, where the
+    /// view that registered the layer sits, so the returned view may be in
+    /// that layer's tree.
     pub fn focus_next(&self, state: &super::InteractionContext, reverse: bool) -> Option<ViewId> {
-        let mut focusable = self.collect_focusable_views();
-        focusable.retain(|(_, tab_index, _, _, _)| tab_index.is_none_or(|index| index >= 0));
+        self.next_tab_stop(state, reverse).map(|(id, _)| id)
+    }
 
-        if focusable.is_empty() {
+    /// The stop Tab moves to from the focused view, or Shift+Tab for
+    /// `reverse`: its view and the key focus knows it by.
+    fn next_tab_stop(&self, state: &super::InteractionContext, reverse: bool) -> Option<TabStop> {
+        let mut ring = self.tab_ring();
+        if ring.is_empty() {
             return None;
+        }
+        let current = state
+            .focused()
+            .and_then(|focused| ring.iter().position(|(_, key)| key == focused));
+        let next = match (current, reverse) {
+            (None, false) => 0,
+            (None, true) => ring.len() - 1,
+            (Some(at), false) => (at + 1) % ring.len(),
+            (Some(at), true) => (at + ring.len() - 1) % ring.len(),
+        };
+        Some(ring.swap_remove(next))
+    }
+
+    /// Every stop Tab visits from this tree, in order: its own focusable
+    /// views, and those of each layer in the Tab order where the view that
+    /// registered the layer sits.
+    fn tab_ring(&self) -> Vec<TabStop> {
+        enum Entry {
+            View(ViewId),
+            Layer(usize),
         }
 
         // Only a positive index moves a view: zero asks for the place the
         // view already has in the tree.
         let rank =
             |tab_index: Option<i32>| tab_index.filter(|&index| index > 0).unwrap_or(i32::MAX);
-        focusable.sort_by_key(|(_, tab_index, tree_order, _, _)| (rank(*tab_index), *tree_order));
 
-        // Find current position using external state
-        let current_pos = state.focused().and_then(|key| {
-            let view_id = self.find_view_by_key(key)?;
-            focusable
+        let walk = self.walk_for_focus();
+        let views = walk
+            .views
+            .iter()
+            .filter(|(_, tab_index, ..)| tab_index.is_none_or(|index| index >= 0))
+            .map(|(id, tab_index, tree_order, ..)| {
+                ((rank(*tab_index), *tree_order, 0), Entry::View(*id))
+            });
+        // A layer follows the view that registered it, and one no view
+        // registered follows everything, lowest layer first.
+        let layers = walk.layers.iter().map(|&(index, _)| {
+            let registered_at = walk
+                .anchors
                 .iter()
-                .position(|(vid, _, _, _, _)| *vid == view_id)
+                .find(|(_, layer)| *layer == index)
+                .map_or(usize::MAX, |(tree_order, _)| *tree_order);
+            ((i32::MAX, registered_at, 1 + index), Entry::Layer(index))
         });
+        let mut entries: Vec<_> = views.chain(layers).collect();
+        entries.sort_by_key(|(place, _)| *place);
 
-        let next_pos = match (current_pos, reverse) {
-            (None, false) => 0,
-            (None, true) => focusable.len() - 1,
-            (Some(pos), false) => (pos + 1) % focusable.len(),
-            (Some(pos), true) => (pos + focusable.len() - 1) % focusable.len(),
-        };
+        let mut ring = Vec::new();
+        for (_, entry) in entries {
+            match entry {
+                Entry::View(id) => {
+                    // Focus is held by key, so a view without one is no stop.
+                    if let Some(key) = self.view_at(id).and_then(|view| view.get_key()) {
+                        ring.push((id, key.to_owned()));
+                    }
+                }
+                Entry::Layer(index) => ring.extend(self.overlays[index].tree.tab_ring()),
+            }
+        }
+        ring
+    }
 
-        Some(focusable[next_pos].0)
+    /// This tree, or the tree of a layer in its Tab order, whichever holds
+    /// the view keyed `key`.
+    fn tree_holding(&self, key: &str) -> Option<&ViewTree> {
+        if self.find_view_by_key(key).is_some() {
+            return Some(self);
+        }
+        self.layers_in_tab_order()
+            .find_map(|(index, _)| self.overlays[index].tree.tree_holding(key))
     }
 
     /// Spatial navigation that doesn't mutate internal focus state.
@@ -1717,58 +1807,79 @@ impl ViewTree {
     ///
     /// Returns: Vec<(ViewId, tab_index, tree_order, focus_group, bounds)>
     fn collect_focusable_views(&self) -> Vec<super::view_tree::FocusableViewInfo> {
-        let mut result = Vec::new();
-        let mut tree_order = 0;
-        self.collect_focusable_recursive(&self.root, 0.0, 0.0, &mut tree_order, &mut result);
-        result
+        self.walk_for_focus().views
     }
 
-    fn collect_focusable_recursive(
-        &self,
+    /// Walks the tree for its focusable views and for the views that
+    /// registered a layer in the Tab order.
+    fn walk_for_focus(&self) -> FocusWalk<'_> {
+        let mut walk = FocusWalk {
+            views: Vec::new(),
+            anchors: Vec::new(),
+            tree_order: 0,
+            layers: self.layers_in_tab_order().collect(),
+        };
+        self.collect_focusable_recursive(&self.root, 0.0, 0.0, &mut walk);
+        walk
+    }
+
+    /// The open layers whose views are stops in this tree's Tab order, with
+    /// their index among the overlays. A layer on its way out is not one.
+    fn layers_in_tab_order(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.overlays
+            .iter()
+            .enumerate()
+            .filter(|(_, layer)| layer.focus == OverlayFocus::InTabOrder && !layer.is_closing)
+            .map(|(index, layer)| (index, layer.key.as_str()))
+    }
+
+    fn collect_focusable_recursive<'a>(
+        &'a self,
         view: &View,
         parent_x: f32,
         parent_y: f32,
-        tree_order: &mut usize,
-        result: &mut Vec<super::view_tree::FocusableViewInfo>,
+        walk: &mut FocusWalk<'a>,
     ) {
         // Inert subtrees are entirely non-interactive — skip focus traversal
         if view.style.inert {
             return;
         }
 
-        let Some(&node) = self.view_to_node.get(&view.id()) else {
-            *tree_order += 1;
-            for child in &view.children {
-                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
-            }
-            return;
-        };
-        let Ok(layout) = self.layout.get_layout(node) else {
-            *tree_order += 1;
-            for child in &view.children {
-                self.collect_focusable_recursive(child, parent_x, parent_y, tree_order, result);
-            }
-            return;
-        };
+        let tree_order = walk.tree_order;
+        walk.tree_order += 1;
 
-        let x = parent_x + layout.location.x;
-        let y = parent_y + layout.location.y;
-        let bounds = Rect::new(x, y, layout.size.width, layout.size.height);
-
-        if self.is_view_focusable(view) {
-            result.push((
-                view.id(),
-                view.tab_index,
-                *tree_order,
-                view.focus_group.clone(),
-                bounds,
-            ));
+        if let Some(key) = view.get_key() {
+            let registered = walk.layers.iter().filter(|(_, layer)| *layer == key);
+            walk.anchors
+                .extend(registered.map(|&(index, _)| (tree_order, index)));
         }
 
-        *tree_order += 1;
+        let layout = self
+            .view_to_node
+            .get(&view.id())
+            .and_then(|&node| self.layout.get_layout(node).ok());
+        let (x, y) = match layout {
+            Some(layout) => {
+                let x = parent_x + layout.location.x;
+                let y = parent_y + layout.location.y;
+                if self.is_view_focusable(view) {
+                    walk.views.push((
+                        view.id(),
+                        view.tab_index,
+                        tree_order,
+                        view.focus_group.clone(),
+                        Rect::new(x, y, layout.size.width, layout.size.height),
+                    ));
+                }
+                (x, y)
+            }
+            // A view with no layout is no stop itself; its children are
+            // placed from where its parent is.
+            None => (parent_x, parent_y),
+        };
 
         for child in &view.children {
-            self.collect_focusable_recursive(child, x, y, tree_order, result);
+            self.collect_focusable_recursive(child, x, y, walk);
         }
     }
 
@@ -5161,7 +5272,11 @@ mod tests {
             tree.compute_layout(80.0, 80.0).expect("overlay layout");
             OverlayLayer::new(key, tree)
                 .blocks_pointer(blocks_pointer)
-                .traps_focus(traps_focus)
+                .focus(if traps_focus {
+                    OverlayFocus::Trapped
+                } else {
+                    OverlayFocus::Unreachable
+                })
         }
 
         fn calls() -> Arc<Mutex<Vec<String>>> {
@@ -5268,7 +5383,7 @@ mod tests {
             overlay_tree.compute_layout(80.0, 80.0).unwrap();
             let layer = OverlayLayer::new("modal", overlay_tree)
                 .blocks_pointer(true)
-                .traps_focus(true);
+                .focus(OverlayFocus::Trapped);
 
             let calls = calls();
             let mut tree = main_tree();

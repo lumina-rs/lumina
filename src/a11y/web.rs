@@ -1121,7 +1121,7 @@ mod tests {
     use crate::api::design::Space;
     use crate::api::ime::{ImeContentKind, ImeContentType};
     use crate::api::{EventResult, Style, View};
-    use crate::layout::{InteractionContext, OverlayLayer, RenderTransform};
+    use crate::layout::{InteractionContext, OverlayFocus, OverlayLayer, RenderTransform};
     use wasm_bindgen_test::*;
 
     wasm_bindgen_test_configure!(run_in_browser);
@@ -1540,7 +1540,7 @@ mod tests {
         let mut bridge = WebAccessibilityBridge::new(container).unwrap();
         let tree = tree_with_layers(vec![
             layer("toast"),
-            layer("dialog").traps_focus(true),
+            layer("dialog").focus(OverlayFocus::Trapped),
             layer("tooltip"),
         ]);
         bridge.update(&tree, None, DomFocusOwner::Bridge).unwrap();

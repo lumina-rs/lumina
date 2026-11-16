@@ -187,6 +187,19 @@ In order:
    `on_key_down` like the key that typed it.
 5. A Space or Enter nothing consumed **activates** the focused view: a click that bubbles from it.
 
+### Overlay layers
+
+A layer says how the keyboard reaches it (`OverlayFocus`):
+
+- **`Trapped`** (a modal): the topmost such layer gets every key, before step 1, and its tree runs
+  the steps above. Nothing beneath it is reachable. An Escape it declines closes it.
+- **`InTabOrder`** (a toast stack, a popover that is not modal): its focusable views are stops in
+  step 2, where the view that registered the layer sits in the tree (the view whose key is the
+  layer's), and after every other stop when no view has that key. A view focused in the layer
+  gets steps 3 to 5 in the layer's tree.
+- **`Unreachable`** (a tooltip, a menu driven from its trigger), the default: Tab never enters,
+  and a view in it receives no key.
+
 Activation follows the handlers, as a DOM element's activation behaviour follows `keydown`. An
 ancestor that gives Enter or Space a meaning pre-empts a focused descendant's activation, so such a
 handler consumes only when it acts: a library pane opens its selection on Enter, and with nothing

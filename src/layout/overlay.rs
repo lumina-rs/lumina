@@ -164,6 +164,25 @@ impl Backdrop {
     }
 }
 
+/// How the keyboard reaches the views of an [`OverlayLayer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayFocus {
+    /// Every key goes to this layer alone: Tab stays within it, and nothing
+    /// beneath it can be reached from the keyboard. A modal.
+    Trapped,
+    /// The layer's focusable views are stops in the Tab order of the tree
+    /// the layer lies over. They come where the view that registered the
+    /// layer sits in that tree (the view whose key is the layer's
+    /// [`key`](OverlayLayer::key)), and last when no view has that key. A
+    /// focused view in the layer receives keys as one in the tree does. A
+    /// stack of toasts; a popover that is not modal.
+    InTabOrder,
+    /// Tab never enters the layer, and a view in it receives no key. A
+    /// tooltip; a menu driven from the control that opened it.
+    #[default]
+    Unreachable,
+}
+
 /// A layer rendered above the main ViewTree.
 ///
 /// Overlay layers contain their own ViewTree and can have backdrop effects,
@@ -183,7 +202,7 @@ impl Backdrop {
 ///     tree: dialog_tree,
 ///     backdrop: Some(Backdrop::dim(0.5)),
 ///     blocks_pointer: true,
-///     traps_focus: true,
+///     focus: OverlayFocus::Trapped,
 /// };
 /// ```
 pub struct OverlayLayer {
@@ -225,15 +244,8 @@ pub struct OverlayLayer {
     /// - Dropdown: `true` (click outside to close)
     pub blocks_pointer: bool,
 
-    /// Whether this overlay traps Tab/Shift+Tab focus navigation.
-    ///
-    /// When `true`, keyboard focus stays within this overlay's tree.
-    ///
-    /// Typical values:
-    /// - Modal: `true` (accessibility requirement)
-    /// - Tooltip: `false`
-    /// - Dropdown: `true`
-    pub traps_focus: bool,
+    /// How the keyboard reaches this overlay's views.
+    pub focus: OverlayFocus,
 
     /// Whether pointer/scroll/magnify routing hit-tests this overlay's actual
     /// views instead of its bounding box.
@@ -333,7 +345,7 @@ impl std::fmt::Debug for OverlayLayer {
             .field("tree", &"<ViewTree>")
             .field("backdrop", &self.backdrop)
             .field("blocks_pointer", &self.blocks_pointer)
-            .field("traps_focus", &self.traps_focus)
+            .field("focus", &self.focus)
             .field("hit_test_content", &self.hit_test_content)
             .field("z_index", &self.z_index)
             .field("layout_size", &self.layout_size)
@@ -357,7 +369,7 @@ impl OverlayLayer {
     ///
     /// - No backdrop
     /// - Does not block pointer events
-    /// - Does not trap focus
+    /// - Out of the keyboard's reach ([`OverlayFocus::Unreachable`])
     /// - Fade transition with smooth spring
     /// - Starts at progress=0 (hidden, will animate in)
     pub fn new(key: impl Into<String>, tree: ViewTree) -> Self {
@@ -367,7 +379,7 @@ impl OverlayLayer {
             layout_size: None,
             backdrop: None,
             blocks_pointer: false,
-            traps_focus: false,
+            focus: OverlayFocus::Unreachable,
             hit_test_content: false,
             z_index: 0,
             entry_transition: ViewTransition::default(),
@@ -420,9 +432,9 @@ impl OverlayLayer {
         self
     }
 
-    /// Sets whether this overlay traps focus.
-    pub fn traps_focus(mut self, traps: bool) -> Self {
-        self.traps_focus = traps;
+    /// Sets how the keyboard reaches this overlay's views.
+    pub fn focus(mut self, focus: OverlayFocus) -> Self {
+        self.focus = focus;
         self
     }
 
@@ -493,7 +505,7 @@ impl OverlayLayer {
     pub fn as_modal(self, dim_opacity: f32) -> Self {
         self.backdrop(Backdrop::dim(dim_opacity))
             .blocks_pointer(true)
-            .traps_focus(true)
+            .focus(OverlayFocus::Trapped)
             // Start at 40% opacity, 97% scale - animates to 100%/100%
             .entry(ViewTransition::modal(0.97, 0.4))
             .spring(Transition::spring(Duration::from_millis(240), 0.0))
@@ -507,7 +519,7 @@ impl OverlayLayer {
     /// - Fade + slight offset transition with snappy spring
     pub fn as_tooltip(self) -> Self {
         self.blocks_pointer(false)
-            .traps_focus(false)
+            .focus(OverlayFocus::Unreachable)
             .entry(ViewTransition::fade().with_offset(0.0, 4.0))
             .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
@@ -519,7 +531,7 @@ impl OverlayLayer {
     /// - Fade + slide down transition
     pub fn as_dropdown(self) -> Self {
         self.blocks_pointer(true)
-            .traps_focus(true)
+            .focus(OverlayFocus::Trapped)
             .entry(ViewTransition::fade().with_offset(0.0, -8.0))
             .spring(Transition::spring(Duration::from_millis(310), 0.0))
     }
@@ -758,6 +770,10 @@ pub trait OverlayResolver {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "overlay_focus_tests.rs"]
+mod focus_tests;
 
 #[cfg(test)]
 mod tests {

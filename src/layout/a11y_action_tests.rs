@@ -164,7 +164,12 @@ fn with_overlay(clicks: &Rc<RefCell<Vec<&'static str>>>, traps_focus: bool) -> V
     let mut layer =
         ViewTree::new(View::new().key("sheet").child(button("dialog"))).expect("layer tree");
     layer.set_transform(crate::layout::RenderTransform::with_offset(100.0, 50.0));
-    tree.set_overlay(crate::layout::OverlayLayer::new("dialog", layer).traps_focus(traps_focus));
+    let focus = if traps_focus {
+        crate::layout::OverlayFocus::Trapped
+    } else {
+        crate::layout::OverlayFocus::Unreachable
+    };
+    tree.set_overlay(crate::layout::OverlayLayer::new("dialog", layer).focus(focus));
     tree.compute_layout(400.0, 300.0).expect("layout");
     tree
 }
