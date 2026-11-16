@@ -102,6 +102,28 @@ impl TimerHandle {
             .push(TimerRequest::Cancel { key: key.into() });
     }
 
+    /// Pauses a pending timer by key: its remaining time stops running down
+    /// until [`resume`](Self::resume).
+    ///
+    /// If no timer with this key exists, this is a no-op. Scheduling the key
+    /// again replaces the timer with one that runs.
+    pub fn pause(&self, key: impl Into<Cow<'static, str>>) {
+        self.requests
+            .borrow_mut()
+            .push(TimerRequest::Pause { key: key.into() });
+    }
+
+    /// Resumes a timer paused by [`pause`](Self::pause), with the time it
+    /// had left.
+    ///
+    /// If no timer with this key exists, or it is not paused, this is a
+    /// no-op.
+    pub fn resume(&self, key: impl Into<Cow<'static, str>>) {
+        self.requests
+            .borrow_mut()
+            .push(TimerRequest::Resume { key: key.into() });
+    }
+
     /// Returns the number of pending (not yet processed) requests.
     ///
     /// This counts requests that have been pushed but not yet drained
@@ -135,6 +157,10 @@ enum TimerRequest {
     },
     /// Cancel an existing timer by key.
     Cancel { key: Cow<'static, str> },
+    /// Stop an existing timer's remaining time running down.
+    Pause { key: Cow<'static, str> },
+    /// Let a paused timer's remaining time run down again.
+    Resume { key: Cow<'static, str> },
 }
 
 // ==========================================================================
@@ -145,6 +171,9 @@ enum TimerRequest {
 struct TimerEntry {
     key: Cow<'static, str>,
     remaining: f32,
+    /// Paused: `remaining` holds, and the timer neither fires nor asks for a
+    /// frame.
+    paused: bool,
     callback: Option<Box<dyn FnOnce()>>,
 }
 
@@ -183,11 +212,12 @@ impl TimerManager {
 
     /// Process pending requests and tick active timers.
     ///
-    /// Drains the request queue, applies schedule/cancel operations,
-    /// then decrements all timer remaining times by `dt`. Fires and
-    /// removes any timers that have expired.
+    /// Drains the request queue, applies its operations, then decrements
+    /// the remaining time of every timer that is not paused by `dt`. Fires
+    /// and removes any timers that have expired.
     ///
-    /// Returns `true` if any timers are still active after ticking.
+    /// Returns `true` if any timers are still running after ticking. A
+    /// paused timer is not: nothing about it changes until it is resumed.
     pub(crate) fn tick(&mut self, dt: f32) -> bool {
         // Drain requests from the shared queue
         let requests: Vec<TimerRequest> = {
@@ -207,18 +237,24 @@ impl TimerManager {
                     self.timers.push(TimerEntry {
                         key,
                         remaining: delay_secs,
+                        paused: false,
                         callback: Some(callback),
                     });
                 }
                 TimerRequest::Cancel { key } => {
                     self.timers.retain(|t| t.key != key);
                 }
+                TimerRequest::Pause { key } => self.set_paused(&key, true),
+                TimerRequest::Resume { key } => self.set_paused(&key, false),
             }
         }
 
         // Tick timers and fire expired ones
         let mut fired_indices = Vec::new();
         for (i, timer) in self.timers.iter_mut().enumerate() {
+            if timer.paused {
+                continue;
+            }
             timer.remaining -= dt;
             if timer.remaining <= 0.0 {
                 if let Some(callback) = timer.callback.take() {
@@ -233,7 +269,13 @@ impl TimerManager {
             self.timers.swap_remove(i);
         }
 
-        !self.timers.is_empty()
+        self.timers.iter().any(|t| !t.paused)
+    }
+
+    fn set_paused(&mut self, key: &str, paused: bool) {
+        if let Some(timer) = self.timers.iter_mut().find(|t| t.key == key) {
+            timer.paused = paused;
+        }
     }
 
     /// Returns the number of active (ticking) timers.
@@ -252,16 +294,24 @@ impl TimerManager {
     /// undrained until the next tick — the case that would otherwise sleep
     /// indefinitely.
     ///
-    /// A queued `Cancel` is not subtracted: it could only make the answer
-    /// sooner than necessary, and waking a frame early costs one frame where
-    /// waking late is the bug this exists to prevent.
+    /// A queued `Cancel` or `Pause` is not subtracted: it could only make the
+    /// answer sooner than necessary, and waking a frame early costs one frame
+    /// where waking late is the bug this exists to prevent. A paused timer is
+    /// due only once a queued `Resume` names it.
     pub(crate) fn next_deadline(&self) -> Option<f32> {
+        let requests = self.requests.borrow();
+        let resuming = |key: &str| {
+            requests
+                .iter()
+                .any(|r| matches!(r, TimerRequest::Resume { key: resumed } if resumed == key))
+        };
         self.timers
             .iter()
+            .filter(|t| !t.paused || resuming(&t.key))
             .map(|t| t.remaining)
-            .chain(self.requests.borrow().iter().filter_map(|r| match r {
+            .chain(requests.iter().filter_map(|r| match r {
                 TimerRequest::Schedule { delay_secs, .. } => Some(*delay_secs),
-                TimerRequest::Cancel { .. } => None,
+                _ => None,
             }))
             .fold(None, |soonest: Option<f32>, d| {
                 Some(soonest.map_or(d, |s| s.min(d)))
@@ -340,6 +390,83 @@ mod tests {
         mgr.tick(0.1);
         assert!(fired.get());
         assert_eq!(mgr.active_count(), 0);
+    }
+
+    /// A timer scheduled for `delay` whose manager and handle the caller
+    /// drives, and whether it has fired.
+    fn timer(delay: Duration) -> (TimerManager, TimerHandle, Rc<Cell<bool>>) {
+        let mgr = TimerManager::new();
+        let handle = mgr.handle();
+        let fired = Rc::new(Cell::new(false));
+        handle.schedule("test", delay, {
+            let fired = Rc::clone(&fired);
+            move || fired.set(true)
+        });
+        (mgr, handle, fired)
+    }
+
+    /// A paused timer holds the time it had left however long the pause,
+    /// and runs it down again once resumed.
+    #[test]
+    fn a_paused_timer_resumes_with_the_time_it_had_left() {
+        let (mut mgr, handle, fired) = timer(Duration::from_secs(1));
+        mgr.tick(0.4);
+
+        handle.pause("test");
+        mgr.tick(60.0);
+        assert!(!fired.get(), "a paused timer does not fire");
+        assert!(mgr.has_timer("test"));
+
+        handle.resume("test");
+        mgr.tick(0.5);
+        assert!(!fired.get(), "0.6 s were left and 0.5 s have run");
+        mgr.tick(0.2);
+        assert!(fired.get());
+    }
+
+    /// Nothing about a paused timer changes with time, so it asks for no
+    /// frame and no wake-up until a resume is queued.
+    #[test]
+    fn a_paused_timer_asks_for_no_frame() {
+        let (mut mgr, handle, _fired) = timer(Duration::from_secs(1));
+        handle.pause("test");
+
+        assert!(!mgr.tick(0.25), "only a paused timer is left");
+        assert_eq!(mgr.next_deadline(), None);
+
+        handle.resume("test");
+        assert_eq!(mgr.next_deadline(), Some(1.0), "due once it resumes");
+        assert!(mgr.tick(0.25));
+        assert_eq!(mgr.next_deadline(), Some(0.75));
+    }
+
+    /// Scheduling a paused timer's key again replaces it with one that runs.
+    #[test]
+    fn scheduling_again_replaces_a_paused_timer() {
+        let (mut mgr, handle, _first) = timer(Duration::from_secs(1));
+        handle.pause("test");
+        mgr.tick(0.0);
+
+        let fired = Rc::new(Cell::new(false));
+        handle.schedule("test", Duration::from_millis(100), {
+            let fired = Rc::clone(&fired);
+            move || fired.set(true)
+        });
+        mgr.tick(0.2);
+
+        assert!(fired.get());
+    }
+
+    /// Pausing or resuming a key no timer has does nothing.
+    #[test]
+    fn pausing_an_unknown_key_is_a_no_op() {
+        let (mut mgr, handle, fired) = timer(Duration::from_millis(100));
+        handle.pause("another");
+        handle.resume("another");
+
+        mgr.tick(0.2);
+
+        assert!(fired.get());
     }
 
     #[test]
