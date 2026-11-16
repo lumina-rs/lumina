@@ -11,7 +11,7 @@ use crate::api::events::{
     PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
 use crate::api::shortcuts::Key;
-use crate::api::{View, ViewId};
+use crate::api::{InteractionState, View, ViewId};
 
 use super::types::{FocusDirection, Rect};
 use super::view_tree::ViewTree;
@@ -24,7 +24,7 @@ use super::view_tree_hit_test::{hit_path, path_to_root};
 /// causes (a pressed style that changes layout, a handler that sets a signal).
 #[derive(Debug, Default, Clone)]
 pub(super) struct PressFeedback {
-    /// Keys marked pressed: the press chain and each view's pressed delegates.
+    /// Keys marked pressed: the press chain.
     pressed: Vec<std::borrow::Cow<'static, str>>,
     /// Keys a ripple was started on.
     rippled: Vec<std::borrow::Cow<'static, str>>,
@@ -913,8 +913,8 @@ impl ViewTree {
         consumed || self.drag_interaction.is_some() || self.pan_interaction.is_some()
     }
 
-    /// Marks each keyed view of `chain` pressed, with its pressed delegates
-    /// and any ripple it paints, and returns what it set.
+    /// Marks each keyed view of `chain` pressed, with any ripple it paints,
+    /// and returns what it set.
     fn apply_press_feedback(
         &self,
         state: &mut super::InteractionContext,
@@ -941,15 +941,6 @@ impl ViewTree {
                 ];
                 state.add_ripple(key.to_owned(), origin, ripple_color);
                 feedback.rippled.push(key.to_owned().into());
-            }
-
-            // Compound widgets (a slider) depress parts they are not
-            // ancestors of.
-            if let Some(interactive) = &view.interactive {
-                for delegate_key in &interactive.pressed_delegates {
-                    state.set_pressed(delegate_key.clone(), true);
-                    feedback.pressed.push(delegate_key.clone());
-                }
             }
         }
         feedback
@@ -1071,7 +1062,7 @@ impl ViewTree {
         pointer_up_handled
     }
 
-    /// Clears the pressed visual state (and ripples/delegates) the current
+    /// Clears the pressed visual state (and ripples) the current
     /// press set. Shared by release, cancel and a new press — each ends the
     /// press; only release may go on to synthesize a click.
     fn clear_press_feedback(&mut self, state: &mut super::InteractionContext) {
@@ -1926,13 +1917,13 @@ impl ViewTree {
         let in_state = |key: &str| {
             let slots = interactive?;
             let overrides = [
-                (state.is_disabled(key), slots.disabled.as_ref()),
-                (state.is_pressed(key), slots.pressed.as_ref()),
-                (state.is_hovered(key), slots.hover.as_ref()),
+                (InteractionState::Disabled, slots.disabled.as_ref()),
+                (InteractionState::Pressed, slots.pressed.as_ref()),
+                (InteractionState::Hover, slots.hover.as_ref()),
             ];
             overrides
                 .into_iter()
-                .filter(|(active, _)| *active)
+                .filter(|(which, _)| state.in_state(key, *which))
                 .find_map(|(_, slot)| slot.and_then(|o| o.cursor))
         };
         view.get_key()

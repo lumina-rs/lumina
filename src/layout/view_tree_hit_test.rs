@@ -580,6 +580,30 @@ where
     }
 }
 
+/// Visits every view, in the order of [`for_each_view`], with the key of its
+/// interaction group: the nearest ancestor marked
+/// [`View::interaction_group`], if any.
+pub(super) fn for_each_view_with_group<'a, F>(root: &'a View, mut f: F)
+where
+    F: FnMut(&'a View, Option<&'a str>),
+{
+    fn visit<'a, F>(view: &'a View, group: Option<&'a str>, f: &mut F)
+    where
+        F: FnMut(&'a View, Option<&'a str>),
+    {
+        f(view, group);
+        let group = if view.interaction_group {
+            view.get_key()
+        } else {
+            group
+        };
+        for child in &view.children {
+            visit(child, group, f);
+        }
+    }
+    visit(root, None, &mut f);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,6 +1214,36 @@ mod tests {
         let mut count = 0;
         for_each_view(&root, |_| count += 1);
         assert_eq!(count, 4); // root + child1 + grandchild + child2
+    }
+
+    #[test]
+    fn for_each_view_with_group_names_the_nearest_group_above() {
+        let root = View::new().key("root").children(vec![
+            View::new().key("outer").interaction_group().children(vec![
+                View::new().key("part"),
+                View::new()
+                    .key("inner")
+                    .interaction_group()
+                    .child(View::new().key("inner-part")),
+            ]),
+            View::new().key("outside"),
+        ]);
+
+        let mut seen = Vec::new();
+        for_each_view_with_group(&root, |view, group| {
+            seen.push((view.get_key().expect("keyed"), group));
+        });
+        assert_eq!(
+            seen,
+            vec![
+                ("root", None),
+                ("outer", None),
+                ("part", Some("outer")),
+                ("inner", Some("outer")),
+                ("inner-part", Some("inner")),
+                ("outside", None),
+            ]
+        );
     }
 
     #[test]

@@ -46,8 +46,9 @@ in Qt and AppKit. That settles the two shapes single-view dispatch got wrong:
   `on_pointer_down` sees it.
 
 While the press is held, every keyed view from the deepest view up to and including the owner is
-pressed, with its `pressed_delegates` and ripple, as `:active` applies along the DOM's chain; with
-no owner, the whole path is. A new press first clears what the last one left pressed, and a release
+pressed, with its ripple, as `:active` applies along the DOM's chain; with no owner, the whole path
+is. A part beside the path (a slider's thumb, while the press is on its track) shows the press by
+following its interaction group, below. A new press first clears what the last one left pressed, and a release
 anywhere, even outside every view, ends the press.
 
 ## Releases and clicks
@@ -83,6 +84,19 @@ Hover is the hit path's **interactive** views (`View::is_interactive`), deepest 
 `InteractionContext` as a path of keys. `hovered()` is the deepest; `is_hovered(key)` is true for
 every view on the path, so `hover_style` and hover springs apply to all of them. A row keeps its
 highlight while the pointer is on its trailing button.
+
+## Interaction groups
+
+Hover, press and focus go to the views on a path, and a state style reads the state of the view it
+is set on. A part of a control that sits beside the path rather than on it gets none of them: a
+checkbox's box is not focused when Tab lands on its row, and is neither hovered nor pressed while
+the pointer is on the row's label. `View::interaction_group()` marks the view that takes the input,
+and a descendant's `follow_group(state)` makes that descendant's style for `state` read the nearest
+group above it instead of itself, which is CSS's `.row:focus-visible .box`. Dispatch is unchanged:
+only where a state style looks differs, through `InteractionContext::in_state(key, state)`, and the
+follower's spring for the state still runs on the follower's own transition. A group is interactive,
+so it is on the hover path whether or not it has a handler. A state that is not followed stays the
+view's own, and a follower with no group above it never enters the followed state.
 
 `on_mouse_enter` fires when the pointer crosses into a view's subtree and `on_mouse_leave` when it
 crosses out, as DOM `mouseenter` does: moving from a container onto its child enters the child and

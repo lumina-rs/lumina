@@ -152,6 +152,7 @@ pub use api::{
     ImeState,
     ImeSurroundingText,
     InteractionState,
+    InteractionStateSet,
     InteractiveStyles,
     JoinStyle,
     JustifyContent,
