@@ -135,6 +135,63 @@ fn stencil_clip_takes_each_corner_radius() {
     );
 }
 
+/// Two routes, one picture: a rectangular stencil clip cuts oversized content
+/// to the exact same pixels as a scissor clip, at both 1× and 2× scale.
+#[test]
+#[ignore = "requires GPU backend"]
+fn rectangular_stencil_clip_equals_scissor_clip() {
+    let bounds = [30.0, 25.0, 140.0, 110.0];
+    let quads = vec![
+        Quad::new()
+            .at(10.0, 10.0)
+            .size(180.0, 140.0)
+            .color(Color::rgb(220, 70, 60)),
+        Quad::new()
+            .at(80.0, 50.0)
+            .size(110.0, 100.0)
+            .color(Color::rgb(50, 140, 230))
+            .z_index(1.0),
+    ];
+
+    let stencil = stencil_group(Shape::RoundedRect, bounds, [0.0; 4], quads.clone());
+    let scissor = ClippedQuadGroup {
+        filter: None,
+        clip_rect: Some(bounds),
+        clip_shapes: vec![],
+        alpha_mask: None,
+        quads,
+        overlay_index: None,
+        screen_layer: None,
+        shared_element: false,
+        isolated_layer: None,
+        scroll_container_key: None,
+    };
+
+    for scale in [1.0f32, 2.0] {
+        let width = (200.0 * scale) as u32;
+        let height = (160.0 * scale) as u32;
+        let render_at = |group: &ClippedQuadGroup| {
+            let mut harness =
+                pollster::block_on(CompositorTestHarness::new(width, height)).expect("harness");
+            harness.compositor_mut().set_scale_factor(scale);
+            harness
+                .render_clipped_groups(std::slice::from_ref(group), wgpu::Color::BLACK)
+                .expect("frame renders")
+        };
+
+        let stencil_px = render_at(&stencil);
+        let scissor_px = render_at(&scissor);
+        crate::common::assert_renders_agree(
+            &format!("rectangular_stencil_vs_scissor_{scale}x"),
+            ("stencil", &stencil_px),
+            ("scissor", &scissor_px),
+            (width, height),
+            0,
+            "target/test_output/overflow_clip",
+        );
+    }
+}
+
 // ==========================================================================
 // ViewTree path: overflow:hidden + corner_radius auto-promotion
 // ==========================================================================

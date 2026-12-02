@@ -575,3 +575,107 @@ fn clipped_text_only_screens_both_draw_their_text() {
         "incoming text-only screen drew no glyphs; brightest was ({r},{g},{b})"
     );
 }
+
+/// A destination screen combining solid background, rounded overflow-clipped
+/// card, accent quad, and text — used to verify a settled transition matches
+/// the destination tree drawn alone at both 1× and 2× scale.
+fn rich_destination_screen() -> ViewTree {
+    let card = View::new()
+        .with_style(|s| {
+            s.width(220.0)
+                .height(140.0)
+                .padding(Space::Px(16.0))
+                .column()
+                .gap(Space::Px(10.0))
+                .background(Color::srgb(0.18, 0.24, 0.42))
+                .corner_radius(lumina::Radius::Px(14.0))
+                .overflow(lumina::api::Overflow::Hidden)
+        })
+        .child(
+            View::new()
+                .text("Destination Screen")
+                .font_size(20.0)
+                .text_color(Color::WHITE),
+        )
+        .child(View::new().with_style(|s| {
+            s.width(120.0)
+                .height(36.0)
+                .background(Color::srgb(0.9, 0.55, 0.15))
+                .corner_radius(lumina::Radius::Px(8.0))
+        }));
+
+    let root = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(Color::srgb(0.10, 0.13, 0.20))
+                .padding(Space::Px(32.0))
+        })
+        .child(card);
+    ViewTree::new(root).expect("destination screen tree")
+}
+
+/// Two routes, one picture (and 2× offscreen-target invariant): a settled
+/// screen transition (`progress = 1.0`, rendered through the screen snapshot
+/// layer target and composited into the scene) equals the destination tree
+/// drawn directly, at both 1× and 2× scale.
+#[test]
+#[ignore = "requires GPU backend"]
+fn settled_screen_transition_equals_destination_tree_at_1x_and_2x() {
+    for scale in [1.0f32, 2.0] {
+        let pw = (W as f32 * scale) as u32;
+        let ph = (H as f32 * scale) as u32;
+        let make_ctx = || {
+            let config = HeadlessConfig::new(pw, ph).with_text();
+            let mut ctx =
+                pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+            ctx.compositor_mut().set_scale_factor(scale);
+            ctx
+        };
+
+        // Route A: destination tree drawn directly.
+        let direct = {
+            let mut ctx = make_ctx();
+            let mut dest = rich_destination_screen();
+            dest.set_scale_factor(scale);
+            let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+            dest.compute_layout_with_text(W as f32, H as f32, measurer)
+                .expect("dest layout");
+            ctx.render_clipped_view_tree(&dest, BG)
+                .expect("direct render")
+        };
+
+        // Route B: settled screen transition (progress = 1.0) through offscreen
+        // transition screen target + composite_screen.
+        let transitioned = {
+            let mut ctx = make_ctx();
+            let mut main = empty_main();
+            let mut outgoing = texty_screen(red());
+            let mut incoming = rich_destination_screen();
+            main.set_scale_factor(scale);
+            outgoing.set_scale_factor(scale);
+            incoming.set_scale_factor(scale);
+            layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+            let mut st = ScreenTransition::new(
+                outgoing,
+                incoming,
+                ScreenTransitionStyle::slide(),
+                NavDirection::Push,
+                Transition::SMOOTH,
+            );
+            st.progress = 1.0;
+            main.begin_screen_transition(st);
+            ctx.render_clipped_view_tree(&main, BG)
+                .expect("transition render")
+        };
+
+        crate::common::assert_renders_agree(
+            &format!("settled_screen_transition_{scale}x"),
+            ("direct", &direct),
+            ("transitioned", &transitioned),
+            (pw, ph),
+            1,
+            "target/test_output/screen_transition",
+        );
+    }
+}

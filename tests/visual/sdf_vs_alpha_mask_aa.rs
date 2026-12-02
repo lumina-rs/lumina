@@ -110,6 +110,54 @@ fn alpha_mask_pill_matches_sdf_pill() {
     );
 }
 
+/// The same side-by-side SDF vs alpha-mask invariant at 2× HiDPI scale: the
+/// alpha-mask arm converts logical mask bounds, radii, and feather to physical
+/// pixels, and every pixel of the masked pill must still match its SDF twin.
+#[test]
+#[ignore = "requires GPU backend"]
+fn alpha_mask_pill_matches_sdf_pill_at_2x() {
+    let scale = 2.0f32;
+    let pw = (W as f32 * scale) as u32;
+    let ph = (H as f32 * scale) as u32;
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(pw, ph)).expect("Failed to create harness");
+    harness.compositor_mut().set_scale_factor(scale);
+
+    let groups = vec![direct_sdf_group(), alpha_mask_group()];
+    let pixels = harness
+        .render_clipped_groups(
+            &groups,
+            wgpu::Color {
+                r: 0.12,
+                g: 0.12,
+                b: 0.15,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+    capture("sdf_vs_alpha_mask_aa/7px_radius_2x", &pixels, pw, ph).expect("capture");
+
+    let channel = |x: u32, y: u32, c: u32| pixels[((y * pw + x) * 4 + c) as usize];
+    let offset = (140.0 * scale) as u32;
+    let mut worst = (0u8, (0, 0));
+    for y in 0..ph {
+        for x in 0..pw - offset {
+            for c in 0..3 {
+                let diff = channel(x, y, c).abs_diff(channel(x + offset, y, c));
+                if diff > worst.0 {
+                    worst = (diff, (x + offset, y));
+                }
+            }
+        }
+    }
+    assert!(
+        worst.0 <= 1,
+        "at 2×, the alpha-masked pill differs from the SDF pill by {} levels at {:?}",
+        worst.0,
+        worst.1
+    );
+}
+
 /// The alpha-mask path must round corners to the SAME effective radius as the
 /// direct SDF path. They use different fragment shaders (`fs_main`'s symmetric
 /// `smoothstep(-aa, aa)` vs `fs_mask_write`), so a biased mask edge silently
