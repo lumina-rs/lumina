@@ -242,7 +242,7 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            crate::compositor::compositor::draw_glyph_runs(
+            super::text::draw_glyph_runs(
                 resources,
                 &device,
                 encoder,

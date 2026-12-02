@@ -8,7 +8,9 @@
 mod alpha_mask;
 mod filter_layer;
 mod isolated_layer;
+mod record;
 mod stencil;
+mod text;
 
 use std::collections::HashSet;
 use std::sync::Arc;

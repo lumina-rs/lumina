@@ -63,6 +63,7 @@ mod region_blur_pool;
 mod render;
 mod request;
 mod resources;
+mod rtt;
 pub(crate) mod screen_snapshot;
 #[cfg(all(test, feature = "text", feature = "a11y", not(target_arch = "wasm32")))]
 mod served_text_tests;
