@@ -1,7 +1,5 @@
 //! Clipped-path text accumulation and per-phase glyph drawing.
 
-#[cfg(feature = "text-sdf")]
-use crate::backend::buffers::SdfTextInstance;
 #[cfg(feature = "text")]
 use crate::backend::pipelines::TextUniforms;
 use crate::compositor::Compositor;
@@ -27,6 +25,7 @@ impl Compositor {
     /// (extending the layer's cache key so a text edit re-blurs) rather than
     /// into the plan's phases.
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn accumulate_clipped_text(
         &mut self,
         queue: &wgpu::Queue,

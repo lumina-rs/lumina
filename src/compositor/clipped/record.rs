@@ -124,6 +124,7 @@ impl Compositor {
     ///
     /// Returns [`CompositorError::NotInitialized`] if the compositor was not created
     /// with [`from_device`](Self::from_device).
+    #[allow(clippy::too_many_arguments)]
     pub fn render_clipped_quads(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -154,6 +155,7 @@ impl Compositor {
     }
 
     /// [`render_clipped_quads`](Self::render_clipped_quads), short of ending the render call.
+    #[allow(clippy::too_many_arguments)]
     fn record_clipped_quads(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -269,6 +271,7 @@ impl Compositor {
         };
 
         // Pre-convert all Quads to QuadInstances (registers materials)
+        #[allow(clippy::type_complexity)]
         let mut converted_groups: Vec<(
             Option<[f32; 4]>,
             Vec<crate::layout::ClipRegion>,

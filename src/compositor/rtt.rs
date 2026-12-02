@@ -45,6 +45,7 @@ impl Compositor {
     /// # Returns
     /// The target's index in the view-tree target pool, or an error if the
     /// pool is exhausted.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_quads_and_text_to_texture(
         &mut self,
         device: &wgpu::Device,
