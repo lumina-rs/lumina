@@ -1,0 +1,780 @@
+//! Clipped-path render arms shared between the main scene and offscreen layer targets.
+//!
+//! `render_clipped_quad_groups` (scene target) and `render_groups_to_layer_target`
+//! (cached scroll containers and transition screens) execute the same stencil,
+//! alpha-mask, and backdrop-stratum arms over a [`ClippedSurface`], keeping both
+//! paths structurally identical so fixes to one apply to the other automatically.
+
+mod alpha_mask;
+mod filter_layer;
+mod isolated_layer;
+mod stencil;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
+use crate::compositor::Compositor;
+use crate::compositor::clip_planning::ClippedGroupRange;
+use crate::compositor::error::CompositorError;
+use crate::compositor::render::backdrop_subpass::{
+    BackdropCompositeTarget, MaskWindow, RttCoordinateTransform, StencilTestParams,
+    run_backdrop_sub_pass,
+};
+use crate::compositor::resources::ViewTreeTarget;
+
+use self::isolated_layer::OpenSum;
+
+/// Destination surface for a clipped render arm (stencil, alpha-mask, or
+/// backdrop-stratum dispatch).
+///
+/// The main scene and an offscreen layer target (a cached scroll container or
+/// a transition screen) run the same stencil, alpha-mask, and backdrop-stratum
+/// passes; they differ only in coordinate origin, backdrop sampling source, and
+/// composite target variant.
+#[derive(Clone, Copy)]
+pub(super) enum ClippedSurface<'a> {
+    /// The main scene target in window physical pixels (origin `[0.0, 0.0]`).
+    Scene {
+        view: &'a wgpu::TextureView,
+        width: u32,
+        height: u32,
+    },
+    /// An offscreen layer target (scroll container or transition screen) whose
+    /// pixel `(0, 0)` sits at `origin` in window physical pixels.
+    Layer {
+        target: &'a ViewTreeTarget,
+        origin: [f32; 2],
+    },
+}
+
+impl<'a> ClippedSurface<'a> {
+    pub(super) fn view(self) -> &'a wgpu::TextureView {
+        match self {
+            Self::Scene { view, .. } => view,
+            Self::Layer { target, .. } => &target.view,
+        }
+    }
+
+    pub(super) fn dims(self) -> (u32, u32) {
+        match self {
+            Self::Scene { width, height, .. } => (width, height),
+            Self::Layer { target, .. } => (target.width, target.height),
+        }
+    }
+
+    pub(super) fn origin(self) -> [f32; 2] {
+        match self {
+            Self::Scene { .. } => [0.0, 0.0],
+            Self::Layer { origin, .. } => origin,
+        }
+    }
+
+    pub(super) fn bounds(self) -> [f32; 4] {
+        let [ox, oy] = self.origin();
+        let (w, h) = self.dims();
+        [ox, oy, ox + w as f32, oy + h as f32]
+    }
+
+    pub(super) fn is_scene(self) -> bool {
+        matches!(self, Self::Scene { .. })
+    }
+}
+
+/// Opens a pass that applies `load_op` to `target` and closes it: the clear a
+/// clipped-path pass owes its surface before an arm that draws with
+/// `LoadOp::Load` or blends over it. With `LoadOp::Load` it leaves the surface
+/// as it is.
+pub(super) fn apply_load_op(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    load_op: wgpu::LoadOp<wgpu::Color>,
+) {
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Lumina Surface Clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: load_op,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+/// Ensures `pending_load` has been applied to `target` when it is `Clear`,
+/// flipping it to `Load` so subsequent passes preserve the cleared pixels.
+pub(super) fn ensure_surface_cleared(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    pending_load: &mut wgpu::LoadOp<wgpu::Color>,
+) {
+    if matches!(*pending_load, wgpu::LoadOp::Clear(_)) {
+        apply_load_op(encoder, target, *pending_load);
+        *pending_load = wgpu::LoadOp::Load;
+    }
+}
+
+/// Encodes a pass that clears `view` to transparent black and draws nothing —
+/// how an offscreen layer is initialised when its first content pass is not
+/// the first thing written into it.
+pub(super) fn clear_to_transparent(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    label: &'static str,
+) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+impl Compositor {
+    /// Runs a stratum's backdrop blur sub-pass directly into `surface` (either
+    /// the main scene or an offscreen layer target), optionally stencil-tested.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_surface_backdrop_sub_pass(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: ClippedSurface<'_>,
+        stratum: &crate::compositor::clip_planning::Stratum,
+        clip_rect: Option<[f32; 4]>,
+        stencil_test: Option<StencilTestParams<'_>>,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        let resources = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
+        let (source_view, source_dims, composite_target) = match surface {
+            ClippedSurface::Scene {
+                view,
+                width,
+                height,
+            } => {
+                let source_view = resources
+                    .clipped_scene_target
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .view
+                    .clone();
+                let clip_rect_phys = clip_rect.map(|[x, y, w, h]| {
+                    [
+                        (x * scale) as u32,
+                        (y * scale) as u32,
+                        (w * scale).ceil() as u32,
+                        (h * scale).ceil() as u32,
+                    ]
+                });
+                (
+                    source_view,
+                    self.state.physical_size,
+                    BackdropCompositeTarget::Scene {
+                        view,
+                        physical_dims: (width, height),
+                        clip_rect: clip_rect_phys,
+                        stencil_test,
+                    },
+                )
+            }
+            ClippedSurface::Layer { target, .. } => (
+                target.view.clone(),
+                (target.width, target.height),
+                BackdropCompositeTarget::ScrollRtt {
+                    view: &target.view,
+                    physical_dims: (target.width, target.height),
+                    stencil_test,
+                },
+            ),
+        };
+
+        run_backdrop_sub_pass(
+            resources,
+            device,
+            queue,
+            encoder,
+            &stratum.backdrop_regions,
+            &stratum.region_indices,
+            &source_view,
+            source_dims,
+            composite_target,
+            scale,
+            &mut self.state.fidelity,
+        )
+    }
+
+    /// Runs a stratum's backdrop blur sub-pass into an alpha-mask pool RTT,
+    /// sampling from `surface`'s backdrop source and transforming into the
+    /// pool's mask-local pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_alpha_mask_backdrop_sub_pass(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: ClippedSurface<'_>,
+        stratum: &crate::compositor::clip_planning::Stratum,
+        rtt_view: &wgpu::TextureView,
+        window: &MaskWindow,
+        tex_dims: (u32, u32),
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        let transform = RttCoordinateTransform::alpha_mask_pool(
+            window,
+            crate::backend::allocate::max_texture_side(device),
+        )
+        .in_layer_space(surface.origin());
+        debug_assert_eq!(
+            transform.target_dims, tex_dims,
+            "alpha-mask pool texture size must match the prepared uniforms"
+        );
+
+        let resources = self
+            .resources
+            .as_mut()
+            .ok_or(CompositorError::NotInitialized)?;
+        let (source_view, source_dims) = match surface {
+            ClippedSurface::Scene { .. } => {
+                let source_view = resources
+                    .clipped_scene_target
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .view
+                    .clone();
+                (source_view, self.state.physical_size)
+            }
+            ClippedSurface::Layer { target, .. } => {
+                (target.view.clone(), (target.width, target.height))
+            }
+        };
+
+        run_backdrop_sub_pass(
+            resources,
+            device,
+            queue,
+            encoder,
+            &stratum.backdrop_regions,
+            &stratum.region_indices,
+            &source_view,
+            source_dims,
+            BackdropCompositeTarget::Rtt {
+                view: rtt_view,
+                transform,
+            },
+            scale,
+            &mut self.state.fidelity,
+        )
+    }
+
+    /// Renders a multi-stratum plain group (interleaved content draws and
+    /// backdrop blur sub-passes) into `surface`.
+    #[allow(clippy::too_many_arguments)]
+    fn render_backdrop_strata_group(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: ClippedSurface<'_>,
+        gr: &ClippedGroupRange,
+        frame_bind_group: &wgpu::BindGroup,
+        pending_load: &mut wgpu::LoadOp<wgpu::Color>,
+        scale: f32,
+        textures: Option<&crate::backend::textures::TextureManager>,
+    ) -> Result<(), CompositorError> {
+        let label = if surface.is_scene() {
+            "Lumina Clipped Backdrop Stratum Pass"
+        } else {
+            "Lumina Scroll RTT Backdrop Stratum Pass"
+        };
+
+        for stratum in &gr.strata {
+            if stratum.count > 0 {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: surface.view(),
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: *pending_load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, frame_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                crate::compositor::texture_batching::draw_textured_instances(
+                    &mut render_pass,
+                    &resources.background_buffer,
+                    &self.state.scaled_quad_buffer,
+                    stratum.start,
+                    stratum.count,
+                    &resources.materials,
+                    textures,
+                    None,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                );
+                drop(render_pass);
+                *pending_load = wgpu::LoadOp::Load;
+            }
+
+            if !stratum.backdrop_regions.is_empty() {
+                ensure_surface_cleared(encoder, surface.view(), pending_load);
+                let device = self
+                    .state
+                    .stored_device
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let queue = self
+                    .state
+                    .stored_queue
+                    .clone()
+                    .ok_or(CompositorError::NotInitialized)?;
+                self.run_surface_backdrop_sub_pass(
+                    &device,
+                    &queue,
+                    encoder,
+                    surface,
+                    stratum,
+                    gr.clip_rect,
+                    None,
+                    scale,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Renders the quad groups selected by `filter` into the main scene target,
+    /// dispatching each group to its arm (isolated layer, filter layer, stencil
+    /// clip, coalesced alpha mask, backdrop strata, or batched plain pass).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_clipped_quad_groups(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        group_ranges: &[ClippedGroupRange],
+        load_op: wgpu::LoadOp<wgpu::Color>,
+        frame_bind_group: &wgpu::BindGroup,
+        width: u32,
+        height: u32,
+        scale: f32,
+        time: f64,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        needs_stencil: bool,
+        filter: impl Fn(&ClippedGroupRange) -> bool,
+    ) -> Result<(), CompositorError> {
+        let surface = ClippedSurface::Scene {
+            view: target,
+            width,
+            height,
+        };
+
+        // Pre-process and coalesce consecutive alpha-mask groups (data prep
+        // only, no render passes) so all mask quads upload in one batch.
+        let (coalesced_masks, group_to_coalesced) =
+            self.prepare_coalesced_alpha_masks(group_ranges, surface, scale, &filter)?;
+
+        // --- Unified rendering loop: render groups in their original order ---
+        // Preserves the paint order established by view_tree_render.rs,
+        // interleaving plain, stencil, alpha-mask, filter, and isolated groups.
+        let mut pending_load = load_op;
+        let mut rendered_coalesced: HashSet<usize> = HashSet::new();
+        let mut open_sum: Option<OpenSum> = None;
+        let mut gi = 0;
+
+        while gi < group_ranges.len() {
+            let gr = &group_ranges[gi];
+
+            if !filter(gr) {
+                gi += 1;
+                continue;
+            }
+
+            if let Some(layer) = gr.isolated_layer.clone() {
+                open_sum = self.render_isolated_layer_group(
+                    encoder,
+                    target,
+                    gr,
+                    &layer,
+                    open_sum,
+                    &mut pending_load,
+                    width,
+                    height,
+                    scale,
+                    time,
+                    textures,
+                )?;
+                gi += 1;
+            } else if let Some(filter_layer) = gr.filter.clone() {
+                self.render_filter_layer_group(
+                    encoder,
+                    target,
+                    gr,
+                    &filter_layer,
+                    &mut pending_load,
+                    width,
+                    height,
+                    scale,
+                    time,
+                    textures,
+                )?;
+                gi += 1;
+            } else if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
+                ensure_surface_cleared(encoder, target, &mut pending_load);
+                self.render_stencil_clipped_group(
+                    encoder,
+                    surface,
+                    gr,
+                    frame_bind_group,
+                    None,
+                    scale,
+                    textures,
+                )?;
+                gi += 1;
+            } else if gr.has_alpha_mask {
+                if let Some(&coalesced_idx) = group_to_coalesced.get(&gi)
+                    && rendered_coalesced.insert(coalesced_idx)
+                {
+                    ensure_surface_cleared(encoder, target, &mut pending_load);
+                    let coalesced = &coalesced_masks[coalesced_idx];
+                    self.render_alpha_mask_set(
+                        encoder,
+                        surface,
+                        group_ranges,
+                        &coalesced.group_indices,
+                        coalesced.window,
+                        coalesced.mask_instance_start,
+                        coalesced.mask_instance_count,
+                        scale,
+                        time,
+                        textures,
+                    )?;
+                }
+                gi += 1;
+            } else if !gr.has_stencil && !gr.has_alpha_mask && gr.has_backdrop() {
+                self.render_backdrop_strata_group(
+                    encoder,
+                    surface,
+                    gr,
+                    frame_bind_group,
+                    &mut pending_load,
+                    scale,
+                    textures,
+                )?;
+                gi += 1;
+            } else if !gr.has_stencil && !gr.has_alpha_mask {
+                // --- Non-stencil group: batch consecutive plain groups into one pass ---
+                let run_start = gi;
+                gi += 1;
+                // Advance past groups until we hit a group that owns its own
+                // arm: stencil, alpha-mask, backdrop, filter, or isolation.
+                // Batching one of those in would draw it straight into the
+                // scene, silently discarding the very thing that makes it
+                // special — for an isolated layer, its weight and its sum.
+                while gi < group_ranges.len() {
+                    let next = &group_ranges[gi];
+                    if filter(next)
+                        && (next.has_stencil
+                            || next.has_alpha_mask
+                            || next.has_backdrop()
+                            || next.filter.is_some()
+                            || next.isolated_layer.is_some())
+                    {
+                        break;
+                    }
+                    gi += 1;
+                }
+
+                let has_content = group_ranges[run_start..gi]
+                    .iter()
+                    .any(|g| filter(g) && !g.has_stencil && !g.has_alpha_mask);
+                if !has_content {
+                    continue;
+                }
+
+                let pass_load_op = pending_load;
+                pending_load = wgpu::LoadOp::Load;
+
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+
+                #[cfg(feature = "gpu-profiler")]
+                let query = self
+                    .gpu_timestamps
+                    .as_ref()
+                    .map(|ts| ts.begin_pass_query("clipped_quad_batch", encoder));
+                #[cfg(feature = "gpu-profiler")]
+                let timestamp_writes = query
+                    .as_ref()
+                    .and_then(|q| q.render_pass_timestamp_writes());
+
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Clipped Quad Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: pass_load_op,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: {
+                        #[cfg(feature = "gpu-profiler")]
+                        {
+                            timestamp_writes
+                        }
+                        #[cfg(not(feature = "gpu-profiler"))]
+                        {
+                            None
+                        }
+                    },
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                for batch_gr in &group_ranges[run_start..gi] {
+                    if !filter(batch_gr)
+                        || batch_gr.has_stencil
+                        || batch_gr.has_alpha_mask
+                        || batch_gr.filter.is_some()
+                    {
+                        continue;
+                    }
+
+                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_bind_group(2, frame_bind_group, &[]);
+                    render_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut render_pass,
+                        &resources.background_buffer,
+                        &self.state.scaled_quad_buffer,
+                        batch_gr.content_start(),
+                        batch_gr.content_count(),
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+                drop(render_pass);
+
+                #[cfg(feature = "gpu-profiler")]
+                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+                    ts.end_query(encoder, query);
+                }
+            } else {
+                // Stencil group with needs_stencil=false or stencil_count=0: skip
+                gi += 1;
+            }
+        }
+
+        // If the surface was never touched and load_op was Clear, emit a clear pass.
+        ensure_surface_cleared(encoder, target, &mut pending_load);
+
+        Ok(())
+    }
+
+    /// Renders the quad groups `matches` selects into an offscreen target, in
+    /// document order, sharing the stencil, alpha-mask, and backdrop-stratum
+    /// arms with [`render_clipped_quad_groups`](Self::render_clipped_quad_groups).
+    ///
+    /// Two callers, one contract: a cached scroll container selects one
+    /// container key and z-band, and a screen of an in-flight transition selects
+    /// one screen layer and z-band. Both need everything inside the subtree at
+    /// full fidelity in a texture — which is also what makes the subtree an
+    /// isolated layer, since a backdrop stratum inside it can only sample what
+    /// this target already holds.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_groups_to_layer_target(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Arc<ViewTreeTarget>,
+        matches: impl Fn(&ClippedGroupRange) -> bool,
+        clear_rtt: bool,
+        group_ranges: &[ClippedGroupRange],
+        rtt_frame_bind_group: &wgpu::BindGroup,
+        origin: [f32; 2],
+        needs_stencil: bool,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        time: f64,
+        scale: f32,
+    ) -> Result<(), CompositorError> {
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let surface = ClippedSurface::Layer { target, origin };
+
+        // Transient stencil buffer for this subtree's stencil groups. The
+        // main pass's clip_stencil_buffer is window-sized and can't attach to
+        // a smaller color target.
+        let any_stencil = group_ranges
+            .iter()
+            .filter(|gr| matches(gr))
+            .any(|gr| gr.has_stencil && gr.stencil_count > 0);
+        let layer_stencil = if any_stencil && needs_stencil {
+            DepthStencilBuffer::new(
+                &device,
+                target.width,
+                target.height,
+                DepthStencilMode::StencilOnly,
+                Some("Layer Target Stencil Buffer"),
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        // The first band into this RTT clears; later bands compose over the
+        // earlier ones (and over any text band drawn between them).
+        let mut pending_load: wgpu::LoadOp<wgpu::Color> = if clear_rtt {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        for (gi, gr) in group_ranges.iter().enumerate() {
+            if !matches(gr) {
+                continue;
+            }
+            // This renderer has no filter arm: a filtered group draws plain.
+            if gr.filter.is_some() {
+                self.state
+                    .fidelity
+                    .note_dropped(crate::compositor::Dropped::LayerTargetFilter, 1);
+            }
+            if gr.has_stencil {
+                // Stencil groups whose pipelines aren't available render
+                // nowhere on the main target either (needs_stencil gating);
+                // skip identically rather than draw unclipped.
+                let Some(ds) = layer_stencil.as_ref() else {
+                    continue;
+                };
+                if gr.stencil_count == 0 {
+                    continue;
+                }
+                ensure_surface_cleared(encoder, &target.view, &mut pending_load);
+                self.render_stencil_clipped_group(
+                    encoder,
+                    surface,
+                    gr,
+                    rtt_frame_bind_group,
+                    Some(ds),
+                    scale,
+                    textures,
+                )?;
+            } else if gr.has_alpha_mask
+                && gr.filter.is_none()
+                && gr.alpha_mask.as_ref().is_some_and(|m| {
+                    (m.bounds[2] * scale).ceil() >= 1.0 && (m.bounds[3] * scale).ceil() >= 1.0
+                })
+                && gr.content_count() > 0
+            {
+                ensure_surface_cleared(encoder, &target.view, &mut pending_load);
+                self.render_alpha_mask_group_standalone(
+                    encoder,
+                    surface,
+                    group_ranges,
+                    gi,
+                    scale,
+                    time,
+                    textures,
+                )?;
+            } else if gr.has_backdrop() {
+                self.render_backdrop_strata_group(
+                    encoder,
+                    surface,
+                    gr,
+                    rtt_frame_bind_group,
+                    &mut pending_load,
+                    scale,
+                    textures,
+                )?;
+            } else {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Lumina Content Layer RTT Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: pending_load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                crate::compositor::texture_batching::draw_textured_instances(
+                    &mut render_pass,
+                    &resources.background_buffer,
+                    &self.state.scaled_quad_buffer,
+                    gr.content_start(),
+                    gr.content_count(),
+                    &resources.materials,
+                    textures,
+                    None,
+                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                );
+                drop(render_pass);
+                pending_load = wgpu::LoadOp::Load;
+            }
+        }
+
+        // A container whose only matching groups were skipped (stencil
+        // pipelines unavailable) must still start from a cleared texture.
+        ensure_surface_cleared(encoder, &target.view, &mut pending_load);
+        Ok(())
+    }
+}

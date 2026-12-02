@@ -97,7 +97,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ### `TARGETS_PER_FILTER`
 
-`src/compositor/compositor.rs`
+`src/compositor/clipped/filter_layer.rs`
 
 - **Value:** `3`
 - **Unit:** count (scratch targets one filter layer holds at once)
@@ -144,7 +144,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ### `TARGETS_PER_SUM`
 
-`src/compositor/compositor.rs`
+`src/compositor/clipped/isolated_layer.rs`
 
 - **Value:** `1`
 - **Unit:** count (targets one morph sum holds at once from each isolation pool)

@@ -40,6 +40,7 @@
 mod backdrop;
 mod builder;
 mod clip_planning;
+mod clipped;
 #[allow(clippy::module_inception)]
 mod compositor;
 mod config;

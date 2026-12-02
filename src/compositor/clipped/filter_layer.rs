@@ -1,0 +1,615 @@
+//! Layer-filter render arm (`filter: blur()`, color matrix, progressive blur,
+//! drop-shadow, and cross-frame caching).
+//!
+//! A filtered element isolates its subtree into an offscreen RTT, runs its
+//! [`FilterChain`] over three fungible scratch targets, optionally persists the
+//! finished image into [`LayerFilterCache`], and composites the result back
+//! into the scene with any inherited ancestor clip applied at composite time
+//! ("filter first, ancestor clip second").
+
+use crate::backend::pipelines::{
+    BlitCopyParams, BlurPassParams, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline,
+    DropShadowParams, DropShadowPipeline, MipPyramidPipeline, PYRAMID_VARIANCE_SCALE,
+    PremultCompositeParams, PyramidResolveParams, PyramidTarget, SdfFrameUniforms, pyramid_levels,
+};
+use crate::compositor::Compositor;
+use crate::compositor::clip_planning::{ClippedGroupRange, FilterLayer};
+use crate::compositor::compositor::IDLE_SCRATCH_SCREENS;
+use crate::compositor::error::CompositorError;
+use crate::compositor::render::backdrop_subpass::{BackdropCompositeTarget, run_backdrop_sub_pass};
+use crate::compositor::resources::{IdleLimit, ViewTreeTarget, ViewTreeTargetPool};
+
+use super::{clear_to_transparent, ensure_surface_cleared};
+
+/// Targets a filter layer takes: its subtree RTT and two ping-pongs for the
+/// chain. A fade region, which only composites, takes one. They are scratch:
+/// nothing reads them once the layer's composite is recorded, so the next
+/// layer draws into the same targets and a frame holds any number of layers.
+const TARGETS_PER_FILTER: usize = 3;
+
+/// The views the layer-filter arm needs of one scratch target: the base level
+/// to draw into and sample from, and — for a chain with a progressive blur —
+/// the whole mip chain the pyramid passes read and write.
+struct ScratchLayer {
+    base: wgpu::TextureView,
+    all: wgpu::TextureView,
+    levels: Vec<wgpu::TextureView>,
+}
+
+impl ScratchLayer {
+    fn of(target: &ViewTreeTarget) -> Self {
+        Self {
+            base: target.level_views[0].clone(),
+            all: target.view.clone(),
+            levels: target.level_views.clone(),
+        }
+    }
+
+    fn pyramid(&self, width: u32, height: u32) -> PyramidTarget<'_> {
+        PyramidTarget {
+            view: &self.all,
+            level_views: &self.levels,
+            width,
+            height,
+        }
+    }
+}
+
+impl Compositor {
+    /// Renders one filtered group (`subtree → RTT → filter chain → composite`)
+    /// into the main scene `target`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_filter_layer_group(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        gr: &ClippedGroupRange,
+        filter_layer: &FilterLayer,
+        pending_load: &mut wgpu::LoadOp<wgpu::Color>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        time: f64,
+        textures: Option<&crate::backend::textures::TextureManager>,
+    ) -> Result<(), CompositorError> {
+        let FilterLayer {
+            region: filter_region,
+            target: layer,
+            cache_key,
+        } = filter_layer;
+        let layer = *layer;
+        let cache_key = *cache_key;
+
+        // A layer composited at zero opacity paints nothing: a fade at its
+        // start or end, or a view suppressed for a shared element. Skip it
+        // rather than render a target for it.
+        if filter_region.opacity <= crate::layout::FADE_OPACITY_MIN {
+            return Ok(());
+        }
+
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+        let queue = self
+            .state
+            .stored_queue
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
+
+        let chain = &filter_region.chain;
+        let segments = chain.segments();
+
+        let (origin_x, origin_y) = layer.origin;
+        let (rtt_w, rtt_h) = layer.target_dims;
+
+        // The pool, blur, and composite all work at the compositor render
+        // format — the format the SDF pipeline renders to, so the subtree pass
+        // validates and the premult composite reads the RTT back correctly.
+        let render_format = {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources.sdf_pipeline.surface_format()
+        };
+        let idle_scratch = IdleLimit::Texels(IDLE_SCRATCH_SCREENS * self.screen_texels());
+        let layer_cache_budget = self.layer_cache_budget();
+        if let Some(resources) = self.resources.as_mut() {
+            resources
+                .layer_filter_pool
+                .get_or_insert_with(|| {
+                    ViewTreeTargetPool::with_capacity(render_format, TARGETS_PER_FILTER)
+                })
+                .set_idle_limit(idle_scratch);
+            if resources.blur_pipeline.is_none() {
+                resources.blur_pipeline = Some(BlurPipeline::new(&device, render_format));
+            }
+            if resources.layer_filter_composite.is_none() {
+                resources.layer_filter_composite = Some(
+                    resources
+                        .blit_pipeline
+                        .create_premult_composite_variant(&device, render_format),
+                );
+            }
+            if resources.layer_filter_color.is_none() {
+                resources.layer_filter_color = Some(ColorMatrixPipeline::new_premultiplied(
+                    &device,
+                    render_format,
+                ));
+            }
+            if resources.layer_filter_shadow.is_none() {
+                resources.layer_filter_shadow =
+                    Some(DropShadowPipeline::new(&device, render_format));
+            }
+            if chain.needs_pyramid() && resources.layer_filter_pyramid.is_none() {
+                resources.layer_filter_pyramid =
+                    Some(MipPyramidPipeline::new(&device, render_format));
+            }
+        }
+
+        // A progressive blur resolves from a mip pyramid, so its layer's
+        // scratch targets carry the chain; every other chain works on one
+        // level. All three targets match, so the ping-pong rotation below
+        // never has to care which one a segment lands in.
+        let mip_levels = if chain.needs_pyramid() {
+            pyramid_levels(rtt_w, rtt_h)
+        } else {
+            1
+        };
+
+        let frame_number = self.frame_number;
+
+        // The finished layer to composite. A cache hit reuses the stored
+        // texture and skips render + chain entirely; a miss renders the
+        // subtree, runs the chain, and (when keyed) persists the result so the
+        // next unchanged frame hits.
+        let final_view: wgpu::TextureView = if let Some(cached) =
+            cache_key.and_then(|k| self.layer_filter_cache.get(k, rtt_w, rtt_h, frame_number))
+        {
+            cached.view.clone()
+        } else {
+            // Acquire exact-size targets: the subtree RTT, plus two ping-pongs
+            // when there is a chain to run. A fade region only composites, so
+            // its RTT is its result. Exact sizing means the RTT viewport
+            // matches its texture, so the composite samples the whole texture
+            // (source_rect = full).
+            let target_count = if segments.is_empty() {
+                1
+            } else {
+                TARGETS_PER_FILTER
+            };
+            let target_indices: Vec<usize> = {
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let pool = resources.layer_filter_pool.as_mut().ok_or_else(|| {
+                    CompositorError::RenderFailed("layer filter pool not initialized".into())
+                })?;
+                // The previous layer's composite is recorded, and passes run in
+                // recording order: its scratch is this layer's.
+                pool.release_active();
+                (0..target_count)
+                    .map(|_| pool.acquire(&device, rtt_w, rtt_h, mip_levels))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| {
+                        CompositorError::RenderFailed(format!("a filter layer's target: {e}"))
+                    })?
+            };
+
+            // Clone the views so the resources borrow drops before the passes.
+            let bufs: Vec<ScratchLayer> = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let pool = resources.layer_filter_pool.as_ref().ok_or_else(|| {
+                    CompositorError::RenderFailed("layer filter pool not available".into())
+                })?;
+                target_indices
+                    .iter()
+                    .map(|&i| ScratchLayer::of(pool.get(i)))
+                    .collect()
+            };
+            let rtt_view = bufs[0].base.clone();
+
+            // --- Pass 1: render the subtree content into the RTT, stratum by stratum ---
+            // A backdrop quad splits the group into strata so frost resolves
+            // before Pass 2 runs the ancestor filter chain over it.
+            let mut rtt_uniforms =
+                SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
+                    .with_blend_space(self.blend_space())
+                    .with_debug_mode(self.state.debug_mode)
+                    .with_scale(self.state.scale_factor);
+            rtt_uniforms.viewport_offset = [origin_x, origin_y];
+            let rtt_frame_bind_group = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                resources
+                    .sdf_pipeline
+                    .create_frame_bind_group(&device, &rtt_uniforms, None)
+            };
+            let mut rtt_cleared = false;
+            for stratum in &gr.strata {
+                if stratum.count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Layer Filter RTT Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &rtt_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: if rtt_cleared {
+                                    wgpu::LoadOp::Load
+                                } else {
+                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                                },
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rtt_cleared = true;
+                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
+                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut rtt_pass,
+                        &resources.background_buffer,
+                        &self.state.scaled_quad_buffer,
+                        stratum.start,
+                        stratum.count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+
+                if !stratum.backdrop_regions.is_empty() {
+                    // A glass card is usually its group's first quad, so the
+                    // first stratum is empty: the composite must still land on
+                    // a cleared layer, and the next content pass must load over
+                    // it rather than wipe it.
+                    if !rtt_cleared {
+                        clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+                        rtt_cleared = true;
+                    }
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let source_view = resources
+                        .clipped_scene_target
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?
+                        .view
+                        .clone();
+                    run_backdrop_sub_pass(
+                        resources,
+                        &device,
+                        &queue,
+                        encoder,
+                        &stratum.backdrop_regions,
+                        &stratum.region_indices,
+                        &source_view,
+                        self.state.physical_size,
+                        BackdropCompositeTarget::Rtt {
+                            view: &rtt_view,
+                            transform: layer,
+                        },
+                        scale,
+                        &mut self.state.fidelity,
+                    )?;
+                }
+            }
+            // A layer holding only text (a standalone blurred label) drew
+            // nothing above; its text pass loads over a cleared layer.
+            if !rtt_cleared {
+                clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+            }
+
+            // --- Pass 1.5: render the subtree's text into the RTT ---
+            // Drawn before the chain so text blurs with the layer.
+            #[cfg(feature = "text")]
+            if !gr.filter_text.is_empty() {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                crate::compositor::compositor::draw_glyph_runs(
+                    resources,
+                    &device,
+                    encoder,
+                    &rtt_view,
+                    &gr.filter_text,
+                    rtt_w,
+                    rtt_h,
+                )?;
+            }
+
+            // --- Pass 2: run the chain over three fungible scratch targets ---
+            let mut cur = 0usize;
+            for segment in &segments {
+                match segment {
+                    crate::api::FilterSegment::Blur(sigma) => {
+                        let mid = (cur + 1) % bufs.len();
+                        let out = (mid + 1) % bufs.len();
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let blur = resources.blur_pipeline.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed("blur pipeline not initialized".into())
+                        })?;
+                        let sigma_px = sigma * scale;
+                        blur.encode_horizontal_pass(
+                            encoder,
+                            &device,
+                            &BlurPassParams {
+                                source: &bufs[cur].base,
+                                target: &bufs[mid].base,
+                                width: rtt_w,
+                                height: rtt_h,
+                                sigma: sigma_px,
+                                filter_space: chain.filter_space,
+                            },
+                        );
+                        blur.encode_vertical_pass(
+                            encoder,
+                            &device,
+                            &BlurPassParams {
+                                source: &bufs[mid].base,
+                                target: &bufs[out].base,
+                                width: rtt_w,
+                                height: rtt_h,
+                                sigma: sigma_px,
+                                filter_space: chain.filter_space,
+                            },
+                        );
+                        cur = out;
+                    }
+                    crate::api::FilterSegment::Color(matrix) => {
+                        if matrix.is_identity() {
+                            continue;
+                        }
+                        let next = (cur + 1) % bufs.len();
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let color = resources.layer_filter_color.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "layer filter colour pipeline not initialized".into(),
+                            )
+                        })?;
+                        color.encode(
+                            encoder,
+                            &device,
+                            &ColorMatrixParams {
+                                source: &bufs[cur].base,
+                                target: &bufs[next].base,
+                                matrix,
+                                clear: true,
+                                filter_space: chain.filter_space,
+                            },
+                        );
+                        cur = next;
+                    }
+                    crate::api::FilterSegment::ProgressiveBlur { sigma, ramp } => {
+                        let out = (cur + 1) % bufs.len();
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let pyramid = resources.layer_filter_pyramid.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "layer filter pyramid pipeline not initialized".into(),
+                            )
+                        })?;
+                        let source = bufs[cur].pyramid(rtt_w, rtt_h);
+                        pyramid.encode_downsample_chain(
+                            encoder,
+                            &device,
+                            source,
+                            chain.filter_space,
+                        );
+                        let [bx, by, bw, bh] = filter_region.element;
+                        pyramid.encode_resolve(
+                            encoder,
+                            &device,
+                            &PyramidResolveParams {
+                                source,
+                                target: &bufs[out].base,
+                                ramp: *ramp,
+                                element_origin: [bx * scale - origin_x, by * scale - origin_y],
+                                element_size: [bw * scale, bh * scale],
+                                sigma_px: sigma * scale,
+                                variance_scale: PYRAMID_VARIANCE_SCALE,
+                                filter_space: chain.filter_space,
+                            },
+                        );
+                        cur = out;
+                    }
+                    crate::api::FilterSegment::DropShadow {
+                        offset,
+                        blur,
+                        color,
+                    } => {
+                        let next = (cur + 1) % bufs.len();
+                        let sigma_px = (blur.max(0.0) / 2.0) * scale;
+                        let blurred = if sigma_px > 0.0 {
+                            let out = (next + 1) % bufs.len();
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let blur_pipeline =
+                                resources.blur_pipeline.as_ref().ok_or_else(|| {
+                                    CompositorError::RenderFailed(
+                                        "blur pipeline not initialized".into(),
+                                    )
+                                })?;
+                            blur_pipeline.encode_horizontal_pass(
+                                encoder,
+                                &device,
+                                &BlurPassParams {
+                                    source: &bufs[cur].base,
+                                    target: &bufs[next].base,
+                                    width: rtt_w,
+                                    height: rtt_h,
+                                    sigma: sigma_px,
+                                    filter_space: chain.filter_space,
+                                },
+                            );
+                            blur_pipeline.encode_vertical_pass(
+                                encoder,
+                                &device,
+                                &BlurPassParams {
+                                    source: &bufs[next].base,
+                                    target: &bufs[out].base,
+                                    width: rtt_w,
+                                    height: rtt_h,
+                                    sigma: sigma_px,
+                                    filter_space: chain.filter_space,
+                                },
+                            );
+                            out
+                        } else {
+                            cur
+                        };
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let shadow = resources.layer_filter_shadow.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "layer filter shadow pipeline not initialized".into(),
+                            )
+                        })?;
+                        shadow.encode(
+                            encoder,
+                            &device,
+                            &DropShadowParams {
+                                blurred: &bufs[blurred].base,
+                                content: &bufs[cur].base,
+                                target: &bufs[next].base,
+                                width: rtt_w,
+                                height: rtt_h,
+                                offset: [offset[0] * scale, offset[1] * scale],
+                                color: [color.r, color.g, color.b, color.a],
+                                filter_space: chain.filter_space,
+                            },
+                        );
+                        cur = next;
+                    }
+                }
+            }
+            let current = bufs[cur].base.clone();
+
+            // Persist the finished layer for later frames when keyed and within
+            // budget; otherwise composite straight from scratch.
+            if let Some(persistent) = cache_key.and_then(|k| {
+                self.layer_filter_cache.allocate(
+                    &device,
+                    render_format,
+                    k,
+                    rtt_w,
+                    rtt_h,
+                    frame_number,
+                    layer_cache_budget,
+                )
+            }) {
+                let persistent_view = persistent.view.clone();
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                resources.blit_pipeline.encode_copy_opaque_isolated(
+                    encoder,
+                    &queue,
+                    &device,
+                    &BlitCopyParams {
+                        source: &current,
+                        target: &persistent_view,
+                        viewport_width: rtt_w,
+                        viewport_height: rtt_h,
+                        tint: [1.0; 4],
+                        clear: true,
+                        scissor_rect: None,
+                        source_rect: None,
+                        corner_radii: [0.0; 4],
+                        dest_rect: None,
+                    },
+                );
+                persistent_view
+            } else {
+                current
+            }
+        };
+
+        // --- Pass 3: composite the filtered layer back into the scene ---
+        // Inherited ancestor clip is applied here, after the chain: rounded
+        // alpha mask → SDF clip_rect/radii; sharp clip_rect → scissor.
+        {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let composite = resources.layer_filter_composite.as_ref().ok_or_else(|| {
+                CompositorError::RenderFailed("layer filter composite not initialized".into())
+            })?;
+            let (clip_rect, clip_corner_radii) = match gr.alpha_mask.as_ref() {
+                Some(m) => (
+                    [
+                        m.bounds[0] * scale,
+                        m.bounds[1] * scale,
+                        m.bounds[2] * scale,
+                        m.bounds[3] * scale,
+                    ],
+                    [
+                        m.corner_radii[0] * scale,
+                        m.corner_radii[1] * scale,
+                        m.corner_radii[2] * scale,
+                        m.corner_radii[3] * scale,
+                    ],
+                ),
+                None => ([0.0; 4], [0.0; 4]),
+            };
+            let scissor_rect = gr
+                .clip_rect
+                .map(|clip| crate::compositor::pixel_centre_scissor(clip, scale));
+            ensure_surface_cleared(encoder, target, pending_load);
+            composite.encode(
+                encoder,
+                &device,
+                &PremultCompositeParams {
+                    source: &final_view,
+                    target,
+                    source_rect: [0.0, 0.0, 1.0, 1.0],
+                    dest_rect: [origin_x, origin_y, rtt_w as f32, rtt_h as f32],
+                    viewport_size: [width as f32, height as f32],
+                    opacity: filter_region.opacity,
+                    clip_rect,
+                    clip_corner_radii,
+                    scissor_rect,
+                    clear: false,
+                },
+            );
+        }
+
+        Ok(())
+    }
+}
