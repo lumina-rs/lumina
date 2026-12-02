@@ -425,6 +425,14 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &winit::event::WindowEvent,
     ) -> EventResponse {
+        crate::api::batch(|| self.handle_window_event_batched(state, event))
+    }
+
+    fn handle_window_event_batched(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &winit::event::WindowEvent,
+    ) -> EventResponse {
         let _span = tracing::trace_span!("ViewTree::handle_window_event").entered();
         use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
         use winit::keyboard::PhysicalKey;
@@ -648,6 +656,17 @@ impl ViewTree {
     /// `WindowEvent::Touch`; embedders with their own touch source (e.g.
     /// native Android) can call it directly.
     pub fn handle_touch(
+        &mut self,
+        state: &mut super::InteractionContext,
+        id: u64,
+        phase: winit::event::TouchPhase,
+        x: f32,
+        y: f32,
+    ) {
+        crate::api::batch(|| self.handle_touch_batched(state, id, phase, x, y));
+    }
+
+    fn handle_touch_batched(
         &mut self,
         state: &mut super::InteractionContext,
         id: u64,
@@ -1004,7 +1023,9 @@ impl ViewTree {
         if let Some(ref handlers) = view.handlers
             && let Some(ref on_ime) = handlers.on_ime
         {
-            let _ = on_ime(&event);
+            crate::api::batch(|| {
+                let _ = on_ime(&event);
+            });
         }
     }
 }

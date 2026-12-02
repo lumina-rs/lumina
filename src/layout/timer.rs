@@ -249,25 +249,29 @@ impl TimerManager {
             }
         }
 
-        // Tick timers and fire expired ones
-        let mut fired_indices = Vec::new();
-        for (i, timer) in self.timers.iter_mut().enumerate() {
-            if timer.paused {
-                continue;
-            }
-            timer.remaining -= dt;
-            if timer.remaining <= 0.0 {
-                if let Some(callback) = timer.callback.take() {
-                    callback();
+        // Tick timers and fire expired ones inside one reactive batch so
+        // multi-signal callbacks (and co-expiring timers) flush effects once,
+        // after fired entries have already been removed.
+        crate::api::batch(|| {
+            let mut fired_indices = Vec::new();
+            for (i, timer) in self.timers.iter_mut().enumerate() {
+                if timer.paused {
+                    continue;
                 }
-                fired_indices.push(i);
+                timer.remaining -= dt;
+                if timer.remaining <= 0.0 {
+                    if let Some(callback) = timer.callback.take() {
+                        callback();
+                    }
+                    fired_indices.push(i);
+                }
             }
-        }
 
-        // Remove fired timers (reverse order to maintain indices)
-        for i in fired_indices.into_iter().rev() {
-            self.timers.swap_remove(i);
-        }
+            // Remove fired timers (reverse order to maintain indices)
+            for i in fired_indices.into_iter().rev() {
+                self.timers.swap_remove(i);
+            }
+        });
 
         self.timers.iter().any(|t| !t.paused)
     }

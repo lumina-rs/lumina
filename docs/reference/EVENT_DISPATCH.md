@@ -322,12 +322,34 @@ outranks being held, which outranks hover, which falls back to the built style �
 those states take over a view's appearance. A grabbable surface therefore shows `Grabbing` while it
 is held without rebuilding anything.
 
+## Reactive batching
+
+Every dispatched input event (`handle_window_event`, `handle_evdev_event`, `handle_touch`,
+`handle_pointer_event`, `handle_key_event`, `handle_scroll_event`, `handle_magnify_event`,
+`handle_ime_event`, `dispatch_click`, `dispatch_key`, `dismiss_topmost_overlay`), assistive
+technology action (`perform_accessibility_action` and the frame's drained action batch),
+animation callback (`AnimationCallbacks`), and timer tick (`InteractionContext::tick_timers`)
+runs inside an automatic reactive [`batch`](../../src/api/state/mod.rs).
+
+An event is therefore one transaction:
+
+- A handler writing several `Signal`s flushes dependent `Effect`s once after dispatch returns,
+  never against a mix of old and new values.
+- Multi-handler transitions caused by one event — `on_blur` + `on_focus`, `on_mouse_leave` +
+  `on_mouse_enter`, `on_pointer_up` + `on_click`, `KeyEvent::Down` + `KeyEvent::Char`, or
+  co-expiring timers — coalesce into a single flush.
+- Reading a `Signal` or `Computed` inside a handler still sees the latest written values
+  immediately (push-pull resolution).
+- If a handler panics, the batch closes on unwind without flushing effects against partial writes.
+
 ## Tests
 
 - Presses, clicks, pressed state, focus, drag and drop: `src/layout/pointer_bubbling_tests.rs`
 - Scroll walk, latch, containment, pan stop: `src/layout/scroll_chaining_tests.rs`
 - Hover path, enter/leave order, reveal, cursor: `src/layout/hover_path_tests.rs`
 - Key bubbling, activation, IME: `src/layout/key_bubbling_tests.rs`
+- Reactive batching across dispatched events, timers, and assistive actions:
+  `src/layout/event_batch_tests.rs`
 - Assistive technology actions, including into and beneath overlay layers:
   `src/layout/a11y_action_tests.rs`; node ids, resolution, advertising and what each layer publishes
   in `src/a11y/tree.rs` and `src/a11y/bridge.rs`

@@ -3317,9 +3317,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         if let Some(bridge) = &mut self.renderer.a11y_bridge {
             let actions = bridge.drain_actions(tree);
             if !actions.is_empty() {
-                for action in actions {
-                    tree.perform_accessibility_action(&mut self.renderer.interaction_state, action);
-                }
+                crate::api::batch(|| {
+                    for action in actions {
+                        tree.perform_accessibility_action(
+                            &mut self.renderer.interaction_state,
+                            action,
+                        );
+                    }
+                });
                 bridge.mark_dirty();
             }
             let focused = tree.accessibility_focus(&self.renderer.interaction_state);
@@ -3329,9 +3334,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         if let Some(bridge) = &mut self.renderer.web_a11y {
             let actions = bridge.drain_actions(tree);
             if !actions.is_empty() {
-                for action in actions {
-                    tree.perform_accessibility_action(&mut self.renderer.interaction_state, action);
-                }
+                crate::api::batch(|| {
+                    for action in actions {
+                        tree.perform_accessibility_action(
+                            &mut self.renderer.interaction_state,
+                            action,
+                        );
+                    }
+                });
                 bridge.mark_dirty();
             }
             let focused = tree.accessibility_focus(&self.renderer.interaction_state);

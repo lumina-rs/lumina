@@ -157,52 +157,62 @@ impl AnimationCallbacks {
 
     /// Emits the Started event.
     pub(crate) fn emit_started(&self) {
-        if let Some(ref f) = self.on_start {
-            f();
-        }
-        if let Some(ref signal) = self.events_signal {
-            signal.set_unchecked(AnimationEvent::Started);
-        }
+        crate::api::batch(|| {
+            if let Some(ref f) = self.on_start {
+                f();
+            }
+            if let Some(ref signal) = self.events_signal {
+                signal.set_unchecked(AnimationEvent::Started);
+            }
+        });
     }
 
     /// Emits the Completed event.
     pub(crate) fn emit_completed(&self) {
-        if let Some(ref f) = self.on_complete {
-            f();
-        }
-        if let Some(ref signal) = self.events_signal {
-            signal.set_unchecked(AnimationEvent::Completed);
-        }
+        crate::api::batch(|| {
+            if let Some(ref f) = self.on_complete {
+                f();
+            }
+            if let Some(ref signal) = self.events_signal {
+                signal.set_unchecked(AnimationEvent::Completed);
+            }
+        });
     }
 
     /// Emits the Repeated event.
     pub(crate) fn emit_repeated(&self, iteration: u32) {
-        if let Some(ref f) = self.on_repeat {
-            f(iteration);
-        }
-        if let Some(ref signal) = self.events_signal {
-            signal.set_unchecked(AnimationEvent::Repeated { iteration });
-        }
+        crate::api::batch(|| {
+            if let Some(ref f) = self.on_repeat {
+                f(iteration);
+            }
+            if let Some(ref signal) = self.events_signal {
+                signal.set_unchecked(AnimationEvent::Repeated { iteration });
+            }
+        });
     }
 
     /// Emits the Updated event.
     pub(crate) fn emit_updated(&self, progress: f32) {
-        if let Some(ref f) = self.on_update {
-            f(progress);
-        }
-        if let Some(ref signal) = self.events_signal {
-            signal.set_unchecked(AnimationEvent::Updated { progress });
-        }
+        crate::api::batch(|| {
+            if let Some(ref f) = self.on_update {
+                f(progress);
+            }
+            if let Some(ref signal) = self.events_signal {
+                signal.set_unchecked(AnimationEvent::Updated { progress });
+            }
+        });
     }
 
     /// Emits the Cancelled event.
     pub(crate) fn emit_cancelled(&self) {
-        if let Some(ref f) = self.on_cancel {
-            f();
-        }
-        if let Some(ref signal) = self.events_signal {
-            signal.set_unchecked(AnimationEvent::Cancelled);
-        }
+        crate::api::batch(|| {
+            if let Some(ref f) = self.on_cancel {
+                f();
+            }
+            if let Some(ref signal) = self.events_signal {
+                signal.set_unchecked(AnimationEvent::Cancelled);
+            }
+        });
     }
 
     /// Returns whether any callbacks or signal are registered.

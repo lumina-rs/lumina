@@ -27,6 +27,14 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &InputEvent,
     ) -> EventResponse {
+        crate::api::batch(|| self.handle_evdev_event_batched(state, event))
+    }
+
+    fn handle_evdev_event_batched(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &InputEvent,
+    ) -> EventResponse {
         match *event {
             InputEvent::PointerMotion { x, y, .. } | InputEvent::PointerAbsolute { x, y } => {
                 self.cursor_position = (self.logical(x), self.logical(y));

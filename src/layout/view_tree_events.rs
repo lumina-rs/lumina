@@ -146,40 +146,42 @@ impl ViewTree {
     /// This is useful for keyboard activation (Enter/Space on focused buttons).
     /// Returns true if the click handler consumed the event.
     pub fn dispatch_click(&mut self, view_id: ViewId) -> bool {
-        // Get view position for the event coordinates (rendered bounds, so
-        // the synthesized window position matches where the view is painted)
-        let (x, y) = self
-            .get_rendered_bounds(view_id)
-            .map(|r| self.tree_to_window(r.x, r.y))
-            .unwrap_or((0.0, 0.0));
+        crate::api::batch(|| {
+            // Get view position for the event coordinates (rendered bounds, so
+            // the synthesized window position matches where the view is painted)
+            let (x, y) = self
+                .get_rendered_bounds(view_id)
+                .map(|r| self.tree_to_window(r.x, r.y))
+                .unwrap_or((0.0, 0.0));
 
-        let bounds = self.get_rendered_bounds(view_id);
-        let parent_bounds = self
-            .find_parent(view_id)
-            .and_then(|pid| self.get_rendered_bounds(pid));
-        let event = PointerEvent {
-            x,
-            y,
-            local_x: 0.0, // Keyboard activation, no specific local position
-            local_y: 0.0,
-            button: 0,
-            click_count: 1,
-            pointer_type: PointerType::Keyboard,
-            modifiers: self.modifiers,
-            buttons_down: 0,
-            view_width: bounds.map(|b| b.width).unwrap_or(0.0),
-            view_height: bounds.map(|b| b.height).unwrap_or(0.0),
-            parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
-            parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
-        };
+            let bounds = self.get_rendered_bounds(view_id);
+            let parent_bounds = self
+                .find_parent(view_id)
+                .and_then(|pid| self.get_rendered_bounds(pid));
+            let event = PointerEvent {
+                x,
+                y,
+                local_x: 0.0, // Keyboard activation, no specific local position
+                local_y: 0.0,
+                button: 0,
+                click_count: 1,
+                pointer_type: PointerType::Keyboard,
+                modifiers: self.modifiers,
+                buttons_down: 0,
+                view_width: bounds.map(|b| b.width).unwrap_or(0.0),
+                view_height: bounds.map(|b| b.height).unwrap_or(0.0),
+                parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
+                parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
+            };
 
-        self.bubble_pointer_handler(
-            &path_to_root(self, view_id),
-            |h| h.on_click.as_ref(),
-            &event,
-            PointerEventKind::Click,
-        )
-        .is_some()
+            self.bubble_pointer_handler(
+                &path_to_root(self, view_id),
+                |h| h.on_click.as_ref(),
+                &event,
+                PointerEventKind::Click,
+            )
+            .is_some()
+        })
     }
 
     /// Delivers a key press to one view's own key handler, without the
@@ -189,12 +191,14 @@ impl ViewTree {
     /// control it is on — so an ancestor that happens to answer the same key
     /// must not answer for it. Returns whether the view's handler consumed it.
     pub fn dispatch_key(&mut self, view_id: ViewId, key: crate::api::shortcuts::Key) -> bool {
-        let event = KeyEvent::Down {
-            key,
-            modifiers: self.modifiers,
-        };
-        self.call_key_handler(view_id, |h| h.on_key_down.as_ref(), &event)
-            .is_some_and(handled)
+        crate::api::batch(|| {
+            let event = KeyEvent::Down {
+                key,
+                modifiers: self.modifiers,
+            };
+            self.call_key_handler(view_id, |h| h.on_key_down.as_ref(), &event)
+                .is_some_and(handled)
+        })
     }
 
     /// Offers a pointer event to each view of `path` in order, until one
@@ -556,6 +560,15 @@ impl ViewTree {
     /// tree.handle_pointer_event(&mut state, event, PointerEventKind::Move);
     /// ```
     pub fn handle_pointer_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+        kind: PointerEventKind,
+    ) -> bool {
+        crate::api::batch(|| self.handle_pointer_event_batched(state, event, kind))
+    }
+
+    fn handle_pointer_event_batched(
         &mut self,
         state: &mut super::InteractionContext,
         event: PointerEvent,
@@ -1292,7 +1305,7 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: ScrollEvent,
     ) -> bool {
-        self.deliver_scroll(state, event) == ScrollDelivery::Consumed
+        crate::api::batch(|| self.deliver_scroll(state, event) == ScrollDelivery::Consumed)
     }
 
     /// [`handle_scroll_event`](Self::handle_scroll_event) with the two ways of
@@ -1374,8 +1387,16 @@ impl ViewTree {
     /// Routes the event through overlays first (front-to-back), then to the main tree.
     /// Like scroll events, magnify events bubble up to the nearest ancestor with a
     /// magnify handler.
-    #[allow(clippy::only_used_in_recursion)]
     pub fn handle_magnify_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: MagnifyEvent,
+    ) -> bool {
+        crate::api::batch(|| self.handle_magnify_event_batched(state, event))
+    }
+
+    #[allow(clippy::only_used_in_recursion)]
+    fn handle_magnify_event_batched(
         &mut self,
         state: &mut super::InteractionContext,
         event: MagnifyEvent,
@@ -1425,6 +1446,14 @@ impl ViewTree {
     /// Tab/Shift+Tab navigation and Space/Enter activation update the provided
     /// [`InteractionContext`](super::InteractionContext).
     pub fn handle_key_event(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: KeyEvent,
+    ) -> bool {
+        crate::api::batch(|| self.handle_key_event_batched(state, event))
+    }
+
+    fn handle_key_event_batched(
         &mut self,
         state: &mut super::InteractionContext,
         event: KeyEvent,
@@ -1647,6 +1676,10 @@ impl ViewTree {
     /// open, or a non-blocking overlay declines, returns `false`, letting the
     /// request propagate.
     pub fn dismiss_topmost_overlay(&mut self) -> bool {
+        crate::api::batch(|| self.dismiss_topmost_overlay_batched())
+    }
+
+    fn dismiss_topmost_overlay_batched(&mut self) -> bool {
         let Some(idx) = (0..self.overlays.len()).rev().find(|&i| {
             let overlay = &self.overlays[i];
             (overlay.blocks_pointer || overlay.focus == OverlayFocus::Trapped)
@@ -2707,6 +2740,10 @@ mod key_bubbling_tests;
 #[cfg(test)]
 #[path = "scroll_chaining_tests.rs"]
 mod scroll_chaining_tests;
+
+#[cfg(test)]
+#[path = "event_batch_tests.rs"]
+mod event_batch_tests;
 
 #[cfg(test)]
 mod tests {

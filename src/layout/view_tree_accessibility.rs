@@ -88,10 +88,10 @@ impl ViewTree {
         state: &mut InteractionContext,
         action: AccessibilityAction,
     ) -> bool {
-        match self.accessible_tree_holding_mut(action.target()) {
+        crate::api::batch(|| match self.accessible_tree_holding_mut(action.target()) {
             Some(tree) => tree.perform_in_tree(state, action),
             None => false,
-        }
+        })
     }
 
     /// The reachable tree holding `view`, mutably — the lookup
