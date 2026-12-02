@@ -2677,6 +2677,7 @@ impl Compositor {
         }
 
         let (width, height) = self.state.physical_size;
+        #[cfg(feature = "text")]
         let scale = self.state.scale_factor;
 
         // Convert clear_color to wgpu::Color. Clear values are linear-light
@@ -2734,56 +2735,25 @@ impl Compositor {
         // =========================================================================
         // Unified rendering: interleave quads and text by z-index (painter's algorithm)
         // =========================================================================
-        #[cfg(feature = "text")]
         {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
+            use crate::compositor::state::RenderBatch;
 
-            // Include ALL text (vibrant and non-vibrant) in z-sorted batches
-            let all_text = std::mem::take(&mut self.state.queued_text);
-
-            // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self
-                .resources
-                .as_mut()
+            let device = self
+                .state
+                .stored_device
+                .clone()
                 .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                crate::compositor::render::text_helpers::generate_edit_decoration_quads(
-                    &mut self.state,
-                    resources,
-                    &all_text,
-                );
-            let merged_quads;
-            let all_quads: &[QuadInstance] = if edit_quads.is_empty() {
-                quads
-            } else {
-                merged_quads = quads.iter().copied().chain(edit_quads).collect::<Vec<_>>();
-                &merged_quads
-            };
+            let queue = self
+                .state
+                .stored_queue
+                .clone()
+                .ok_or(CompositorError::NotInitialized)?;
 
-            // Sort all items by z-index and group into batches
-            // Vibrant text will be separated into VibrantText batches by from_items()
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let render_data = SortedRenderData::from_items(all_quads, all_text, sdf_ready);
+            let render_data = self.sort_frame_items(quads)?;
 
-            // Store global max_z for text rendering functions to use
-            self.state.current_max_z = Some(render_data.max_z);
-
-            // Upload ALL sorted quads to GPU buffer ONCE
-            // Use global z range for consistent normalization between quads and text
+            // Upload ALL sorted quads to GPU buffer ONCE using the global z
+            // range for consistent normalization between quads and text.
             if !render_data.sorted_quads.is_empty() {
-                let device = self
-                    .state
-                    .stored_device
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let queue = self
-                    .state
-                    .stored_queue
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
                 let resources = self
                     .resources
                     .as_mut()
@@ -2802,55 +2772,19 @@ impl Compositor {
                 );
             }
 
-            // Sync styles to GPU after quad upload populated them
+            // Sync styles to GPU after quad upload populated them.
             {
-                let device = self
-                    .state
-                    .stored_device
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let queue = self
-                    .state
-                    .stored_queue
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
                 let resources = self
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources
-                    .styles
-                    .sync(&device, &queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            &device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.gradients.stops_gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
+                resources.sync_styles(&device, &queue)?;
             }
-
-            let device = self
-                .state
-                .stored_device
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            let queue = self
-                .state
-                .stored_queue
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
 
             // Every batch's glyphs are written before any pass is recorded:
             // buffer writes are immediate and passes deferred, so glyphs
             // written between passes would clobber the batch before them.
+            #[cfg(feature = "text")]
             let text_ranges = crate::compositor::render::text_helpers::prepare_batch_text(
                 &mut self.state,
                 self.resources
@@ -2870,7 +2804,9 @@ impl Compositor {
             let mut first_batch = true;
             let first_clear = clear_color.is_some();
 
+            #[cfg_attr(not(feature = "text"), allow(unused_variables))]
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
+                #[cfg(feature = "text")]
                 let ranges = text_ranges.get(&batch_idx).cloned().unwrap_or_default();
                 match batch {
                     RenderBatch::Quads { start, count } => {
@@ -2887,6 +2823,7 @@ impl Compositor {
                         )?;
                         first_batch = false;
                     }
+                    #[cfg(feature = "text")]
                     RenderBatch::Text { .. } => {
                         if let Some((start, count)) = ranges.plain {
                             self.render_text_instance_range(
@@ -2933,6 +2870,7 @@ impl Compositor {
                             first_batch = false;
                         }
                     }
+                    #[cfg(feature = "text")]
                     RenderBatch::VibrantText { config, .. } => {
                         if let Some((start, count)) = ranges.vibrant {
                             self.render_vibrant_text_instance_range(
@@ -2955,74 +2893,6 @@ impl Compositor {
                 }
             }
 
-            // If no batches were rendered, clear the screen
-            if first_batch && first_clear {
-                Self::clear_view_background(encoder, target, wgpu_clear_color);
-            }
-        }
-
-        // Non-text feature: the same sorted-batch compositing as the text
-        // arm, minus the glyph passes — quads render through the
-        // style-indexed instancing path. A `None` clear color keeps the overlay
-        // semantic: the first pass loads existing content instead of
-        // clearing over it.
-        #[cfg(not(feature = "text"))]
-        {
-            use crate::compositor::state::{RenderBatch, SortedRenderData};
-
-            let device = self
-                .state
-                .stored_device
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-            let queue = self
-                .state
-                .stored_queue
-                .clone()
-                .ok_or(CompositorError::NotInitialized)?;
-
-            let render_data = SortedRenderData::from_quads(quads);
-
-            if !render_data.sorted_quads.is_empty() {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    &device,
-                    &queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                );
-                resources.sync_tables(&device, &queue, true)?;
-            }
-
-            // `first_clear` is true while the first written pass should clear:
-            // only when the caller asked for a clear color at all.
-            let mut first_batch = true;
-            let first_clear = clear_color.is_some();
-            for batch in &render_data.batches {
-                match batch {
-                    RenderBatch::Quads { start, count } => {
-                        self.render_quad_batch_to_view(
-                            encoder,
-                            target,
-                            *start,
-                            *count,
-                            wgpu_clear_color,
-                            &frame_bind_group,
-                            [width as f32, height as f32],
-                            first_batch && first_clear,
-                            textures,
-                        )?;
-                        first_batch = false;
-                    }
-                }
-            }
-
             // If no batches were rendered, honor a requested clear.
             if first_batch && first_clear {
                 Self::clear_view_background(encoder, target, wgpu_clear_color);
@@ -3031,6 +2901,49 @@ impl Compositor {
 
         self.finalize_frame_tracker();
         Ok(())
+    }
+
+    /// Sorts `quads` (plus queued text and edit decoration quads when `text` is
+    /// enabled) by z-index into interleaved render batches, and records the
+    /// global z range for downstream text passes.
+    pub(crate) fn sort_frame_items(
+        &mut self,
+        quads: &[QuadInstance],
+    ) -> Result<crate::compositor::state::SortedRenderData, CompositorError> {
+        use crate::compositor::state::SortedRenderData;
+
+        #[cfg(feature = "text")]
+        let render_data = {
+            let all_text = std::mem::take(&mut self.state.queued_text);
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let edit_quads =
+                crate::compositor::render::text_helpers::generate_edit_decoration_quads(
+                    &mut self.state,
+                    resources,
+                    &all_text,
+                );
+            let merged_quads;
+            let all_quads: &[QuadInstance] = if edit_quads.is_empty() {
+                quads
+            } else {
+                merged_quads = quads.iter().copied().chain(edit_quads).collect::<Vec<_>>();
+                &merged_quads
+            };
+            let sdf_ready = self
+                .resources
+                .as_ref()
+                .is_some_and(|r| r.has_sdf_text_support());
+            SortedRenderData::from_items(all_quads, all_text, sdf_ready)
+        };
+        #[cfg(not(feature = "text"))]
+        let render_data = SortedRenderData::from_quads(quads);
+
+        self.state.current_min_z = Some(render_data.min_z);
+        self.state.current_max_z = Some(render_data.max_z);
+        Ok(render_data)
     }
 
     /// Clears `target` to `color` in a dedicated pass, for a frame that

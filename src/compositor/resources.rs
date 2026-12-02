@@ -1512,6 +1512,35 @@ impl CompositorResources {
         Ok(())
     }
 
+    /// Syncs the style buffer to the GPU and rebuilds the shared
+    /// materials/gradients/styles bind group if the buffer reallocated.
+    ///
+    /// Called after quad upload populates `styles` via `compact()`, when
+    /// materials/gradients/polygons were already synced earlier in the frame.
+    pub(crate) fn sync_styles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), crate::CompositorError> {
+        let style_sync = self
+            .styles
+            .sync(device, queue)
+            .map_err(|e| crate::CompositorError::RenderFailed(e.to_string()))?;
+        if style_sync.needs_bind_group_rebuild() {
+            self.materials_gradients_bind_group =
+                self.sdf_pipeline.create_materials_gradients_bind_group(
+                    device,
+                    self.materials.gpu_buffer(),
+                    self.gradients.gpu_buffer(),
+                    self.gradients.stops_gpu_buffer(),
+                    self.polygons.gpu_buffer(),
+                    self.styles.gpu_buffer(),
+                    self.materials.shadow_gpu_buffer(),
+                );
+        }
+        Ok(())
+    }
+
     /// The vibrant text pipeline, created on first use.
     ///
     /// Vibrant text is a per-text style, not a renderer mode, so nothing

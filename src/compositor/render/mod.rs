@@ -39,8 +39,6 @@ use crate::compositor::backdrop::BackdropRegion;
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
-#[cfg(not(feature = "text"))]
-use crate::compositor::state::SortedRenderData;
 
 impl Compositor {
     /// Builds the per-frame SDF uniforms, applying cursor smoothing when enabled.
@@ -700,205 +698,78 @@ impl Compositor {
         // =========================================================================
         // Unified rendering: interleave quads and text by z-index (painter's algorithm)
         // =========================================================================
-        #[cfg(feature = "text")]
-        {
-            use crate::compositor::state::SortedRenderData;
+        let render_data = self.sort_frame_items(instances)?;
 
-            // Include ALL text (vibrant and non-vibrant) in z-sorted batches
-            let all_text = std::mem::take(&mut self.state.queued_text);
-
-            // Generate edit decoration quads (caret, selection) before sorting
+        // Upload ALL sorted quads to GPU buffer ONCE
+        if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
-            let all_quads: Vec<_> = if edit_quads.is_empty() {
-                instances.to_vec()
-            } else {
-                let mut q = instances.to_vec();
-                q.extend(edit_quads);
-                q
-            };
-
-            // Sort all items by z-index and group into batches
-            // Vibrant text will be separated into VibrantText batches by from_items()
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
-
-            // Store global z range for text rendering functions to use
-            self.state.current_min_z = Some(render_data.min_z);
-            self.state.current_max_z = Some(render_data.max_z);
-
-            // Upload ALL sorted quads to GPU buffer ONCE
-            if !render_data.sorted_quads.is_empty() {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    device,
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                );
-            }
-
-            // Sync styles to GPU after quad upload populated them
-            {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources
-                    .styles
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.gradients.stops_gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
-            }
-
-            let text_ranges = text_helpers::prepare_batch_text(
-                &mut self.state,
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?,
+            self.state.scale_and_upload_to_buffer_with_z_range(
                 device,
                 queue,
-                &render_data,
-                scale,
-            )?;
-
-            // Build occlusion tracker from sorted quads
-            let occlusion = if self.occlusion_culling_enabled() {
-                let (w, h) = self.logical_size();
-                let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
-                tracker.populate_from_instances(&render_data.sorted_quads);
-                Some(std::cell::RefCell::new(tracker))
-            } else {
-                None
-            };
-
-            // Build execution context
-            let ctx = ExecutionContext {
-                sorted_data: &render_data,
-                text_ranges,
-                frame_bind_group: frame_bind_group.clone(),
-                scene_frame_bind_group: None,
-                clear_color: request.clear_color,
-                texture: request.texture,
-                textures: request.textures,
-                damage: request.damage.copied(),
-                blit_source_rects: Vec::new(), // No backdrop regions in simple path
-                blit_dest_rects: Vec::new(),
-                composite_physical_rects: Vec::new(),
-                composite_scissor_rects: Vec::new(),
-                composite_source_rects: Vec::new(),
-                composite_corner_radii: Vec::new(),
-                occlusion,
-            };
-
-            let plan = self.plan_simple(request.clear_color, &render_data);
-            self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+                &mut resources.background_buffer,
+                &mut resources.styles,
+                &render_data.sorted_quads,
+                Some(render_data.min_z),
+                Some(render_data.max_z),
+            );
         }
 
-        // Non-text: the same sorted-batch executor path, minus the glyph
-        // passes.
-        #[cfg(not(feature = "text"))]
+        // Sync styles to GPU after quad upload populated them
         {
-            let render_data = SortedRenderData::from_quads(instances);
-
-            // Upload ALL sorted quads to GPU buffer ONCE
-            if !render_data.sorted_quads.is_empty() {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    device,
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                );
-            }
-
-            // Sync styles to GPU after quad upload populated them
-            {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources
-                    .styles
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.gradients.stops_gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
-            }
-
-            // Build occlusion tracker from sorted quads
-            let occlusion = if self.occlusion_culling_enabled() {
-                let (w, h) = self.logical_size();
-                let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
-                tracker.populate_from_instances(&render_data.sorted_quads);
-                Some(std::cell::RefCell::new(tracker))
-            } else {
-                None
-            };
-
-            // Build execution context
-            let ctx = ExecutionContext {
-                sorted_data: &render_data,
-                frame_bind_group: frame_bind_group.clone(),
-                scene_frame_bind_group: None,
-                clear_color: request.clear_color,
-                texture: request.texture,
-                textures: request.textures,
-                damage: request.damage.copied(),
-                blit_source_rects: Vec::new(), // No backdrop regions in simple path
-                blit_dest_rects: Vec::new(),
-                composite_physical_rects: Vec::new(),
-                composite_scissor_rects: Vec::new(),
-                composite_source_rects: Vec::new(),
-                composite_corner_radii: Vec::new(),
-                occlusion,
-            };
-
-            let plan = self.plan_simple(request.clear_color, &render_data);
-            self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources.sync_styles(device, queue)?;
         }
+
+        #[cfg(feature = "text")]
+        let text_ranges = text_helpers::prepare_batch_text(
+            &mut self.state,
+            self.resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?,
+            device,
+            queue,
+            &render_data,
+            scale,
+        )?;
+
+        // Build occlusion tracker from sorted quads
+        let occlusion = if self.occlusion_culling_enabled() {
+            let (w, h) = self.logical_size();
+            let mut tracker = crate::compositor::occlusion::OcclusionTracker::new(w, h);
+            tracker.populate_from_instances(&render_data.sorted_quads);
+            Some(std::cell::RefCell::new(tracker))
+        } else {
+            None
+        };
+
+        // Build execution context
+        let ctx = ExecutionContext {
+            sorted_data: &render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            frame_bind_group: frame_bind_group.clone(),
+            scene_frame_bind_group: None,
+            clear_color: request.clear_color,
+            texture: request.texture,
+            textures: request.textures,
+            damage: request.damage.copied(),
+            blit_source_rects: Vec::new(), // No backdrop regions in simple path
+            blit_dest_rects: Vec::new(),
+            composite_physical_rects: Vec::new(),
+            composite_scissor_rects: Vec::new(),
+            composite_source_rects: Vec::new(),
+            composite_corner_radii: Vec::new(),
+            occlusion,
+        };
+
+        let plan = self.plan_simple(request.clear_color, &render_data);
+        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
 
         Ok(())
     }
@@ -960,99 +831,10 @@ impl Compositor {
         // =========================================================================
         // UNIFIED EXECUTOR-BASED FEEDBACK RENDERING
         // =========================================================================
-        #[cfg(feature = "text")]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
+        let render_data = self.sort_frame_items(instances)?;
 
-            // Include ALL text (vibrant and non-vibrant) in z-sorted batches
-            let all_text = std::mem::take(&mut self.state.queued_text);
-
-            // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
-            let all_quads: Vec<_> = if edit_quads.is_empty() {
-                instances.to_vec()
-            } else {
-                let mut q = instances.to_vec();
-                q.extend(edit_quads);
-                q
-            };
-
-            // Sort all items by z-index and group into batches
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
-
-            // Store global z range for text rendering functions to use
-            self.state.current_min_z = Some(render_data.min_z);
-            self.state.current_max_z = Some(render_data.max_z);
-
-            // Upload ALL sorted quads to GPU buffer ONCE
-            if !render_data.sorted_quads.is_empty() {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    device,
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                );
-            }
-
-            // Sync styles to GPU after quad upload populated them
-            {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources
-                    .styles
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.gradients.stops_gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
-            }
-
-            let text_ranges = text_helpers::prepare_batch_text(
-                &mut self.state,
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?,
-                device,
-                queue,
-                &render_data,
-                scale,
-            )?;
-            (render_data, text_ranges)
-        };
-
-        // Non-text feature path
-        #[cfg(not(feature = "text"))]
-        let render_data = {
-            let render_data = SortedRenderData::from_quads(instances);
-
+        // Upload ALL sorted quads to GPU buffer ONCE
+        if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
                 .as_mut()
@@ -1066,8 +848,28 @@ impl Compositor {
                 Some(render_data.min_z),
                 Some(render_data.max_z),
             );
-            render_data
-        };
+        }
+
+        // Sync styles to GPU after quad upload populated them
+        {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources.sync_styles(device, queue)?;
+        }
+
+        #[cfg(feature = "text")]
+        let text_ranges = text_helpers::prepare_batch_text(
+            &mut self.state,
+            self.resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?,
+            device,
+            queue,
+            &render_data,
+            scale,
+        )?;
 
         let Some(plan) = self.plan_feedback(request.clear_color, &render_data) else {
             return Ok(());
@@ -1252,53 +1054,22 @@ impl Compositor {
         // z-offset is applied in SortedRenderData::from_items() from each quad's
         // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
         // offset to keep them cleanly separated from Background. Nothing to do here.
+        let mut combined_quads = Vec::with_capacity(instances.len() + foreground_instances.len());
+        combined_quads.extend_from_slice(instances);
+        combined_quads.extend_from_slice(foreground_instances);
+        let render_data = self.sort_frame_items(&combined_quads)?;
+
         #[cfg(feature = "text")]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
-
-            // Combine all quads - layer-based z-adjustment happens in from_items()
-            let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
-
-            // Get all text
-            let all_text = std::mem::take(&mut self.state.queued_text);
-
-            // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self
-                .resources
+        let text_ranges = text_helpers::prepare_batch_text(
+            &mut self.state,
+            self.resources
                 .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
-            all_quads.extend(edit_quads);
-
-            // Create unified sorted render data
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
-
-            let text_ranges = text_helpers::prepare_batch_text(
-                &mut self.state,
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?,
-                device,
-                queue,
-                &render_data,
-                scale,
-            )?;
-
-            (render_data, text_ranges)
-        };
-
-        #[cfg(not(feature = "text"))]
-        let render_data = {
-            let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
-            SortedRenderData::from_quads(&all_quads)
-        };
+                .ok_or(CompositorError::NotInitialized)?,
+            device,
+            queue,
+            &render_data,
+            scale,
+        )?;
 
         // Upload unified quads to background_buffer (used by executor's render_content)
         {
@@ -1337,23 +1108,7 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let style_sync = resources
-                .styles
-                .sync(device, queue)
-                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-            if style_sync.needs_bind_group_rebuild() {
-                resources.materials_gradients_bind_group = resources
-                    .sdf_pipeline
-                    .create_materials_gradients_bind_group(
-                        device,
-                        resources.materials.gpu_buffer(),
-                        resources.gradients.gpu_buffer(),
-                        resources.gradients.stops_gpu_buffer(),
-                        resources.polygons.gpu_buffer(),
-                        resources.styles.gpu_buffer(),
-                        resources.materials.shadow_gpu_buffer(),
-                    );
-            }
+            resources.sync_styles(device, queue)?;
         }
 
         // =========================================================================
@@ -1646,125 +1401,13 @@ impl Compositor {
         // z-offset is applied in SortedRenderData::from_items() from each quad's
         // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
         // offset to keep them cleanly separated from Background. Nothing to do here.
-        #[cfg(feature = "text")]
-        let (render_data, text_ranges) = {
-            use crate::compositor::state::SortedRenderData;
+        let mut combined_quads = Vec::with_capacity(instances.len() + foreground_instances.len());
+        combined_quads.extend_from_slice(instances);
+        combined_quads.extend_from_slice(foreground_instances);
+        let render_data = self.sort_frame_items(&combined_quads)?;
 
-            // Combine all quads - layer-based z-adjustment happens in from_items()
-            let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
-
-            // Get all text
-            let all_text = std::mem::take(&mut self.state.queued_text);
-
-            // Generate edit decoration quads (caret, selection) before sorting
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                text_helpers::generate_edit_decoration_quads(&mut self.state, resources, &all_text);
-            all_quads.extend(edit_quads);
-
-            // Create unified sorted render data
-            let sdf_ready = self
-                .resources
-                .as_ref()
-                .is_some_and(|r| r.has_sdf_text_support());
-            let render_data = SortedRenderData::from_items(&all_quads, all_text, sdf_ready);
-
-            // Store global z range
-            self.state.current_min_z = Some(render_data.min_z);
-            self.state.current_max_z = Some(render_data.max_z);
-
-            // Upload ALL sorted quads to background buffer
-            if !render_data.sorted_quads.is_empty() {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer_with_z_range(
-                    device,
-                    queue,
-                    &mut resources.background_buffer,
-                    &mut resources.styles,
-                    &render_data.sorted_quads,
-                    Some(render_data.min_z),
-                    Some(render_data.max_z),
-                );
-            }
-
-            // Generate and upload solid region quads
-            let solid_quads: Vec<QuadInstance> = backdrop
-                .regions
-                .iter()
-                .filter(|r| {
-                    r.config
-                        .uses_solid_fallback(self.state.preferences.transparency)
-                })
-                .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
-                .collect();
-
-            {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                self.state.scale_and_upload_to_buffer(
-                    device,
-                    queue,
-                    &mut resources.solid_region_buffer,
-                    &mut resources.styles,
-                    &solid_quads,
-                );
-            }
-
-            // Sync styles to GPU after quad upload populated them
-            {
-                let resources = self
-                    .resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let style_sync = resources
-                    .styles
-                    .sync(device, queue)
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                if style_sync.needs_bind_group_rebuild() {
-                    resources.materials_gradients_bind_group = resources
-                        .sdf_pipeline
-                        .create_materials_gradients_bind_group(
-                            device,
-                            resources.materials.gpu_buffer(),
-                            resources.gradients.gpu_buffer(),
-                            resources.gradients.stops_gpu_buffer(),
-                            resources.polygons.gpu_buffer(),
-                            resources.styles.gpu_buffer(),
-                            resources.materials.shadow_gpu_buffer(),
-                        );
-                }
-            }
-
-            let text_ranges = text_helpers::prepare_batch_text(
-                &mut self.state,
-                self.resources
-                    .as_mut()
-                    .ok_or(CompositorError::NotInitialized)?,
-                device,
-                queue,
-                &render_data,
-                scale,
-            )?;
-            (render_data, text_ranges)
-        };
-
-        // Non-text feature path
-        #[cfg(not(feature = "text"))]
-        let render_data = {
-            // Combine all quads
-            let mut all_quads = instances.to_vec();
-            all_quads.extend_from_slice(foreground_instances);
-
-            let render_data = SortedRenderData::from_quads(&all_quads);
+        // Upload ALL sorted quads to background buffer
+        if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
                 .as_mut()
@@ -1778,17 +1421,24 @@ impl Compositor {
                 Some(render_data.min_z),
                 Some(render_data.max_z),
             );
+        }
 
-            // Generate and upload solid region quads
-            let solid_quads: Vec<QuadInstance> = backdrop
-                .regions
-                .iter()
-                .filter(|r| {
-                    r.config
-                        .uses_solid_fallback(self.state.preferences.transparency)
-                })
-                .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
-                .collect();
+        // Generate and upload solid region quads
+        let solid_quads: Vec<QuadInstance> = backdrop
+            .regions
+            .iter()
+            .filter(|r| {
+                r.config
+                    .uses_solid_fallback(self.state.preferences.transparency)
+            })
+            .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
+            .collect();
+
+        {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
             self.state.scale_and_upload_to_buffer(
                 device,
                 queue,
@@ -1796,9 +1446,28 @@ impl Compositor {
                 &mut resources.styles,
                 &solid_quads,
             );
+        }
 
-            render_data
-        };
+        // Sync styles to GPU after quad upload populated them
+        {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources.sync_styles(device, queue)?;
+        }
+
+        #[cfg(feature = "text")]
+        let text_ranges = text_helpers::prepare_batch_text(
+            &mut self.state,
+            self.resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?,
+            device,
+            queue,
+            &render_data,
+            scale,
+        )?;
 
         // Count solid regions for the plan
         let solid_region_count = {
