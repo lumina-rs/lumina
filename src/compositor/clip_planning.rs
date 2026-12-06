@@ -295,13 +295,13 @@ impl FilterLayer {
         viewport: (u32, u32),
         max_dim: u32,
         max_texels: u64,
-        is_foreign: impl Fn(crate::api::TextureId) -> bool,
+        texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
     ) -> Option<Self> {
         let region = group.filter.clone()?;
         let visible = visible_px(group.clip_rect, group.alpha_mask.as_ref(), scale, viewport);
         let target =
             RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim, max_texels);
-        let cache_key = layer_filter_cache_key(group, &region, target, scale, is_foreign);
+        let cache_key = layer_filter_cache_key(group, &region, target, scale, texture_stamp);
         Some(Self {
             region,
             target,
@@ -356,17 +356,11 @@ pub(super) fn layer_filter_cache_key(
     filter: &crate::layout::FilterRegion,
     target: RttCoordinateTransform,
     scale: f32,
-    is_foreign: impl Fn(crate::api::TextureId) -> bool,
+    texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
 ) -> Option<u64> {
+    use crate::backend::textures::TextureStamp;
     use std::hash::{Hash, Hasher};
 
-    if group
-        .quads
-        .iter()
-        .any(|q| q.style.shows_texture() && is_foreign(q.style.texture))
-    {
-        return None;
-    }
     let mut hasher = crate::hash::FastHasher::default();
 
     let [_, _, ow, oh] = filter.bounds;
@@ -382,6 +376,15 @@ pub(super) fn layer_filter_cache_key(
     let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
     group.quads.len().hash(&mut hasher);
     for q in &group.quads {
+        if q.style.shows_texture() {
+            match texture_stamp(q.style.texture) {
+                TextureStamp::Dynamic => return None,
+                TextureStamp::Versioned { id, generation } => {
+                    (id, generation).hash(&mut hasher);
+                }
+                TextureStamp::None => {}
+            }
+        }
         (q.position[0] - ox).to_bits().hash(&mut hasher);
         (q.position[1] - oy).to_bits().hash(&mut hasher);
         q.position[2].to_bits().hash(&mut hasher);
@@ -1291,7 +1294,7 @@ mod tests {
         };
         let key = |x: f32, opacity: f32| {
             super::FilterLayer::plan(&group(x, opacity), 2.0, (400, 300), 8192, u64::MAX, |_| {
-                false
+                crate::backend::textures::TextureStamp::None
             })
             .and_then(|layer| layer.cache_key)
         };
@@ -1324,8 +1327,10 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32| {
-            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, u64::MAX, |_| false)
-                .and_then(|layer| layer.cache_key)
+            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, u64::MAX, |_| {
+                crate::backend::textures::TextureStamp::None
+            })
+            .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.0), key(110.0));
     }
@@ -1343,9 +1348,18 @@ mod tests {
             quads: vec![Quad::new().size(40.0, 20.0), quad],
             ..Default::default()
         };
-        let is_foreign = |id: TextureId| id == foreign.texture();
+        let stamp = |id: TextureId| {
+            if id == foreign.texture() {
+                crate::backend::textures::TextureStamp::Dynamic
+            } else {
+                crate::backend::textures::TextureStamp::Versioned {
+                    id: id.0,
+                    generation: 1,
+                }
+            }
+        };
         let key = |group: &ClippedQuadGroup| {
-            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, u64::MAX, is_foreign)
+            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, u64::MAX, stamp)
                 .and_then(|layer| layer.cache_key)
         };
 

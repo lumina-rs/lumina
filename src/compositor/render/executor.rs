@@ -30,9 +30,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::cell::RefCell;
-#[cfg(feature = "text")]
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::backend::pipelines::{BlitCopyParams, FeedbackPassParams};
 use crate::compositor::Compositor;
@@ -40,7 +38,7 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::state::BlurCacheEntry;
 use crate::compositor::state::SortedRenderData;
-use crate::engine::DamageRegion;
+use crate::engine::PhysicalDamage;
 use crate::layout::Rect;
 
 #[cfg(feature = "text")]
@@ -70,30 +68,15 @@ pub(crate) struct ExecutionContext<'a> {
     pub texture: Option<&'a wgpu::BindGroup>,
     /// Optional texture manager for per-quad texture binding.
     pub textures: Option<&'a crate::backend::textures::TextureManager>,
-    /// Optional damage region for partial redraws.
-    ///
-    /// When provided, the executor propagates damage through the plan,
-    /// applying scissor rects to limit GPU work to damaged areas.
-    pub damage: Option<DamageRegion>,
-    /// Dynamic blit source rects for backdrop regions.
-    ///
-    /// When blitting Scene to RegionBlur targets, the executor reads the
-    /// source rect here, indexed by region, in place of the plan step's copy.
-    pub blit_source_rects: Vec<[f32; 4]>,
-    /// Per-region destination rect in the blur slot, indexed by region: where
-    /// the scene copy lands at 1:1.
-    pub blit_dest_rects: Vec<[f32; 4]>,
-    /// Dynamic physical rects for material composite (scissor position).
-    ///
-    /// Read in place of the plan step's copy; used as scissor rects during
-    /// composite rendering.
-    pub composite_physical_rects: Vec<[u32; 4]>,
-    /// Dynamic scissor rects for material composite (may include displacement padding).
-    pub composite_scissor_rects: Vec<[u32; 4]>,
-    /// Dynamic source rects for material composite UV mapping.
-    pub composite_source_rects: Vec<[f32; 4]>,
-    /// Dynamic corner radii for material composite.
-    pub composite_corner_radii: Vec<[f32; 4]>,
+    /// Optional physical damage region for `RenderTarget::Output` partial redraws.
+    /// `None` renders the full viewport.
+    pub output_damage: Option<PhysicalDamage>,
+    /// Optional physical damage region for `RenderTarget::Scene` (backdrop source)
+    /// partial redraws. `None` renders the full viewport.
+    pub scene_damage: Option<PhysicalDamage>,
+    /// Optional pre-evaluated set of backdrop region indices whose blur pool
+    /// slots are valid cache hits for this frame.
+    pub cached_blur_regions: Option<HashSet<usize>>,
     /// Occlusion tracker populated from sorted quads.
     ///
     /// Wrapped in `RefCell` because visibility queries require `&mut self`
@@ -140,17 +123,33 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
 
-        self.state.blur_results_in_a.clear();
+        // Collect per-region `(source_rect, dest_rect)` directly from the plan's Blit steps.
+        let mut region_blit_rects: HashMap<usize, ([f32; 4], [f32; 4])> = HashMap::new();
+        for step in &plan.steps {
+            if let RenderTarget::RegionBlur { region, .. } = step.target
+                && let Some(Effect::Blit {
+                    source_rect,
+                    dest_rect,
+                    ..
+                }) = &step.effect
+            {
+                region_blit_rects.insert(
+                    region,
+                    (
+                        source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                        dest_rect.unwrap_or([0.0; 4]),
+                    ),
+                );
+            }
+        }
 
         // Determine which blur regions can reuse cached results.
-        // A region's cache is valid when:
-        // 1. A cache entry exists with matching blur parameters and source rect
-        // 2. The frame has damage tracking (ctx.damage is Some)
-        // 3. The damage does not overlap the region's source area
-        let cached_regions = self.compute_cached_blur_regions(plan, ctx, width, height);
-
-        // Propagate damage through plan steps
-        let step_damages = self.propagate_damage(plan, ctx.damage, width, height);
+        let cached_regions = if let Some(ref precomputed) = ctx.cached_blur_regions {
+            precomputed.clone()
+        } else {
+            self.state.blur_results_in_a.clear();
+            self.compute_cached_blur_regions(plan, ctx, &region_blit_rects, width, height)
+        };
 
         // Track batch rendering state across steps
         #[cfg(feature = "text")]
@@ -163,21 +162,21 @@ impl Compositor {
         // shadow tinting; earlier steps get the dummy (solid fallback).
         let mut scene_captured = false;
 
-        for (step_idx, step) in plan.steps.iter().enumerate() {
+        for step in &plan.steps {
             // Skip Blit and Blur steps for regions with valid cached results
             if self.is_cached_blur_step(step, &cached_regions) {
                 continue;
             }
 
-            let step_damage = step_damages.get(step_idx).copied().flatten();
             self.execute_step(
                 device,
                 queue,
                 encoder,
                 output,
+                plan,
                 step,
                 ctx,
-                step_damage,
+                &region_blit_rects,
                 super::Viewport {
                     width,
                     height,
@@ -212,10 +211,12 @@ impl Compositor {
         &mut self,
         plan: &RenderPlan,
         ctx: &ExecutionContext,
+        region_blit_rects: &HashMap<usize, ([f32; 4], [f32; 4])>,
         viewport_width: u32,
         viewport_height: u32,
     ) -> HashSet<usize> {
         let mut cached = HashSet::new();
+        let active_scene_damage = ctx.scene_damage.or(ctx.output_damage);
 
         for step in &plan.steps {
             let Some(Effect::Blur {
@@ -234,38 +235,37 @@ impl Compositor {
             };
             let region_index = *region;
 
-            // Get the current blit source rect for this region
-            let Some(&source_rect) = ctx.blit_source_rects.get(region_index) else {
+            let Some(&(source_rect, dest_rect)) = region_blit_rects.get(&region_index) else {
                 continue;
             };
 
-            // Check cache entry
             let Some(entry) = self.state.blur_cache.get(&region_index) else {
                 continue;
             };
 
-            // Validate parameters match
-            let params_match = entry.algorithm == *algorithm
+            let params_match = entry.source_is_scene
+                && entry.algorithm == *algorithm
                 && (entry.radius - *radius).abs() < f32::EPSILON
                 && entry.filter_space == *filter_space
                 && entry.progressive == *progressive
                 && (entry.texel_scale - *texel_scale).abs() < f32::EPSILON
-                && entry.source_rect == source_rect;
+                && entry.source_rect == source_rect
+                && entry.dest_rect == dest_rect;
 
             if !params_match {
                 continue;
             }
 
-            // Validate no damage overlaps this region's source area
-            let source_undamaged = match &ctx.damage {
+            let source_undamaged = match active_scene_damage {
                 Some(damage) => {
-                    !damage.overlaps_uv_rect(source_rect, viewport_width, viewport_height)
+                    !damage
+                        .0
+                        .overlaps_uv_rect(source_rect, viewport_width, viewport_height)
                 }
-                None => false, // No damage tracking → must recompute
+                None => false,
             };
 
             if source_undamaged {
-                // Cache hit: populate blur_results_in_a from cache
                 self.state
                     .blur_results_in_a
                     .insert(region_index, entry.result_in_a);
@@ -305,75 +305,6 @@ impl Compositor {
         }
     }
 
-    /// Propagates damage through plan steps.
-    ///
-    /// Each effect type transforms the damage region:
-    /// - **Blur**: Expand by blur radius (blur samples neighbors)
-    /// - **MaterialComposite**: Intersect with region bounds
-    /// - **FeedbackTransform**: Expand by max warp distance
-    /// - **Blit**: Pass through unchanged
-    ///
-    /// Returns a vector of damage regions, one per step. `None` means full redraw.
-    fn propagate_damage(
-        &self,
-        plan: &RenderPlan,
-        input: Option<DamageRegion>,
-        viewport_width: u32,
-        viewport_height: u32,
-    ) -> Vec<Option<DamageRegion>> {
-        let Some(input) = input else {
-            // No damage tracking - full redraw for all steps
-            return vec![None; plan.steps.len()];
-        };
-
-        let mut damages = Vec::with_capacity(plan.steps.len());
-        let mut accumulated = input;
-        let scale = self.state.scale_factor;
-
-        for step in &plan.steps {
-            match &step.effect {
-                None => {
-                    // Content-only step: use current damage unchanged
-                    damages.push(Some(accumulated));
-                }
-                Some(Effect::Blur { radius, .. }) => {
-                    // Blur samples neighbors - expand damage by blur radius
-                    let physical_radius = *radius * scale;
-                    let expanded = accumulated.expand_f32(physical_radius);
-                    let clamped = expanded.clamp(viewport_width, viewport_height);
-                    damages.push(Some(clamped));
-                    accumulated = clamped;
-                }
-                Some(Effect::MaterialComposite { physical_rect, .. }) => {
-                    // Composite only affects region bounds - intersect damage
-                    let region_damage = accumulated.intersect_physical(*physical_rect);
-                    damages.push(region_damage);
-                    // This region is now potentially dirty in output
-                    if let Some(rd) = region_damage {
-                        accumulated = accumulated.union(&rd);
-                    }
-                }
-                Some(Effect::Blit { .. }) => {
-                    // Blit preserves damage 1:1
-                    damages.push(Some(accumulated));
-                }
-                Some(Effect::FeedbackTransform { config, .. }) => {
-                    // Feedback warps image - expand by max warp distance
-                    // The warp distance is in normalized UV units (0.0-1.0),
-                    // so we convert to physical pixels based on viewport size
-                    let warp_uv = config.max_warp_distance();
-                    let warp_pixels = warp_uv * (viewport_width.max(viewport_height) as f32);
-                    let expanded = accumulated.expand_f32(warp_pixels);
-                    let clamped = expanded.clamp(viewport_width, viewport_height);
-                    damages.push(Some(clamped));
-                    accumulated = clamped;
-                }
-            }
-        }
-
-        damages
-    }
-
     /// Executes a single render step.
     #[allow(clippy::too_many_arguments)]
     fn execute_step(
@@ -382,25 +313,24 @@ impl Compositor {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
+        plan: &RenderPlan,
         step: &RenderStep,
         ctx: &ExecutionContext,
-        damage: Option<DamageRegion>,
+        region_blit_rects: &HashMap<usize, ([f32; 4], [f32; 4])>,
         viewport: super::Viewport,
         scene_captured: bool,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
         #[cfg(feature = "text")] vibrant_range_idx: &mut usize,
     ) -> Result<(), CompositorError> {
         let scale = viewport.scale;
+        let (width, height) = (viewport.width, viewport.height);
+
         // =====================================================================
         // Occlusion culling: skip entire blur/composite steps for occluded regions
         // =====================================================================
-        // If this step targets a RegionBlur or is a MaterialComposite for a
-        // specific backdrop region, check if that region is fully covered by
-        // opaque foreground content. If so, the blur result will never be
-        // visible — skip the step entirely.
         if let Some(ref tracker_cell) = ctx.occlusion
             && let Some(region_idx) = Self::step_region_index(step)
-            && let Some(physical_rect) = ctx.composite_physical_rects.get(region_idx)
+            && let Some(physical_rect) = Self::plan_region_physical_rect(plan, region_idx)
         {
             let logical_rect = Rect::new(
                 physical_rect[0] as f32 / scale,
@@ -408,17 +338,11 @@ impl Compositor {
                 physical_rect[2] as f32 / scale,
                 physical_rect[3] as f32 / scale,
             );
-            // Use z_threshold=0 — any opaque quad above z=0 can
-            // occlude the backdrop region result.
-            // Backdrop composites render before foreground content,
-            // so any foreground occluder fully covers them.
             let z_threshold = ctx.sorted_data.layer_z_threshold() as i32;
             if tracker_cell
                 .borrow_mut()
                 .is_fully_occluded(&logical_rect, z_threshold)
             {
-                // For blur steps, record a default result so the
-                // MaterialComposite step doesn't error on missing blur.
                 if let Some(Effect::Blur { .. }) = &step.effect {
                     self.state.blur_results_in_a.insert(region_idx, true);
                 }
@@ -426,11 +350,57 @@ impl Compositor {
             }
         }
 
-        // wgpu debug group — visible in RenderDoc/Xcode GPU Debugger
+        // Resolve partial physical damage for this step's target, skipping empty targets
+        // and converting full-attachment `LoadOp::Clear` into a scissored clear on partial
+        // frames so undamaged pixels in persistent targets are preserved.
+        let target_damage = match step.target {
+            RenderTarget::Output => ctx.output_damage,
+            RenderTarget::Scene => ctx.scene_damage,
+            RenderTarget::Feedback(_) | RenderTarget::RegionBlur { .. } => None,
+        };
+
+        if let Some(dmg) = target_damage {
+            if dmg.is_empty() {
+                return Ok(());
+            }
+            if !dmg.is_full_viewport(width, height)
+                && let Some(Effect::MaterialComposite { scissor_rect, .. }) = &step.effect
+                && dmg.intersect_rect(*scissor_rect).is_none()
+            {
+                return Ok(());
+            }
+        }
+
+        let partial_scissor = target_damage.and_then(|dmg| {
+            if dmg.is_full_viewport(width, height) {
+                None
+            } else {
+                Some(dmg.rect_array())
+            }
+        });
+
         let step_label = format!("lumina::step::{}", step.target.debug_label());
         encoder.push_debug_group(&step_label);
 
         let target_view = self.resolve_target(&step.target, output)?;
+
+        let mut effective_load_op = step.load_op;
+        if let (Some(sc_rect), LoadOp::Clear(color)) = (partial_scissor, step.load_op) {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources.blit_pipeline.encode_scissored_clear(
+                encoder,
+                device,
+                &target_view,
+                color,
+                sc_rect,
+                width,
+                height,
+            );
+            effective_load_op = LoadOp::Load;
+        }
 
         if let Some(ref selector) = step.content {
             self.render_content(
@@ -441,8 +411,8 @@ impl Compositor {
                 &step.target,
                 ctx,
                 selector,
-                step.load_op,
-                damage,
+                effective_load_op,
+                partial_scissor,
                 viewport,
                 scene_captured,
                 #[cfg(feature = "text")]
@@ -462,8 +432,9 @@ impl Compositor {
                 effect,
                 &step.target,
                 ctx,
-                step.load_op,
-                damage,
+                region_blit_rects,
+                effective_load_op,
+                partial_scissor,
                 viewport,
             )?;
         }
@@ -471,7 +442,7 @@ impl Compositor {
         // Handle case where step has neither content nor effect (just clear)
         if step.content.is_none()
             && step.effect.is_none()
-            && let LoadOp::Clear(color) = step.load_op
+            && let LoadOp::Clear(color) = effective_load_op
         {
             self.clear_target(encoder, &target_view, color)?;
         }
@@ -546,7 +517,7 @@ impl Compositor {
         ctx: &ExecutionContext,
         selector: &super::ContentSelector,
         load_op: LoadOp,
-        damage: Option<DamageRegion>,
+        scissor_rect: Option<[u32; 4]>,
         viewport: super::Viewport,
         scene_captured: bool,
         #[cfg(feature = "text")] text_range_idx: &mut usize,
@@ -577,6 +548,16 @@ impl Compositor {
                     color
                 } else {
                     wgpu::Color::TRANSPARENT
+                };
+
+                let clamped_scissor = match scissor_rect {
+                    Some([x, y, w, h]) => {
+                        match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
+                            Some(sc) => Some(sc),
+                            None => return Ok(()),
+                        }
+                    }
+                    None => None,
                 };
 
                 #[cfg(feature = "gpu-profiler")]
@@ -618,6 +599,9 @@ impl Compositor {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                if let Some((cx, cy, cw, ch)) = clamped_scissor {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                }
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(
                     0,
@@ -736,7 +720,7 @@ impl Compositor {
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
-                            damage,
+                            scissor_rect,
                             super::Viewport {
                                 width,
                                 height,
@@ -785,6 +769,7 @@ impl Compositor {
                                     is_first,
                                     width,
                                     height,
+                                    scissor_rect,
                                 )?;
                             }
                             is_first = false;
@@ -826,6 +811,7 @@ impl Compositor {
                                     is_first,
                                     width,
                                     height,
+                                    scissor_rect,
                                 )?;
                             }
                             is_first = false;
@@ -865,6 +851,7 @@ impl Compositor {
                                 is_first,
                                 width,
                                 height,
+                                scissor_rect,
                             )?;
                         }
                         is_first = false;
@@ -917,6 +904,7 @@ impl Compositor {
                                     width,
                                     height,
                                     [0.0, 0.0],
+                                    scissor_rect,
                                 )?;
                             }
                             is_first = false;
@@ -945,9 +933,10 @@ impl Compositor {
         target: &wgpu::TextureView,
         effect: &Effect,
         step_target: &RenderTarget,
-        ctx: &ExecutionContext,
+        _ctx: &ExecutionContext,
+        region_blit_rects: &HashMap<usize, ([f32; 4], [f32; 4])>,
         load_op: LoadOp,
-        damage: Option<DamageRegion>,
+        scissor_rect: Option<[u32; 4]>,
         viewport: super::Viewport,
     ) -> Result<(), CompositorError> {
         let super::Viewport { width, height, .. } = viewport;
@@ -979,6 +968,7 @@ impl Compositor {
             Effect::Blit {
                 source,
                 source_rect,
+                dest_rect,
             } => {
                 let source_view = self.resolve_target(source, output)?;
                 let resources = self
@@ -986,38 +976,19 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
 
-                // Convert damage to scissor rect if provided
-                let scissor_rect = damage.and_then(|d| {
-                    // Skip scissor if damage covers full viewport
-                    if d.is_full_viewport(width, height) {
-                        None
-                    } else {
-                        let (x, y, w, h) = d.as_scissor_rect();
-                        crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
-                            .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch])
-                    }
-                });
-
-                // RegionBlur targets read the context's source rect.
-                let effective_source_rect = match step_target {
-                    RenderTarget::RegionBlur { region, .. } => {
-                        // Use fresh source_rect from context if available
-                        ctx.blit_source_rects.get(*region).copied()
-                    }
-                    _ => *source_rect,
-                };
-
-                // A region capture is placed 1:1 inside its blur slot, so the
-                // copy's viewport is the slot, not the frame.
-                let (dest_rect, viewport) = match step_target {
-                    RenderTarget::RegionBlur { region, .. } => {
+                let blit_viewport = match step_target {
+                    RenderTarget::RegionBlur { .. } => {
                         let pool = resources
                             .region_blur_pool
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        (ctx.blit_dest_rects.get(*region).copied(), pool.size())
+                        pool.size()
                     }
-                    _ => (None, (width, height)),
+                    _ => (width, height),
+                };
+                let blit_scissor = match step_target {
+                    RenderTarget::RegionBlur { .. } => None,
+                    _ => scissor_rect,
                 };
                 let clear = matches!(load_op, LoadOp::Clear(_));
                 resources.blit_pipeline.encode_copy_isolated(
@@ -1027,14 +998,15 @@ impl Compositor {
                     &BlitCopyParams {
                         source: &source_view,
                         target,
-                        viewport_width: viewport.0,
-                        viewport_height: viewport.1,
+                        viewport_width: blit_viewport.0,
+                        viewport_height: blit_viewport.1,
                         tint: [1.0, 1.0, 1.0, 1.0],
                         clear,
-                        scissor_rect,
-                        source_rect: effective_source_rect,
+                        scissor_rect: blit_scissor,
+                        source_rect: *source_rect,
                         corner_radii: [0.0; 4],
-                        dest_rect,
+                        sdf_clip_rect: None,
+                        dest_rect: *dest_rect,
                     },
                 );
             }
@@ -1046,7 +1018,6 @@ impl Compositor {
                 progressive,
                 texel_scale,
             } => {
-                // Extract region index from source (must be a RegionBlur target)
                 let region_index = match source {
                     RenderTarget::RegionBlur { region, .. } => *region,
                     _ => {
@@ -1056,7 +1027,6 @@ impl Compositor {
                     }
                 };
 
-                // Get blur pool and dimensions
                 let resources = self
                     .resources
                     .as_ref()
@@ -1084,17 +1054,14 @@ impl Compositor {
                     &mut self.state.fidelity,
                 )?;
 
-                // Track which buffer has the result for this region
                 self.state
                     .blur_results_in_a
                     .insert(region_index, result_in_a);
 
-                // Update blur cache for next frame
-                let cache_source_rect = ctx
-                    .blit_source_rects
-                    .get(region_index)
+                let (cache_source_rect, cache_dest_rect) = region_blit_rects
+                    .get(&region_index)
                     .copied()
-                    .unwrap_or([0.0; 4]);
+                    .unwrap_or(([0.0; 4], [0.0; 4]));
                 self.state.blur_cache.insert(
                     region_index,
                     BlurCacheEntry {
@@ -1103,8 +1070,12 @@ impl Compositor {
                         radius: *radius,
                         filter_space: *filter_space,
                         source_rect: cache_source_rect,
+                        dest_rect: cache_dest_rect,
                         progressive: *progressive,
                         texel_scale: *texel_scale,
+                        source_is_scene: false,
+                        scene_item_cut: 0,
+                        generation: self.frame_number,
                     },
                 );
             }
@@ -1114,11 +1085,9 @@ impl Compositor {
                 physical_rect,
                 corner_radii,
                 source_rect,
-                scissor_rect,
+                scissor_rect: region_scissor,
                 adaptive,
             } => {
-                // Get which blur buffer has the result for this region
-                // Explicit error if no blur was executed for this region
                 let blur_result_in_a = self
                     .state
                     .blur_results_in_a
@@ -1132,7 +1101,6 @@ impl Compositor {
                         ))
                     })?;
 
-                // Get the validated RegionIndex for this region
                 let validated_index = self
                     .state
                     .region_indices
@@ -1146,27 +1114,25 @@ impl Compositor {
                         ))
                     })?;
 
-                // Use dynamic position data if available (region may have moved since plan was cached)
-                let effective_physical_rect = ctx
-                    .composite_physical_rects
-                    .get(*region_index)
-                    .copied()
-                    .unwrap_or(*physical_rect);
-                let effective_scissor_rect = ctx
-                    .composite_scissor_rects
-                    .get(*region_index)
-                    .copied()
-                    .unwrap_or(*scissor_rect);
-                let effective_source_rect = ctx
-                    .composite_source_rects
-                    .get(*region_index)
-                    .copied()
-                    .unwrap_or(*source_rect);
-                let effective_corner_radii = ctx
-                    .composite_corner_radii
-                    .get(*region_index)
-                    .copied()
-                    .unwrap_or(*corner_radii);
+                let effective_scissor_rect = match scissor_rect {
+                    Some(dmg_rect) => {
+                        match crate::engine::PhysicalDamage(crate::engine::DamageRegion::new(
+                            dmg_rect[0],
+                            dmg_rect[1],
+                            dmg_rect[2],
+                            dmg_rect[3],
+                        ))
+                        .intersect_rect(*region_scissor)
+                        {
+                            Some(inter) => inter,
+                            None => return Ok(()),
+                        }
+                    }
+                    None => *region_scissor,
+                };
+                let effective_physical_rect = *physical_rect;
+                let effective_source_rect = *source_rect;
+                let effective_corner_radii = *corner_radii;
 
                 if *adaptive {
                     // Adaptive path: use temporal composite with history blending
@@ -1275,6 +1241,17 @@ impl Compositor {
             Some(Effect::MaterialComposite { region_index, .. }) => Some(*region_index),
             _ => None,
         }
+    }
+
+    fn plan_region_physical_rect(plan: &RenderPlan, region_idx: usize) -> Option<[u32; 4]> {
+        plan.steps.iter().find_map(|s| match &s.effect {
+            Some(Effect::MaterialComposite {
+                region_index,
+                physical_rect,
+                ..
+            }) if *region_index == region_idx => Some(*physical_rect),
+            _ => None,
+        })
     }
 
     /// Computes the axis-aligned bounding box of a quad batch.
@@ -1476,6 +1453,7 @@ mod tests {
                 effect: Some(Effect::Blit {
                     source: RenderTarget::Scene,
                     source_rect: None,
+                    dest_rect: None,
                 }),
                 load_op: LoadOp::Clear(wgpu::Color::BLACK),
             }],
@@ -1651,6 +1629,7 @@ mod tests {
                             buffer: 0,
                         },
                         source_rect: None,
+                        dest_rect: None,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -1830,6 +1809,7 @@ mod tests {
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.1, 0.1, 0.8, 0.8]),
+                        dest_rect: None,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },
@@ -1886,8 +1866,12 @@ mod tests {
             radius,
             filter_space,
             source_rect,
+            dest_rect: [0.0; 4],
             progressive: None,
             texel_scale: 1.0,
+            source_is_scene: true,
+            scene_item_cut: 0,
+            generation: 1,
         }
     }
 
@@ -2010,6 +1994,7 @@ mod tests {
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.0, 0.0, 0.5, 0.5]),
+                        dest_rect: None,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },
@@ -2044,6 +2029,7 @@ mod tests {
                     effect: Some(Effect::Blit {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.5, 0.5, 0.5, 0.5]),
+                        dest_rect: None,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },

@@ -1,0 +1,1454 @@
+//! Frame damage planning and backdrop blur cache classification for the clipped render path.
+//!
+//! Walks the prepared [`ClippedGroupRange`]s, scroll container RTTs/blits,
+//! text bands, edit decorations, and transition screens in exact paint order to:
+//! 1. Sub-diff re-rendered scroll container RTTs when their scroll offset and
+//!    origin are unchanged, so widget hover/caret updates inside a cached
+//!    `ScrollView` damage only that widget's bounds rather than the whole
+//!    container,
+//! 2. Classify every scene-sourced backdrop blur slot as a cache hit or miss
+//!    against the prefix damage strictly preceding it (`BlurCacheEntry::scene_item_cut`),
+//!    expanding total frame damage by `S_R` on misses so `clipped_scene_target`
+//!    holds freshly rendered pre-backdrop strata across the entire capture halo,
+//! 3. Produce the finalized [`ClippedDamagePlan`] driving scissored partial
+//!    clears and pass skipping across `render_clipped_quads`.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use crate::backend::pipelines::shader_time;
+use crate::backend::textures::TextureManager;
+use crate::compositor::Compositor;
+use crate::compositor::clip_planning::{
+    BandText, ClippedGroupRange, ClippedTextPlan, FilterLayer, PhaseCuts, Stratum,
+};
+#[cfg(feature = "text")]
+use crate::compositor::clip_planning::{GlyphLane, GlyphRun, TextRun};
+#[cfg(feature = "text-sdf")]
+use crate::compositor::damage::sdf_glyph_painted_item;
+use crate::compositor::damage::{
+    ItemHashContext, PaintedItem, backdrop_composite_hash, composite_painted_item,
+    diff_painted_items, hash_f32_slice, quad_painted_item,
+};
+#[cfg(feature = "text")]
+use crate::compositor::damage::{
+    plain_glyph_painted_item, styled_glyph_painted_item, vibrant_glyph_painted_item,
+};
+use crate::compositor::error::CompositorError;
+use crate::compositor::region_blur_pool::{ExpandedRect, SlotPlacement};
+use crate::compositor::render::backdrop_subpass::{
+    MaskWindow, compute_composite_geometry, intersect_scissor, isolation_extent, slot_placement,
+};
+use crate::compositor::request::ScreenComposite;
+use crate::compositor::resources::ViewTreeTarget;
+use crate::compositor::screen_snapshot::SnapshotKey;
+use crate::engine::{DamageRegion, DamageTracker, PhysicalDamage};
+use crate::hash::FastHasher;
+
+/// Tag bytes distinguishing `composite_painted_item` producers in paint order.
+const TAG_BACKDROP_COMPOSITE: u8 = 0x30;
+const TAG_FILTER_LAYER: u8 = 0x31;
+const TAG_ISOLATED_SUM: u8 = 0x32;
+const TAG_SCREEN_COMPOSITE: u8 = 0x33;
+const TAG_SCROLL_BLIT: u8 = 0x34;
+
+/// Damage and backdrop-cache plan for a single `render_clipped_quads` frame.
+pub(super) struct ClippedDamagePlan {
+    /// Physical region of `clipped_scene_target` that must be cleared and redrawn.
+    pub(super) scene_damage: PhysicalDamage,
+    /// `RegionBlurPool` slot indices whose blurred textures can be reused without
+    /// re-running their Blit + Blur passes.
+    pub(super) cached_blur_slots: HashSet<usize>,
+    /// Scene `PaintedItem` cut index strictly preceding each scene-sourced backdrop slot.
+    pub(super) scene_item_cuts: HashMap<usize, usize>,
+}
+
+/// Shared, `Copy` handle passed to clipped render arms so they can forward
+/// blur-cache hits, cut indices, and partial scene scissors into
+/// [`run_backdrop_sub_pass`](crate::compositor::render::backdrop_subpass::run_backdrop_sub_pass)
+/// without holding a borrow on `Compositor`.
+#[derive(Clone, Copy)]
+pub(in crate::compositor) struct ClippedBackdropCache<'a> {
+    pub(super) precomputed_hits: &'a HashSet<usize>,
+    pub(super) scene_item_cuts: &'a HashMap<usize, usize>,
+    pub(super) scene_damage_scissor: Option<PhysicalDamage>,
+}
+
+/// Resolved transition-screen target tuple shared with `record_clipped_quads`.
+pub(super) type PlannedScreenTarget<'a> = (
+    &'a ScreenComposite,
+    [f32; 2],
+    (u32, u32),
+    std::sync::Arc<ViewTreeTarget>,
+    bool,
+    SnapshotKey,
+);
+
+/// Mutable state threaded through the paint-order walk while building a [`ClippedDamagePlan`].
+struct PlanWalkState {
+    cached_blur_slots: HashSet<usize>,
+    scene_item_cuts: HashMap<usize, usize>,
+    miss_expanded_rects: Vec<DamageRegion>,
+    blur_hits: u32,
+    blur_misses: u32,
+}
+
+impl Compositor {
+    /// Plans physical scene damage and backdrop blur cache hits for `record_clipped_quads`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_clipped_damage(
+        &mut self,
+        clear_color: Option<wgpu::Color>,
+        time: f64,
+        textures: Option<&TextureManager>,
+        group_ranges: &[ClippedGroupRange],
+        text_plan: &ClippedTextPlan,
+        phase_cuts: &PhaseCuts,
+        needs_stencil: bool,
+        edit_quad_start: u32,
+        edit_quad_count: u32,
+        scroll_keys: &[String],
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        scroll_rtt_targets: &[(String, std::sync::Arc<ViewTreeTarget>, [f32; 2])],
+        screen_targets: &[PlannedScreenTarget<'_>],
+        num_screen_layers: usize,
+        has_shared_phase: bool,
+        num_overlays: usize,
+    ) -> Result<ClippedDamagePlan, CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        let shader_time_bits = shader_time(time).to_bits();
+
+        // `clear_color: None` overlays directly onto whatever `clipped_scene_target`
+        // already holds (`LoadOp::Load`), so run all passes un-scissored and mark
+        // persistent scene state invalid for the next cleared frame.
+        let Some(wgpu_clear) = clear_color else {
+            self.state.scene_damage.invalidate_persistent_targets();
+            let full = PhysicalDamage::full(width, height);
+            self.state
+                .scene_damage
+                .record_explicit_frame(full, (width, height), 0, 0);
+            return Ok(ClippedDamagePlan {
+                scene_damage: full,
+                cached_blur_slots: HashSet::new(),
+                scene_item_cuts: HashMap::new(),
+            });
+        };
+
+        // Update scroll container RTT item lists and compute sub-container dirty
+        // rects for containers re-rendering in place at unchanged scroll offsets.
+        let scroll_in_place_damage = self.plan_scroll_rtt_damage(
+            shader_time_bits,
+            textures,
+            group_ranges,
+            text_plan,
+            phase_cuts,
+            needs_stencil,
+            scroll_containers,
+            scroll_rtt_targets,
+        )?;
+
+        let globals = self.scene_frame_globals(wgpu_clear, true);
+        self.state.scene_damage.begin_frame(globals);
+
+        let placement_opt = self
+            .resources
+            .as_ref()
+            .and_then(|res| slot_placement(res, scale).ok());
+        let max_texture_dim = self.max_texture_side();
+
+        let mut walk = PlanWalkState {
+            cached_blur_slots: HashSet::new(),
+            scene_item_cuts: HashMap::new(),
+            miss_expanded_rects: Vec::new(),
+            blur_hits: 0,
+            blur_misses: 0,
+        };
+
+        // Phase 0a: band-0 main tree quads.
+        self.push_clipped_group_items(
+            shader_time_bits,
+            textures,
+            group_ranges,
+            needs_stencil,
+            placement_opt,
+            max_texture_dim,
+            &mut walk,
+            |gr| {
+                gr.overlay_index.is_none()
+                    && gr.screen_layer.is_none()
+                    && !gr.shared_element
+                    && gr.scroll_container_key.is_none()
+                    && gr.z_band == 0
+            },
+        )?;
+
+        // Phase 0c: band-0 scroll container blits + main text band 0.
+        let container_band = |key: &str| -> u32 {
+            scroll_containers
+                .iter()
+                .find(|sc| sc.key == key)
+                .map(|sc| crate::compositor::z_band::band_of(&phase_cuts.main, sc.z))
+                .unwrap_or(0)
+        };
+        let fresh_scroll_keys: HashSet<&str> = scroll_rtt_targets
+            .iter()
+            .map(|(k, _, _)| k.as_str())
+            .collect();
+
+        self.push_scroll_blit_items(
+            scroll_keys.iter().filter(|k| container_band(k) == 0),
+            scroll_containers,
+            &fresh_scroll_keys,
+            &scroll_in_place_damage,
+            scale,
+            (width, height),
+        );
+        self.push_band_text_items(&text_plan.bands[0][0], (width, height))?;
+
+        // Main z-bands above 0.
+        for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
+            self.push_clipped_group_items(
+                shader_time_bits,
+                textures,
+                group_ranges,
+                needs_stencil,
+                placement_opt,
+                max_texture_dim,
+                &mut walk,
+                |gr| {
+                    gr.overlay_index.is_none()
+                        && gr.screen_layer.is_none()
+                        && !gr.shared_element
+                        && gr.scroll_container_key.is_none()
+                        && gr.z_band == band_marker
+                },
+            )?;
+            self.push_scroll_blit_items(
+                scroll_keys
+                    .iter()
+                    .filter(|k| container_band(k) == band_marker),
+                scroll_containers,
+                &fresh_scroll_keys,
+                &scroll_in_place_damage,
+                scale,
+                (width, height),
+            );
+            self.push_band_text_items(band_text, (width, height))?;
+        }
+
+        // Post-text edit decoration quads (caret, selection).
+        if edit_quad_count > 0 {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let item_ctx = ItemHashContext {
+                resources,
+                textures,
+                has_custom_texture_bind_group: false,
+                viewport: (width, height),
+                scale_factor: scale,
+                debug_mode: self.state.debug_mode,
+                cursor_xy_bits: None,
+                shader_time_bits,
+                frame_number: self.frame_number,
+            };
+            let start = edit_quad_start as usize;
+            let end = (start + edit_quad_count as usize).min(self.state.scaled_quad_buffer.len());
+            for inst in &self.state.scaled_quad_buffer[start..end] {
+                let item = quad_painted_item(inst, &item_ctx, None);
+                self.state.scene_damage.push_item(item);
+            }
+        }
+
+        // Screen-transition composites.
+        for (composite, _, _, _, _, key) in screen_targets {
+            let dx = (composite.dest_rect[0] * scale).round();
+            let dy = (composite.dest_rect[1] * scale).round();
+            let dw = composite.dest_rect[2] * scale;
+            let dh = composite.dest_rect[3] * scale;
+            let bounds =
+                DamageRegion::from_f32_bounds(dx, dy, dx + dw, dy + dh).clamp(width, height);
+            let mut h = FastHasher::default();
+            composite.layer.hash(&mut h);
+            key.physical_size.hash(&mut h);
+            hash_f32_slice(&mut h, &[dx, dy, dw, dh, composite.opacity]);
+            if composite.cacheable {
+                key.content.hash(&mut h);
+            } else {
+                self.frame_number.hash(&mut h);
+            }
+            self.state.scene_damage.push_item(composite_painted_item(
+                TAG_SCREEN_COMPOSITE,
+                h.finish(),
+                bounds,
+            ));
+        }
+
+        // Shared-element morph phase.
+        if has_shared_phase {
+            let phase = 1 + num_screen_layers;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                self.push_clipped_group_items(
+                    shader_time_bits,
+                    textures,
+                    group_ranges,
+                    needs_stencil,
+                    placement_opt,
+                    max_texture_dim,
+                    &mut walk,
+                    |gr| gr.shared_element && gr.z_band == band_marker,
+                )?;
+                self.push_band_text_items(band_text, (width, height))?;
+            }
+        }
+
+        // Overlay phases.
+        for overlay_idx in 0..num_overlays {
+            let phase = 1 + num_screen_layers + usize::from(has_shared_phase) + overlay_idx;
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                self.push_clipped_group_items(
+                    shader_time_bits,
+                    textures,
+                    group_ranges,
+                    needs_stencil,
+                    placement_opt,
+                    max_texture_dim,
+                    &mut walk,
+                    |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
+                )?;
+                self.push_band_text_items(band_text, (width, height))?;
+            }
+        }
+
+        let mut scene_damage = self.state.scene_damage.finish_items();
+        for miss_rect in walk.miss_expanded_rects {
+            scene_damage = self.state.scene_damage.expand_frame_damage(miss_rect);
+        }
+
+        self.state.scene_damage.record_stats_and_clear(
+            scene_damage,
+            (width, height),
+            walk.blur_hits,
+            walk.blur_misses,
+        );
+
+        Ok(ClippedDamagePlan {
+            scene_damage,
+            cached_blur_slots: walk.cached_blur_slots,
+            scene_item_cuts: walk.scene_item_cuts,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_scroll_rtt_damage(
+        &mut self,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        group_ranges: &[ClippedGroupRange],
+        text_plan: &ClippedTextPlan,
+        phase_cuts: &PhaseCuts,
+        needs_stencil: bool,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        scroll_rtt_targets: &[(String, std::sync::Arc<ViewTreeTarget>, [f32; 2])],
+    ) -> Result<HashMap<String, DamageRegion>, CompositorError> {
+        let mut in_place_damage = HashMap::new();
+        if scroll_rtt_targets.is_empty() {
+            return Ok(in_place_damage);
+        }
+
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        let frame_number = self.frame_number;
+
+        for (key, target, origin) in scroll_rtt_targets {
+            let mut new_items: Vec<PaintedItem> = Vec::new();
+            let mut has_complex_arm = false;
+
+            let rtt_bounds = DamageRegion::from_f32_bounds(
+                origin[0],
+                origin[1],
+                origin[0] + target.width as f32,
+                origin[1] + target.height as f32,
+            )
+            .clamp(width, height);
+
+            let container_text_bands = text_plan
+                .scroll
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, bands)| bands.as_slice())
+                .unwrap_or(&[]);
+            let num_bands = container_text_bands
+                .len()
+                .max(phase_cuts.scroll.get(key).map(|c| c.len() + 1).unwrap_or(1));
+
+            for band in 0..num_bands {
+                let band_marker = band as u32;
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let item_ctx = ItemHashContext {
+                    resources,
+                    textures,
+                    has_custom_texture_bind_group: false,
+                    viewport: (width, height),
+                    scale_factor: scale,
+                    debug_mode: self.state.debug_mode,
+                    cursor_xy_bits: None,
+                    shader_time_bits,
+                    frame_number,
+                };
+
+                for gr in group_ranges {
+                    if gr.scroll_container_key.as_deref() != Some(key.as_str())
+                        || gr.z_band != band_marker
+                    {
+                        continue;
+                    }
+                    if gr.has_backdrop() || gr.filter.is_some() || gr.isolated_layer.is_some() {
+                        has_complex_arm = true;
+                        break;
+                    }
+                    let extra_hash = if gr.has_stencil {
+                        if !needs_stencil || gr.stencil_count == 0 {
+                            continue;
+                        }
+                        Some(self.hash_stencil_shapes(gr, &item_ctx))
+                    } else {
+                        gr.alpha_mask.as_ref().map(|mask| {
+                            (
+                                hash_alpha_mask(mask),
+                                DamageRegion::from_f32_bounds(
+                                    mask.bounds[0] * scale,
+                                    mask.bounds[1] * scale,
+                                    (mask.bounds[0] + mask.bounds[2]) * scale,
+                                    (mask.bounds[1] + mask.bounds[3]) * scale,
+                                )
+                                .clamp(width, height),
+                            )
+                        })
+                    };
+
+                    let start = gr.content_start() as usize;
+                    let end = (start + gr.content_count() as usize)
+                        .min(self.state.scaled_quad_buffer.len());
+                    for inst in &self.state.scaled_quad_buffer[start..end] {
+                        let mut item = quad_painted_item(inst, &item_ctx, None);
+                        if let Some((clip_fp, ref clip_bounds)) = extra_hash {
+                            item = fold_clip_into_item(item, clip_fp, clip_bounds);
+                        }
+                        item.bounds = item
+                            .bounds
+                            .intersection(&rtt_bounds)
+                            .unwrap_or_else(DamageRegion::empty);
+                        if !item.bounds.is_empty() {
+                            new_items.push(item);
+                        }
+                    }
+                }
+
+                #[cfg(feature = "text")]
+                if !has_complex_arm
+                    && let Some(band_text) = container_text_bands.get(band)
+                    && self.collect_band_text_items_into(
+                        band_text,
+                        (width, height),
+                        &rtt_bounds,
+                        &mut new_items,
+                    )?
+                {
+                    has_complex_arm = true;
+                }
+            }
+
+            let info = scroll_containers.iter().find(|sc| sc.key == *key);
+            let entry = self.content_layer_cache.get_or_create(key);
+            let same_placement = info.is_some_and(|sc| {
+                entry.target.is_some()
+                    && entry.rendered_offset == sc.offset
+                    && entry.rendered_bounds_origin == (sc.bounds[0], sc.bounds[1])
+                    && entry.coverage == sc.overscan
+            });
+
+            if !has_complex_arm && same_placement && !entry.rtt_items.is_empty() {
+                let mut sub_tracker = DamageTracker::new(width, height);
+                sub_tracker.clear();
+                let mut scratch = Vec::new();
+                diff_painted_items(&entry.rtt_items, &new_items, &mut sub_tracker, &mut scratch);
+                if entry.rtt_generation == 0 {
+                    entry.rtt_generation = 1;
+                }
+                let dirty = if sub_tracker.is_clean() {
+                    DamageRegion::empty()
+                } else {
+                    sub_tracker.frame_damage().expand(1).clamp(width, height)
+                };
+                in_place_damage.insert(key.clone(), dirty);
+            } else {
+                entry.rtt_generation = frame_number;
+            }
+            entry.rtt_items = new_items;
+        }
+
+        Ok(in_place_damage)
+    }
+
+    fn push_scroll_blit_items<'k>(
+        &mut self,
+        keys: impl Iterator<Item = &'k String>,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        fresh_scroll_keys: &HashSet<&str>,
+        scroll_in_place_damage: &HashMap<String, DamageRegion>,
+        scale: f32,
+        (width, height): (u32, u32),
+    ) {
+        for key in keys {
+            let Some(info) = scroll_containers.iter().find(|sc| sc.key == *key) else {
+                continue;
+            };
+            let Some(entry) = self.content_layer_cache.get(key) else {
+                continue;
+            };
+            // A container is blitted in Phase 0c iff it already has a target OR
+            // Phase 0b is about to assign one.
+            let is_fresh = fresh_scroll_keys.contains(key.as_str());
+            if entry.target.is_none() && !is_fresh {
+                continue;
+            }
+
+            let [cx, cy, cw, ch] = info.clip;
+            let px = cx * scale;
+            let py = cy * scale;
+            let pw = cw * scale;
+            let ph = ch * scale;
+            let dest_bounds =
+                DamageRegion::from_f32_bounds(px, py, px + pw, py + ph).clamp(width, height);
+            if dest_bounds.is_empty() {
+                continue;
+            }
+
+            // Reconstruct the exact source window Phase 0c's `blit_scroll_containers`
+            // will sample after Phase 0b calls `entry.mark_rendered(...)`.
+            let src = if is_fresh {
+                let origin_x = ((info.bounds[0] - info.overscan[0]) * scale).floor();
+                let origin_y = ((info.bounds[1] - info.overscan[1]) * scale).floor();
+                [px - origin_x, py - origin_y, pw, ph]
+            } else {
+                entry.blit_source_window(
+                    info.offset,
+                    [px, py, pw, ph],
+                    (info.bounds[0], info.bounds[1]),
+                    scale,
+                )
+            };
+
+            let mut h = FastHasher::default();
+            key.hash(&mut h);
+            entry.rtt_generation.hash(&mut h);
+            hash_f32_slice(&mut h, &src);
+            hash_f32_slice(&mut h, &[px, py, pw, ph]);
+
+            self.state.scene_damage.push_item(composite_painted_item(
+                TAG_SCROLL_BLIT,
+                h.finish(),
+                dest_bounds,
+            ));
+
+            if let Some(sub_dirty) = scroll_in_place_damage.get(key)
+                && let Some(clipped) = sub_dirty.intersection(&dest_bounds)
+            {
+                self.state.scene_damage.push_transient_damage(clipped);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_clipped_group_items(
+        &mut self,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        group_ranges: &[ClippedGroupRange],
+        needs_stencil: bool,
+        placement: Option<SlotPlacement>,
+        max_texture_dim: u32,
+        walk: &mut PlanWalkState,
+        filter: impl Fn(&ClippedGroupRange) -> bool,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        let mut open_sum: Option<(u64, FastHasher)> = None;
+
+        for gr in group_ranges {
+            if !filter(gr) {
+                continue;
+            }
+
+            if let Some(layer) = gr.isolated_layer.as_ref() {
+                let mut sum_hasher = match open_sum.take() {
+                    Some((sum_id, h)) if sum_id == layer.sum => h,
+                    _ => FastHasher::default(),
+                };
+                self.hash_isolated_layer_member(
+                    gr,
+                    layer,
+                    shader_time_bits,
+                    textures,
+                    &mut sum_hasher,
+                )?;
+                if layer.last {
+                    let bounds = isolated_layer_composite_bounds(
+                        layer,
+                        scale,
+                        max_texture_dim,
+                        (width, height),
+                    );
+                    self.state.scene_damage.push_item(composite_painted_item(
+                        TAG_ISOLATED_SUM,
+                        sum_hasher.finish(),
+                        bounds,
+                    ));
+                } else {
+                    open_sum = Some((layer.sum, sum_hasher));
+                }
+                continue;
+            }
+
+            if let Some(filter_layer) = gr.filter.as_ref() {
+                self.push_filter_layer_item(
+                    gr,
+                    filter_layer,
+                    shader_time_bits,
+                    textures,
+                    placement,
+                    walk,
+                )?;
+                continue;
+            }
+
+            if gr.has_stencil {
+                if !needs_stencil || gr.stencil_count == 0 {
+                    continue;
+                }
+                let (stencil_fp, stencil_bounds) = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let item_ctx = ItemHashContext {
+                        resources,
+                        textures,
+                        has_custom_texture_bind_group: false,
+                        viewport: (width, height),
+                        scale_factor: scale,
+                        debug_mode: self.state.debug_mode,
+                        cursor_xy_bits: None,
+                        shader_time_bits,
+                        frame_number: self.frame_number,
+                    };
+                    self.hash_stencil_shapes(gr, &item_ctx)
+                };
+                self.push_strata_items(
+                    &gr.strata,
+                    gr.clip_rect,
+                    Some((stencil_fp, stencil_bounds)),
+                    shader_time_bits,
+                    textures,
+                    placement,
+                    walk,
+                )?;
+                continue;
+            }
+
+            if gr.has_alpha_mask {
+                let Some(mask) = gr.alpha_mask.as_ref() else {
+                    continue;
+                };
+                let mask_w = (mask.bounds[2] * scale).ceil() as u32;
+                let mask_h = (mask.bounds[3] * scale).ceil() as u32;
+                if gr.content_count() == 0 || mask_w == 0 || mask_h == 0 {
+                    continue;
+                }
+                let window =
+                    MaskWindow::new(mask.bounds, scale, [0.0, 0.0, width as f32, height as f32]);
+                let mask_bounds = DamageRegion::from_f32_bounds(
+                    window.origin.0,
+                    window.origin.1,
+                    window.origin.0 + window.size.0 as f32,
+                    window.origin.1 + window.size.1 as f32,
+                )
+                .clamp(width, height);
+                let mask_fp = hash_alpha_mask(mask);
+                self.push_strata_items(
+                    &gr.strata,
+                    gr.clip_rect,
+                    Some((mask_fp, mask_bounds)),
+                    shader_time_bits,
+                    textures,
+                    placement,
+                    walk,
+                )?;
+                continue;
+            }
+
+            // Plain or backdrop-strata group on the main scene.
+            self.push_strata_items(
+                &gr.strata,
+                gr.clip_rect,
+                None,
+                shader_time_bits,
+                textures,
+                placement,
+                walk,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_strata_items(
+        &mut self,
+        strata: &[Stratum],
+        clip_rect: Option<[f32; 4]>,
+        extra_clip: Option<(u64, DamageRegion)>,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        placement: Option<SlotPlacement>,
+        walk: &mut PlanWalkState,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        let logical_dims = (width as f32 / scale, height as f32 / scale);
+
+        let group_scissor_phys = clip_rect.map(|[x, y, w, h]| {
+            [
+                (x * scale) as u32,
+                (y * scale) as u32,
+                (w * scale).ceil() as u32,
+                (h * scale).ceil() as u32,
+            ]
+        });
+
+        for stratum in strata {
+            if stratum.count > 0 {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let item_ctx = ItemHashContext {
+                    resources,
+                    textures,
+                    has_custom_texture_bind_group: false,
+                    viewport: (width, height),
+                    scale_factor: scale,
+                    debug_mode: self.state.debug_mode,
+                    cursor_xy_bits: None,
+                    shader_time_bits,
+                    frame_number: self.frame_number,
+                };
+                let start = stratum.start as usize;
+                let end = (start + stratum.count as usize).min(self.state.scaled_quad_buffer.len());
+                for inst in &self.state.scaled_quad_buffer[start..end] {
+                    let mut item = quad_painted_item(inst, &item_ctx, None);
+                    if let Some((clip_fp, ref clip_bounds)) = extra_clip {
+                        item = fold_clip_into_item(item, clip_fp, clip_bounds);
+                    }
+                    self.state.scene_damage.push_item(item);
+                }
+            }
+
+            if !stratum.backdrop_regions.is_empty()
+                && let Some(placement) = placement
+            {
+                let curr_cut = self.state.scene_damage.current_item_index();
+                for (region, region_index) in stratum
+                    .backdrop_regions
+                    .iter()
+                    .zip(stratum.region_indices.iter())
+                {
+                    let slot = region_index.index();
+                    let blur_gen = self.classify_scene_backdrop_slot(
+                        slot,
+                        region,
+                        placement,
+                        logical_dims,
+                        curr_cut,
+                        walk,
+                    );
+
+                    let aabb = region.aabb();
+                    let expanded = ExpandedRect::for_backdrop(
+                        [aabb.0, aabb.1, aabb.2, aabb.3],
+                        &region.config,
+                        logical_dims,
+                    );
+                    let placed = placement.place(&expanded, region.config.capture_scale);
+                    let mut geometry =
+                        compute_composite_geometry(region, scale, width, height, &placed);
+                    if let Some(clip) = group_scissor_phys {
+                        geometry.scissor_rect = intersect_scissor(geometry.scissor_rect, clip);
+                    }
+
+                    let mut bounds = DamageRegion::new(
+                        geometry.scissor_rect[0],
+                        geometry.scissor_rect[1],
+                        geometry.scissor_rect[2],
+                        geometry.scissor_rect[3],
+                    )
+                    .clamp(width, height);
+                    let mut extra_key = blur_gen;
+                    if let Some((clip_fp, ref clip_bounds)) = extra_clip {
+                        let mut kh = FastHasher::default();
+                        blur_gen.hash(&mut kh);
+                        clip_fp.hash(&mut kh);
+                        extra_key = kh.finish();
+                        bounds = bounds
+                            .intersection(clip_bounds)
+                            .unwrap_or_else(DamageRegion::empty);
+                    }
+
+                    let comp_hash = backdrop_composite_hash(
+                        &region.config,
+                        geometry.physical_rect,
+                        geometry.scissor_rect,
+                        geometry.corner_radii,
+                        extra_key,
+                        shader_time_bits,
+                        self.frame_number,
+                    );
+                    self.state.scene_damage.push_item(composite_painted_item(
+                        TAG_BACKDROP_COMPOSITE,
+                        comp_hash,
+                        bounds,
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_filter_layer_item(
+        &mut self,
+        gr: &ClippedGroupRange,
+        filter_layer: &FilterLayer,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        placement: Option<SlotPlacement>,
+        walk: &mut PlanWalkState,
+    ) -> Result<(), CompositorError> {
+        if filter_layer.region.opacity <= crate::layout::FADE_OPACITY_MIN {
+            return Ok(());
+        }
+
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        let logical_dims = (width as f32 / scale, height as f32 / scale);
+        let (origin_x, origin_y) = filter_layer.target.origin;
+        let (rtt_w, rtt_h) = filter_layer.target.target_dims;
+
+        let mut dest_bounds = DamageRegion::from_f32_bounds(
+            origin_x,
+            origin_y,
+            origin_x + rtt_w as f32,
+            origin_y + rtt_h as f32,
+        )
+        .clamp(width, height);
+        if let Some(clip) = gr.clip_rect {
+            let sc = crate::compositor::pixel_centre_scissor(clip, scale);
+            let sc_reg = DamageRegion::new(sc[0], sc[1], sc[2], sc[3]);
+            dest_bounds = dest_bounds
+                .intersection(&sc_reg)
+                .unwrap_or_else(DamageRegion::empty);
+        }
+        if let Some(mask) = gr.alpha_mask.as_ref() {
+            let mask_reg = DamageRegion::from_f32_bounds(
+                mask.bounds[0] * scale,
+                mask.bounds[1] * scale,
+                (mask.bounds[0] + mask.bounds[2]) * scale,
+                (mask.bounds[1] + mask.bounds[3]) * scale,
+            );
+            dest_bounds = dest_bounds
+                .intersection(&mask_reg)
+                .unwrap_or_else(DamageRegion::empty);
+        }
+
+        // Classify any scene-sourced backdrop regions inside this filter layer.
+        let mut backdrop_hash = 0_u64;
+        if gr.has_backdrop()
+            && let Some(placement) = placement
+        {
+            let curr_cut = self.state.scene_damage.current_item_index();
+            let mut bh = FastHasher::default();
+            for stratum in &gr.strata {
+                for (region, region_index) in stratum
+                    .backdrop_regions
+                    .iter()
+                    .zip(stratum.region_indices.iter())
+                {
+                    let slot = region_index.index();
+                    let blur_gen = self.classify_scene_backdrop_slot(
+                        slot,
+                        region,
+                        placement,
+                        logical_dims,
+                        curr_cut,
+                        walk,
+                    );
+                    let ch = backdrop_composite_hash(
+                        &region.config,
+                        [0; 4],
+                        [0; 4],
+                        region.corner_radii,
+                        blur_gen,
+                        shader_time_bits,
+                        self.frame_number,
+                    );
+                    ch.hash(&mut bh);
+                }
+            }
+            backdrop_hash = bh.finish();
+        }
+
+        let mut h = FastHasher::default();
+        hash_f32_slice(&mut h, &[origin_x, origin_y, filter_layer.region.opacity]);
+        (rtt_w, rtt_h).hash(&mut h);
+        if let Some(clip) = gr.clip_rect {
+            1_u8.hash(&mut h);
+            hash_f32_slice(&mut h, &clip);
+        } else {
+            0_u8.hash(&mut h);
+        }
+        if let Some(mask) = gr.alpha_mask.as_ref() {
+            1_u8.hash(&mut h);
+            hash_alpha_mask(mask).hash(&mut h);
+        } else {
+            0_u8.hash(&mut h);
+        }
+
+        if let Some(cache_key) = filter_layer.cache_key {
+            cache_key.hash(&mut h);
+        } else if gr.has_backdrop() {
+            // Un-cached solely because of backdrop regions: hash subtree items + backdrop_hash.
+            backdrop_hash.hash(&mut h);
+            filter_layer.region.chain.hash_params(&mut h);
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let item_ctx = ItemHashContext {
+                resources,
+                textures,
+                has_custom_texture_bind_group: false,
+                viewport: (rtt_w, rtt_h),
+                scale_factor: scale,
+                debug_mode: self.state.debug_mode,
+                cursor_xy_bits: None,
+                shader_time_bits,
+                frame_number: self.frame_number,
+            };
+            let start = gr.content_start() as usize;
+            let end =
+                (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+            for inst in &self.state.scaled_quad_buffer[start..end] {
+                quad_painted_item(inst, &item_ctx, None)
+                    .fingerprint
+                    .hash(&mut h);
+            }
+            #[cfg(feature = "text")]
+            for run in &gr.filter_text {
+                self.hash_glyph_run_into(*run, (rtt_w, rtt_h), &mut h)?;
+            }
+        } else {
+            // Dynamic/foreign texture inside the filter layer: always redraw.
+            self.frame_number.hash(&mut h);
+        }
+
+        self.state.scene_damage.push_item(composite_painted_item(
+            TAG_FILTER_LAYER,
+            h.finish(),
+            dest_bounds,
+        ));
+        Ok(())
+    }
+
+    fn classify_scene_backdrop_slot(
+        &mut self,
+        slot: usize,
+        region: &crate::compositor::backdrop::BackdropRegion,
+        placement: SlotPlacement,
+        logical_dims: (f32, f32),
+        curr_cut: usize,
+        walk: &mut PlanWalkState,
+    ) -> u64 {
+        let (width, height) = self.state.physical_size;
+        walk.scene_item_cuts.insert(slot, curr_cut);
+
+        let aabb = region.aabb();
+        let expanded = ExpandedRect::for_backdrop(
+            [aabb.0, aabb.1, aabb.2, aabb.3],
+            &region.config,
+            logical_dims,
+        );
+        let placed = placement.place(&expanded, region.config.capture_scale);
+        let source_uv = expanded.source_uv_rect(logical_dims);
+        let sigma_slot = region.config.blur_radius * placed.texel_scale;
+        let progressive = region.config.ramp.map(|ramp| {
+            crate::compositor::backdrop::ProgressiveBackdrop::for_region(
+                ramp,
+                region.config.blur_radius,
+                &placed,
+            )
+        });
+
+        let cached_entry = self
+            .state
+            .blur_cache
+            .get(&slot)
+            .filter(|entry| {
+                entry.source_is_scene
+                    && entry.algorithm == region.config.algorithm
+                    && (entry.radius - sigma_slot).abs() < 0.01
+                    && entry.filter_space == region.config.filter_space
+                    && entry.source_rect == source_uv
+                    && entry.dest_rect == placed.dest_rect
+                    && entry.progressive == progressive
+                    && (entry.texel_scale - placed.texel_scale).abs() < 1e-5
+            })
+            .map(|entry| (entry.scene_item_cut, entry.generation));
+
+        let hit_gen = cached_entry.and_then(|(prev_cut, generation)| {
+            if !self.state.scene_damage.is_persistent_scene_valid() {
+                return None;
+            }
+            let pre_dmg =
+                self.state
+                    .scene_damage
+                    .pre_backdrop_damage(prev_cut, curr_cut, (width, height));
+            if pre_dmg.overlaps_uv_rect(source_uv, width, height) {
+                None
+            } else {
+                Some(generation)
+            }
+        });
+
+        if let Some(generation) = hit_gen {
+            walk.cached_blur_slots.insert(slot);
+            walk.blur_hits += 1;
+            generation
+        } else {
+            walk.blur_misses += 1;
+            let miss_rect = uv_rect_to_physical(source_uv, width, height);
+            if !miss_rect.is_empty() {
+                walk.miss_expanded_rects.push(miss_rect);
+            }
+            self.frame_number
+        }
+    }
+
+    fn hash_stencil_shapes(
+        &self,
+        gr: &ClippedGroupRange,
+        item_ctx: &ItemHashContext<'_>,
+    ) -> (u64, DamageRegion) {
+        let mut h = FastHasher::default();
+        let mut bounds = DamageRegion::empty();
+        let start = gr.stencil_start as usize;
+        let end = (start + gr.stencil_count as usize).min(self.state.scaled_quad_buffer.len());
+        for inst in &self.state.scaled_quad_buffer[start..end] {
+            let item = quad_painted_item(inst, item_ctx, None);
+            item.fingerprint.hash(&mut h);
+            bounds = bounds.union(&item.bounds);
+        }
+        (h.finish(), bounds)
+    }
+
+    fn hash_isolated_layer_member(
+        &self,
+        gr: &ClippedGroupRange,
+        layer: &crate::layout::IsolatedLayer,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        hasher: &mut FastHasher,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+        layer.id.hash(hasher);
+        layer.last.hash(hasher);
+        hash_f32_slice(hasher, &layer.bounds);
+        hash_f32_slice(hasher, &[layer.weight]);
+        hash_f32_slice(hasher, &layer.corner_radii);
+
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let item_ctx = ItemHashContext {
+            resources,
+            textures,
+            has_custom_texture_bind_group: false,
+            viewport: (width, height),
+            scale_factor: scale,
+            debug_mode: self.state.debug_mode,
+            cursor_xy_bits: None,
+            shader_time_bits,
+            frame_number: self.frame_number,
+        };
+        let start = gr.content_start() as usize;
+        let end = (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+        for inst in &self.state.scaled_quad_buffer[start..end] {
+            quad_painted_item(inst, &item_ctx, None)
+                .fingerprint
+                .hash(hasher);
+        }
+        #[cfg(feature = "text")]
+        for run in &gr.layer_text {
+            self.hash_glyph_run_into(*run, (width, height), hasher)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "text"))]
+    fn push_band_text_items(
+        &mut self,
+        _band: &BandText,
+        _viewport: (u32, u32),
+    ) -> Result<(), CompositorError> {
+        Ok(())
+    }
+
+    #[cfg(feature = "text")]
+    fn push_band_text_items(
+        &mut self,
+        band: &BandText,
+        viewport: (u32, u32),
+    ) -> Result<(), CompositorError> {
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        #[cfg(feature = "text-sdf")]
+        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
+        let glyph_styles = resources.glyph_styles.as_ref();
+        let debug_mode = self.state.debug_mode;
+
+        for run in band.runs() {
+            match run {
+                TextRun::Glyphs(glyphs) => match glyphs.lane {
+                    GlyphLane::Plain => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_text_buffer.len());
+                        for inst in &self.state.scaled_text_buffer[start..end] {
+                            let item = plain_glyph_painted_item(
+                                inst, atlas_gen, viewport, debug_mode, None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
+                    GlyphLane::Styled => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_styled_text_buffer.len());
+                        for inst in &self.state.scaled_styled_text_buffer[start..end] {
+                            let item = styled_glyph_painted_item(
+                                inst,
+                                glyph_styles,
+                                atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
+                    #[cfg(feature = "text-sdf")]
+                    GlyphLane::Scalable => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_sdf_text_buffer.len());
+                        for inst in &self.state.scaled_sdf_text_buffer[start..end] {
+                            let item = sdf_glyph_painted_item(
+                                inst,
+                                glyph_styles,
+                                sdf_atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
+                },
+                TextRun::Vibrant(lines) => {
+                    for &(start, count, ref config) in lines {
+                        let s = start as usize;
+                        let e =
+                            (s + count as usize).min(self.state.scaled_vibrant_text_buffer.len());
+                        for inst in &self.state.scaled_vibrant_text_buffer[s..e] {
+                            let item = vibrant_glyph_painted_item(
+                                inst, config, atlas_gen, viewport, debug_mode, None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Collects a scroll container band's text items into `out` (returning `true`
+    /// if vibrant text is present, since vibrant text samples the container RTT's
+    /// backdrop).
+    #[cfg(feature = "text")]
+    fn collect_band_text_items_into(
+        &self,
+        band: &BandText,
+        viewport: (u32, u32),
+        rtt_bounds: &DamageRegion,
+        out: &mut Vec<PaintedItem>,
+    ) -> Result<bool, CompositorError> {
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        #[cfg(feature = "text-sdf")]
+        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
+        let glyph_styles = resources.glyph_styles.as_ref();
+        let debug_mode = self.state.debug_mode;
+
+        for run in band.runs() {
+            match run {
+                TextRun::Glyphs(glyphs) => match glyphs.lane {
+                    GlyphLane::Plain => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_text_buffer.len());
+                        for inst in &self.state.scaled_text_buffer[start..end] {
+                            let mut item = plain_glyph_painted_item(
+                                inst, atlas_gen, viewport, debug_mode, None,
+                            );
+                            item.bounds = item
+                                .bounds
+                                .intersection(rtt_bounds)
+                                .unwrap_or_else(DamageRegion::empty);
+                            if !item.bounds.is_empty() {
+                                out.push(item);
+                            }
+                        }
+                    }
+                    GlyphLane::Styled => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_styled_text_buffer.len());
+                        for inst in &self.state.scaled_styled_text_buffer[start..end] {
+                            let mut item = styled_glyph_painted_item(
+                                inst,
+                                glyph_styles,
+                                atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
+                            );
+                            item.bounds = item
+                                .bounds
+                                .intersection(rtt_bounds)
+                                .unwrap_or_else(DamageRegion::empty);
+                            if !item.bounds.is_empty() {
+                                out.push(item);
+                            }
+                        }
+                    }
+                    #[cfg(feature = "text-sdf")]
+                    GlyphLane::Scalable => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_sdf_text_buffer.len());
+                        for inst in &self.state.scaled_sdf_text_buffer[start..end] {
+                            let mut item = sdf_glyph_painted_item(
+                                inst,
+                                glyph_styles,
+                                sdf_atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
+                            );
+                            item.bounds = item
+                                .bounds
+                                .intersection(rtt_bounds)
+                                .unwrap_or_else(DamageRegion::empty);
+                            if !item.bounds.is_empty() {
+                                out.push(item);
+                            }
+                        }
+                    }
+                },
+                TextRun::Vibrant(_) => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(feature = "text")]
+    fn hash_glyph_run_into(
+        &self,
+        run: GlyphRun,
+        viewport: (u32, u32),
+        hasher: &mut FastHasher,
+    ) -> Result<(), CompositorError> {
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        #[cfg(feature = "text-sdf")]
+        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
+        let glyph_styles = resources.glyph_styles.as_ref();
+        let debug_mode = self.state.debug_mode;
+
+        match run.lane {
+            GlyphLane::Plain => {
+                let s = run.start as usize;
+                let e = (s + run.count as usize).min(self.state.scaled_text_buffer.len());
+                for inst in &self.state.scaled_text_buffer[s..e] {
+                    plain_glyph_painted_item(inst, atlas_gen, viewport, debug_mode, None)
+                        .fingerprint
+                        .hash(hasher);
+                }
+            }
+            GlyphLane::Styled => {
+                let s = run.start as usize;
+                let e = (s + run.count as usize).min(self.state.scaled_styled_text_buffer.len());
+                for inst in &self.state.scaled_styled_text_buffer[s..e] {
+                    styled_glyph_painted_item(
+                        inst,
+                        glyph_styles,
+                        atlas_gen,
+                        viewport,
+                        debug_mode,
+                        None,
+                    )
+                    .fingerprint
+                    .hash(hasher);
+                }
+            }
+            #[cfg(feature = "text-sdf")]
+            GlyphLane::Scalable => {
+                let s = run.start as usize;
+                let e = (s + run.count as usize).min(self.state.scaled_sdf_text_buffer.len());
+                for inst in &self.state.scaled_sdf_text_buffer[s..e] {
+                    sdf_glyph_painted_item(
+                        inst,
+                        glyph_styles,
+                        sdf_atlas_gen,
+                        viewport,
+                        debug_mode,
+                        None,
+                    )
+                    .fingerprint
+                    .hash(hasher);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn fold_clip_into_item(
+    item: PaintedItem,
+    clip_fingerprint: u64,
+    clip_bounds: &DamageRegion,
+) -> PaintedItem {
+    let mut h = FastHasher::default();
+    item.fingerprint.hash(&mut h);
+    clip_fingerprint.hash(&mut h);
+    let bounds = item
+        .bounds
+        .intersection(clip_bounds)
+        .unwrap_or_else(DamageRegion::empty);
+    PaintedItem {
+        fingerprint: h.finish(),
+        bounds,
+    }
+}
+
+fn hash_alpha_mask(mask: &crate::layout::AlphaMaskRegion) -> u64 {
+    let mut h = FastHasher::default();
+    hash_f32_slice(&mut h, &mask.bounds);
+    hash_f32_slice(&mut h, &mask.corner_radii);
+    hash_f32_slice(&mut h, &[mask.feather]);
+    std::mem::discriminant(&mask.shape).hash(&mut h);
+    match &mask.shape {
+        crate::api::Shape::RoundedRect => {}
+        crate::api::Shape::Ellipse => {}
+        crate::api::Shape::Polygon {
+            vertices,
+            radii,
+            count,
+        } => {
+            count.hash(&mut h);
+            let n = (*count as usize).min(vertices.len());
+            for (v, r) in vertices[..n].iter().zip(radii[..n].iter()) {
+                hash_f32_slice(&mut h, &[v.0, v.1, *r]);
+            }
+        }
+        crate::api::Shape::Line {
+            start,
+            end,
+            cap,
+            thickness,
+        } => {
+            hash_f32_slice(&mut h, &[start.0, start.1, end.0, end.1, *thickness]);
+            (*cap as u8).hash(&mut h);
+        }
+        crate::api::Shape::Arc {
+            start_angle,
+            sweep_angle,
+            inner_radius,
+            outer_radius,
+        } => {
+            hash_f32_slice(
+                &mut h,
+                &[*start_angle, *sweep_angle, *inner_radius, *outer_radius],
+            );
+        }
+    }
+    h.finish()
+}
+
+pub(super) fn isolated_layer_composite_bounds(
+    layer: &crate::layout::IsolatedLayer,
+    scale: f32,
+    max_texture_dim: u32,
+    (width, height): (u32, u32),
+) -> DamageRegion {
+    let [bx, by, bw, bh] = layer.bounds;
+    let [origin_x, origin_y, _, _] =
+        isolation_extent(layer.bounds, scale, max_texture_dim, (width, height));
+    let sx = origin_x.max(0.0);
+    let sy = origin_y.max(0.0);
+    let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
+    let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
+    if sw < 1.0 || sh < 1.0 {
+        DamageRegion::empty()
+    } else {
+        DamageRegion::new(sx as u32, sy as u32, sw.ceil() as u32, sh.ceil() as u32)
+            .clamp(width, height)
+    }
+}
+
+fn uv_rect_to_physical(uv: [f32; 4], width: u32, height: u32) -> DamageRegion {
+    let x0 = uv[0] * width as f32;
+    let y0 = uv[1] * height as f32;
+    let x1 = (uv[0] + uv[2]) * width as f32;
+    let y1 = (uv[1] + uv[3]) * height as f32;
+    DamageRegion::from_f32_bounds(x0, y0, x1, y1).clamp(width, height)
+}

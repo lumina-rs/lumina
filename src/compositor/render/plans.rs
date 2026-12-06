@@ -113,6 +113,7 @@ impl Compositor {
             effect: Some(Effect::Blit {
                 source: RenderTarget::Feedback(target),
                 source_rect: None,
+                dest_rect: None,
             }),
             load_op: LoadOp::Load,
         });
@@ -252,6 +253,7 @@ impl Compositor {
                 effect: Some(Effect::Blit {
                     source: RenderTarget::Scene,
                     source_rect: Some(source_uv),
+                    dest_rect: Some(placed.dest_rect),
                 }),
                 load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
             });
@@ -280,29 +282,31 @@ impl Compositor {
 
             // Calculate physical rect and scissor for composite (use AABB for rotated regions)
             let (rx, ry, rw, rh) = region.aabb();
-            let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+            let physical_reg = crate::engine::DamageRegion::from_f32_bounds(
+                rx * scale,
+                ry * scale,
+                (rx + rw) * scale,
+                (ry + rh) * scale,
+            );
             let physical_rect = [
-                physical_rect_f[0] as u32,
-                physical_rect_f[1] as u32,
-                physical_rect_f[2].ceil() as u32,
-                physical_rect_f[3].ceil() as u32,
+                physical_reg.x,
+                physical_reg.y,
+                physical_reg.width,
+                physical_reg.height,
             ];
 
             // Calculate scissor rect - expanded when displacement is enabled
             let scissor_rect =
                 if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
                     let padding = displacement_padding * scale;
-
-                    let sx = (physical_rect_f[0] - padding).max(0.0);
-                    let sy = (physical_rect_f[1] - padding).max(0.0);
-                    let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(width as f32);
-                    let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(height as f32);
-                    [
-                        sx as u32,
-                        sy as u32,
-                        (sr - sx).ceil() as u32,
-                        (sb - sy).ceil() as u32,
-                    ]
+                    let sc = crate::engine::DamageRegion::from_f32_bounds(
+                        rx * scale - padding,
+                        ry * scale - padding,
+                        (rx + rw) * scale + padding,
+                        (ry + rh) * scale + padding,
+                    )
+                    .clamp(width, height);
+                    [sc.x, sc.y, sc.width, sc.height]
                 } else {
                     physical_rect
                 };

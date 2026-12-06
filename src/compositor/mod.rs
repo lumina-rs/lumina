@@ -45,6 +45,7 @@ mod clipped;
 mod compositor;
 mod config;
 pub(crate) mod content_layer;
+pub(crate) mod damage;
 #[cfg(feature = "debug-overlay")]
 mod debug_overlay;
 mod diagnostics;
@@ -76,6 +77,7 @@ mod z_band;
 
 // Re-export all public types
 pub use crate::api::text_content::VibrantTextConfig;
+pub use crate::engine::DamageStats;
 pub use backdrop::{
     BackdropRegion, ClipShape, PartitionedQuads, partition_quads, regions_from_quads,
 };

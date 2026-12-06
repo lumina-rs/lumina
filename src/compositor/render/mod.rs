@@ -9,6 +9,7 @@ pub(crate) mod text_helpers;
 
 pub(crate) mod backdrop_subpass;
 mod composite;
+mod damage_eval;
 mod plan;
 
 #[cfg(feature = "text")]
@@ -127,24 +128,16 @@ impl Compositor {
         )>,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
-        // Clear values are linear-light at the API; the blend space decides
-        // what the passes must write (a gamma target stores raw bytes, so
-        // dark clears need encoding). Every render-pass clear the planner
-        // emits descends from this one value.
         let clear_color = self.blend_space().clear_color(clear_color);
         let (width, height) = self.state.physical_size;
-        let filter_target: Option<wgpu::TextureView> =
-            if self.active_output_filter_matrix().is_some() {
-                Some(self.ensure_output_filter_target(device, width, height)?)
-            } else {
-                None
-            };
-        let render_output = filter_target.as_ref().unwrap_or(output);
-        let result = self.render_with_instances_inner(
+        self.frame_number += 1;
+
+        let persistent_scene_view = self.ensure_persistent_scene_target(device, width, height)?;
+        self.render_with_instances_inner(
             device,
             queue,
             encoder,
-            render_output,
+            &persistent_scene_view,
             instances,
             clear_color,
             time,
@@ -153,25 +146,16 @@ impl Compositor {
             textures,
             backdrop,
             cursor,
-        );
-        match result {
-            Ok(()) => {
-                if let Some(scene_view) = filter_target {
-                    self.finalize_scene_to_target(
-                        encoder,
-                        device,
-                        queue,
-                        &scene_view,
-                        output,
-                        width,
-                        height,
-                    )
-                } else {
-                    Ok(())
-                }
-            }
-            Err(e) => Err(e),
-        }
+        )?;
+        self.finalize_scene_to_target(
+            encoder,
+            device,
+            queue,
+            &persistent_scene_view,
+            output,
+            width,
+            height,
+        )
     }
 
     /// Internal render method that works with pre-converted QuadInstances.
@@ -330,23 +314,24 @@ impl Compositor {
             .as_ref()
             .map(|b| self.convert_quads(b.foreground))
             .unwrap_or_default();
+        let backdrop = request
+            .backdrop
+            .as_ref()
+            .map(|b| (b.regions, foreground_instances.as_slice()));
 
-        if let Some(resources) = self.resources.as_mut() {
-            resources.sync_tables(device, queue, false)?;
-        }
-
-        // Fast path: no backdrop effects
-        if request.is_simple() {
-            return self.render_simple(device, queue, request, &instances);
-        }
-
-        // Backdrop path: multi-pass rendering with blur
-        self.render_with_backdrop_internal(
+        self.render_with_instances(
             device,
             queue,
-            request,
+            request.encoder,
+            request.output,
             &instances,
-            &foreground_instances,
+            request.clear_color,
+            request.time,
+            request.damage,
+            request.texture,
+            request.textures,
+            backdrop,
+            request.cursor,
         )
     }
 
@@ -506,12 +491,10 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         use crate::compositor::backdrop::BackdropRegion;
 
-        // Start frame capture tracker
+        // Start frame capture tracker (`render_with_instances` increments `self.frame_number`).
         self.frame_tracker = Some(crate::compositor::frame_capture::FrameCaptureTracker::new(
             self.frame_number + 1,
         ));
-
-        self.frame_number += 1;
 
         // Begin the frame's style epoch if no prep pass already did, then
         // mark the frame consumed (see the identical pattern in `render`).
@@ -748,7 +731,22 @@ impl Compositor {
             None
         };
 
-        // Build execution context
+        let out_dmg = self.compute_simple_frame_damage(
+            request.damage,
+            request.clear_color,
+            &frame_uniforms,
+            request.texture.is_some(),
+            request.textures,
+            &render_data,
+            #[cfg(feature = "text")]
+            &text_ranges,
+        )?;
+        if out_dmg.is_empty() {
+            self.state.scene_damage.mark_persistent_scene_valid();
+            return Ok(());
+        }
+        let partial_output = (!out_dmg.is_full_viewport(width, height)).then_some(out_dmg);
+
         let ctx = ExecutionContext {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
@@ -758,18 +756,15 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
-            damage: request.damage.copied(),
-            blit_source_rects: Vec::new(), // No backdrop regions in simple path
-            blit_dest_rects: Vec::new(),
-            composite_physical_rects: Vec::new(),
-            composite_scissor_rects: Vec::new(),
-            composite_source_rects: Vec::new(),
-            composite_corner_radii: Vec::new(),
+            output_damage: partial_output,
+            scene_damage: None,
+            cached_blur_regions: None,
             occlusion,
         };
 
         let plan = self.plan_simple(request.clear_color, &render_data);
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        self.state.scene_damage.mark_persistent_scene_valid();
 
         Ok(())
     }
@@ -884,17 +879,20 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
-            damage: request.damage.copied(),
-            blit_source_rects: Vec::new(), // No backdrop regions in feedback path
-            blit_dest_rects: Vec::new(),
-            composite_physical_rects: Vec::new(),
-            composite_scissor_rects: Vec::new(),
-            composite_source_rects: Vec::new(),
-            composite_corner_radii: Vec::new(),
+            output_damage: None,
+            scene_damage: None,
+            cached_blur_regions: None,
             occlusion: None, // Feedback path does not use occlusion culling
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        self.state.scene_damage.record_explicit_frame(
+            crate::engine::PhysicalDamage::full(width, height),
+            (width, height),
+            0,
+            0,
+        );
+        self.state.scene_damage.mark_persistent_scene_valid();
 
         // Update state for next frame
         self.state.feedback_needs_clear = false;
@@ -1147,14 +1145,6 @@ impl Compositor {
             .map(|(expanded, region)| placement.place(expanded, region.config.capture_scale))
             .collect();
 
-        // Calculate position-dependent data for each region.
-        // Used for the uniforms and for the ExecutionContext, which the executor
-        // reads in place of the plan steps' own copies.
-        let mut composite_physical_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
-        let mut composite_scissor_rects: Vec<[u32; 4]> = Vec::with_capacity(regions.len());
-        let mut composite_source_rects: Vec<[f32; 4]> = Vec::with_capacity(regions.len());
-        let mut composite_corner_radii: Vec<[f32; 4]> = Vec::with_capacity(regions.len());
-
         {
             let resources = self
                 .resources
@@ -1169,33 +1159,32 @@ impl Compositor {
                     .map(|(i, region)| {
                         let config = &region.config;
                         let placed = &placed_rects[i];
-                        // Use AABB for scissor/physical rect (must contain entire rotated shape)
                         let (rx, ry, rw, rh) = region.aabb();
-
-                        let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
+                        let physical_reg = crate::engine::DamageRegion::from_f32_bounds(
+                            rx * scale,
+                            ry * scale,
+                            (rx + rw) * scale,
+                            (ry + rh) * scale,
+                        );
                         let physical_rect = [
-                            physical_rect_f[0] as u32,
-                            physical_rect_f[1] as u32,
-                            physical_rect_f[2].ceil() as u32,
-                            physical_rect_f[3].ceil() as u32,
+                            physical_reg.x,
+                            physical_reg.y,
+                            physical_reg.width,
+                            physical_reg.height,
                         ];
 
                         let scissor_rect = if let Some(displacement_padding) =
                             config.displacement_padding(rw, rh)
                         {
                             let padding = displacement_padding * scale;
-                            let sx = (physical_rect_f[0] - padding).max(0.0);
-                            let sy = (physical_rect_f[1] - padding).max(0.0);
-                            let sr = (physical_rect_f[0] + physical_rect_f[2] + padding)
-                                .min(width as f32);
-                            let sb = (physical_rect_f[1] + physical_rect_f[3] + padding)
-                                .min(height as f32);
-                            [
-                                sx as u32,
-                                sy as u32,
-                                (sr - sx).ceil() as u32,
-                                (sb - sy).ceil() as u32,
-                            ]
+                            let sc = crate::engine::DamageRegion::from_f32_bounds(
+                                rx * scale - padding,
+                                ry * scale - padding,
+                                (rx + rw) * scale + padding,
+                                (ry + rh) * scale + padding,
+                            )
+                            .clamp(width, height);
+                            [sc.x, sc.y, sc.width, sc.height]
                         } else {
                             physical_rect
                         };
@@ -1217,12 +1206,6 @@ impl Compositor {
                             region.corner_radii[3] * scale,
                         ];
                         let composite_uv = placed.composite_uv_rect();
-
-                        // Store position data for ExecutionContext
-                        composite_physical_rects.push(physical_rect);
-                        composite_scissor_rects.push(scissor_rect);
-                        composite_source_rects.push(adjusted_source_rect);
-                        composite_corner_radii.push(physical_corner_radii);
 
                         let uniform = MaterialUniforms::from_config(
                             config.effect_strength,
@@ -1314,12 +1297,43 @@ impl Compositor {
             time,
         );
 
-        // Blit source rects for each region at its current position.
-        let blit_source_rects: Vec<[f32; 4]> = expanded_rects
-            .iter()
-            .map(|expanded| expanded.source_uv_rect((logical_width, logical_height)))
-            .collect();
-        let blit_dest_rects: Vec<[f32; 4]> = placed_rects.iter().map(|p| p.dest_rect).collect();
+        let has_caustic_shadows = {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            foreground_instances.iter().any(|q| {
+                resources
+                    .materials
+                    .get(q.material_id)
+                    .is_some_and(|m| m.shadow_mode == 1 && m.shadow_count > 0)
+            })
+        };
+
+        let (out_dmg, scn_dmg, cached_blur_regions) = self.compute_backdrop_frame_damage(
+            request.damage,
+            request.clear_color,
+            &frame_uniforms,
+            time,
+            request.texture.is_some(),
+            request.textures,
+            &render_data,
+            #[cfg(feature = "text")]
+            &text_ranges,
+            regions,
+            &expanded_rects,
+            &placed_rects,
+            &fallbacks,
+            has_caustic_shadows,
+        )?;
+
+        if out_dmg.is_empty() && scn_dmg.is_empty() && cached_blur_regions.len() == regions.len() {
+            self.state.scene_damage.mark_persistent_scene_valid();
+            self.state
+                .scene_damage
+                .mark_persistent_backdrop_scene_valid();
+            return Ok(());
+        }
 
         // Build occlusion tracker for backdrop path — enables skipping blur passes
         // when foreground content fully covers a backdrop region.
@@ -1341,17 +1355,17 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
-            damage: request.damage.copied(),
-            blit_source_rects,
-            blit_dest_rects,
-            composite_physical_rects,
-            composite_scissor_rects,
-            composite_source_rects,
-            composite_corner_radii,
+            output_damage: (!out_dmg.is_full_viewport(width, height)).then_some(out_dmg),
+            scene_damage: (!scn_dmg.is_full_viewport(width, height)).then_some(scn_dmg),
+            cached_blur_regions: Some(cached_blur_regions),
             occlusion,
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        self.state.scene_damage.mark_persistent_scene_valid();
+        self.state
+            .scene_damage
+            .mark_persistent_backdrop_scene_valid();
 
         Ok(())
     }
@@ -1480,6 +1494,22 @@ impl Compositor {
 
         let plan = self.plan_solid_backdrop(request.clear_color, &render_data, solid_region_count);
 
+        let out_dmg = self.compute_solid_backdrop_frame_damage(
+            request.damage,
+            request.clear_color,
+            &frame_uniforms,
+            request.texture.is_some(),
+            request.textures,
+            &render_data,
+            #[cfg(feature = "text")]
+            &text_ranges,
+            &solid_quads,
+        )?;
+        if out_dmg.is_empty() {
+            self.state.scene_damage.mark_persistent_scene_valid();
+            return Ok(());
+        }
+
         let ctx = ExecutionContext {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
@@ -1489,17 +1519,14 @@ impl Compositor {
             clear_color: request.clear_color,
             texture: request.texture,
             textures: request.textures,
-            damage: request.damage.copied(),
-            blit_source_rects: Vec::new(), // No blur operations in solid backdrop path
-            blit_dest_rects: Vec::new(),
-            composite_physical_rects: Vec::new(),
-            composite_scissor_rects: Vec::new(),
-            composite_source_rects: Vec::new(),
-            composite_corner_radii: Vec::new(),
+            output_damage: (!out_dmg.is_full_viewport(width, height)).then_some(out_dmg),
+            scene_damage: None,
+            cached_blur_regions: None,
             occlusion: None, // Solid backdrop doesn't need occlusion culling
         };
 
         self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        self.state.scene_damage.mark_persistent_scene_valid();
 
         Ok(())
     }

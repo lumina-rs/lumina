@@ -562,6 +562,23 @@ pub(crate) struct StencilTestParams<'a> {
     pub stencil_reference: u32,
 }
 
+/// Optional blur-cache and partial-damage state for [`run_backdrop_sub_pass`].
+pub(crate) struct BackdropSubPassCache<'a> {
+    /// Cross-frame per-slot blur result cache owned by [`CompositorState`](crate::compositor::state::CompositorState).
+    pub blur_cache:
+        &'a mut std::collections::HashMap<usize, crate::compositor::state::BlurCacheEntry>,
+    /// Pool slot indices classified as cache hits by the frame's damage planner.
+    pub precomputed_hits: &'a std::collections::HashSet<usize>,
+    /// Scene `PaintedItem` cut index strictly preceding each scene-sourced slot.
+    pub scene_item_cuts: &'a std::collections::HashMap<usize, usize>,
+    /// Current compositor frame counter for stamping newly computed slots.
+    pub frame_number: u64,
+    /// True when `source_view` is the persistent `clipped_scene_target`.
+    pub source_is_scene: bool,
+    /// Partial physical scene damage scissor when compositing directly into `Scene`.
+    pub scene_damage_scissor: Option<crate::engine::PhysicalDamage>,
+}
+
 /// Encodes one stratum's worth of backdrop blit→blur→composite work.
 ///
 /// `regions` and `indices` must have the same length and correspond
@@ -592,6 +609,7 @@ pub(crate) fn run_backdrop_sub_pass(
     target: BackdropCompositeTarget<'_>,
     scale_factor: f32,
     fidelity: &mut FidelityReport,
+    mut cache: Option<&mut BackdropSubPassCache<'_>>,
 ) -> Result<(), CompositorError> {
     if regions.is_empty() {
         return Ok(());
@@ -639,6 +657,7 @@ pub(crate) fn run_backdrop_sub_pass(
             &target,
             scale_factor,
             fidelity,
+            cache.as_deref_mut(),
         )?;
     }
 
@@ -664,6 +683,7 @@ fn encode_one_region(
     target: &BackdropCompositeTarget<'_>,
     scale_factor: f32,
     fidelity: &mut FidelityReport,
+    mut cache: Option<&mut BackdropSubPassCache<'_>>,
 ) -> Result<(), CompositorError> {
     let config = &region.config;
     let region_pool_index = region_index.index();
@@ -683,53 +703,6 @@ fn encode_one_region(
     // Source UV rect in [0, 1] of the source texture (the scene), which is
     // the logical viewport's size.
     let source_uv = expanded.source_uv_rect(logical_size);
-
-    // ----- Pass 1: Blit scene region into the blur pool ---------------------
-    //
-    // The blur pool slot is indexed by the region's position in the
-    // pre-allocated batch. Each region gets its own (blur_a, blur_b)
-    // ping-pong pair from the pool — that's the whole reason the pool
-    // exists, so multiple backdrop regions can blur concurrently without
-    // stomping on each other.
-    let (blur_a_view, blur_b_view, blur_w, blur_h) = {
-        let pool = resources
-            .region_blur_pool
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let (w, h) = pool.size();
-        (
-            pool.blur_a_view(region_pool_index).clone(),
-            pool.blur_b_view(region_pool_index).clone(),
-            w,
-            h,
-        )
-    };
-
-    resources.blit_pipeline.encode_copy_isolated(
-        encoder,
-        queue,
-        device,
-        &BlitCopyParams {
-            source: source_view,
-            target: &blur_a_view,
-            viewport_width: blur_w,
-            viewport_height: blur_h,
-            tint: [1.0, 1.0, 1.0, 1.0],
-            clear: true,
-            scissor_rect: None,
-            source_rect: Some(source_uv),
-            corner_radii: [0.0; 4],
-            dest_rect: Some(placed.dest_rect),
-        },
-    );
-
-    // ----- Pass 2: Apply blur in place via ping-pong ------------------------
-    //
-    // Mirrors the auto-path's algorithm dispatch in `executor.rs::Effect::Blur`:
-    // Gaussian uses two-pass H/V if the pipeline is initialized, otherwise
-    // (and for Kawase/DualFilter) we fall through to Kawase. The
-    // result-in-A/result-in-B distinction matters because the composite
-    // samples the texture that the blur ended up in.
     let sigma_slot = config.blur_radius * placed.texel_scale;
     let progressive = config.ramp.map(|ramp| {
         crate::compositor::backdrop::ProgressiveBackdrop::for_region(
@@ -738,23 +711,104 @@ fn encode_one_region(
             &placed,
         )
     });
-    let result_in_a = blur_region(
-        resources,
-        encoder,
-        device,
-        &BlurRegionParams {
-            region_slot: region_pool_index,
-            blur_a: &blur_a_view,
-            blur_b: &blur_b_view,
-            blur_w,
-            blur_h,
-            sigma_slot,
-            preference: config.algorithm,
-            progressive: progressive.as_ref(),
-            filter_space: config.filter_space,
-        },
-        fidelity,
-    )?;
+
+    let cached_result_in_a = match cache.as_deref_mut() {
+        Some(c) if c.source_is_scene && c.precomputed_hits.contains(&region_pool_index) => {
+            if let Some(entry) = c.blur_cache.get_mut(&region_pool_index) {
+                if let Some(&cut) = c.scene_item_cuts.get(&region_pool_index) {
+                    entry.scene_item_cut = cut;
+                }
+                Some(entry.result_in_a)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let result_in_a = if let Some(in_a) = cached_result_in_a {
+        in_a
+    } else {
+        // ----- Pass 1: Blit scene region into the blur pool -----------------
+        let (blur_a_view, blur_b_view, blur_w, blur_h) = {
+            let pool = resources
+                .region_blur_pool
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let (w, h) = pool.size();
+            (
+                pool.blur_a_view(region_pool_index).clone(),
+                pool.blur_b_view(region_pool_index).clone(),
+                w,
+                h,
+            )
+        };
+
+        resources.blit_pipeline.encode_copy_isolated(
+            encoder,
+            queue,
+            device,
+            &BlitCopyParams {
+                source: source_view,
+                target: &blur_a_view,
+                viewport_width: blur_w,
+                viewport_height: blur_h,
+                tint: [1.0, 1.0, 1.0, 1.0],
+                clear: true,
+                scissor_rect: None,
+                source_rect: Some(source_uv),
+                corner_radii: [0.0; 4],
+                sdf_clip_rect: None,
+                dest_rect: Some(placed.dest_rect),
+            },
+        );
+
+        // ----- Pass 2: Apply blur in place via ping-pong --------------------
+        let in_a = blur_region(
+            resources,
+            encoder,
+            device,
+            &BlurRegionParams {
+                region_slot: region_pool_index,
+                blur_a: &blur_a_view,
+                blur_b: &blur_b_view,
+                blur_w,
+                blur_h,
+                sigma_slot,
+                preference: config.algorithm,
+                progressive: progressive.as_ref(),
+                filter_space: config.filter_space,
+            },
+            fidelity,
+        )?;
+
+        if let Some(c) = cache.as_deref_mut() {
+            if c.source_is_scene
+                && let Some(&cut) = c.scene_item_cuts.get(&region_pool_index)
+            {
+                c.blur_cache.insert(
+                    region_pool_index,
+                    crate::compositor::state::BlurCacheEntry {
+                        result_in_a: in_a,
+                        algorithm: config.algorithm,
+                        radius: sigma_slot,
+                        filter_space: config.filter_space,
+                        source_rect: source_uv,
+                        dest_rect: placed.dest_rect,
+                        progressive,
+                        texel_scale: placed.texel_scale,
+                        source_is_scene: true,
+                        scene_item_cut: cut,
+                        generation: c.frame_number,
+                    },
+                );
+            } else {
+                c.blur_cache.remove(&region_pool_index);
+            }
+        }
+
+        in_a
+    };
 
     // ----- Pass 3: Composite blurred region into the target ----------------
     //
@@ -763,7 +817,17 @@ fn encode_one_region(
     // ScrollRtt the translation is a no-op (both use screen-space).
     let geometry =
         compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &placed);
-    let (target_view, target_dims, geometry) = translate_for_target(target, geometry, &placed);
+    let (target_view, target_dims, mut geometry) = translate_for_target(target, geometry, &placed);
+
+    if matches!(target, BackdropCompositeTarget::Scene { .. })
+        && let Some(dmg) = cache.as_deref().and_then(|c| c.scene_damage_scissor)
+        && !dmg.is_full_viewport(target_dims.0, target_dims.1)
+    {
+        geometry.scissor_rect = intersect_scissor(geometry.scissor_rect, dmg.rect_array());
+        if geometry.scissor_rect[2] == 0 || geometry.scissor_rect[3] == 0 {
+            return Ok(());
+        }
+    }
 
     // Dispatch to stencil or standard composite based on target variant.
     if let BackdropCompositeTarget::Scene {
@@ -985,7 +1049,7 @@ fn kawase_region(
 /// `compositor/render/mod.rs:1470-1531`. Worth keeping in sync with that
 /// site if the auto-path's geometry rules change — both paths must produce
 /// the same composite output for the SSIM > 0.97 parity test in Slice 11.
-fn compute_composite_geometry(
+pub(crate) fn compute_composite_geometry(
     region: &BackdropRegion,
     scale: f32,
     source_w_phys: u32,
@@ -1097,7 +1161,7 @@ fn translate_for_target<'a>(
 
 /// Returns the intersection of two `[x, y, w, h]` rects in physical pixels.
 /// If they don't overlap, the result has zero width or height.
-fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+pub(crate) fn intersect_scissor(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     let ax2 = a[0].saturating_add(a[2]);
     let ay2 = a[1].saturating_add(a[3]);
     let bx2 = b[0].saturating_add(b[2]);

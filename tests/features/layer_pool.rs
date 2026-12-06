@@ -335,7 +335,20 @@ fn layers_past_the_budget_keep_what_fits_cached() {
     const LAYER_TEXELS: u64 = 252 * 192;
     let fit = budget / LAYER_TEXELS;
 
-    let stats = render_frames(&mut ctx, &tree, size.0, &samples, 4);
+    let stats: Vec<(u32, u32)> = (0..4)
+        .map(|frame| {
+            if frame > 0 {
+                ctx.compositor_mut().request_full_redraw();
+            }
+            let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+            let missing = undrawn(&pixels, size.0, samples.iter().copied());
+            assert!(
+                missing.is_empty(),
+                "frame {frame}: layers {missing:?} did not draw"
+            );
+            ctx.compositor_mut().take_layer_filter_cache_stats()
+        })
+        .collect();
     assert_eq!(
         ctx.compositor_mut().layer_filter_cache_texels(),
         fit * LAYER_TEXELS,
@@ -346,6 +359,18 @@ fn layers_past_the_budget_keep_what_fits_cached() {
         stats[1..].iter().all(|&stat| stat == cached),
         "the {} layers that fit stay cached: {stats:?}",
         cached.0
+    );
+
+    // Without a forced redraw, an unchanged frame retains the cached subset
+    // without re-rendering the over-budget layers either.
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("clean render");
+    assert!(undrawn(&pixels, size.0, samples.iter().copied()).is_empty());
+    assert_eq!(
+        ctx.compositor_mut().take_layer_filter_cache_stats(),
+        (fit as u32, 0),
+        "clean frame retains fitted layers without re-blurring uncached ones"
     );
 }
 

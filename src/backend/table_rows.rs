@@ -223,6 +223,16 @@ impl<T: TableRow> TableRows<T> {
         }
     }
 
+    /// Content hash of the live row `id` names, using the cached interning key
+    /// when available and computing `T::key` on the fly for in-place rows.
+    pub(crate) fn content_key(&self, id: u32) -> Option<u64> {
+        match self.slots.get(id as usize)? {
+            Slot::Live { key: Some(k), .. } => Some(*k),
+            Slot::Live { key: None, .. } => self.rows.get(id as usize).map(T::key),
+            Slot::Free => None,
+        }
+    }
+
     /// Every live row, the default included, with its id.
     pub(crate) fn live_rows(&self) -> impl Iterator<Item = (u32, &T)> + '_ {
         self.rows

@@ -79,8 +79,12 @@ pub struct BlitCopyParams<'a> {
     /// If None, samples the entire source texture [0, 0, 1, 1].
     pub source_rect: Option<[f32; 4]>,
     /// Corner radii for SDF masking in physical pixels: [top-left, top-right, bottom-right, bottom-left].
-    /// Only used when scissor_rect is Some. Set to [0.0; 4] for sharp corners.
+    /// Only used when scissor_rect or `sdf_clip_rect` is Some. Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Optional explicit SDF rounded-corner clip bounds `[x, y, width, height]` in physical
+    /// pixels. When `Some`, overrides `scissor_rect` for SDF corner masking so hardware
+    /// `scissor_rect` can be narrowed to partial damage without shifting rounded corners.
+    pub sdf_clip_rect: Option<[f32; 4]>,
     /// Destination rect in target pixels `[x, y, w, h]`; `None` fills the whole
     /// target. A placed copy lands the source at 1:1 instead of stretching it.
     pub dest_rect: Option<[f32; 4]>,
@@ -117,6 +121,8 @@ pub struct BlitPositionedParams<'a> {
     /// its true color; harmless for opaque content, where the two encodings
     /// coincide.
     pub source_premultiplied: bool,
+    /// Optional hardware scissor rect `[x, y, width, height]` in physical pixels.
+    pub scissor_rect: Option<[u32; 4]>,
 }
 
 /// Parameters for a masked blit operation.
@@ -142,6 +148,8 @@ pub struct MaskedBlitParams<'a> {
     pub corner_radii: [f32; 4],
     /// Whether to clear the target before blitting.
     pub clear: bool,
+    /// Optional hardware scissor rect `[x, y, width, height]` in physical pixels.
+    pub scissor_rect: Option<[u32; 4]>,
 }
 
 /// Parameters for a premultiplied-alpha composite of a layer-filter RTT.
@@ -205,6 +213,9 @@ pub struct BlitPipeline {
     /// source already contains the fully-composed image and any blending
     /// would corrupt the alpha channel.
     opaque_copy_pipeline: wgpu::RenderPipeline,
+    /// Solid-color replace pipeline for clearing scissored partial-damage rects
+    /// on persistent render targets without wiping undamaged pixels.
+    solid_clear_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
@@ -347,6 +358,46 @@ impl BlitPipeline {
             cache: None,
         });
 
+        let solid_clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Blit Solid Clear Pipeline Layout"),
+            bind_group_layouts: &[Some(&uniform_bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let solid_clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Blit Solid Clear Pipeline"),
+            layout: Some(&solid_clear_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_solid_clear"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let uniform_buffer = allocate::buffer_for::<BlitUniforms>(
             device,
             "Blit Uniform Buffer",
@@ -375,6 +426,7 @@ impl BlitPipeline {
         Self {
             copy_pipeline,
             opaque_copy_pipeline,
+            solid_clear_pipeline,
             uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout,
@@ -489,7 +541,9 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+        let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
+            (clip, params.corner_radii)
+        } else if let Some(rect) = params.scissor_rect {
             (
                 [
                     rect[0] as f32,
@@ -580,7 +634,9 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+        let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
+            (clip, params.corner_radii)
+        } else if let Some(rect) = params.scissor_rect {
             (
                 [
                     rect[0] as f32,
@@ -713,7 +769,9 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        let (clip_rect, corner_radii) = if let Some(rect) = params.scissor_rect {
+        let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
+            (clip, params.corner_radii)
+        } else if let Some(rect) = params.scissor_rect {
             (
                 [
                     rect[0] as f32,
@@ -823,6 +881,81 @@ impl BlitPipeline {
         render_pass.draw(0..vertices, 0..1);
     }
 
+    /// Clears only `scissor_rect` (`[x, y, width, height]` in physical pixels) on
+    /// `target` to `color` (`BlendState::REPLACE` over `LoadOp::Load`), leaving
+    /// pixels outside `scissor_rect` untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_scissored_clear(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        target: &wgpu::TextureView,
+        color: wgpu::Color,
+        scissor_rect: [u32; 4],
+        viewport_width: u32,
+        viewport_height: u32,
+    ) {
+        let Some((x, y, w, h)) = clamp_scissor_rect(
+            scissor_rect[0],
+            scissor_rect[1],
+            scissor_rect[2],
+            scissor_rect[3],
+            viewport_width,
+            viewport_height,
+        ) else {
+            return;
+        };
+
+        let uniforms = BlitUniforms {
+            tint: [
+                color.r as f32,
+                color.g as f32,
+                color.b as f32,
+                color.a as f32,
+            ],
+            ..Default::default()
+        };
+
+        let temp_uniform_buffer = allocate::buffer_from(
+            device,
+            "Blit Scissored Clear Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM,
+            &uniforms,
+        );
+
+        let uniform_bind_group_layout = self.solid_clear_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Scissored Clear Uniform Bind Group"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: temp_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Blit Scissored Clear Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        render_pass.set_scissor_rect(x, y, w, h);
+        render_pass.set_pipeline(&self.solid_clear_pipeline);
+        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+
     /// Encodes a positioned blit pass.
     ///
     /// Renders the source texture to a specific destination rectangle on the target,
@@ -904,6 +1037,20 @@ impl BlitPipeline {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+
+        if let Some(rect) = params.scissor_rect {
+            match clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_size[0] as u32,
+                params.viewport_size[1] as u32,
+            ) {
+                Some((x, y, w, h)) => render_pass.set_scissor_rect(x, y, w, h),
+                None => return,
+            }
+        }
 
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
@@ -1294,6 +1441,20 @@ impl MaskedBlitPipeline {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+
+        if let Some(rect) = params.scissor_rect {
+            match clamp_scissor_rect(
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                params.viewport_size[0] as u32,
+                params.viewport_size[1] as u32,
+            ) {
+                Some((x, y, w, h)) => render_pass.set_scissor_rect(x, y, w, h),
+                None => return,
+            }
+        }
 
         render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);

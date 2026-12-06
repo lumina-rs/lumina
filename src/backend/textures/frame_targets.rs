@@ -60,6 +60,14 @@ impl TextureManager {
         }
         self.frame_targets_bound = 0;
     }
+
+    /// Whether `id` names a render target transiently bound for the current frame.
+    pub(crate) fn is_frame_target(&self, id: TextureId) -> bool {
+        self.frame_target_ids
+            .iter()
+            .take(self.frame_targets_bound)
+            .any(|&bound| bound == id.0)
+    }
 }
 
 #[cfg(test)]

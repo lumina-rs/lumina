@@ -495,6 +495,11 @@ impl PolygonBuffer {
         self.rows.get(id)
     }
 
+    /// Content hash of the live polygon at `id`.
+    pub(crate) fn content_key(&self, id: u32) -> Option<u64> {
+        self.rows.content_key(id)
+    }
+
     /// Uploads the rows written since the last sync.
     ///
     /// # Arguments

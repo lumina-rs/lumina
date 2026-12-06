@@ -11,8 +11,9 @@ use crate::compositor::Compositor;
 use crate::compositor::clip_planning::ClippedGroupRange;
 use crate::compositor::compositor::IDLE_SCRATCH_SCREENS;
 use crate::compositor::error::CompositorError;
-use crate::compositor::render::backdrop_subpass::isolation_extent;
+use crate::compositor::render::backdrop_subpass::{intersect_scissor, isolation_extent};
 use crate::compositor::resources::{IdleLimit, ViewTreeTargetPool};
+use crate::engine::PhysicalDamage;
 use crate::layout::IsolatedLayer;
 
 use super::ensure_surface_cleared;
@@ -61,6 +62,7 @@ impl Compositor {
         scale: f32,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        scene_scissor: Option<PhysicalDamage>,
     ) -> Result<Option<OpenSum>, CompositorError> {
         let device = self
             .state
@@ -79,6 +81,22 @@ impl Compositor {
             crate::backend::allocate::max_texture_side(&device),
             (width, height),
         );
+        let sx = origin_x.max(0.0);
+        let sy = origin_y.max(0.0);
+        let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
+        let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
+        if sw < 1.0 || sh < 1.0 {
+            return Ok(None);
+        }
+        let mut composite_scissor = [sx as u32, sy as u32, sw.ceil() as u32, sh.ceil() as u32];
+        if let Some(dmg) = scene_scissor
+            && !dmg.is_full_viewport(width, height)
+        {
+            composite_scissor = intersect_scissor(composite_scissor, dmg.rect_array());
+            if composite_scissor[2] == 0 || composite_scissor[3] == 0 {
+                return Ok(None);
+            }
+        }
         let layer_w = extent_w as u32;
         let layer_h = extent_h as u32;
 
@@ -301,41 +319,30 @@ impl Compositor {
             } else {
                 [0.0; 4]
             };
-            let sx = origin_x.max(0.0);
-            let sy = origin_y.max(0.0);
-            let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
-            let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
-            if sw >= 1.0 && sh >= 1.0 {
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let composite = resources.layer_filter_composite.as_ref().ok_or_else(|| {
-                    CompositorError::RenderFailed("layer filter composite not initialized".into())
-                })?;
-                ensure_surface_cleared(encoder, target, pending_load);
-                composite.encode(
-                    encoder,
-                    &device,
-                    &PremultCompositeParams {
-                        source: source_view,
-                        target,
-                        source_rect: [0.0, 0.0, 1.0, 1.0],
-                        dest_rect: [origin_x, origin_y, layer_w as f32, layer_h as f32],
-                        viewport_size: [width as f32, height as f32],
-                        opacity,
-                        clip_rect,
-                        clip_corner_radii,
-                        scissor_rect: Some([
-                            sx as u32,
-                            sy as u32,
-                            sw.ceil() as u32,
-                            sh.ceil() as u32,
-                        ]),
-                        clear: false,
-                    },
-                );
-            }
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let composite = resources.layer_filter_composite.as_ref().ok_or_else(|| {
+                CompositorError::RenderFailed("layer filter composite not initialized".into())
+            })?;
+            ensure_surface_cleared(encoder, target, pending_load);
+            composite.encode(
+                encoder,
+                &device,
+                &PremultCompositeParams {
+                    source: source_view,
+                    target,
+                    source_rect: [0.0, 0.0, 1.0, 1.0],
+                    dest_rect: [origin_x, origin_y, layer_w as f32, layer_h as f32],
+                    viewport_size: [width as f32, height as f32],
+                    opacity,
+                    clip_rect,
+                    clip_corner_radii,
+                    scissor_rect: Some(composite_scissor),
+                    clear: false,
+                },
+            );
         }
 
         Ok((!layer.last).then_some(sum))

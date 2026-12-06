@@ -11,7 +11,8 @@ use crate::compositor::clip_planning::ClippedGroupRange;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::StencilTestParams;
 
-use super::ClippedSurface;
+use super::damage_plan::ClippedBackdropCache;
+use super::{ClippedSurface, partial_scene_scissor};
 
 impl Compositor {
     /// Renders a stencil-clipped group into `surface` (the caller must have
@@ -31,8 +32,18 @@ impl Compositor {
         stencil_override: Option<&DepthStencilBuffer>,
         scale: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let is_scene = surface.is_scene();
+        let scissor = partial_scene_scissor(surface, backdrop_cache);
+        if is_scene
+            && backdrop_cache
+                .and_then(|bc| bc.scene_damage_scissor)
+                .is_some_and(|dmg| !dmg.is_full_viewport(surface.dims().0, surface.dims().1))
+            && scissor.is_none()
+        {
+            return Ok(());
+        }
 
         // Pass 1: Clear stencil and write clip shapes.
         {
@@ -106,6 +117,9 @@ impl Compositor {
                 multiview_mask: None,
             });
 
+            if let Some((cx, cy, cw, ch)) = scissor {
+                stencil_pass.set_scissor_rect(cx, cy, cw, ch);
+            }
             stencil_pass.set_pipeline(stencil_write.pipeline());
             stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
             stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
@@ -170,6 +184,9 @@ impl Compositor {
                         multiview_mask: None,
                     });
 
+                    if let Some((cx, cy, cw, ch)) = scissor {
+                        content_pass.set_scissor_rect(cx, cy, cw, ch);
+                    }
                     content_pass.set_pipeline(stencil_test.pipeline());
                     content_pass.set_stencil_reference(stencil_test.stencil_reference());
                     content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
@@ -239,6 +256,7 @@ impl Compositor {
                             stencil_reference,
                         }),
                         scale,
+                        backdrop_cache,
                     )?;
                 }
             }
@@ -301,6 +319,9 @@ impl Compositor {
                 multiview_mask: None,
             });
 
+            if let Some((cx, cy, cw, ch)) = scissor {
+                content_pass.set_scissor_rect(cx, cy, cw, ch);
+            }
             content_pass.set_pipeline(stencil_test.pipeline());
             content_pass.set_stencil_reference(stencil_test.stencil_reference());
             content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);

@@ -288,3 +288,10 @@ fn fs_masked_blit(in: VertexOutput) -> @location(0) vec4<f32> {
 
     return vec4<f32>(final_rgb, final_alpha);
 }
+
+// Writes `uniforms.tint` verbatim (`BlendState::REPLACE`) within the active
+// hardware scissor rect to clear partial damage regions on persistent targets.
+@fragment
+fn fs_solid_clear() -> @location(0) vec4<f32> {
+    return uniforms.tint;
+}

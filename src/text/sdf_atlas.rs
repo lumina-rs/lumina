@@ -264,6 +264,11 @@ impl SdfAtlas {
         self.packer.end_frame();
     }
 
+    /// Generation counter incremented whenever shelf eviction frees cached glyphs.
+    pub fn generation(&self) -> u64 {
+        self.packer.generation()
+    }
+
     /// Inserts an MTSDF glyph into the atlas.
     ///
     /// The glyph data should be RGBA8 format (4 bytes per pixel). A glyph

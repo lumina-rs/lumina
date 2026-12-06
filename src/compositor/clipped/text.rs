@@ -573,17 +573,17 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             let state = &self.state;
             if let Some(buf) = resources.text_instance_buffer.as_mut() {
-                buf.upload(&device, queue, &state.scaled_text_buffer);
+                let _ = buf.upload_delta(&device, queue, &state.scaled_text_buffer);
             }
             if let Some(buf) = resources.styled_text_instance_buffer.as_mut() {
-                buf.upload(&device, queue, &state.scaled_styled_text_buffer);
+                let _ = buf.upload_delta(&device, queue, &state.scaled_styled_text_buffer);
             }
             if let Some(buf) = resources.vibrant_text_instance_buffer.as_mut() {
-                buf.upload(&device, queue, &state.scaled_vibrant_text_buffer);
+                let _ = buf.upload_delta(&device, queue, &state.scaled_vibrant_text_buffer);
             }
             #[cfg(feature = "text-sdf")]
             if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
-                buf.upload(&device, queue, &state.scaled_sdf_text_buffer);
+                let _ = buf.upload_delta(&device, queue, &state.scaled_sdf_text_buffer);
             }
             resources.sync_glyph_styles(&device, queue)?;
         }
@@ -600,6 +600,7 @@ impl Compositor {
     /// the interleaved phase structure of `render_clipped_quads` without a
     /// cfg island at each of its call sites.
     #[cfg(not(feature = "text"))]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_clipped_text_phase(
         &mut self,
         _device: &wgpu::Device,
@@ -608,6 +609,7 @@ impl Compositor {
         _band: &BandText,
         _width: u32,
         _height: u32,
+        _scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         Ok(())
     }
@@ -618,6 +620,7 @@ impl Compositor {
     /// Text instances must already be in the GPU buffers (uploaded once for
     /// all phases).
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_clipped_text_phase(
         &mut self,
         device: &wgpu::Device,
@@ -626,6 +629,7 @@ impl Compositor {
         band: &BandText,
         width: u32,
         height: u32,
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         let queue = self
             .state
@@ -641,6 +645,7 @@ impl Compositor {
             width,
             height,
             [0.0, 0.0],
+            scissor_rect,
         )?;
         self.finalize_frame_tracker();
         Ok(())
@@ -663,6 +668,7 @@ impl Compositor {
         width: u32,
         height: u32,
         viewport_offset: [f32; 2],
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         for run in band.runs() {
             match run {
@@ -691,6 +697,7 @@ impl Compositor {
                         width,
                         height,
                         viewport_offset,
+                        scissor_rect,
                         timestamp_writes,
                     )?;
                     #[cfg(feature = "gpu-profiler")]
@@ -700,6 +707,32 @@ impl Compositor {
                 }
                 TextRun::Vibrant(lines) => {
                     for &(start, count, ref config) in lines {
+                        if let Some(sc) = scissor_rect
+                            && viewport_offset == [0.0, 0.0]
+                        {
+                            let sc_region =
+                                crate::engine::DamageRegion::new(sc[0], sc[1], sc[2], sc[3]);
+                            let s = start as usize;
+                            let e = (s + count as usize)
+                                .min(self.state.scaled_vibrant_text_buffer.len());
+                            let any_overlaps = self.state.scaled_vibrant_text_buffer[s..e]
+                                .iter()
+                                .any(|inst| {
+                                    crate::compositor::damage::physical_glyph_bounds(
+                                        inst.position,
+                                        inst.size,
+                                        inst.transform,
+                                        inst.origin,
+                                        inst.clip_rect,
+                                        (width, height),
+                                        None,
+                                    )
+                                    .overlaps(&sc_region)
+                                });
+                            if !any_overlaps {
+                                continue;
+                            }
+                        }
                         self.render_vibrant_text_instance_range(
                             device,
                             queue,
@@ -713,6 +746,7 @@ impl Compositor {
                             width,
                             height,
                             viewport_offset,
+                            scissor_rect,
                         )?;
                     }
                 }
@@ -741,8 +775,18 @@ fn draw_glyph_run(
     width: u32,
     height: u32,
     viewport_offset: [f32; 2],
+    scissor_rect: Option<[u32; 4]>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> Result<(), CompositorError> {
+    let clamped_scissor = match scissor_rect {
+        Some([x, y, sw, sh]) => {
+            match crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            }
+        }
+        None => None,
+    };
     let viewport = [width as f32, height as f32];
     let blend_space =
         crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format());
@@ -766,7 +810,14 @@ fn draw_glyph_run(
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
-            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            let mut pass = glyph_pass(
+                encoder,
+                target,
+                label,
+                viewport,
+                clamped_scissor,
+                timestamp_writes,
+            );
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -798,7 +849,14 @@ fn draw_glyph_run(
                     .ok_or(CompositorError::TextNotEnabled)?
                     .gpu_buffer(),
             );
-            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            let mut pass = glyph_pass(
+                encoder,
+                target,
+                label,
+                viewport,
+                clamped_scissor,
+                timestamp_writes,
+            );
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -837,7 +895,14 @@ fn draw_glyph_run(
                     .ok_or(CompositorError::TextNotEnabled)?
                     .gpu_buffer(),
             );
-            let mut pass = glyph_pass(encoder, target, label, viewport, timestamp_writes);
+            let mut pass = glyph_pass(
+                encoder,
+                target,
+                label,
+                viewport,
+                clamped_scissor,
+                timestamp_writes,
+            );
             pass.set_pipeline(pipeline.pipeline());
             pass.set_bind_group(0, &uniform_bind_group, &[]);
             pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -857,6 +922,7 @@ fn glyph_pass<'e>(
     target: &wgpu::TextureView,
     label: &'static str,
     viewport: [f32; 2],
+    clamped_scissor: Option<(u32, u32, u32, u32)>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -876,6 +942,9 @@ fn glyph_pass<'e>(
         multiview_mask: None,
     });
     pass.set_viewport(0.0, 0.0, viewport[0], viewport[1], 0.0, 1.0);
+    if let Some((cx, cy, cw, ch)) = clamped_scissor {
+        pass.set_scissor_rect(cx, cy, cw, ch);
+    }
     pass
 }
 
@@ -903,6 +972,7 @@ pub(super) fn draw_glyph_runs(
             width,
             height,
             [0.0, 0.0],
+            None,
             None,
         )?;
     }

@@ -613,9 +613,10 @@ impl ApplicationHandler for HighRefreshApp {
             )
             .expect("Failed to create compositor");
 
-        // Use logical size for layout
+        // Use logical size for layout and logical-space damage tracking
         let (lw, lh) = compositor.logical_size();
-        self.damage_tracker.resize(size.width, size.height);
+        self.damage_tracker
+            .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
         Self::init_balls(
             &mut self.balls,
             &mut self.interpolated_state,
@@ -675,9 +676,10 @@ impl ApplicationHandler for HighRefreshApp {
                     compositor
                         .resize(&gpu.device, size.width, size.height)
                         .expect("the window fits the device's textures");
-                    self.damage_tracker.resize(size.width, size.height);
-                    // Use logical size for layout
+                    // Use logical size for layout and logical-space damage tracking
                     let (lw, lh) = compositor.logical_size();
+                    self.damage_tracker
+                        .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
                     Self::init_balls(
                         &mut self.balls,
                         &mut self.interpolated_state,

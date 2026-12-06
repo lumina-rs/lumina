@@ -94,9 +94,15 @@ pub(super) fn composite_region_standard(
                 viewport_height: height,
                 tint: [1.0, 1.0, 1.0, 1.0],
                 clear: false,
-                scissor_rect: Some(geometry.physical_rect),
+                scissor_rect: Some(geometry.scissor_rect),
                 source_rect: Some(geometry.source_rect),
                 corner_radii: geometry.corner_radii,
+                sdf_clip_rect: Some([
+                    geometry.physical_rect[0] as f32,
+                    geometry.physical_rect[1] as f32,
+                    geometry.physical_rect[2] as f32,
+                    geometry.physical_rect[3] as f32,
+                ]),
                 dest_rect: None,
             },
         );
@@ -308,6 +314,7 @@ pub(super) fn composite_region_adaptive(
                     scissor_rect: None,
                     source_rect: None,
                     corner_radii: [0.0; 4],
+                    sdf_clip_rect: None,
                     dest_rect: None,
                 },
             );

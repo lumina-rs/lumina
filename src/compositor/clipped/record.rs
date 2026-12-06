@@ -15,7 +15,11 @@ use crate::compositor::layer_overlay::is_layer_overlay_text;
 use crate::compositor::layer_overlay::{
     OverlayPhases, has_lifted_quads, kept_quads, releases_layer_overlay,
 };
+use crate::compositor::render::backdrop_subpass::intersect_scissor;
 use crate::compositor::request::ScreenComposite;
+use crate::engine::{DamageRegion, PhysicalDamage};
+
+use super::damage_plan::ClippedBackdropCache;
 
 impl Compositor {
     /// Blits the cached textures of the scroll containers in `keys` into the
@@ -33,6 +37,7 @@ impl Compositor {
         scale: f32,
         width: u32,
         height: u32,
+        scene_scissor: Option<PhysicalDamage>,
     ) -> Result<(), CompositorError> {
         for key in keys {
             if let Some(entry) = self.content_layer_cache.get(key)
@@ -53,6 +58,19 @@ impl Compositor {
                     let py = cy * scale;
                     let pw = cw * scale;
                     let ph = ch * scale;
+
+                    let scissor_rect = if let Some(dmg) = scene_scissor
+                        && !dmg.is_full_viewport(width, height)
+                    {
+                        let dest_bounds = DamageRegion::from_f32_bounds(px, py, px + pw, py + ph)
+                            .clamp(width, height);
+                        let Some(clipped) = dest_bounds.intersection(&dmg.0) else {
+                            continue;
+                        };
+                        Some(clipped.rect_array())
+                    } else {
+                        None
+                    };
 
                     // The source window comes from the *entry's* recorded
                     // state — canonical offset and coverage — not this
@@ -93,6 +111,7 @@ impl Compositor {
                             opacity: 1.0,
                             corner_radii: [0.0; 4],
                             clear: false,
+                            scissor_rect,
                         },
                     );
                 }
@@ -284,7 +303,11 @@ impl Compositor {
             Option<FilterLayer>,
             Option<crate::layout::IsolatedLayer>,
         )> = Vec::with_capacity(groups.len());
-        let is_foreign = |id| textures.is_some_and(|t| t.is_foreign(id));
+        let texture_stamp = |id| {
+            textures.map_or(crate::backend::textures::TextureStamp::None, |t| {
+                t.texture_stamp(id)
+            })
+        };
         let max_texture_dim = self
             .state
             .stored_device
@@ -325,7 +348,7 @@ impl Compositor {
                 self.state.physical_size,
                 max_texture_dim,
                 layer_cache_budget,
-                is_foreign,
+                texture_stamp,
             );
 
             // Overlay-layer quads leave a group that draws straight into the
@@ -538,44 +561,14 @@ impl Compositor {
         // The clipped scene target is allocated lazily (first call) and
         // recreated when the physical size changes. Same lifecycle as
         // `clip_stencil_buffer` immediately above.
-        {
-            let device_ref = self
+        let scene_view = {
+            let device_arc = self
                 .state
                 .stored_device
-                .as_ref()
+                .clone()
                 .ok_or(CompositorError::NotInitialized)?;
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            let format = self
-                .state
-                .surface_format
-                .ok_or(CompositorError::NotInitialized)?;
-            let needs_recreate = match &resources.clipped_scene_target {
-                Some(rt) => rt.width != width || rt.height != height || rt.format != format,
-                None => true,
-            };
-            if needs_recreate {
-                resources.clipped_scene_target =
-                    Some(crate::backend::render_targets::RenderTarget::new(
-                        device_ref,
-                        width,
-                        height,
-                        format,
-                        Some("Clipped Scene Target"),
-                    )?);
-            }
-        }
-        let scene_view = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?
-            .clipped_scene_target
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?
-            .view
-            .clone();
+            self.ensure_persistent_scene_target(&device_arc, width, height)?
+        };
 
         // Compute global max_z across all groups for consistent normalization.
         // Queued glyphs participate in the same depth range as quads: text may
@@ -906,11 +899,12 @@ impl Compositor {
                 // overlay opens and the compact buffer briefly exceeds the
                 // previous high-water mark). Reallocation is safe to ignore:
                 // background_buffer is bound via `.slice()` fresh each frame.
-                resources.background_buffer.upload(
+                let (_count, stats, _sync) = resources.background_buffer.upload_delta(
                     device,
                     queue,
                     &self.state.compact_instance_buffer,
                 );
+                self.state.delta_tracker.stats = stats;
             }
 
             // Sync styles to GPU after quad upload populated them
@@ -1273,19 +1267,17 @@ impl Compositor {
                 .truncate(stratum.region_indices.len());
         }
 
-        // Create render pass with optional clear. Clear values are
-        // linear-light at the API; the blend space decides what the pass must
-        // write (a gamma target stores raw bytes, so dark clears need
-        // encoding here).
-        let load_op = match clear_color {
-            Some(color) => wgpu::LoadOp::Clear(self.blend_space().clear_color(wgpu::Color {
+        // Clear values are linear-light at the API; the blend space decides
+        // what the pass must write (a gamma target stores raw bytes, so dark
+        // clears need encoding here).
+        let wgpu_clear_color = clear_color.map(|color| {
+            self.blend_space().clear_color(wgpu::Color {
                 r: color.r as f64,
                 g: color.g as f64,
                 b: color.b as f64,
                 a: color.a as f64,
-            })),
-            None => wgpu::LoadOp::Load,
-        };
+            })
+        });
 
         // =========================================================================
         // Phased rendering:
@@ -1451,36 +1443,152 @@ impl Compositor {
             );
         }
 
-        // Phase 0a: Render band-0 main tree quads into the scene texture.
-        // Bands above 0 (content lifted above some text z) render after the
-        // scroll blits and their preceding text bands, further below.
-        //
-        // Phase ordering note: the main tree renders BEFORE scroll RTTs so
-        // that scroll-internal backdrop quads can sample scene_tex (which now
-        // contains main tree content). The scroll RTT blits then composite
-        // the scroll content over the main tree at their final screen
-        // positions — between band 0 and the first text band, so scroll
-        // containers keep their pre-band position under lifted main content.
-        self.render_clipped_quad_groups(
-            encoder,
-            &scene_view,
-            &group_ranges,
-            load_op,
-            &frame_bind_group,
-            width,
-            height,
-            scale,
+        // Resolve screen-transition RTT targets up front so damage planning and
+        // rendering share the exact same screen target list, and all targets
+        // stay alive until the last composite.
+        if screen_composites.is_empty()
+            && self.screen_snapshots.clear()
+            && let Some(resources) = self.resources.as_ref()
+        {
+            resources.blit_pipeline.clear_bind_group_cache();
+        }
+
+        let mut allocated_any = false;
+        let mut screen_targets = Vec::with_capacity(screen_composites.len());
+        for composite in screen_composites {
+            let Some((origin, (tex_w, tex_h))) = screen_rtt_geometry.get(&composite.layer).copied()
+            else {
+                continue;
+            };
+            let key = crate::compositor::screen_snapshot::SnapshotKey {
+                content: composite.content_key,
+                physical_size: (tex_w, tex_h),
+            };
+            let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
+                Some(target) => (std::sync::Arc::clone(target), true),
+                None => {
+                    allocated_any = true;
+                    let target = crate::compositor::resources::ViewTreeTarget::new(
+                        &device,
+                        surface_format,
+                        tex_w,
+                        tex_h,
+                    )
+                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
+                    (std::sync::Arc::new(target), false)
+                }
+            };
+            screen_targets.push((composite, origin, (tex_w, tex_h), target, rendered, key));
+        }
+        if allocated_any && let Some(resources) = self.resources.as_ref() {
+            resources.blit_pipeline.clear_bind_group_cache();
+        }
+
+        let damage_plan = self.plan_clipped_damage(
+            wgpu_clear_color,
             time,
             textures,
+            &group_ranges,
+            &text_plan,
+            &phase_cuts,
             needs_stencil,
-            |gr| {
-                gr.overlay_index.is_none()
-                    && gr.screen_layer.is_none()
-                    && !gr.shared_element
-                    && gr.scroll_container_key.is_none()
-                    && gr.z_band == 0
-            },
+            edit_quad_start,
+            edit_quad_count,
+            &scroll_keys,
+            scroll_containers,
+            &scroll_rtt_targets,
+            &screen_targets,
+            num_screen_layers,
+            has_shared_phase,
+            num_overlays,
         )?;
+
+        let (draw_scene_passes, load_op, scene_scissor) = match wgpu_clear_color {
+            Some(wgpu_clear) => {
+                if damage_plan.scene_damage.is_empty() {
+                    (false, wgpu::LoadOp::Load, None)
+                } else if !damage_plan.scene_damage.is_full_viewport(width, height) {
+                    if let Some(resources) = self.resources.as_ref() {
+                        resources.blit_pipeline.encode_scissored_clear(
+                            encoder,
+                            &device,
+                            &scene_view,
+                            wgpu_clear,
+                            damage_plan.scene_damage.rect_array(),
+                            width,
+                            height,
+                        );
+                    }
+                    (true, wgpu::LoadOp::Load, Some(damage_plan.scene_damage))
+                } else {
+                    (true, wgpu::LoadOp::Clear(wgpu_clear), None)
+                }
+            }
+            None => (true, wgpu::LoadOp::Load, None),
+        };
+
+        let text_scissor_rect = scene_scissor.and_then(|dmg| {
+            if dmg.is_full_viewport(width, height) {
+                None
+            } else {
+                Some(dmg.rect_array())
+            }
+        });
+        let scene_backdrop_cache = ClippedBackdropCache {
+            precomputed_hits: &damage_plan.cached_blur_slots,
+            scene_item_cuts: &damage_plan.scene_item_cuts,
+            scene_damage_scissor: scene_scissor,
+        };
+        let layer_backdrop_cache = ClippedBackdropCache {
+            precomputed_hits: &damage_plan.cached_blur_slots,
+            scene_item_cuts: &damage_plan.scene_item_cuts,
+            scene_damage_scissor: None,
+        };
+
+        // A clean frame skips compositing scene groups, whose pixels already
+        // sit in `clipped_scene_target`, so refresh live `LayerFilterCache`
+        // slots for every visible filtered scene group to keep them pinned and
+        // prevent `end_frame` from aging them out.
+        if !draw_scene_passes {
+            for gr in &group_ranges {
+                if gr.scroll_container_key.is_none()
+                    && gr.screen_layer.is_none()
+                    && gr.isolated_layer.is_none()
+                    && let Some(fl) = gr.filter.as_ref()
+                    && fl.region.opacity > crate::layout::FADE_OPACITY_MIN
+                    && let Some(k) = fl.cache_key
+                {
+                    let (rtt_w, rtt_h) = fl.target.target_dims;
+                    self.layer_filter_cache
+                        .retain_if_cached(k, rtt_w, rtt_h, self.frame_number);
+                }
+            }
+        }
+
+        // Phase 0a: Render band-0 main tree quads into the scene texture.
+        if draw_scene_passes {
+            self.render_clipped_quad_groups(
+                encoder,
+                &scene_view,
+                &group_ranges,
+                load_op,
+                &frame_bind_group,
+                width,
+                height,
+                scale,
+                time,
+                textures,
+                needs_stencil,
+                Some(scene_backdrop_cache),
+                |gr| {
+                    gr.overlay_index.is_none()
+                        && gr.screen_layer.is_none()
+                        && !gr.shared_element
+                        && gr.scroll_container_key.is_none()
+                        && gr.z_band == 0
+                },
+            )?;
+        }
 
         // Phase 0b: Render each fresh scroll container into its own RTT.
         // Backdrop quads inside a scroll subtree sample scene_tex via
@@ -1552,6 +1660,7 @@ impl Compositor {
                         textures,
                         time,
                         scale,
+                        Some(layer_backdrop_cache),
                     )?;
                     rtt_cleared = true;
                 } else if !rtt_cleared {
@@ -1587,6 +1696,7 @@ impl Compositor {
                         target.width,
                         target.height,
                         *origin,
+                        None,
                     )?;
                 }
             }
@@ -1669,196 +1779,152 @@ impl Compositor {
                 .map(|sc| crate::compositor::z_band::band_of(&phase_cuts.main, sc.z))
                 .unwrap_or(0)
         };
-        self.blit_scroll_containers(
-            encoder,
-            &device,
-            &scene_view,
-            scroll_keys.iter().filter(|key| container_band(key) == 0),
-            scroll_containers,
-            scale,
-            width,
-            height,
-        )?;
-        self.draw_clipped_text_phase(
-            &device,
-            encoder,
-            &scene_view,
-            &text_plan.bands[0][0],
-            width,
-            height,
-        )?;
-
-        // Main z-bands above 0: each holds content lifted above the text
-        // band(s) beneath it — quads and atomic filter layers that paint over
-        // that text (the gel button's top shine washing its label) — followed
-        // by the band's own text. Absent with no cuts (the common case).
-        for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
-            self.render_clipped_quad_groups(
-                encoder,
-                &scene_view,
-                &group_ranges,
-                wgpu::LoadOp::Load,
-                &frame_bind_group,
-                width,
-                height,
-                scale,
-                time,
-                textures,
-                needs_stencil,
-                |gr| {
-                    gr.overlay_index.is_none()
-                        && gr.screen_layer.is_none()
-                        && !gr.shared_element
-                        && gr.scroll_container_key.is_none()
-                        && gr.z_band == band_marker
-                },
-            )?;
+        if draw_scene_passes {
             self.blit_scroll_containers(
                 encoder,
                 &device,
                 &scene_view,
-                scroll_keys
-                    .iter()
-                    .filter(|key| container_band(key) == band_marker),
+                scroll_keys.iter().filter(|key| container_band(key) == 0),
                 scroll_containers,
                 scale,
                 width,
                 height,
+                scene_scissor,
             )?;
-            self.draw_clipped_text_phase(&device, encoder, &scene_view, band_text, width, height)?;
-        }
+            self.draw_clipped_text_phase(
+                &device,
+                encoder,
+                &scene_view,
+                &text_plan.bands[0][0],
+                width,
+                height,
+                text_scissor_rect,
+            )?;
 
-        // Edit decoration quads (caret, selection) render AFTER text so the caret
-        // appears on top of text glyphs. The non-clipped path handles this via
-        // z-sorted interleaving, but the clipped path renders quads and text in
-        // separate phases — so edit decorations need their own post-text pass.
-        if edit_quad_count > 0 {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Edit Decoration Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &scene_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+            // Main z-bands above 0: each holds content lifted above the text
+            // band(s) beneath it — quads and atomic filter layers that paint over
+            // that text (the gel button's top shine washing its label) — followed
+            // by the band's own text. Absent with no cuts (the common case).
+            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
+                self.render_clipped_quad_groups(
+                    encoder,
+                    &scene_view,
+                    &group_ranges,
+                    wgpu::LoadOp::Load,
+                    &frame_bind_group,
+                    width,
+                    height,
+                    scale,
+                    time,
+                    textures,
+                    needs_stencil,
+                    Some(scene_backdrop_cache),
+                    |gr| {
+                        gr.overlay_index.is_none()
+                            && gr.screen_layer.is_none()
+                            && !gr.shared_element
+                            && gr.scroll_container_key.is_none()
+                            && gr.z_band == band_marker
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+                )?;
+                self.blit_scroll_containers(
+                    encoder,
+                    &device,
+                    &scene_view,
+                    scroll_keys
+                        .iter()
+                        .filter(|key| container_band(key) == band_marker),
+                    scroll_containers,
+                    scale,
+                    width,
+                    height,
+                    scene_scissor,
+                )?;
+                self.draw_clipped_text_phase(
+                    &device,
+                    encoder,
+                    &scene_view,
+                    band_text,
+                    width,
+                    height,
+                    text_scissor_rect,
+                )?;
+            }
 
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            render_pass.set_bind_group(2, &frame_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+            // Edit decoration quads (caret, selection) render AFTER text so the caret
+            // appears on top of text glyphs.
+            if edit_quad_count > 0 {
+                let edit_scissor = text_scissor_rect.and_then(|[x, y, sw, sh]| {
+                    crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height)
+                });
+                if text_scissor_rect.is_none() || edit_scissor.is_some() {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Edit Decoration Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &scene_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
 
-            crate::compositor::texture_batching::draw_textured_instances(
-                &mut render_pass,
-                &resources.background_buffer,
-                &self.state.scaled_quad_buffer,
-                edit_quad_start,
-                edit_quad_count,
-                &resources.materials,
-                textures,
-                None,
-                resources.sdf_pipeline.dummy_texture_bind_group(),
-            );
-        }
+                    if let Some((cx, cy, cw, ch)) = edit_scissor {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
+                    }
+                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_bind_group(2, &frame_bind_group, &[]);
+                    render_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-        // Screen-transition phases: each screen renders into a target of its
-        // own — quads and text interleaved per z-band exactly like the main
-        // phase — and that target composites into the scene, back to front.
-        //
-        // Rendering a screen alone is what makes it an isolated layer: a
-        // backdrop stratum inside it samples the target, which holds only this
-        // screen's own content, so a frosted surface blurs the screen it
-        // belongs to rather than whatever the screen is sliding over. The
-        // composite carries the layer's opacity, so a dimmed screen fades as
-        // one image instead of per primitive.
-        //
-        // These composite after the main phase and before the overlay phases,
-        // so the on-top screen occludes the beneath screen's text and both sit
-        // beneath any overlay opened during the transition.
-        // A screen is rendered once and composited for every frame it slides.
-        // Each entry is (composite, origin, size, target, already_rendered):
-        // a cache hit brings its texture forward untouched, a miss allocates.
-        //
-        // Every target is resolved before any of them renders, and they all
-        // stay alive until the last composite. Allocating one per iteration
-        // would let the first be dropped and the second land on the same heap
-        // address — and the blit pipeline caches bind groups by texture-view
-        // address, so the second screen would composite the first's pixels.
-        // The transition ended: release both viewport-sized textures rather
-        // than holding them for the life of the compositor. The scroll cache
-        // shipped exactly this leak by only evicting when the cache was
-        // non-empty.
-        if screen_composites.is_empty()
-            && self.screen_snapshots.clear()
-            && let Some(resources) = self.resources.as_ref()
-        {
-            resources.blit_pipeline.clear_bind_group_cache();
-        }
-
-        let mut allocated_any = false;
-        let mut screen_targets = Vec::with_capacity(screen_composites.len());
-        for composite in screen_composites {
-            let Some((origin, (tex_w, tex_h))) = screen_rtt_geometry.get(&composite.layer).copied()
-            else {
-                continue;
-            };
-            let key = crate::compositor::screen_snapshot::SnapshotKey {
-                content: composite.content_key,
-                physical_size: (tex_w, tex_h),
-            };
-            // The same decision the region budget was computed against —
-            // looked up, not re-derived, so the two cannot disagree.
-            let (target, rendered) = match screen_snapshot_hits.get(&composite.layer) {
-                Some(target) => (std::sync::Arc::clone(target), true),
-                None => {
-                    allocated_any = true;
-                    let target = crate::compositor::resources::ViewTreeTarget::new(
-                        &device,
-                        surface_format,
-                        tex_w,
-                        tex_h,
-                    )
-                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                    (std::sync::Arc::new(target), false)
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut render_pass,
+                        &resources.background_buffer,
+                        &self.state.scaled_quad_buffer,
+                        edit_quad_start,
+                        edit_quad_count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
                 }
-            };
-            screen_targets.push((composite, origin, (tex_w, tex_h), target, rendered, key));
-        }
-        // Only when a target was actually allocated: a freed texture's address
-        // can be reused, so anything cached against it would describe the wrong
-        // texture. Clearing on every frame instead would throw away the cache
-        // this slice exists to build.
-        if allocated_any && let Some(resources) = self.resources.as_ref() {
-            resources.blit_pipeline.clear_bind_group_cache();
+            }
         }
 
+        // Screen-transition phases: each un-cached screen renders into its own
+        // target, and when `draw_scene_passes` is true that target composites
+        // into the scene back to front.
         for (composite, origin, (tex_w, tex_h), target, already_rendered, key) in &screen_targets {
             let (origin, tex_w, tex_h) = (*origin, *tex_w, *tex_h);
 
             // A screen already in the cache skips straight to its composite —
             // this is the whole point of the slice.
             if *already_rendered {
-                self.composite_screen(
-                    &device,
-                    encoder,
-                    target,
-                    composite,
-                    &scene_view,
-                    scale,
-                    width,
-                    height,
-                );
+                if draw_scene_passes {
+                    self.composite_screen(
+                        &device,
+                        encoder,
+                        target,
+                        composite,
+                        &scene_view,
+                        scale,
+                        width,
+                        height,
+                        scene_scissor,
+                    );
+                }
                 continue;
             }
 
@@ -1907,6 +1973,7 @@ impl Compositor {
                         textures,
                         time,
                         scale,
+                        Some(layer_backdrop_cache),
                     )?;
                     cleared = true;
                 } else if !cleared {
@@ -1943,93 +2010,101 @@ impl Compositor {
                     tex_w,
                     tex_h,
                     origin,
+                    None,
                 )?;
             }
 
-            // A screen that advances with the clock is rendered fresh every
-            // frame and never stored — an entry for it could only ever serve a
-            // frozen image. Any stale entry for this layer goes with it, so a
-            // screen that becomes animated mid-flight cannot fall back on what
-            // it looked like before.
             if composite.cacheable {
                 self.screen_snapshots
                     .insert(composite.layer, std::sync::Arc::clone(target), *key);
             } else {
                 self.screen_snapshots.remove(composite.layer);
             }
-            self.composite_screen(
-                &device,
-                encoder,
-                target,
-                composite,
-                &scene_view,
-                scale,
-                width,
-                height,
-            );
-        }
-
-        // Shared-element phase: every flying morph's quads, then the morphs'
-        // text, interleaved per z-band. Renders after the screen phases (a
-        // hero flies above both screens) and before the overlay phases (a
-        // modal opened mid-morph still wins).
-        if has_shared_phase {
-            let phase = 1 + num_screen_layers;
-            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
-                self.render_clipped_quad_groups(
-                    encoder,
-                    &scene_view,
-                    &group_ranges,
-                    wgpu::LoadOp::Load,
-                    &frame_bind_group,
-                    width,
-                    height,
-                    scale,
-                    time,
-                    textures,
-                    needs_stencil,
-                    |gr| gr.shared_element && gr.z_band == band_marker,
-                )?;
-                self.draw_clipped_text_phase(
+            if draw_scene_passes {
+                self.composite_screen(
                     &device,
                     encoder,
+                    target,
+                    composite,
                     &scene_view,
-                    band_text,
+                    scale,
                     width,
                     height,
-                )?;
+                    scene_scissor,
+                );
             }
         }
 
-        // Phases after screen layers: per-overlay quads, then overlay text,
-        // interleaved per z-band.
-        for overlay_idx in 0..num_overlays {
-            let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
-            for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
-                self.render_clipped_quad_groups(
-                    encoder,
-                    &scene_view,
-                    &group_ranges,
-                    wgpu::LoadOp::Load,
-                    &frame_bind_group,
-                    width,
-                    height,
-                    scale,
-                    time,
-                    textures,
-                    needs_stencil,
-                    |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
-                )?;
-                self.draw_clipped_text_phase(
-                    &device,
-                    encoder,
-                    &scene_view,
-                    band_text,
-                    width,
-                    height,
-                )?;
+        if draw_scene_passes {
+            // Shared-element phase: every flying morph's quads, then the morphs'
+            // text, interleaved per z-band.
+            if has_shared_phase {
+                let phase = 1 + num_screen_layers;
+                for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                    self.render_clipped_quad_groups(
+                        encoder,
+                        &scene_view,
+                        &group_ranges,
+                        wgpu::LoadOp::Load,
+                        &frame_bind_group,
+                        width,
+                        height,
+                        scale,
+                        time,
+                        textures,
+                        needs_stencil,
+                        Some(scene_backdrop_cache),
+                        |gr| gr.shared_element && gr.z_band == band_marker,
+                    )?;
+                    self.draw_clipped_text_phase(
+                        &device,
+                        encoder,
+                        &scene_view,
+                        band_text,
+                        width,
+                        height,
+                        text_scissor_rect,
+                    )?;
+                }
+            }
+
+            // Phases after screen layers: per-overlay quads, then overlay text,
+            // interleaved per z-band.
+            for overlay_idx in 0..num_overlays {
+                let phase = 1 + num_screen_layers + num_shared_phases + overlay_idx;
+                for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                    self.render_clipped_quad_groups(
+                        encoder,
+                        &scene_view,
+                        &group_ranges,
+                        wgpu::LoadOp::Load,
+                        &frame_bind_group,
+                        width,
+                        height,
+                        scale,
+                        time,
+                        textures,
+                        needs_stencil,
+                        Some(scene_backdrop_cache),
+                        |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
+                    )?;
+                    self.draw_clipped_text_phase(
+                        &device,
+                        encoder,
+                        &scene_view,
+                        band_text,
+                        width,
+                        height,
+                        text_scissor_rect,
+                    )?;
+                }
             }
         }
+
+        if wgpu_clear_color.is_some() {
+            self.state.scene_damage.mark_persistent_scene_valid();
+        }
+        self.finalize_frame_tracker();
 
         // =========================================================================
         // Final blit: scene_tex → caller's target
@@ -2133,9 +2208,34 @@ impl Compositor {
         scale: f32,
         width: u32,
         height: u32,
+        scene_scissor: Option<PhysicalDamage>,
     ) {
         let Some(resources) = self.resources.as_ref() else {
             return;
+        };
+        let dest_rect = [
+            (composite.dest_rect[0] * scale).round(),
+            (composite.dest_rect[1] * scale).round(),
+            composite.dest_rect[2] * scale,
+            composite.dest_rect[3] * scale,
+        ];
+        let scissor_rect = if let Some(dmg) = scene_scissor
+            && !dmg.is_full_viewport(width, height)
+        {
+            let dest_bounds = DamageRegion::from_f32_bounds(
+                dest_rect[0],
+                dest_rect[1],
+                dest_rect[0] + dest_rect[2],
+                dest_rect[1] + dest_rect[3],
+            )
+            .clamp(width, height);
+            let sc = intersect_scissor(dest_bounds.rect_array(), dmg.rect_array());
+            if sc[2] == 0 || sc[3] == 0 {
+                return;
+            }
+            Some(sc)
+        } else {
+            None
         };
         resources.blit_pipeline.encode_positioned(
             encoder,
@@ -2145,16 +2245,12 @@ impl Compositor {
                 source: &target.view,
                 target: scene_view,
                 source_rect: [0.0, 0.0, 1.0, 1.0],
-                dest_rect: [
-                    (composite.dest_rect[0] * scale).round(),
-                    (composite.dest_rect[1] * scale).round(),
-                    composite.dest_rect[2] * scale,
-                    composite.dest_rect[3] * scale,
-                ],
+                dest_rect,
                 viewport_size: [width as f32, height as f32],
                 opacity: composite.opacity,
                 corner_radii: [0.0; 4],
                 clear: false,
+                scissor_rect,
             },
         );
     }

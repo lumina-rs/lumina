@@ -604,6 +604,7 @@ impl Compositor {
             width,
             height,
             [0.0, 0.0],
+            None,
         )
     }
 
@@ -689,6 +690,7 @@ impl Compositor {
             is_first,
             width,
             height,
+            None,
         )
     }
 

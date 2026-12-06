@@ -328,8 +328,8 @@ pub use api::{BloomConfig, DisplayEncoding, DisplayTarget, HdrConfig, ToneMapOpe
 
 // Engine re-exports (always available)
 pub use engine::{
-    ActivityState, CursorPosition, DamageRegion, DamageTracker, DecideInputs, Engine, FramePacer,
-    InterpolatedQuad, InterpolatedState, LateUniforms, Pace, QuadState,
+    ActivityState, CursorPosition, DamageRegion, DamageStats, DamageTracker, DecideInputs, Engine,
+    FramePacer, InterpolatedQuad, InterpolatedState, LateUniforms, Pace, QuadState,
 };
 
 // Layout re-exports (always available)

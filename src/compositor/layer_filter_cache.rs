@@ -101,6 +101,26 @@ impl LayerFilterCache {
         None
     }
 
+    /// Marks `key` as active in `frame` when its cached layer is already live,
+    /// without counting an uncached layer as a miss.
+    ///
+    /// Called when incremental damage tracking skips compositing an unchanged
+    /// filtered layer whose pixels already sit in the persistent scene target:
+    /// the layer remains on screen (keeping its cache slot pinned and preventing
+    /// [`end_frame`](Self::end_frame) from aging it out), and a live slot counts
+    /// as a cache hit.
+    pub fn retain_if_cached(&mut self, key: u64, width: u32, height: u32, frame: u64) -> bool {
+        if let Some(slot) = self.live.get_mut(&key)
+            && slot.has_size(width, height)
+        {
+            slot.last_used = frame;
+            self.hits += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     /// A persistent target to render a freshly-blurred layer into on a miss,
     /// recorded live under `key` so later frames hit via [`get`](Self::get); or
     /// `None` when the layer does not fit within `budget` texels beside the
@@ -412,5 +432,24 @@ mod tests {
         cache.clear();
         assert_eq!(cache.texels(), 0);
         assert!(cache.get(1, 8, 8, 1).is_none());
+    }
+
+    #[test]
+    fn retain_if_cached_refreshes_live_entries_without_counting_uncached_misses() {
+        let device = device();
+        let mut cache = LayerFilterCache::new();
+        cache.allocate(&device, FORMAT, 1, 8, 8, 0, UNBOUNDED);
+
+        for frame in 1..=6 {
+            assert!(cache.retain_if_cached(1, 8, 8, frame));
+            assert!(!cache.retain_if_cached(99, 8, 8, frame));
+            assert_eq!(cache.take_stats(), (1, 0));
+            cache.end_frame(frame, 4);
+        }
+        assert_eq!(
+            cache.texels(),
+            64,
+            "retained layer must survive past max_age"
+        );
     }
 }

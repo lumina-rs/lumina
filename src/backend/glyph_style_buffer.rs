@@ -210,6 +210,12 @@ impl GlyphStyleBuffer {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+
+    /// Looks up the [`GlyphStyle`] stored at `row`.
+    #[cfg(feature = "text")]
+    pub(crate) fn get(&self, row: u32) -> Option<&GlyphStyle> {
+        self.rows.get(row as usize)
+    }
 }
 
 #[cfg(test)]

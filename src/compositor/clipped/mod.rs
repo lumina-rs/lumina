@@ -6,6 +6,7 @@
 //! paths structurally identical so fixes to one apply to the other automatically.
 
 mod alpha_mask;
+mod damage_plan;
 mod filter_layer;
 mod isolated_layer;
 mod record;
@@ -20,11 +21,12 @@ use crate::compositor::Compositor;
 use crate::compositor::clip_planning::ClippedGroupRange;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::{
-    BackdropCompositeTarget, MaskWindow, RttCoordinateTransform, StencilTestParams,
-    run_backdrop_sub_pass,
+    BackdropCompositeTarget, BackdropSubPassCache, MaskWindow, RttCoordinateTransform,
+    StencilTestParams, run_backdrop_sub_pass,
 };
 use crate::compositor::resources::ViewTreeTarget;
 
+use self::damage_plan::ClippedBackdropCache;
 use self::isolated_layer::OpenSum;
 
 /// Destination surface for a clipped render arm (stencil, alpha-mask, or
@@ -81,6 +83,24 @@ impl<'a> ClippedSurface<'a> {
     pub(super) fn is_scene(self) -> bool {
         matches!(self, Self::Scene { .. })
     }
+}
+
+/// Clamped physical scissor `(x, y, w, h)` when drawing into `ClippedSurface::Scene`
+/// on a partial-damage frame; `None` when drawing full-viewport or into an offscreen layer.
+pub(super) fn partial_scene_scissor(
+    surface: ClippedSurface<'_>,
+    backdrop_cache: Option<ClippedBackdropCache<'_>>,
+) -> Option<(u32, u32, u32, u32)> {
+    if !surface.is_scene() {
+        return None;
+    }
+    let dmg = backdrop_cache?.scene_damage_scissor?;
+    let (w, h) = surface.dims();
+    if dmg.is_full_viewport(w, h) {
+        return None;
+    }
+    let (x, y, sw, sh) = dmg.0.as_scissor_rect();
+    crate::compositor::clamp_scissor_rect(x, y, sw, sh, w, h)
 }
 
 /// Opens a pass that applies `load_op` to `target` and closes it: the clear a
@@ -163,7 +183,10 @@ impl Compositor {
         clip_rect: Option<[f32; 4]>,
         stencil_test: Option<StencilTestParams<'_>>,
         scale: f32,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
+        let is_scene = surface.is_scene();
+        let frame_number = self.frame_number;
         let resources = self
             .resources
             .as_mut()
@@ -210,6 +233,15 @@ impl Compositor {
             ),
         };
 
+        let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
+            blur_cache: &mut self.state.blur_cache,
+            precomputed_hits: bc.precomputed_hits,
+            scene_item_cuts: bc.scene_item_cuts,
+            frame_number,
+            source_is_scene: is_scene,
+            scene_damage_scissor: bc.scene_damage_scissor,
+        });
+
         run_backdrop_sub_pass(
             resources,
             device,
@@ -222,6 +254,7 @@ impl Compositor {
             composite_target,
             scale,
             &mut self.state.fidelity,
+            subpass_cache.as_mut(),
         )
     }
 
@@ -240,6 +273,7 @@ impl Compositor {
         window: &MaskWindow,
         tex_dims: (u32, u32),
         scale: f32,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let transform = RttCoordinateTransform::alpha_mask_pool(
             window,
@@ -251,6 +285,8 @@ impl Compositor {
             "alpha-mask pool texture size must match the prepared uniforms"
         );
 
+        let is_scene = surface.is_scene();
+        let frame_number = self.frame_number;
         let resources = self
             .resources
             .as_mut()
@@ -270,6 +306,15 @@ impl Compositor {
             }
         };
 
+        let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
+            blur_cache: &mut self.state.blur_cache,
+            precomputed_hits: bc.precomputed_hits,
+            scene_item_cuts: bc.scene_item_cuts,
+            frame_number,
+            source_is_scene: is_scene,
+            scene_damage_scissor: None,
+        });
+
         run_backdrop_sub_pass(
             resources,
             device,
@@ -285,6 +330,7 @@ impl Compositor {
             },
             scale,
             &mut self.state.fidelity,
+            subpass_cache.as_mut(),
         )
     }
 
@@ -300,12 +346,14 @@ impl Compositor {
         pending_load: &mut wgpu::LoadOp<wgpu::Color>,
         scale: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let label = if surface.is_scene() {
             "Lumina Clipped Backdrop Stratum Pass"
         } else {
             "Lumina Scroll RTT Backdrop Stratum Pass"
         };
+        let scissor = partial_scene_scissor(surface, backdrop_cache);
 
         for stratum in &gr.strata {
             if stratum.count > 0 {
@@ -330,6 +378,9 @@ impl Compositor {
                     multiview_mask: None,
                 });
 
+                if let Some((cx, cy, cw, ch)) = scissor {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                }
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, frame_bind_group, &[]);
@@ -371,6 +422,7 @@ impl Compositor {
                     gr.clip_rect,
                     None,
                     scale,
+                    backdrop_cache,
                 )?;
             }
         }
@@ -395,6 +447,7 @@ impl Compositor {
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
         needs_stencil: bool,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
         filter: impl Fn(&ClippedGroupRange) -> bool,
     ) -> Result<(), CompositorError> {
         let surface = ClippedSurface::Scene {
@@ -402,6 +455,8 @@ impl Compositor {
             width,
             height,
         };
+        let batch_scissor = partial_scene_scissor(surface, backdrop_cache);
+        let scene_scissor = backdrop_cache.and_then(|bc| bc.scene_damage_scissor);
 
         // Pre-process and coalesce consecutive alpha-mask groups (data prep
         // only, no render passes) so all mask quads upload in one batch.
@@ -437,6 +492,7 @@ impl Compositor {
                     scale,
                     time,
                     textures,
+                    scene_scissor,
                 )?;
                 gi += 1;
             } else if let Some(filter_layer) = gr.filter.clone() {
@@ -451,6 +507,7 @@ impl Compositor {
                     scale,
                     time,
                     textures,
+                    backdrop_cache,
                 )?;
                 gi += 1;
             } else if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
@@ -463,6 +520,7 @@ impl Compositor {
                     None,
                     scale,
                     textures,
+                    backdrop_cache,
                 )?;
                 gi += 1;
             } else if gr.has_alpha_mask {
@@ -482,6 +540,7 @@ impl Compositor {
                         scale,
                         time,
                         textures,
+                        backdrop_cache,
                     )?;
                 }
                 gi += 1;
@@ -494,6 +553,7 @@ impl Compositor {
                     &mut pending_load,
                     scale,
                     textures,
+                    backdrop_cache,
                 )?;
                 gi += 1;
             } else if !gr.has_stencil && !gr.has_alpha_mask {
@@ -570,6 +630,10 @@ impl Compositor {
                     multiview_mask: None,
                 });
 
+                if let Some((cx, cy, cw, ch)) = batch_scissor {
+                    render_pass.set_scissor_rect(cx, cy, cw, ch);
+                }
+
                 for batch_gr in &group_ranges[run_start..gi] {
                     if !filter(batch_gr)
                         || batch_gr.has_stencil
@@ -639,6 +703,7 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
         time: f64,
         scale: f32,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let device = self
             .state
@@ -705,6 +770,7 @@ impl Compositor {
                     Some(ds),
                     scale,
                     textures,
+                    backdrop_cache,
                 )?;
             } else if gr.has_alpha_mask
                 && gr.filter.is_none()
@@ -722,6 +788,7 @@ impl Compositor {
                     scale,
                     time,
                     textures,
+                    backdrop_cache,
                 )?;
             } else if gr.has_backdrop() {
                 self.render_backdrop_strata_group(
@@ -732,6 +799,7 @@ impl Compositor {
                     &mut pending_load,
                     scale,
                     textures,
+                    backdrop_cache,
                 )?;
             } else {
                 let resources = self

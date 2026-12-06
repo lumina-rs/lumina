@@ -16,9 +16,13 @@ use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{ClippedGroupRange, FilterLayer};
 use crate::compositor::compositor::IDLE_SCRATCH_SCREENS;
 use crate::compositor::error::CompositorError;
-use crate::compositor::render::backdrop_subpass::{BackdropCompositeTarget, run_backdrop_sub_pass};
+use crate::compositor::render::backdrop_subpass::{
+    BackdropCompositeTarget, BackdropSubPassCache, intersect_scissor, run_backdrop_sub_pass,
+};
 use crate::compositor::resources::{IdleLimit, ViewTreeTarget, ViewTreeTargetPool};
+use crate::engine::DamageRegion;
 
+use super::damage_plan::ClippedBackdropCache;
 use super::{clear_to_transparent, ensure_surface_cleared};
 
 /// Targets a filter layer takes: its subtree RTT and two ping-pongs for the
@@ -71,6 +75,7 @@ impl Compositor {
         scale: f32,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let FilterLayer {
             region: filter_region,
@@ -87,6 +92,38 @@ impl Compositor {
             return Ok(());
         }
 
+        let (origin_x, origin_y) = layer.origin;
+        let (rtt_w, rtt_h) = layer.target_dims;
+        let base_scissor = gr
+            .clip_rect
+            .map(|clip| crate::compositor::pixel_centre_scissor(clip, scale));
+        let effective_scissor = if let Some(dmg) =
+            backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
+            && !dmg.is_full_viewport(width, height)
+        {
+            let dest_bounds = DamageRegion::from_f32_bounds(
+                origin_x,
+                origin_y,
+                origin_x + rtt_w as f32,
+                origin_y + rtt_h as f32,
+            )
+            .clamp(width, height);
+            let mut sc = intersect_scissor(dest_bounds.rect_array(), dmg.rect_array());
+            if let Some(base) = base_scissor {
+                sc = intersect_scissor(sc, base);
+            }
+            if sc[2] == 0 || sc[3] == 0 {
+                if let Some(k) = cache_key {
+                    self.layer_filter_cache
+                        .retain_if_cached(k, rtt_w, rtt_h, self.frame_number);
+                }
+                return Ok(());
+            }
+            Some(sc)
+        } else {
+            base_scissor
+        };
+
         let device = self
             .state
             .stored_device
@@ -100,9 +137,6 @@ impl Compositor {
 
         let chain = &filter_region.chain;
         let segments = chain.segments();
-
-        let (origin_x, origin_y) = layer.origin;
-        let (rtt_w, rtt_h) = layer.target_dims;
 
         // The pool, blur, and composite all work at the compositor render
         // format — the format the SDF pipeline renders to, so the subtree pass
@@ -297,6 +331,14 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?
                         .view
                         .clone();
+                    let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
+                        blur_cache: &mut self.state.blur_cache,
+                        precomputed_hits: bc.precomputed_hits,
+                        scene_item_cuts: bc.scene_item_cuts,
+                        frame_number,
+                        source_is_scene: true,
+                        scene_damage_scissor: None,
+                    });
                     run_backdrop_sub_pass(
                         resources,
                         &device,
@@ -312,6 +354,7 @@ impl Compositor {
                         },
                         scale,
                         &mut self.state.fidelity,
+                        subpass_cache.as_mut(),
                     )?;
                 }
             }
@@ -551,6 +594,7 @@ impl Compositor {
                         scissor_rect: None,
                         source_rect: None,
                         corner_radii: [0.0; 4],
+                        sdf_clip_rect: None,
                         dest_rect: None,
                     },
                 );
@@ -588,9 +632,6 @@ impl Compositor {
                 ),
                 None => ([0.0; 4], [0.0; 4]),
             };
-            let scissor_rect = gr
-                .clip_rect
-                .map(|clip| crate::compositor::pixel_centre_scissor(clip, scale));
             ensure_surface_cleared(encoder, target, pending_load);
             composite.encode(
                 encoder,
@@ -604,7 +645,7 @@ impl Compositor {
                     opacity: filter_region.opacity,
                     clip_rect,
                     clip_corner_radii,
-                    scissor_rect,
+                    scissor_rect: effective_scissor,
                     clear: false,
                 },
             );

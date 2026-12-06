@@ -911,6 +911,11 @@ impl GradientBuffer {
         self.insert(gradient, false)
     }
 
+    /// Content hash of the live gradient (record + stops) at `id`.
+    pub(crate) fn content_key(&self, id: u32) -> Option<u64> {
+        self.rows.content_key(id)
+    }
+
     fn insert(&mut self, gradient: &GradientDefinition, pin: bool) -> u32 {
         let row = GradientRow::new(gradient);
         let new = self.rows.find(&row).is_none();

@@ -9,7 +9,6 @@ use crate::backend::textures::TextureManager;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::compositor::texture_batching;
-use crate::engine::DamageRegion;
 
 use super::Viewport;
 
@@ -39,12 +38,23 @@ pub(super) fn render_quad_batch(
     texture: Option<&wgpu::BindGroup>,
     textures: Option<&TextureManager>,
     instances: &[QuadInstance],
-    damage: Option<DamageRegion>,
+    scissor_rect: Option<[u32; 4]>,
     viewport: Viewport,
     #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
+    let clamped_scissor = match scissor_rect {
+        Some([x, y, w, h]) => {
+            match crate::compositor::clamp_scissor_rect(x, y, w, h, viewport.width, viewport.height)
+            {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            }
+        }
+        None => None,
+    };
+
     let load_op = if is_first_batch {
         wgpu::LoadOp::Clear(clear_color)
     } else {
@@ -84,17 +94,8 @@ pub(super) fn render_quad_batch(
         multiview_mask: None,
     });
 
-    // Apply damage-aware scissor if provided (only on first batch)
-    if is_first_batch && let Some(damage) = damage {
-        let physical_damage = damage.to_physical(viewport.scale);
-        if !physical_damage.is_full_viewport(viewport.width, viewport.height) {
-            let (x, y, w, h) = physical_damage.as_scissor_rect();
-            if let Some((cx, cy, cw, ch)) =
-                crate::compositor::clamp_scissor_rect(x, y, w, h, viewport.width, viewport.height)
-            {
-                render_pass.set_scissor_rect(cx, cy, cw, ch);
-            }
-        }
+    if let Some((cx, cy, cw, ch)) = clamped_scissor {
+        render_pass.set_scissor_rect(cx, cy, cw, ch);
     }
 
     render_pass.set_pipeline(resources.sdf_pipeline.pipeline());

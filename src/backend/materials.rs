@@ -2488,6 +2488,26 @@ impl MaterialCache {
         self.rows.get(id).map(|row| &row.material)
     }
 
+    /// Content hash of the live material (including its box-shadow list) at `id`.
+    pub(crate) fn content_key(&self, id: u32) -> Option<u64> {
+        self.rows.content_key(id)
+    }
+
+    /// Farthest outer box-shadow reach in logical pixels (`|offset| + 3*sigma + max(spread, 0)`).
+    pub(crate) fn outer_shadow_reach_logical(&self, id: u32) -> f32 {
+        let Some(row) = self.rows.get(id) else {
+            return 0.0;
+        };
+        let mut reach = 0.0_f32;
+        for s in row.shadows.iter() {
+            if s.inset == 0 {
+                let r = s.offset_x.hypot(s.offset_y) + 3.0 * s.sigma + s.spread.max(0.0);
+                reach = reach.max(r);
+            }
+        }
+        reach
+    }
+
     /// Unpins every material added with [`get_or_insert`](Self::get_or_insert)
     /// or [`add_unique`](Self::add_unique); each is then kept only while
     /// render calls draw it.

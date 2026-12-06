@@ -296,6 +296,9 @@ pub enum Effect {
         /// Optional source UV rect [u, v, width, height] to copy a subregion.
         /// None means copy the entire source.
         source_rect: Option<[f32; 4]>,
+        /// Optional destination rect `[x, y, width, height]` in target pixels for
+        /// 1:1 slot placement (`None` fills the entire target).
+        dest_rect: Option<[f32; 4]>,
     },
 }
 

@@ -663,7 +663,6 @@ impl Compositor {
                 color_matrix_pipeline: set
                     .contains(Pipeline::ColorMatrix)
                     .then(|| ColorMatrixPipeline::new(&device, surface_format)),
-                output_filter_target: None,
                 view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
             })
         } else {
@@ -857,7 +856,6 @@ impl Compositor {
                 feedback_view_a: None,
                 feedback_view_b: None,
                 color_matrix_pipeline: None,
-                output_filter_target: None,
                 view_tree_targets: ViewTreeTargetPool::unbounded(format),
             });
         }
@@ -1192,7 +1190,6 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             color_matrix_pipeline: None,
-            output_filter_target: None,
             view_tree_targets: ViewTreeTargetPool::unbounded(format),
         };
 
@@ -1302,6 +1299,7 @@ impl Compositor {
         self.state.scale_factor = clamped;
         // Cached blurs were captured at the old density.
         self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
 
         // Propagate to TextRenderer for consistent HiDPI text rendering
         #[cfg(feature = "text")]
@@ -1322,6 +1320,8 @@ impl Compositor {
     /// frame; does nothing without text support.
     #[cfg(feature = "text")]
     pub fn set_glyph_hinting(&mut self, hinting: crate::text::GlyphHinting) {
+        self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
         if let Some(ref mut resources) = self.resources
             && let Some(ref mut text_renderer) = resources.text_renderer
         {
@@ -1334,6 +1334,8 @@ impl Compositor {
     /// next frame; does nothing without text support.
     #[cfg(feature = "text")]
     pub fn set_glyph_dilation(&mut self, dilation: crate::text::GlyphDilation) {
+        self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
         if let Some(ref mut resources) = self.resources
             && let Some(ref mut text_renderer) = resources.text_renderer
         {
@@ -1666,6 +1668,19 @@ impl Compositor {
         self.state.delta_tracker.stats
     }
 
+    /// Returns damage tracking and backdrop blur cache statistics from the most
+    /// recent rendered frame.
+    pub fn damage_stats(&self) -> crate::engine::DamageStats {
+        self.state.scene_damage.stats()
+    }
+
+    /// Forces the next rendered frame to perform a full-viewport redraw and
+    /// clears cached backdrop blurs.
+    pub fn request_full_redraw(&mut self) {
+        self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
+    }
+
     /// Looks up the text hit-test cache for a given key and maps window
     /// coordinates to a byte offset in the text string.
     ///
@@ -1769,6 +1784,7 @@ impl Compositor {
         tracing::info!(width, height, ?surface_format, "Initializing compositor");
         self.state.surface_format = Some(surface_format);
         self.state.physical_size = (width, height);
+        self.state.scene_damage.resize(width, height);
 
         // Build all resources
         let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
@@ -1909,7 +1925,6 @@ impl Compositor {
             feedback_view_a: None,
             feedback_view_b: None,
             color_matrix_pipeline: None,
-            output_filter_target: None,
             view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
         });
 
@@ -1977,6 +1992,7 @@ impl Compositor {
         }
         // Blur pool textures changed — cached results are invalid
         self.state.blur_cache.clear();
+        self.state.scene_damage.resize(width, height);
         // Content layer RTT textures are allocated at the old viewport size.
         // Rendering with new viewport_size uniform into old-sized textures
         // causes stretching. Drop them so fresh textures are allocated.
@@ -1990,7 +2006,11 @@ impl Compositor {
 
     /// Enables or disables backdrop blur effects.
     pub fn set_backdrop_enabled(&mut self, enabled: bool) {
-        self.state.backdrop_enabled = enabled;
+        if self.state.backdrop_enabled != enabled {
+            self.state.backdrop_enabled = enabled;
+            self.state.blur_cache.clear();
+            self.state.scene_damage.request_full_redraw();
+        }
     }
 
     /// Returns whether backdrop blur effects are enabled.
@@ -2036,10 +2056,10 @@ impl Compositor {
         (!matrix.is_identity()).then_some((matrix, chain.filter_space))
     }
 
-    /// Ensures the offscreen scene target for the output filter exists at the
-    /// given size and the surface format, recreating it on change. Returns a
-    /// clone of its view (cheap, `Arc`-backed) for use as a render target.
-    pub(crate) fn ensure_output_filter_target(
+    /// Ensures the persistent full-resolution scene target exists at `(width, height)`
+    /// and the surface format, recreating it (and invalidating persistent scene
+    /// damage state) when dimensions or format change.
+    pub(crate) fn ensure_persistent_scene_target(
         &mut self,
         device: &wgpu::Device,
         width: u32,
@@ -2053,22 +2073,23 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        let needs_recreate = match &resources.output_filter_target {
+        let needs_recreate = match &resources.clipped_scene_target {
             Some(rt) => rt.width != width || rt.height != height || rt.format != format,
             None => true,
         };
         if needs_recreate {
-            resources.output_filter_target =
+            resources.clipped_scene_target =
                 Some(crate::backend::render_targets::RenderTarget::new(
                     device,
                     width,
                     height,
                     format,
-                    Some("Output Filter Scene Target"),
+                    Some("Persistent Scene Target"),
                 )?);
+            self.state.scene_damage.invalidate_persistent_targets();
         }
         Ok(resources
-            .output_filter_target
+            .clipped_scene_target
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?
             .view
@@ -2138,6 +2159,7 @@ impl Compositor {
                         tint: [1.0, 1.0, 1.0, 1.0],
                         scissor_rect: None,
                         corner_radii: [0.0; 4],
+                        sdf_clip_rect: None,
                         dest_rect: None,
                         clear: false,
                         viewport_width: width,
@@ -2152,6 +2174,8 @@ impl Compositor {
     /// Sets the backdrop blur effect configuration.
     pub fn set_backdrop_config(&mut self, config: BackdropConfig) {
         self.state.backdrop_config = config;
+        self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
     }
 
     /// Returns the current backdrop configuration.
@@ -2249,6 +2273,7 @@ impl Compositor {
         self.state.set_max_backdrop_regions(max_regions);
         // Pool recreated — cached blur results are invalid
         self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
         Ok(())
     }
 
@@ -2326,6 +2351,7 @@ impl Compositor {
 
         self.state.feedback_config = Some(config);
         self.state.feedback_needs_clear = true; // Clear on first frame
+        self.state.scene_damage.request_full_redraw();
         Ok(())
     }
 
@@ -2335,6 +2361,7 @@ impl Compositor {
     /// frame will not be fed back to the next frame.
     pub fn disable_feedback(&mut self) {
         self.state.feedback_config = None;
+        self.state.scene_damage.request_full_redraw();
     }
 
     /// Updates the feedback configuration without resetting the feedback buffer.
@@ -2767,6 +2794,7 @@ impl Compositor {
                                 first_batch && first_clear,
                                 width,
                                 height,
+                                None,
                             )?;
                             first_batch = false;
                         }
@@ -2782,6 +2810,7 @@ impl Compositor {
                                 first_batch && first_clear,
                                 width,
                                 height,
+                                None,
                             )?;
                             first_batch = false;
                         }
@@ -2797,6 +2826,7 @@ impl Compositor {
                                 first_batch && first_clear,
                                 width,
                                 height,
+                                None,
                             )?;
                             first_batch = false;
                         }
@@ -2817,6 +2847,7 @@ impl Compositor {
                                 width,
                                 height,
                                 [0.0, 0.0],
+                                None,
                             )?;
                             first_batch = false;
                         }
@@ -3000,12 +3031,20 @@ impl Compositor {
         is_first: bool,
         width: u32,
         height: u32,
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
 
         if count == 0 {
             return Ok(());
         }
+        let clamped_scissor = match scissor_rect {
+            Some([x, y, w, h]) => match super::clamp_scissor_rect(x, y, w, h, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            },
+            None => None,
+        };
 
         let resources = self
             .resources
@@ -3075,6 +3114,9 @@ impl Compositor {
             multiview_mask: None,
         });
 
+        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+            render_pass.set_scissor_rect(cx, cy, cw, ch);
+        }
         render_pass.set_pipeline(text_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -3107,10 +3149,18 @@ impl Compositor {
         is_first: bool,
         width: u32,
         height: u32,
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         if count == 0 {
             return Ok(());
         }
+        let clamped_scissor = match scissor_rect {
+            Some([x, y, w, h]) => match super::clamp_scissor_rect(x, y, w, h, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            },
+            None => None,
+        };
 
         let resources = self
             .resources
@@ -3194,6 +3244,9 @@ impl Compositor {
             multiview_mask: None,
         });
 
+        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+            render_pass.set_scissor_rect(cx, cy, cw, ch);
+        }
         render_pass.set_pipeline(sdf_text_pipeline.pipeline());
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -3230,12 +3283,20 @@ impl Compositor {
         is_first: bool,
         width: u32,
         height: u32,
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         use crate::TextUniforms;
 
         if count == 0 {
             return Ok(());
         }
+        let clamped_scissor = match scissor_rect {
+            Some([x, y, w, h]) => match super::clamp_scissor_rect(x, y, w, h, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            },
+            None => None,
+        };
 
         let resources = self
             .resources
@@ -3317,6 +3378,9 @@ impl Compositor {
             multiview_mask: None,
         });
 
+        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+            render_pass.set_scissor_rect(cx, cy, cw, ch);
+        }
         render_pass.set_pipeline(styled_pipeline.pipeline());
         render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -3391,6 +3455,7 @@ impl Compositor {
                 tint: [1.0, 1.0, 1.0, 1.0],
                 scissor_rect: None,
                 corner_radii: [0.0; 4],
+                sdf_clip_rect: None,
                 dest_rect: Some([0.0, 0.0, width as f32, height as f32]),
                 clear: false,
                 viewport_width: backdrop.width,
@@ -3440,12 +3505,20 @@ impl Compositor {
         width: u32,
         height: u32,
         viewport_offset: [f32; 2],
+        scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         use crate::backend::pipelines::VibrantTextUniforms;
 
         if count == 0 {
             return Ok(());
         }
+        let clamped_scissor = match scissor_rect {
+            Some([x, y, w, h]) => match super::clamp_scissor_rect(x, y, w, h, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            },
+            None => None,
+        };
         if let Some(color) = clear {
             self.clear_target(encoder, target, color)?;
         }
@@ -3535,6 +3608,9 @@ impl Compositor {
             multiview_mask: None,
         });
 
+        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+            render_pass.set_scissor_rect(cx, cy, cw, ch);
+        }
         render_pass.set_pipeline(vibrant_pipeline.pipeline());
         render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
@@ -3968,6 +4044,7 @@ impl Compositor {
         self.state.blur_cache.clear();
         self.content_layer_cache.clear();
         self.layer_filter_cache.clear();
+        self.state.scene_damage.request_full_redraw();
     }
 
     /// Returns a mutable reference to the internal TextRenderer.

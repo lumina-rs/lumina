@@ -825,6 +825,7 @@ impl HeadlessContext {
                 .profiler
                 .record_phase("submit", submit_start.elapsed());
             let stats = self.compositor.render_stats();
+            let dmg = self.compositor.damage_stats();
             let snapshot = crate::compositor::FrameSnapshot {
                 #[cfg(feature = "gpu-profiler")]
                 gpu_timing: self.compositor.gpu_frame_timing(),
@@ -835,8 +836,8 @@ impl HeadlessContext {
                 delta_upload: self.compositor.delta_upload_stats(),
                 #[cfg(feature = "text")]
                 text_cache: Some(self.compositor.text_cache_stats()),
-                damage_region_count: 0,
-                damage_area_fraction: 1.0,
+                damage_region_count: dmg.region_count,
+                damage_area_fraction: dmg.area_fraction,
             };
             self.compositor.profiler.end_frame(snapshot);
         }
@@ -1100,6 +1101,28 @@ impl HeadlessContext {
     /// loaded textures.
     pub fn textures(&self) -> &TextureManager {
         &self.textures
+    }
+
+    /// Loads an RGBA8 texture into this context's [`TextureManager`] so views
+    /// and quads referencing the returned [`TextureId`](crate::api::TextureId)
+    /// resolve automatically during [`frame`](Self::frame) rendering.
+    pub fn load_rgba_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(self.textures.load_rgba(
+            &self.device,
+            &self.queue,
+            layout,
+            width,
+            height,
+            pixels,
+            label,
+        ))
     }
 
     /// Registers a view of a texture another renderer draws into, to show

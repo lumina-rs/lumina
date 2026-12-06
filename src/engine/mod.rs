@@ -17,7 +17,8 @@ mod interpolation;
 pub mod pacer;
 
 pub use activity::ActivityState;
-pub use damage::{DamageRegion, DamageTracker};
+pub(crate) use damage::PhysicalDamage;
+pub use damage::{DamageRegion, DamageStats, DamageTracker};
 pub use interpolation::{InterpolatedQuad, InterpolatedState, QuadState};
 pub use pacer::{DecideInputs, FramePacer, Pace};
 

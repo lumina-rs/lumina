@@ -3687,6 +3687,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 .profiler
                 .record_phase("submit", submit_start.elapsed());
             let stats = self.renderer.compositor.render_stats();
+            let dmg = self.renderer.compositor.damage_stats();
             let snapshot = crate::compositor::FrameSnapshot {
                 #[cfg(feature = "gpu-profiler")]
                 gpu_timing: self.renderer.compositor.gpu_frame_timing(),
@@ -3697,8 +3698,8 @@ impl<'r, 'window> Frame<'r, 'window> {
                 delta_upload: self.renderer.compositor.delta_upload_stats(),
                 #[cfg(feature = "text")]
                 text_cache: Some(self.renderer.compositor.text_cache_stats()),
-                damage_region_count: 0,
-                damage_area_fraction: 0.0,
+                damage_region_count: dmg.region_count,
+                damage_area_fraction: dmg.area_fraction,
             };
             self.renderer.compositor.profiler.end_frame(snapshot);
         }

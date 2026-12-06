@@ -1267,7 +1267,7 @@ pub const SCALE_FACTOR_EPSILON: f32 = 0.001;
 /// Stored across frames to avoid re-executing blur passes when the source
 /// content hasn't changed. Invalidated when damage overlaps the region's
 /// source area, blur parameters change, or the region moves.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlurCacheEntry {
     /// Whether the blur result is in buffer A (true) or buffer B (false).
     pub result_in_a: bool,
@@ -1279,10 +1279,18 @@ pub struct BlurCacheEntry {
     /// Blit source rect (UV coordinates) used to sample the scene.
     /// Invalidated if the region moves, since the source area changes.
     pub source_rect: [f32; 4],
+    /// Destination placement `[x, y, width, height]` inside the pool slot (`[0.0; 4]` when full-slot).
+    pub dest_rect: [f32; 4],
     /// The ramp the result was resolved with, if any.
     pub progressive: Option<crate::compositor::backdrop::ProgressiveBackdrop>,
     /// Slot texels per logical pixel the blur ran at.
     pub texel_scale: f32,
+    /// Whether the blur captured the persistent main scene (`true`) rather than an offscreen layer.
+    pub source_is_scene: bool,
+    /// Index in `SceneDamageState::prev_items` strictly preceding this region's backdrop pass.
+    pub scene_item_cut: usize,
+    /// Frame number on which this blur slot was last rendered.
+    pub generation: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -1521,6 +1529,9 @@ pub struct CompositorState {
     /// [`take_fidelity_report`](crate::Compositor::take_fidelity_report)
     /// dropped or approximated.
     pub(crate) fidelity: super::FidelityReport,
+
+    /// Cross-frame scene damage tracker and paint-order item diffing state.
+    pub(crate) scene_damage: super::damage::SceneDamageState,
 }
 
 impl CompositorState {
@@ -1583,6 +1594,7 @@ impl CompositorState {
             cursor_smoothing: None,
             delta_tracker: DeltaUploadTracker::new(),
             fidelity: super::FidelityReport::default(),
+            scene_damage: super::damage::SceneDamageState::new(width, height),
         }
     }
 

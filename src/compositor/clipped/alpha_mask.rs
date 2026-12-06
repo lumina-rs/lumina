@@ -16,8 +16,10 @@ use crate::compositor::diagnostics::trace_quad_upload;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::MaskWindow;
 use crate::compositor::resources::AlphaMaskViews;
+use crate::engine::DamageRegion;
 use crate::layout::AlphaMaskRegion;
 
+use super::damage_plan::ClippedBackdropCache;
 use super::{ClippedSurface, clear_to_transparent};
 
 /// A coalesced set of alpha-mask groups sharing the same mask shape.
@@ -263,6 +265,7 @@ impl Compositor {
         scale: f32,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let Some(mask_region) = group_ranges[gi].alpha_mask.clone() else {
             return Ok(());
@@ -297,6 +300,7 @@ impl Compositor {
             scale,
             time,
             textures,
+            backdrop_cache,
         )
     }
 
@@ -315,7 +319,25 @@ impl Compositor {
         scale: f32,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
+        let composite_scissor = if surface.is_scene()
+            && let Some(dmg) = backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
+            && !dmg.is_full_viewport(surface.dims().0, surface.dims().1)
+        {
+            let mask_bounds = DamageRegion::from_f32_bounds(
+                window.origin.0,
+                window.origin.1,
+                window.origin.0 + window.size.0 as f32,
+                window.origin.1 + window.size.1 as f32,
+            );
+            let Some(clipped) = mask_bounds.intersection(&dmg.0) else {
+                return Ok(());
+            };
+            Some(clipped.rect_array())
+        } else {
+            None
+        };
         let device = self
             .state
             .stored_device
@@ -451,6 +473,7 @@ impl Compositor {
                             &window,
                             (tex_w, tex_h),
                             scale,
+                            backdrop_cache,
                         )?;
                     }
                 }
@@ -603,6 +626,7 @@ impl Compositor {
                     opacity: 1.0,
                     corner_radii: [0.0; 4],
                     clear: false,
+                    scissor_rect: composite_scissor,
                 },
             );
         }

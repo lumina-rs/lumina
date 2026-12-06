@@ -1445,13 +1445,6 @@ pub struct CompositorResources {
     /// [`PipelineSet`] containing [`Pipeline::ColorMatrix`] is pre-warmed.
     pub color_matrix_pipeline: Option<ColorMatrixPipeline>,
 
-    /// Offscreen scene target for the whole-frame output filter. The frame is
-    /// composited here (exact viewport size, surface format), then one
-    /// colour-matrix pass writes the filtered result to the real output. `None`
-    /// until a frame renders with an active output filter; recreated on
-    /// size/format change, mirroring `clipped_scene_target`.
-    pub output_filter_target: Option<crate::backend::render_targets::RenderTarget>,
-
     // === Render-to-Texture resources ===
     /// Pool of offscreen render targets for RTT ViewTrees.
     ///

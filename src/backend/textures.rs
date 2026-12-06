@@ -54,6 +54,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocate;
 #[cfg(feature = "hdr")]
@@ -297,6 +298,23 @@ const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
 /// photos without letting a browsed album pin VRAM forever.
 const RASTER_CACHE_DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
 
+/// Cross-frame stability of a [`TextureId`]'s texels for scene damage tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum TextureStamp {
+    /// `TextureId::NONE` (procedural/solid fill without a bound texture).
+    None,
+    /// Managed texture whose texels only change when `generation` advances.
+    Versioned {
+        /// Underlying raw texture ID.
+        id: u32,
+        /// Monotonically increasing mutation counter for this texture slot.
+        generation: u64,
+    },
+    /// Foreign texture, transient frame render target, or unresolvable ID whose
+    /// contents may change externally between frames.
+    Dynamic,
+}
+
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
     texture: wgpu::Texture,
@@ -313,6 +331,9 @@ struct ManagedTexture {
     mipmaps: Mipmaps,
     /// GPU texture format (Rgba8UnormSrgb for SDR, Rgba16Float for HDR)
     format: wgpu::TextureFormat,
+    /// Monotonic counter incremented on in-place uploads and resizes so
+    /// partial redraw tracking detects pixel changes behind a stable `TextureId`.
+    generation: AtomicU64,
 }
 
 impl TextureManager {
@@ -689,6 +710,7 @@ impl TextureManager {
                 mip_levels,
                 mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                generation: AtomicU64::new(1),
             },
         );
         self.bind_groups.insert(id, bind_group);
@@ -1339,6 +1361,25 @@ impl TextureManager {
             .map(|(width, height)| TextureInfo { width, height })
     }
 
+    /// Returns the cross-frame content stamp for `id`, enabling scene damage
+    /// tracking to detect in-place [`update`](Self::update) / [`resize`](Self::resize)
+    /// mutations as well as uncacheable foreign and frame-target textures.
+    pub(crate) fn texture_stamp(&self, id: TextureId) -> TextureStamp {
+        if id == TextureId::NONE {
+            return TextureStamp::None;
+        }
+        if self.is_foreign(id) || self.is_frame_target(id) {
+            return TextureStamp::Dynamic;
+        }
+        match self.textures.get(&id.0) {
+            Some(tex) => TextureStamp::Versioned {
+                id: id.0,
+                generation: tex.generation.load(Ordering::Relaxed),
+            },
+            None => TextureStamp::Dynamic,
+        }
+    }
+
     /// Updates an existing texture with new pixel data.
     ///
     /// This is the recommended way to update textures every frame for
@@ -1425,6 +1466,7 @@ impl TextureManager {
             );
         }
 
+        tex.generation.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1507,6 +1549,7 @@ impl TextureManager {
             },
         );
 
+        tex.generation.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1581,6 +1624,7 @@ impl TextureManager {
         let use_mipmaps = mip_levels > 1;
         let mipmaps = old_tex.mipmaps;
         let format = old_tex.format;
+        let next_generation = old_tex.generation.load(Ordering::Relaxed).wrapping_add(1);
 
         // Recalculate mip levels for new size if mipmaps were enabled
         let new_mip_levels = if use_mipmaps {
@@ -1638,6 +1682,7 @@ impl TextureManager {
                 mip_levels: new_mip_levels,
                 mipmaps,
                 format,
+                generation: AtomicU64::new(next_generation),
             },
         );
         self.bind_groups.insert(id.0, bind_group);
@@ -2522,6 +2567,7 @@ impl TextureManager {
                 mip_levels: 1,
                 mipmaps: Mipmaps::None,
                 format: format.wgpu_format(),
+                generation: AtomicU64::new(1),
             },
         );
         self.bind_groups.insert(id, bind_group);
@@ -2993,6 +3039,7 @@ impl TextureManager {
                 mip_levels,
                 mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba16Float,
+                generation: AtomicU64::new(1),
             },
         );
         self.bind_groups.insert(id, bind_group);

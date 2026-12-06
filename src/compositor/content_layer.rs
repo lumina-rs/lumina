@@ -85,6 +85,14 @@ pub struct ContentLayerEntry {
     /// ([`served_shift`](Self::served_shift)).
     #[cfg(feature = "text")]
     pub(crate) edit_text: Vec<crate::compositor::state::EditTextRecord>,
+    /// Paint-order items drawn into `target` during its most recent render, in
+    /// window physical coordinates, enabling sub-container partial damage when a
+    /// cached scroll container re-renders in place at an unchanged scroll offset
+    /// and origin.
+    pub(crate) rtt_items: Vec<crate::compositor::damage::PaintedItem>,
+    /// Monotonic generation bumped when `target`'s full contents or scroll origin
+    /// invalidate relative to the previous frame's composite item.
+    pub(crate) rtt_generation: u64,
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
@@ -218,6 +226,8 @@ impl ContentLayerEntry {
             coverage: [0.0; 4],
             #[cfg(feature = "text")]
             edit_text: Vec::new(),
+            rtt_items: Vec::new(),
+            rtt_generation: 0,
         }
     }
 
