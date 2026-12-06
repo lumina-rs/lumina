@@ -1037,6 +1037,12 @@ impl Compositor {
         });
 
         if let Some(generation) = hit_gen {
+            // Keep the cached cut aligned with this frame's `curr_items` even if
+            // the owning alpha-mask or filter-layer group skips `run_backdrop_sub_pass`
+            // on a disjoint partial-damage frame.
+            if let Some(entry) = self.state.blur_cache.get_mut(&slot) {
+                entry.scene_item_cut = curr_cut;
+            }
             walk.cached_blur_slots.insert(slot);
             walk.blur_hits += 1;
             generation

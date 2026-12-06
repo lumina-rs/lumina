@@ -215,72 +215,16 @@ impl Compositor {
         viewport_width: u32,
         viewport_height: u32,
     ) -> HashSet<usize> {
-        let mut cached = HashSet::new();
         let active_scene_damage = ctx.scene_damage.or(ctx.output_damage);
-
-        for step in &plan.steps {
-            let Some(Effect::Blur {
-                source,
-                algorithm,
-                radius,
-                filter_space,
-                progressive,
-                texel_scale,
-            }) = &step.effect
-            else {
-                continue;
-            };
-            let RenderTarget::RegionBlur { region, .. } = source else {
-                continue;
-            };
-            let region_index = *region;
-
-            let Some(&(source_rect, dest_rect)) = region_blit_rects.get(&region_index) else {
-                continue;
-            };
-
-            let Some(entry) = self.state.blur_cache.get(&region_index) else {
-                continue;
-            };
-
-            let params_match = entry.source_is_scene
-                && entry.algorithm == *algorithm
-                && (entry.radius - *radius).abs() < f32::EPSILON
-                && entry.filter_space == *filter_space
-                && entry.progressive == *progressive
-                && (entry.texel_scale - *texel_scale).abs() < f32::EPSILON
-                && entry.source_rect == source_rect
-                && entry.dest_rect == dest_rect;
-
-            if !params_match {
-                continue;
-            }
-
-            let source_undamaged = match active_scene_damage {
-                Some(damage) => {
-                    !damage
-                        .0
-                        .overlaps_uv_rect(source_rect, viewport_width, viewport_height)
-                }
-                None => false,
-            };
-
-            if source_undamaged {
-                self.state
-                    .blur_results_in_a
-                    .insert(region_index, entry.result_in_a);
-                cached.insert(region_index);
-            }
-        }
-
-        if !cached.is_empty() {
-            tracing::trace!(
-                cached_regions = cached.len(),
-                "Blur cache hit — skipping blur passes for undamaged regions"
-            );
-        }
-
-        cached
+        compute_cached_blur_regions_for_cache(
+            &self.state.blur_cache,
+            &mut self.state.blur_results_in_a,
+            plan,
+            active_scene_damage,
+            region_blit_rects,
+            viewport_width,
+            viewport_height,
+        )
     }
 
     /// Returns true if this step is a Blit or Blur targeting a cached blur region.
@@ -1287,6 +1231,82 @@ impl Compositor {
     }
 }
 
+fn compute_cached_blur_regions_for_cache(
+    blur_cache: &HashMap<usize, BlurCacheEntry>,
+    blur_results_in_a: &mut HashMap<usize, bool>,
+    plan: &RenderPlan,
+    active_scene_damage: Option<PhysicalDamage>,
+    region_blit_rects: &HashMap<usize, ([f32; 4], [f32; 4])>,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> HashSet<usize> {
+    let mut cached = HashSet::new();
+
+    for step in &plan.steps {
+        let Some(Effect::Blur {
+            source,
+            algorithm,
+            radius,
+            filter_space,
+            progressive,
+            texel_scale,
+        }) = &step.effect
+        else {
+            continue;
+        };
+        let RenderTarget::RegionBlur { region, .. } = source else {
+            continue;
+        };
+        let region_index = *region;
+
+        let Some(&(source_rect, dest_rect)) = region_blit_rects.get(&region_index) else {
+            continue;
+        };
+
+        let Some(entry) = blur_cache.get(&region_index) else {
+            continue;
+        };
+
+        // Clipped-path entries (`source_is_scene: true`) blur `RenderTarget::Output`
+        // rather than the flat executor's `RenderTarget::Scene`, so never cross-reuse them.
+        let params_match = !entry.source_is_scene
+            && entry.algorithm == *algorithm
+            && (entry.radius - *radius).abs() < f32::EPSILON
+            && entry.filter_space == *filter_space
+            && entry.progressive == *progressive
+            && (entry.texel_scale - *texel_scale).abs() < f32::EPSILON
+            && entry.source_rect == source_rect
+            && entry.dest_rect == dest_rect;
+
+        if !params_match {
+            continue;
+        }
+
+        let source_undamaged = match active_scene_damage {
+            Some(damage) => {
+                !damage
+                    .0
+                    .overlaps_uv_rect(source_rect, viewport_width, viewport_height)
+            }
+            None => false,
+        };
+
+        if source_undamaged {
+            blur_results_in_a.insert(region_index, entry.result_in_a);
+            cached.insert(region_index);
+        }
+    }
+
+    if !cached.is_empty() {
+        tracing::trace!(
+            cached_regions = cached.len(),
+            "Blur cache hit — skipping blur passes for undamaged regions"
+        );
+    }
+
+    cached
+}
+
 #[cfg(test)]
 mod tests {
     use crate::compositor::config::BlurAlgorithm;
@@ -1869,7 +1889,7 @@ mod tests {
             dest_rect: [0.0; 4],
             progressive: None,
             texel_scale: 1.0,
-            source_is_scene: true,
+            source_is_scene: false,
             scene_item_cut: 0,
             generation: 1,
         }
@@ -2090,5 +2110,71 @@ mod tests {
         assert!(is_cached(&plan.steps[1], &cached)); // Blur region 0: skip
         assert!(!is_cached(&plan.steps[2], &cached)); // Blit region 1: execute
         assert!(!is_cached(&plan.steps[3], &cached)); // Blur region 1: execute
+    }
+
+    #[test]
+    fn test_compute_cached_blur_regions_matches_flat_entries_and_rejects_scene_entries() {
+        use std::collections::HashMap;
+
+        let plan = single_region_blur_plan();
+        let source_rect = [0.1, 0.1, 0.8, 0.8];
+        let mut blit_rects = HashMap::new();
+        blit_rects.insert(0, (source_rect, [0.0; 4]));
+
+        // Disjoint damage in physical top-left corner (outside UV [0.1..0.9] on 800x600).
+        let disjoint_damage = Some(super::PhysicalDamage(DamageRegion::new(0, 0, 40, 40)));
+
+        // Flat-path entry (`source_is_scene: false`) must hit when undamaged.
+        let mut flat_cache = HashMap::new();
+        flat_cache.insert(
+            0,
+            make_cache_entry(
+                BlurAlgorithm::Kawase,
+                20.0,
+                crate::backend::BlendSpace::Srgb,
+                source_rect,
+            ),
+        );
+        let mut results_in_a = HashMap::new();
+        let cached = super::compute_cached_blur_regions_for_cache(
+            &flat_cache,
+            &mut results_in_a,
+            &plan,
+            disjoint_damage,
+            &blit_rects,
+            800,
+            600,
+        );
+        assert!(
+            cached.contains(&0),
+            "flat-path entry (source_is_scene: false) should hit cache when undamaged"
+        );
+        assert_eq!(results_in_a.get(&0), Some(&true));
+
+        // Clipped-path entry (`source_is_scene: true`) must NOT be reused by the flat executor.
+        let mut scene_entry = make_cache_entry(
+            BlurAlgorithm::Kawase,
+            20.0,
+            crate::backend::BlendSpace::Srgb,
+            source_rect,
+        );
+        scene_entry.source_is_scene = true;
+        let mut scene_cache = HashMap::new();
+        scene_cache.insert(0, scene_entry);
+        let mut scene_results_in_a = HashMap::new();
+        let cached_scene = super::compute_cached_blur_regions_for_cache(
+            &scene_cache,
+            &mut scene_results_in_a,
+            &plan,
+            disjoint_damage,
+            &blit_rects,
+            800,
+            600,
+        );
+        assert!(
+            cached_scene.is_empty(),
+            "clipped-path entry (source_is_scene: true) must be rejected by flat-path cache check"
+        );
+        assert!(scene_results_in_a.is_empty());
     }
 }

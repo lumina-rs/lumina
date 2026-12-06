@@ -68,6 +68,7 @@ impl SceneFrameGlobals {
 pub(crate) struct SceneDamageState {
     tracker: DamageTracker,
     prev_globals: Option<SceneFrameGlobals>,
+    prev_bg_globals: Option<SceneFrameGlobals>,
     persistent_scene_valid: bool,
     persistent_backdrop_scene_valid: bool,
     prev_items: Vec<PaintedItem>,
@@ -85,6 +86,7 @@ impl SceneDamageState {
         Self {
             tracker: DamageTracker::new(width, height),
             prev_globals: None,
+            prev_bg_globals: None,
             persistent_scene_valid: false,
             persistent_backdrop_scene_valid: false,
             prev_items: Vec::with_capacity(256),
@@ -110,6 +112,7 @@ impl SceneDamageState {
         self.tracker.request_full_redraw();
         self.prev_items.clear();
         self.prev_bg_items.clear();
+        self.prev_bg_globals = None;
     }
 
     /// Marks persistent offscreen targets as uninitialized (e.g. after recreation).
@@ -219,12 +222,17 @@ impl SceneDamageState {
     /// Diffs `curr_bg_items` against `prev_bg_items` for `RenderTarget::Scene`,
     /// returning the physical background damage on that target.
     pub fn finish_bg_items(&mut self, viewport: (u32, u32)) -> PhysicalDamage {
-        let mut bg_tracker = DamageTracker::new(viewport.0, viewport.1);
-        if !self.persistent_backdrop_scene_valid {
+        let globals_changed = self.prev_bg_globals != self.prev_globals;
+        self.prev_bg_globals = self.prev_globals;
+        if !self.persistent_backdrop_scene_valid
+            || self.tracker.needs_full_redraw()
+            || globals_changed
+        {
             std::mem::swap(&mut self.prev_bg_items, &mut self.curr_bg_items);
             self.curr_bg_items.clear();
             return PhysicalDamage::full(viewport.0, viewport.1);
         }
+        let mut bg_tracker = DamageTracker::new(viewport.0, viewport.1);
         bg_tracker.clear();
         diff_painted_items(
             &self.prev_bg_items,
@@ -324,6 +332,7 @@ impl SceneDamageState {
     ) {
         self.prev_items.clear();
         self.prev_bg_items.clear();
+        self.prev_bg_globals = None;
         self.tracker.request_full_redraw();
 
         let viewport_area = u64::from(viewport.0) * u64::from(viewport.1);
@@ -517,5 +526,68 @@ mod tests {
                 .frame_damage()
                 .overlaps(&a.bounds.intersection(&b.bounds).unwrap())
         );
+    }
+
+    #[test]
+    fn finish_bg_items_invalidates_on_globals_change_and_cross_path_switch() {
+        let make_globals = |clear: wgpu::Color| SceneFrameGlobals {
+            physical_size: (400, 300),
+            scale_bits: 1.0f32.to_bits(),
+            clear_color_bits: SceneFrameGlobals::encode_color(clear),
+            blend_space: BlendSpace::Linear,
+            text_blend_space: BlendSpace::Linear,
+            debug_mode: 0,
+            preferences: crate::api::SystemPreferences::default(),
+            feedback_enabled: false,
+            clipped_path: false,
+        };
+        let bg = item(1, 0, 0, 80, 80);
+        let mut state = SceneDamageState::new(400, 300);
+
+        // Frame 1: backdrop frame with BLACK clear populates persistent targets.
+        state.begin_frame(make_globals(wgpu::Color::BLACK));
+        state.push_bg_item(bg);
+        state.push_item(bg);
+        assert!(state.finish_bg_items((400, 300)).is_full_viewport(400, 300));
+        let dmg1 = state.finish_items();
+        state.record_stats_and_clear(dmg1, (400, 300), 0, 1);
+        state.mark_persistent_scene_valid();
+        state.mark_persistent_backdrop_scene_valid();
+
+        // Frame 2: identical backdrop frame -> clean background damage.
+        state.begin_frame(make_globals(wgpu::Color::BLACK));
+        state.push_bg_item(bg);
+        state.push_item(bg);
+        assert!(state.finish_bg_items((400, 300)).is_empty());
+        let dmg2 = state.finish_items();
+        state.record_stats_and_clear(dmg2, (400, 300), 1, 0);
+
+        // Frame 3: clear_color changes directly on backdrop frame -> full bg redraw.
+        state.begin_frame(make_globals(wgpu::Color::RED));
+        state.push_bg_item(bg);
+        state.push_item(bg);
+        assert!(
+            state.finish_bg_items((400, 300)).is_full_viewport(400, 300),
+            "changing clear_color must invalidate RenderTarget::Scene even when bg quads match"
+        );
+        let dmg3 = state.finish_items();
+        state.record_stats_and_clear(dmg3, (400, 300), 0, 1);
+
+        // Frame 4: non-backdrop simple frame switches clear_color to BLUE (never touches Scene).
+        state.begin_frame(make_globals(wgpu::Color::BLUE));
+        state.push_item(bg);
+        let dmg4 = state.finish_items();
+        state.record_stats_and_clear(dmg4, (400, 300), 0, 0);
+
+        // Frame 5: returning to backdrop with BLUE must still invalidate Scene (which holds RED).
+        state.begin_frame(make_globals(wgpu::Color::BLUE));
+        state.push_bg_item(bg);
+        state.push_item(bg);
+        assert!(
+            state.finish_bg_items((400, 300)).is_full_viewport(400, 300),
+            "RenderTarget::Scene still holds RED from Frame 3 and must redraw for BLUE"
+        );
+        let dmg5 = state.finish_items();
+        state.record_stats_and_clear(dmg5, (400, 300), 0, 1);
     }
 }

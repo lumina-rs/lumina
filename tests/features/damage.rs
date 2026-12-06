@@ -1284,4 +1284,257 @@ mod gpu_parity {
             .expect("fresh");
         assert_eq!(px_inc, px_fresh);
     }
+
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn auto_backdrop_clear_color_change_invalidates_scene_and_blur_cache() {
+        let mut inc = make_ctx(1.0);
+        let glass = Material::glass(GlassVariant::Clear, ColorScheme::Dark);
+
+        // Glass card sits directly over bare clear color (no full-screen background quad)
+        // so any stale `RenderTarget::Scene` / blur cache entry leaks the old clear color.
+        let glass_quads = vec![
+            Quad::new()
+                .at(12.0, 12.0)
+                .z(1.0)
+                .size(32.0, 32.0)
+                .color(Color::rgb(220, 160, 60)),
+            Quad::new()
+                .at(110.0, 64.0)
+                .z(10.0)
+                .size(120.0, 100.0)
+                .with_style(
+                    Style::new()
+                        .corner_radius(Radius::Px(16.0))
+                        .with_material(glass)
+                        .backdrop(14.0),
+                ),
+        ];
+        let simple_quads = vec![
+            Quad::new()
+                .at(12.0, 12.0)
+                .z(1.0)
+                .size(32.0, 32.0)
+                .color(Color::rgb(220, 160, 60)),
+        ];
+
+        // Frame 1: initial miss populates Scene + blur cache with `CLEAR`.
+        let px1 = inc.frame(CLEAR).quads(&glass_quads).render().expect("f1");
+        let s1 = inc.compositor().damage_stats();
+        assert_eq!(s1.blur_cache_hits, 0);
+        assert_eq!(s1.blur_cache_misses, 1);
+
+        // Frame 2: static repeat -> blur cache hit, clean frame.
+        let px2 = inc.frame(CLEAR).quads(&glass_quads).render().expect("f2");
+        let s2 = inc.compositor().damage_stats();
+        assert_eq!(s2.blur_cache_hits, 1);
+        assert_eq!(s2.blur_cache_misses, 0);
+        assert_eq!(s2.region_count, 0);
+        assert_eq!(px2, px1);
+
+        // Frame 3: direct clear_color change with identical quads -> must invalidate Scene & blur cache.
+        let alt_clear = wgpu::Color {
+            r: 0.72,
+            g: 0.16,
+            b: 0.24,
+            a: 1.0,
+        };
+        let px3_inc = inc
+            .frame(alt_clear)
+            .quads(&glass_quads)
+            .render()
+            .expect("f3 inc");
+        let s3 = inc.compositor().damage_stats();
+        assert_eq!(
+            s3.blur_cache_hits, 0,
+            "clear_color change must invalidate flat-path backdrop blur cache"
+        );
+        assert_eq!(s3.blur_cache_misses, 1);
+        assert_ne!(px3_inc, px2);
+
+        let mut fresh3 = make_ctx(1.0);
+        let px3_fresh = fresh3
+            .frame(alt_clear)
+            .quads(&glass_quads)
+            .render()
+            .expect("f3 fresh");
+        assert_eq!(
+            px3_inc, px3_fresh,
+            "auto-backdrop frame after direct clear_color change must match fresh redraw"
+        );
+
+        // Frame 4: switch to simple (non-backdrop) path with a third clear_color.
+        // This advances `prev_globals` while leaving `RenderTarget::Scene` at `alt_clear`.
+        let third_clear = wgpu::Color {
+            r: 0.12,
+            g: 0.62,
+            b: 0.34,
+            a: 1.0,
+        };
+        inc.frame(third_clear)
+            .quads(&simple_quads)
+            .render()
+            .expect("f4 simple");
+
+        // Frame 5: return to auto-backdrop quads with `third_clear` -> must still invalidate Scene & blur cache.
+        let px5_inc = inc
+            .frame(third_clear)
+            .quads(&glass_quads)
+            .render()
+            .expect("f5 inc");
+        let s5 = inc.compositor().damage_stats();
+        assert_eq!(
+            s5.blur_cache_hits, 0,
+            "backdrop -> simple(new clear) -> backdrop(new clear) must invalidate Scene & blur cache"
+        );
+        assert_eq!(s5.blur_cache_misses, 1);
+
+        let mut fresh5 = make_ctx(1.0);
+        let px5_fresh = fresh5
+            .frame(third_clear)
+            .quads(&glass_quads)
+            .render()
+            .expect("f5 fresh");
+        assert_eq!(
+            px5_inc, px5_fresh,
+            "auto-backdrop frame after cross-path clear_color change must match fresh redraw"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn clipped_skipped_alpha_mask_backdrop_keeps_scene_item_cut_aligned() {
+        let mut inc = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
+        let build_scene = |badge_count: usize, tile_color: Color, fg_badge_color: Color| {
+            let glass = Material::glass(GlassVariant::Clear, ColorScheme::Dark);
+            let mut root = View::new().with_style(|s| {
+                s.size(GLASS_W as f32, GLASS_H as f32)
+                    .background(Color::rgb(26, 30, 42))
+            });
+
+            // Variable-count badges in the far top-left corner BEFORE the alpha-masked glass
+            // in paint order and strictly outside its blur + refraction capture halo.
+            for idx in 0..badge_count {
+                let left = 10.0 + (idx as f32) * 24.0;
+                root = root.child(View::new().with_style(move |s| {
+                    s.absolute()
+                        .left(left)
+                        .top(12.0)
+                        .size(18.0, 18.0)
+                        .background(Color::rgb(220, 170, 50))
+                }));
+            }
+
+            // Background tile behind the alpha-masked glass container on the far right.
+            root = root.child(View::new().with_style(move |s| {
+                s.absolute()
+                    .left(340.0)
+                    .top(106.0)
+                    .size(136.0, 126.0)
+                    .background(tile_color)
+            }));
+
+            // Rounded Overflow::Hidden container (alpha-mask arm) holding a glass card.
+            root = root.child(
+                View::new()
+                    .with_style(|s| {
+                        s.absolute()
+                            .left(356.0)
+                            .top(120.0)
+                            .size(104.0, 96.0)
+                            .overflow(Overflow::Hidden)
+                            .corner_radius(Radius::Px(18.0))
+                    })
+                    .child(View::new().with_style(move |s| {
+                        s.absolute()
+                            .left(0.0)
+                            .top(0.0)
+                            .size(104.0, 96.0)
+                            .with_material(glass)
+                            .backdrop(12.0)
+                    })),
+            );
+
+            // Foreground badge AFTER the alpha-masked glass in paint order, sitting ON TOP of it.
+            root.child(View::new().with_style(move |s| {
+                s.absolute()
+                    .left(384.0)
+                    .top(156.0)
+                    .z_index(20.0)
+                    .size(48.0, 24.0)
+                    .background(fg_badge_color)
+                    .corner_radius(Radius::Px(6.0))
+            }))
+        };
+
+        let tile_a = Color::rgb(64, 145, 225);
+        let tile_b = Color::rgb(230, 85, 165);
+        let fg_a = Color::rgb(220, 70, 70);
+        let fg_b = Color::rgb(55, 210, 125);
+
+        // Frame 1: 3 badges before the glass card -> initial miss populates blur cache.
+        let mut t1 = ViewTree::new(build_scene(3, tile_a, fg_a)).expect("t1");
+        inc.layout_view_tree(&mut t1, GLASS_W as f32, GLASS_H as f32, 0.0)
+            .expect("l1");
+        inc.render_clipped_view_tree(&t1, CLEAR).expect("f1");
+        let s1 = inc.compositor().damage_stats();
+        assert_eq!(s1.blur_cache_hits, 0);
+        assert_eq!(s1.blur_cache_misses, 1);
+
+        // Frame 2: delete 2 top-left badges so `curr_cut` shrinks while damage stays disjoint
+        // from the alpha-masked container (alpha_mask.rs skips the group on cache hit).
+        let mut t2 = ViewTree::new(build_scene(1, tile_a, fg_a)).expect("t2");
+        inc.layout_view_tree(&mut t2, GLASS_W as f32, GLASS_H as f32, 0.0)
+            .expect("l2");
+        let px2_inc = inc.render_clipped_view_tree(&t2, CLEAR).expect("f2 inc");
+        let s2 = inc.compositor().damage_stats();
+        assert!(!s2.full_redraw, "expected partial redraw on f2, got {s2:?}");
+        assert_eq!(s2.blur_cache_hits, 1, "expected blur hit on f2, got {s2:?}");
+        assert_eq!(
+            s2.blur_cache_misses, 0,
+            "expected 0 misses on f2, got {s2:?}"
+        );
+
+        let mut fresh2 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
+        let px2_fresh = fresh2
+            .render_clipped_view_tree(&t2, CLEAR)
+            .expect("f2 fresh");
+        assert_eq!(px2_inc, px2_fresh);
+
+        // Frame 3: mutate ONLY the foreground badge ON TOP of the glass card.
+        // If Frame 2 had left `scene_item_cut` stale at Frame 1's index, `pre_backdrop_damage`
+        // would now slice past the glass into the foreground badge and falsely miss the cache.
+        let mut t3 = ViewTree::new(build_scene(1, tile_a, fg_b)).expect("t3");
+        inc.layout_view_tree(&mut t3, GLASS_W as f32, GLASS_H as f32, 0.0)
+            .expect("l3");
+        let px3_inc = inc.render_clipped_view_tree(&t3, CLEAR).expect("f3 inc");
+        let s3 = inc.compositor().damage_stats();
+        assert!(!s3.full_redraw);
+        assert_eq!(
+            s3.blur_cache_hits, 1,
+            "foreground mutation over skipped alpha-masked glass must keep hitting blur cache after item-cut shift"
+        );
+        assert_eq!(s3.blur_cache_misses, 0);
+
+        let mut fresh3 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
+        let px3_fresh = fresh3
+            .render_clipped_view_tree(&t3, CLEAR)
+            .expect("f3 fresh");
+        assert_eq!(px3_inc, px3_fresh);
+
+        // Frame 4: mutate the background tile behind the alpha-masked glass -> must miss and match fresh.
+        let mut t4 = ViewTree::new(build_scene(1, tile_b, fg_b)).expect("t4");
+        inc.layout_view_tree(&mut t4, GLASS_W as f32, GLASS_H as f32, 0.0)
+            .expect("l4");
+        let px4_inc = inc.render_clipped_view_tree(&t4, CLEAR).expect("f4 inc");
+        let s4 = inc.compositor().damage_stats();
+        assert_eq!(s4.blur_cache_hits, 0);
+        assert_eq!(s4.blur_cache_misses, 1);
+
+        let mut fresh4 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
+        let px4_fresh = fresh4
+            .render_clipped_view_tree(&t4, CLEAR)
+            .expect("f4 fresh");
+        assert_eq!(px4_inc, px4_fresh);
+    }
 }
