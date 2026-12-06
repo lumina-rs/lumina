@@ -1,3 +1,17 @@
+# Cargo merges config files up the directory tree, so this adds to
+# <workspace>/.cargo/config.toml rather than replacing it — the sccache
+# rustc-wrapper and the deliberate absence of a shared target-dir both still
+# apply. See that file for why a shared target dir is unsafe here.
+
+[alias]
+# Matches `lumina-ui`'s `cargo ex` alias for cross-repo ergonomics. Kept on
+# default features so runs share the standard dev build cache; pass `--features`
+# explicitly for opt-in examples:
+#
+#   cargo ex liquid_glass_demo
+#   cargo ex hdr_demo --features hdr
+ex = "run --example"
+
 # A version published less than a week ago is not resolved to. Cargo.lock is
 # not tracked here, so a fresh checkout (every CI run among them) resolves the
 # newest version of each dependency; the week gives a compromised release time
