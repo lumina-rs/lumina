@@ -64,6 +64,8 @@ pub struct CompositorBuilder {
     max_backdrop_regions: Option<usize>,
     /// Whether to enable high-level text support.
     enable_text: bool,
+    /// When true, initialize text with bundled fonts only (no system font scan).
+    bundled_fonts_only: bool,
     /// BCP-47 shaping locale; `None` = platform default (system locale on
     /// native, `navigator.language` on WASM).
     locale: Option<String>,
@@ -114,6 +116,7 @@ impl CompositorBuilder {
             buffer_capacity: DEFAULT_BUFFER_CAPACITY,
             max_backdrop_regions: None,
             enable_text: false,
+            bundled_fonts_only: false,
             locale: None,
             #[cfg(feature = "text")]
             glyph_hinting: crate::text::GlyphHinting::default(),
@@ -309,6 +312,17 @@ impl CompositorBuilder {
         self
     }
 
+    /// Initializes the text renderer with bundled fonts only, skipping the
+    /// system font directory scan.
+    ///
+    /// Only has effect together with [`with_text()`](Self::with_text). Falls
+    /// back to system fonts when the `default-fonts` feature is disabled.
+    #[must_use]
+    pub fn bundled_fonts_only(mut self) -> Self {
+        self.bundled_fonts_only = true;
+        self
+    }
+
     /// Sets the BCP-47 text shaping locale (e.g. `"ja-JP"`, `"zh-CN"`).
     ///
     /// The locale affects locale-sensitive shaping — most visibly Han
@@ -491,6 +505,7 @@ impl CompositorBuilder {
             self.buffer_capacity,
             self.max_backdrop_regions,
             self.enable_text,
+            self.bundled_fonts_only,
             self.locale.as_deref(),
             glyph_atlas_size,
             self.glyph_atlas_max_size,

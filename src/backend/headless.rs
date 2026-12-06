@@ -98,6 +98,8 @@ pub struct HeadlessConfig {
     pub format: wgpu::TextureFormat,
     /// Enable high-level text API
     pub with_text: bool,
+    /// Initialize text with bundled fonts only, skipping system font scans.
+    pub bundled_fonts_only: bool,
     /// Enable vibrant (backdrop-adaptive) text pipeline
     pub with_vibrant_text: bool,
     /// The glyph atlas's starting and largest side, in texels; `None` keeps
@@ -146,6 +148,7 @@ impl Default for HeadlessConfig {
             adapter: HeadlessAdapter::from_env(),
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
+            bundled_fonts_only: false,
             with_vibrant_text: false,
             glyph_atlas: None,
             prewarm: PipelineSet::minimal(),
@@ -242,6 +245,15 @@ impl HeadlessConfig {
     /// Requires the `text` feature.
     pub fn with_text(mut self) -> Self {
         self.with_text = true;
+        self
+    }
+
+    /// Initializes text with bundled fonts only, skipping the system font
+    /// directory scan.
+    ///
+    /// Only has effect together with [`with_text`](Self::with_text).
+    pub fn bundled_fonts_only(mut self) -> Self {
+        self.bundled_fonts_only = true;
         self
     }
 
@@ -567,6 +579,9 @@ impl HeadlessContext {
 
         if config.with_text {
             builder = builder.with_text();
+        }
+        if config.bundled_fonts_only {
+            builder = builder.bundled_fonts_only();
         }
         #[cfg(feature = "text")]
         {
@@ -1043,6 +1058,13 @@ impl HeadlessContext {
     /// Returns a reference to the interaction state.
     pub fn interaction_state(&self) -> &InteractionContext {
         &self.interaction_state
+    }
+
+    /// Resets the interaction state (hover, press, focus, active transitions)
+    /// to a fresh context so one headless device can serve multiple independent
+    /// scenes without leaking state between them.
+    pub fn reset_interaction_state(&mut self) {
+        self.interaction_state = InteractionContext::new();
     }
 
     /// Returns a reference to the device.

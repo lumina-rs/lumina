@@ -631,6 +631,32 @@ impl TextRenderer {
         Self::new_with_locale(None)
     }
 
+    /// Creates a text renderer loaded with the bundled fonts only, skipping
+    /// the system font directory scan.
+    ///
+    /// Useful for CPU-only layout measurement and headless tests that render
+    /// with the bundled Inter family and do not need host-installed fonts.
+    /// When the `default-fonts` feature is disabled, falls back to
+    /// [`new`](Self::new) so a system sans-serif family is still available.
+    pub fn new_bundled() -> Self {
+        Self::new_bundled_with_locale(None)
+    }
+
+    /// Like [`new_bundled`](Self::new_bundled) with an explicit BCP-47 shaping
+    /// locale (defaulting to `"en-US"` when `None`).
+    pub fn new_bundled_with_locale(locale: Option<&str>) -> Self {
+        #[cfg(feature = "default-fonts")]
+        {
+            let db = cosmic_text::fontdb::Database::new();
+            let locale = locale.unwrap_or("en-US").to_string();
+            Self::from_font_system(FontSystem::new_with_locale_and_db(locale, db))
+        }
+        #[cfg(not(feature = "default-fonts"))]
+        {
+            Self::new_with_locale(locale)
+        }
+    }
+
     /// Creates a text renderer with an explicit BCP-47 shaping locale
     /// (e.g. `"ja-JP"`, `"zh-CN"`).
     ///

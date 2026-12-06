@@ -313,6 +313,7 @@ impl Compositor {
         buffer_capacity: usize,
         max_backdrop_regions: Option<usize>,
         enable_text: bool,
+        bundled_fonts_only: bool,
         text_locale: Option<&str>,
         glyph_atlas_size: u32,
         glyph_atlas_max_size: u32,
@@ -443,7 +444,11 @@ impl Compositor {
                 rtt_text_instance_buffer,
                 rtt_styled_text_instance_buffer,
             ) = if enable_text {
-                let mut tr = TextRenderer::new_with_locale(text_locale);
+                let mut tr = if bundled_fonts_only {
+                    TextRenderer::new_bundled_with_locale(text_locale)
+                } else {
+                    TextRenderer::new_with_locale(text_locale)
+                };
                 tr.set_scale_factor(scale_factor);
 
                 let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);

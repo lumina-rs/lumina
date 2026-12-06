@@ -150,6 +150,7 @@ impl CompositorTestHarness {
             .max_backdrop_regions
             .get_or_insert(DEFAULT_HARNESS_REGIONS);
         config.with_text |= enable_text;
+        config.bundled_fonts_only = true;
         let (width, height) = (config.width, config.height);
 
         Ok(Self {
