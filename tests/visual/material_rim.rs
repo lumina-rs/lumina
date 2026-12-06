@@ -10,7 +10,7 @@
 use lumina::Material;
 use lumina::api::Color;
 use lumina::compositor::BackdropConfig;
-use lumina::testing::{ElementRect, Frame, Probe, ProbeGeometry, ProbeRenderer};
+use lumina::testing::{ElementRect, Frame, Probe, ProbeGeometry, ProbeImage, ProbeRenderer};
 
 fn geometry(scale: f32) -> ProbeGeometry {
     ProbeGeometry {
@@ -67,14 +67,7 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-/// Renders `config` over a uniform field and hands it to review as
-/// `material_rim/<name>`.
-fn render(geometry: ProbeGeometry, config: BackdropConfig, name: &str) -> Frame {
-    let (w, h) = geometry.physical_size();
-    let probe = Probe::UniformField { level: 0.5 }.render(w, h);
-    let mut renderer = pollster::block_on(ProbeRenderer::new(geometry)).expect("renderer");
-    let material = Material::new().backdrop_blur(config);
-    let image = renderer.render(&probe, &material).expect("render");
+fn capture_probe(image: &ProbeImage, name: &str) {
     lumina::testing::capture(
         &format!("material_rim/{name}"),
         &image.rgba,
@@ -82,73 +75,108 @@ fn render(geometry: ProbeGeometry, config: BackdropConfig, name: &str) -> Frame 
         image.height,
     )
     .expect("capture");
-    Frame::from(&image)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn rim_band_is_a_fixed_depth_in_device_pixels_at_any_scale() {
-    for scale in [1.0, 2.0] {
-        let g = geometry(scale);
-        let plain = render(g, base(), &format!("band_depth/plain_{scale}x"));
-        let rimmed = render(
-            g,
-            base().rim(0.8, Color::WHITE.with_alpha(0.3), 0.0),
-            &format!("band_depth/rimmed_{scale}x"),
+/// Renders `config` over `probe` on `renderer` and hands it to review as
+/// `material_rim/<name>`.
+fn render(
+    renderer: &mut ProbeRenderer,
+    probe: &ProbeImage,
+    config: BackdropConfig,
+    name: &str,
+) -> (ProbeImage, Frame) {
+    let material = Material::new().backdrop_blur(config);
+    let image = renderer.render(probe, &material).expect("render");
+    capture_probe(&image, name);
+    let frame = Frame::from(&image);
+    (image, frame)
+}
+
+fn assert_band_depth(plain: &Frame, rimmed: &Frame, g: &ProbeGeometry, scale: f32) {
+    // 0.8 logical px is 0.8 device px at 1× (one partial pixel) and 1.6
+    // at 2× (one full pixel, one at 0.6).
+    let depth = (0.8 * scale).ceil() as u32;
+    for d in 0..depth {
+        let (a, b) = (profile(rimmed, g, d), profile(plain, g, d));
+        assert!(
+            a > b + 10.0,
+            "scale {scale}: pixel {d} should carry the rim: {a:.1} vs {b:.1}"
         );
-        // 0.8 logical px is 0.8 device px at 1× (one partial pixel) and 1.6
-        // at 2× (one full pixel, one at 0.6).
-        let depth = (0.8 * scale).ceil() as u32;
-        for d in 0..depth {
-            let (a, b) = (profile(&rimmed, &g, d), profile(&plain, &g, d));
-            assert!(
-                a > b + 10.0,
-                "scale {scale}: pixel {d} should carry the rim: {a:.1} vs {b:.1}"
-            );
-        }
-        for d in depth..depth + 6 {
-            let (a, b) = (profile(&rimmed, &g, d), profile(&plain, &g, d));
-            assert!(
-                (a - b).abs() <= 1.0,
-                "scale {scale}: pixel {d} lies outside the band: {a:.1} vs {b:.1}"
-            );
-        }
-        if scale == 2.0 {
-            let (outer, inner) = (
-                linear_profile(&rimmed, &g, 0) - linear_profile(&plain, &g, 0),
-                linear_profile(&rimmed, &g, 1) - linear_profile(&plain, &g, 1),
-            );
-            let ratio = inner / outer;
-            assert!(
-                (ratio - 0.6).abs() < 0.08,
-                "a 1.6 px band covers its second pixel at 0.6: {ratio:.2}"
-            );
-        }
+    }
+    for d in depth..depth + 6 {
+        let (a, b) = (profile(rimmed, g, d), profile(plain, g, d));
+        assert!(
+            (a - b).abs() <= 1.0,
+            "scale {scale}: pixel {d} lies outside the band: {a:.1} vs {b:.1}"
+        );
+    }
+    if scale == 2.0 {
+        let (outer, inner) = (
+            linear_profile(rimmed, g, 0) - linear_profile(plain, g, 0),
+            linear_profile(rimmed, g, 1) - linear_profile(plain, g, 1),
+        );
+        let ratio = inner / outer;
+        assert!(
+            (ratio - 0.6).abs() < 0.08,
+            "a 1.6 px band covers its second pixel at 0.6: {ratio:.2}"
+        );
     }
 }
 
+/// Rim band depth at 1× and 2×, zero-width rim no-op, and colour-stage
+/// integration, sharing one 1× and one 2× `ProbeRenderer` and reusing the 2×
+/// plain baseline frame across all three checks.
 #[test]
 #[ignore = "requires GPU backend"]
-fn rim_of_zero_width_renders_as_no_rim() {
-    let g = geometry(2.0);
-    let plain = render(g, base(), "zero_width/plain");
-    let zero = render(g, base().rim(0.0, Color::WHITE, 1.0), "zero_width/rimmed");
-    assert_eq!(plain.rgb, zero.rgb);
-}
+fn material_rim_band_depth_zero_width_and_colour_stage() {
+    // 1× band depth.
+    let g1 = geometry(1.0);
+    let (w1, h1) = g1.physical_size();
+    let probe1 = Probe::UniformField { level: 0.5 }.render(w1, h1);
+    let mut renderer1 = pollster::block_on(ProbeRenderer::new(g1)).expect("renderer");
+    let (_, plain1) = render(&mut renderer1, &probe1, base(), "band_depth/plain_1x");
+    let (_, rimmed1) = render(
+        &mut renderer1,
+        &probe1,
+        base().rim(0.8, Color::WHITE.with_alpha(0.3), 0.0),
+        "band_depth/rimmed_1x",
+    );
+    assert_band_depth(&plain1, &rimmed1, &g1, 1.0);
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn rim_runs_through_the_colour_stage_not_over_it() {
+    // 2× band depth, zero-width rim, and interior-parameter colour-stage check.
+    let g2 = geometry(2.0);
+    let (w2, h2) = g2.physical_size();
+    let probe2 = Probe::UniformField { level: 0.5 }.render(w2, h2);
+    let mut renderer2 = pollster::block_on(ProbeRenderer::new(g2)).expect("renderer");
+    let (plain2_image, plain2) = render(&mut renderer2, &probe2, base(), "band_depth/plain_2x");
+    let (_, rimmed2) = render(
+        &mut renderer2,
+        &probe2,
+        base().rim(0.8, Color::WHITE.with_alpha(0.3), 0.0),
+        "band_depth/rimmed_2x",
+    );
+    assert_band_depth(&plain2, &rimmed2, &g2, 2.0);
+
+    // Zero-width rim renders identically to no rim.
+    capture_probe(&plain2_image, "zero_width/plain");
+    let (_, zero) = render(
+        &mut renderer2,
+        &probe2,
+        base().rim(0.0, Color::WHITE, 1.0),
+        "zero_width/rimmed",
+    );
+    assert_eq!(plain2.rgb, zero.rgb);
+
     // A rim with the interior's own parameters is invisible: the band is
     // the same stage, not a layer on its result.
-    let g = geometry(2.0);
-    let plain = render(g, base(), "interior_parameters/plain");
-    let same = render(
-        g,
+    capture_probe(&plain2_image, "interior_parameters/plain");
+    let (_, same) = render(
+        &mut renderer2,
+        &probe2,
         base().rim(1.0, Color::srgb(0.2, 0.2, 0.2).with_alpha(0.5), -0.3),
         "interior_parameters/rimmed",
     );
-    let worst = plain
+    let worst = plain2
         .rgb
         .iter()
         .zip(&same.rgb)

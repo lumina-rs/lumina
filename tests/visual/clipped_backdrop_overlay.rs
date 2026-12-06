@@ -3,7 +3,7 @@
 //! backdrop sub-pass samples `scene_tex` with the main tree, and any earlier
 //! overlay, already in it.
 
-use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group, harness};
+use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group};
 use crate::common::frame::Frame;
 use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
@@ -13,10 +13,7 @@ use lumina::{ColorScheme, GlassVariant};
 
 /// A glass panel in overlay 0 over a main-tree checkerboard draws the same
 /// bytes as the panel in the main tree's own group.
-#[test]
-#[ignore = "requires GPU backend"]
-fn an_overlay_panel_frosts_the_main_tree_like_a_main_tree_panel() {
-    let mut harness = harness();
+pub(crate) fn check_overlay_panel(harness: &mut CompositorTestHarness) {
     let mut render = |groups: &[ClippedQuadGroup]| {
         let pixels = harness
             .render_clipped_groups_cached(groups, wgpu::Color::BLACK, 1, &[], true)
@@ -50,12 +47,7 @@ fn an_overlay_panel_frosts_the_main_tree_like_a_main_tree_panel() {
 /// already contain the main tree's *text*, not just its quads — glyphs
 /// missing from the overlay's backdrop input were exactly the class of bug
 /// that shipped while quad-only fixtures stayed green.
-#[test]
-#[ignore = "requires GPU backend"]
-fn clipped_backdrop_overlay_shows_main_tree_text() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 300))
-        .expect("Failed to create harness");
-
+pub(crate) fn check_overlay_text(harness: &mut CompositorTestHarness) {
     // Uniform dark main tree; glass panel at (140, 60) 200x160 in overlay 0.
     let groups = || {
         vec![
@@ -104,7 +96,7 @@ fn clipped_backdrop_overlay_shows_main_tree_text() {
             .queue();
     };
 
-    queue_text(&mut harness);
+    queue_text(harness);
     let with_text = harness
         .render_clipped_groups_cached(&groups(), wgpu::Color::BLACK, 1, &[], true)
         .expect("render with text");

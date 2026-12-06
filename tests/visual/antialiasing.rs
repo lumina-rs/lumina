@@ -48,10 +48,7 @@ fn assert_edge(pixels: &[u8], [outside, edge, inside]: [(u32, u32); 3], fraction
 /// magnified, its coverage is measured over one screen pixel, so the pixel the
 /// edge crosses is covered by the fraction of it inside and the next one in is
 /// full.
-#[test]
-#[ignore = "requires GPU backend"]
-fn scaled_up_quads_keep_one_pixel_edges() {
-    let mut harness = harness();
+fn check_scaled_up_quads_keep_one_pixel_edges(harness: &mut CompositorTestHarness) {
     for scale in [2.0_f32, 4.0, 8.0, 16.0] {
         // 160 px on screen at every scale, its left and top edges a quarter
         // of a pixel into column 40 and row 50.
@@ -62,7 +59,7 @@ fn scaled_up_quads_keep_one_pixel_edges() {
             .size(size, size)
             .scale_uniform(scale)
             .color(Color::WHITE);
-        let pixels = render(&mut harness, quad);
+        let pixels = render(harness, quad);
         let what = format!("scaled {scale}x");
         assert_edge(&pixels, [(39, 120), (40, 120), (41, 120)], 0.75, &what);
         assert_edge(&pixels, [(120, 49), (120, 50), (120, 51)], 0.75, &what);
@@ -80,16 +77,13 @@ fn scaled_up_quads_keep_one_pixel_edges() {
 /// round it. So small a shape puts both its sides inside every 2x2 quad near
 /// it, where differencing the distance overstates the coverage footprint; at
 /// each of the four places a pixel can sit in its 2x2 quad.
-#[test]
-#[ignore = "requires GPU backend"]
-fn pixel_sized_quads_cover_their_pixel() {
-    let mut harness = harness();
+fn check_pixel_sized_quads_cover_their_pixel(harness: &mut CompositorTestHarness) {
     for (x, y) in [(100, 100), (101, 100), (100, 101), (101, 101)] {
         let quad = QuadInstance::new()
             .at(x as f32, y as f32)
             .size(1.0, 1.0)
             .color(Color::WHITE);
-        let pixels = render(&mut harness, quad);
+        let pixels = render(harness, quad);
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let (px, py) = ((x + dx) as u32, (y + dy) as u32);
@@ -109,10 +103,7 @@ fn pixel_sized_quads_cover_their_pixel() {
 /// spanning its quad puts them outside it. The quad's rect cuts them, as an SVG
 /// viewport clips what overflows it: the pixel the cut crosses is covered by
 /// the fraction of it inside the rect, and nothing past it is drawn.
-#[test]
-#[ignore = "requires GPU backend"]
-fn overflowing_strokes_are_cut_at_their_quads_edge() {
-    let mut harness = harness();
+fn check_overflowing_strokes_are_cut_at_their_quads_edge(harness: &mut CompositorTestHarness) {
     let line = Shape::line_horizontal().thickness(8.0);
     let polygon = harness
         .compositor_mut()
@@ -128,7 +119,7 @@ fn overflowing_strokes_are_cut_at_their_quads_edge() {
         .with_shape_type(3)
         .with_polygon(polygon)
         .with_vertex_count(2);
-    let pixels = render(&mut harness, quad);
+    let pixels = render(harness, quad);
     assert_edge(&pixels, [(19, 110), (20, 110), (21, 110)], 0.7, "left cut");
     assert_edge(
         &pixels,
@@ -142,10 +133,7 @@ fn overflowing_strokes_are_cut_at_their_quads_edge() {
 /// An edge anywhere inside a pixel covers it by the fraction inside, on all
 /// four sides. The geometry reaches a pixel past the shape, so a pixel whose
 /// centre lies outside still gets its share.
-#[test]
-#[ignore = "requires GPU backend"]
-fn fractional_edges_cover_their_fraction() {
-    let mut harness = harness();
+fn check_fractional_edges_cover_their_fraction(harness: &mut CompositorTestHarness) {
     for step in 0..8 {
         // A 30 px square moved `offset` into column 10 and row 20: its left and
         // top edges leave `1 - offset` of those pixels inside, its right and
@@ -155,7 +143,7 @@ fn fractional_edges_cover_their_fraction() {
             .at(10.0 + offset, 20.0 + offset)
             .size(30.0, 30.0)
             .color(Color::WHITE);
-        let pixels = render(&mut harness, quad);
+        let pixels = render(harness, quad);
         let what = format!("offset {offset}");
         assert_edge(&pixels, [(9, 35), (10, 35), (11, 35)], 1.0 - offset, &what);
         assert_edge(&pixels, [(41, 35), (40, 35), (39, 35)], offset, &what);
@@ -197,10 +185,7 @@ fn projected_area(position: Vec2, size: Vec2, rotation: Quat, camera: Option<(f3
 /// coverage adds up to the area it covers on screen. Every edge pixel's share
 /// is there, outer half included: losing that half costs about an eighth of a
 /// pixel along the whole perimeter.
-#[test]
-#[ignore = "requires GPU backend"]
-fn quads_cover_their_own_area() {
-    let mut harness = harness();
+fn check_quads_cover_their_own_area(harness: &mut CompositorTestHarness) {
     let (position, size) = (Vec2::new(78.3, 77.6), Vec2::new(100.0, 70.0));
     let scenes = [
         ("turned", Quat::from_rotation_z(30_f32.to_radians()), None),
@@ -229,7 +214,7 @@ fn quads_cover_their_own_area() {
         if let Some((distance, vanishing)) = camera {
             quad = quad.perspective(distance, vanishing.to_array());
         }
-        let pixels = render(&mut harness, quad);
+        let pixels = render(harness, quad);
         let covered: f32 = pixels
             .as_chunks::<4>()
             .0
@@ -244,4 +229,17 @@ fn quads_cover_their_own_area() {
         );
         capture(&format!("antialiasing/area_{name}"), &pixels, W, H).expect("capture");
     }
+}
+
+/// Scaled, pixel-sized, cut-stroke, fractional-edge, and transformed quads all
+/// anti-alias by true pixel area coverage on one shared 256 × 256 harness.
+#[test]
+#[ignore = "requires GPU backend"]
+fn edges_and_transformed_quads_anti_alias_by_area() {
+    let mut harness = harness();
+    check_scaled_up_quads_keep_one_pixel_edges(&mut harness);
+    check_pixel_sized_quads_cover_their_pixel(&mut harness);
+    check_overflowing_strokes_are_cut_at_their_quads_edge(&mut harness);
+    check_fractional_edges_cover_their_fraction(&mut harness);
+    check_quads_cover_their_own_area(&mut harness);
 }

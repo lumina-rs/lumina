@@ -4,11 +4,13 @@
 //! the masked blit cuts the layer to the mask's shape.
 
 use crate::clipped_backdrop::{
-    PANEL, Rounded, assert_same_where, bare, checkerboard, glass, group, harness, render,
+    PANEL, Rounded, assert_same_where, checkerboard, glass, group, render,
 };
 use crate::common::area::CLEAR_OF_EDGE;
+use crate::common::frame::Frame;
 use lumina::api::Shape;
 use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup};
+use lumina::testing::CompositorTestHarness;
 
 /// The mask cuts the panel's top-left away and reaches past its bottom-right
 /// corner, so it both clips glass and holds bare checkerboard.
@@ -23,12 +25,9 @@ const MASK: Rounded = Rounded {
 /// A glass panel in an alpha-mask group after the checkerboard's: outside
 /// the mask the panel is gone and the checkerboard bare, inside it the
 /// frost is the unmasked panel's.
-#[test]
-#[ignore = "requires GPU backend"]
-fn an_alpha_mask_cuts_the_frost_to_its_shape() {
-    let mut harness = harness();
+pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame) {
     let masked = render(
-        &mut harness,
+        harness,
         &[
             group(checkerboard()),
             ClippedQuadGroup {
@@ -44,26 +43,22 @@ fn an_alpha_mask_cuts_the_frost_to_its_shape() {
     );
     masked.capture("clipped_backdrop_alpha_mask/rounded");
 
-    let bare = bare(&mut harness);
     assert_same_where(
         &masked,
-        &bare,
+        bare,
         |x, y| MASK.distance(x, y) > CLEAR_OF_EDGE,
         "outside the mask",
     );
     let inside_mask = |x, y| MASK.distance(x, y) < -CLEAR_OF_EDGE;
     assert_same_where(
         &masked,
-        &bare,
+        bare,
         |x, y| inside_mask(x, y) && PANEL.distance(x, y) > CLEAR_OF_EDGE,
         "inside the mask, beside the panel",
     );
     assert_same_where(
         &masked,
-        &render(
-            &mut harness,
-            &[group(checkerboard()), group(vec![glass(PANEL)])],
-        ),
+        &render(harness, &[group(checkerboard()), group(vec![glass(PANEL)])]),
         |x, y| inside_mask(x, y) && PANEL.distance(x, y) < -CLEAR_OF_EDGE,
         "inside the mask, against the unmasked panel",
     );

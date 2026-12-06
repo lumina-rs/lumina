@@ -2,13 +2,14 @@
 //! stencil-tested, so the frost stays inside the clip shape.
 
 use crate::clipped_backdrop::{
-    H, PANEL, W, assert_close_where, assert_same_where, bare, checkerboard, glass, group, harness,
-    render,
+    H, PANEL, W, assert_close_where, assert_same_where, checkerboard, glass, group, render,
 };
 use crate::common::area::CLEAR_OF_EDGE;
+use crate::common::frame::Frame;
 use lumina::api::Shape;
 use lumina::layout::{ClipRegion, ClippedQuadGroup};
 use lumina::math::sdf::sd_ellipse;
+use lumina::testing::CompositorTestHarness;
 
 /// The clip ellipse's bounds `[x, y, w, h]`: it cuts through the panel's
 /// corners and leaves a black margin round the frame.
@@ -37,14 +38,11 @@ fn ellipse_distance(x: u32, y: u32) -> f32 {
 /// outside the ellipse nothing draws at all, inside it the checkerboard is
 /// untouched around the panel, and deep inside both the frost is the
 /// unclipped panel's.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_stencil_clip_cuts_the_frost_to_its_shape() {
-    let mut harness = harness();
+pub(crate) fn check_stencil_clip(harness: &mut CompositorTestHarness, bare: &Frame) {
     let mut quads = checkerboard();
     quads.push(glass(PANEL));
     let clipped = render(
-        &mut harness,
+        harness,
         &[ClippedQuadGroup {
             clip_shapes: vec![ClipRegion {
                 shape: Shape::Ellipse,
@@ -74,13 +72,13 @@ fn a_stencil_clip_cuts_the_frost_to_its_shape() {
     let inside_clip = |x: u32, y: u32| ellipse_distance(x, y) < -CLEAR_OF_EDGE;
     assert_same_where(
         &clipped,
-        &bare(&mut harness),
+        bare,
         |x, y| inside_clip(x, y) && PANEL.distance(x, y) > CLEAR_OF_EDGE,
         "inside the clip, around the panel",
     );
     assert_close_where(
         &clipped,
-        &render(&mut harness, &[group(quads)]),
+        &render(harness, &[group(quads)]),
         |x, y| ellipse_distance(x, y) < -BLUR_REACH && PANEL.distance(x, y) < -CLEAR_OF_EDGE,
         1,
         "the panel beyond the blur's reach of the clip, against the unclipped panel",

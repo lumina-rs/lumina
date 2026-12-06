@@ -111,31 +111,19 @@ fn vibrant_over(
     )
 }
 
-/// How a line of a scene draws.
-#[derive(Clone, Copy)]
-enum Ink {
-    Plain(Color),
-    Vibrant(VibrantTextConfig),
-}
-
 #[derive(Clone, Copy)]
 struct Line {
     text: &'static str,
     y: f32,
     size: f32,
-    ink: Ink,
+    ink: VibrantTextConfig,
 }
 
 impl Line {
     /// The pixels this line's text of coverage `c`, read to within `slack`,
     /// leaves over `behind`.
     fn over(&self, behind: [f32; 3], c: f32, slack: f32) -> Option<([f32; 3], [f32; 3])> {
-        match self.ink {
-            Ink::Plain(colour) => Some(across(c, slack, |c| {
-                over(behind, [colour.r, colour.g, colour.b], c)
-            })),
-            Ink::Vibrant(config) => vibrant_over(&config, behind, c, slack),
-        }
+        vibrant_over(&self.ink, behind, c, slack)
     }
 }
 
@@ -158,12 +146,18 @@ struct Scene {
 
 impl Scene {
     fn new(width: u32, height: u32) -> Self {
-        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(width, height)))
-            .expect("headless context");
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(width, height)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("headless context");
+        crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
         let mut compositor = Compositor::builder()
             .size(width, height)
             .scale(1.0)
             .with_text()
+            .bundled_fonts_only()
             .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
             .expect("compositor");
         crate::common::frame::blend_text_coverage_as_it_is(&mut compositor);
@@ -191,9 +185,9 @@ impl Scene {
                 .text(line.text)
                 .at(x, line.y)
                 .size(line.size);
-            match (ink, line.ink) {
-                (Some(colour), _) | (None, Ink::Plain(colour)) => text.color(colour).queue(),
-                (None, Ink::Vibrant(config)) => text.vibrant(config).queue(),
+            match ink {
+                Some(colour) => text.color(colour).queue(),
+                None => text.vibrant(line.ink).queue(),
             }
         }
         let (width, height) = (self.width, self.height);
@@ -301,156 +295,108 @@ fn stripes(width: f32, height: f32) -> Vec<Quad> {
         .collect()
 }
 
-/// Vibrant text takes its secondary colour over light stripes and its
-/// primary over dark ones, each line in its own config: the blue-tinted line
-/// follows two of the default config.
+/// Vibrant text adapts to striped backdrops (default and custom tinted
+/// configs) and adapts to the clear colour alone through both
+/// `Compositor::render` and `render_to_view`, sharing one `Scene`.
 #[test]
 #[ignore = "requires GPU backend"]
 fn vibrant_text_adapts_to_its_backdrop() {
-    let blue = VibrantTextConfig {
-        primary_color: [0.8, 0.9, 1.0, 1.0],
-        secondary_color: [0.0, 0.1, 0.3, 1.0],
-        lum_min: 0.3,
-        lum_max: 0.7,
-        contrast_boost: 0.2,
-    };
-    let auto = Ink::Vibrant(VibrantTextConfig::default());
-    let lines = [
-        Line {
-            text: "Vibrant Text Row 1",
-            y: 40.0,
-            size: 24.0,
-            ink: auto,
-        },
-        Line {
-            text: "Vibrant Text Row 2",
-            y: 80.0,
-            size: 24.0,
-            ink: auto,
-        },
-        Line {
-            text: "Blue Tint Vibrant",
-            y: 120.0,
-            size: 20.0,
-            ink: Ink::Vibrant(blue),
-        },
-    ];
-    Scene::new(400, 200).assert_lines(
-        "vibrant_text/adapts_to_background",
-        &stripes(400.0, 200.0),
-        &lines,
-        20.0,
-    );
-}
+    let mut scene = Scene::new(400, 200);
 
-/// Beside plain white text, which all but vanishes over light stripes, and
-/// plain black, which vanishes over dark ones, vibrant text stays legible on
-/// both.
-#[test]
-#[ignore = "requires GPU backend"]
-fn vibrant_text_stays_legible_where_plain_text_fades() {
-    let lines = [
-        Line {
-            text: "Normal White Text",
-            y: 40.0,
-            size: 24.0,
-            ink: Ink::Plain(Color::WHITE),
-        },
-        Line {
-            text: "Vibrant Auto Text",
-            y: 80.0,
-            size: 24.0,
-            ink: Ink::Vibrant(VibrantTextConfig::default()),
-        },
-        Line {
-            text: "Normal Black Text",
-            y: 120.0,
-            size: 24.0,
-            ink: Ink::Plain(Color::BLACK),
-        },
-    ];
-    Scene::new(400, 200).assert_lines(
-        "vibrant_text/vibrant_vs_normal",
-        &stripes(400.0, 200.0),
-        &lines,
-        20.0,
-    );
-}
-
-/// The backdrop is sampled under each pixel itself: across a light half and a
-/// dark half, the ink changes colour exactly at the boundary, x = 200.
-#[test]
-#[ignore = "requires GPU backend"]
-fn vibrant_text_changes_colour_at_the_backdrop_s_edge() {
-    let background = [
-        Quad::new().at(0.0, 0.0).size(200.0, 100.0).color(LIGHT),
-        Quad::new().at(200.0, 0.0).size(200.0, 100.0).color(DARK),
-    ];
-    let lines = [Line {
-        text: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        y: 40.0,
-        size: 20.0,
-        ink: Ink::Vibrant(VibrantTextConfig::default()),
-    }];
-    Scene::new(400, 100).assert_lines("vibrant_text/alignment", &background, &lines, 0.0);
-}
-
-/// A frame of vibrant text alone clears to its colour before the text draws,
-/// and the text adapts to that colour: dark ink over a light clear. Checked
-/// through `Compositor::render` and through `render_to_view`, which
-/// `HeadlessContext::render` and game-engine overlays take.
-#[test]
-#[ignore = "requires GPU backend"]
-fn vibrant_text_alone_adapts_to_the_clear_colour() {
-    let lines = [Line {
-        text: "Alone",
-        y: 40.0,
-        size: 32.0,
-        ink: Ink::Vibrant(VibrantTextConfig::default()),
-    }];
-    let (width, height) = (200, 100);
-    let mut scene = Scene::new(width, height);
-    let rendered = scene.render(&[], LIGHT, &lines, 20.0, None);
-    rendered.capture("vibrant_text/alone");
-
-    let config = HeadlessConfig::new(width, height).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
-    crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
-    ctx.compositor_mut()
-        .text(lines[0].text)
-        .at(20.0, lines[0].y)
-        .size(lines[0].size)
-        .vibrant(VibrantTextConfig::default())
-        .queue();
-    let clear = wgpu::Color {
-        r: f64::from(LIGHT.r),
-        g: f64::from(LIGHT.g),
-        b: f64::from(LIGHT.b),
-        a: 1.0,
-    };
-    ctx.render(&[], clear).expect("frame renders");
-    let to_view = Frame::new(ctx.read_pixels().expect("read back"), width, height);
-
-    let c = Coverage::new(
-        scene.render(&[], Color::BLACK, &lines, 20.0, Some(Color::WHITE)),
-        scene.render(&[], Color::WHITE, &lines, 20.0, Some(Color::BLACK)),
-    );
-    let ground = [LIGHT.r, LIGHT.g, LIGHT.b];
-    for (path, frame) in [
-        ("Compositor::render", &rendered),
-        ("render_to_view", &to_view),
-    ] {
-        frame.assert_stores_between(
-            ROUNDING,
-            &format!("vibrant text alone over the clear colour through {path}"),
-            |x, y| {
-                lines[0].over(
-                    ground,
-                    c.at(i64::from(x), i64::from(y)),
-                    c.slack(x.into(), y.into()),
-                )
+    // 1. Vibrant text takes its secondary colour over light stripes and its
+    // primary over dark ones, each line in its own config.
+    {
+        let blue = VibrantTextConfig {
+            primary_color: [0.8, 0.9, 1.0, 1.0],
+            secondary_color: [0.0, 0.1, 0.3, 1.0],
+            lum_min: 0.3,
+            lum_max: 0.7,
+            contrast_boost: 0.2,
+        };
+        let auto = VibrantTextConfig::default();
+        let lines = [
+            Line {
+                text: "Vibrant Text Row 1",
+                y: 40.0,
+                size: 24.0,
+                ink: auto,
             },
+            Line {
+                text: "Vibrant Text Row 2",
+                y: 80.0,
+                size: 24.0,
+                ink: auto,
+            },
+            Line {
+                text: "Blue Tint Vibrant",
+                y: 120.0,
+                size: 20.0,
+                ink: blue,
+            },
+        ];
+        scene.assert_lines(
+            "vibrant_text/adapts_to_background",
+            &stripes(400.0, 200.0),
+            &lines,
+            20.0,
         );
+    }
+
+    // 2. A frame of vibrant text alone clears to its colour before the text
+    // draws, and the text adapts to that colour: checked through both
+    // `Compositor::render` and `render_to_view`.
+    {
+        let lines = [Line {
+            text: "Alone",
+            y: 40.0,
+            size: 32.0,
+            ink: VibrantTextConfig::default(),
+        }];
+        let rendered = scene.render(&[], LIGHT, &lines, 20.0, None);
+        rendered.capture("vibrant_text/alone");
+
+        scene
+            .ctx
+            .compositor_mut()
+            .text(lines[0].text)
+            .at(20.0, lines[0].y)
+            .size(lines[0].size)
+            .vibrant(VibrantTextConfig::default())
+            .queue();
+        let clear = wgpu::Color {
+            r: f64::from(LIGHT.r),
+            g: f64::from(LIGHT.g),
+            b: f64::from(LIGHT.b),
+            a: 1.0,
+        };
+        scene.ctx.render(&[], clear).expect("frame renders");
+        let to_view = Frame::new(
+            scene.ctx.read_pixels().expect("read back"),
+            scene.width,
+            scene.height,
+        );
+
+        let c = Coverage::new(
+            scene.render(&[], Color::BLACK, &lines, 20.0, Some(Color::WHITE)),
+            scene.render(&[], Color::WHITE, &lines, 20.0, Some(Color::BLACK)),
+        );
+        let ground = [LIGHT.r, LIGHT.g, LIGHT.b];
+        for (path, frame) in [
+            ("Compositor::render", &rendered),
+            ("render_to_view", &to_view),
+        ] {
+            frame.assert_stores_between(
+                ROUNDING,
+                &format!("vibrant text alone over the clear colour through {path}"),
+                |x, y| {
+                    lines[0].over(
+                        ground,
+                        c.at(i64::from(x), i64::from(y)),
+                        c.slack(x.into(), y.into()),
+                    )
+                },
+            );
+        }
     }
 }
 

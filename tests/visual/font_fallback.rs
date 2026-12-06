@@ -180,6 +180,7 @@ fn fallback_swaps_tofu_for_glyphs() {
         .scale(1.0)
         .prewarm(PipelineSet::standard())
         .with_text()
+        .bundled_fonts_only()
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
     reduce_to_bundled_inter(&mut compositor);

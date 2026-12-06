@@ -120,15 +120,12 @@ fn drawn(
 }
 
 fn context(width: u32, height: u32) -> HeadlessContext {
-    pollster::block_on(HeadlessContext::new(
-        HeadlessConfig::new(width, height).with_text(),
-    ))
-    .expect("headless context")
+    pollster::block_on(HeadlessContext::new(HeadlessConfig::new(width, height)))
+        .expect("headless context")
 }
 
-/// Lays out `root` in the context's frame and resolves its images.
-fn tree(ctx: &mut HeadlessContext, root: View) -> ViewTree {
-    let (width, height) = ctx.dimensions();
+/// Lays out `root` in a `width × height` frame and resolves its images.
+fn tree(ctx: &mut HeadlessContext, root: View, width: u32, height: u32) -> ViewTree {
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(width as f32, height as f32)
         .expect("layout");
@@ -136,46 +133,18 @@ fn tree(ctx: &mut HeadlessContext, root: View) -> ViewTree {
     tree
 }
 
-/// The 96×64 fixture decoded, uploaded and drawn at 2× in a 192×128 box
-/// with 12 px corners: inside the corners it is the texture magnified,
-/// outside them the background.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_decoded_png_draws_as_its_texels() {
-    let (width, height) = (240, 160);
-    let mut ctx = context(width, height);
-    let root = View::new()
-        .with_style(move |s| {
-            s.width(width as f32)
-                .height(height as f32)
-                .padding(Space::Px(16.0))
-                .background(BACKGROUND)
-        })
-        .child(
-            View::new()
-                .raster_image(FIXTURE_PNG)
-                .with_style(|s| s.width(192.0).height(128.0).corner_radius(Radius::Px(12.0))),
-        );
-    let tree = tree(&mut ctx, root);
-    let pixels = ctx
-        .render_view_tree(&tree, wgpu::Color::BLACK)
-        .expect("frame renders");
-    let frame = Frame::new(pixels, width, height);
-    frame.capture("raster_image/decoded_png");
-
-    let texture = Texture::fixture();
-    let rect = [16.0, 16.0, 192.0, 128.0];
-    let clip = RoundedRect::uniform(rect, 12.0);
-    frame.assert_stores_within(1, "a decoded PNG at 2×", |x, y| {
-        let d = clip.distance(x, y);
-        if d < -CLEAR_OF_EDGE {
-            drawn(&texture, rect, x, y)
-        } else if d > CLEAR_OF_EDGE {
-            Some((linear_rgb(BACKGROUND), 0.0))
-        } else {
-            None
-        }
-    });
+/// Extracts the top-left `w × h` sub-frame from a `src_w`-wide RGBA8 buffer,
+/// letting a smaller scene share a larger headless context while preserving
+/// exact pixel dimensions and captures.
+fn crop(pixels: &[u8], src_w: u32, w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    let src_stride = (src_w * 4) as usize;
+    let dst_stride = (w * 4) as usize;
+    for y in 0..h as usize {
+        let start = y * src_stride;
+        out.extend_from_slice(&pixels[start..start + dst_stride]);
+    }
+    out
 }
 
 /// One box of `fit` showing the fixture over a gray fill, so the bars that
@@ -204,17 +173,51 @@ fn fit_row(w: f32, h: f32) -> View {
     row
 }
 
-/// The 96×64 fixture under every `ImageFit`, in boxes narrower than the image
-/// (100×100: cover crops the sides, contain letterboxes, scale-down shows it
-/// at natural size) and wider than it (160×64: cover crops top and bottom,
-/// contain pillarboxes, scale-down equals contain at exactly 1×). Each box
-/// shows the texture where `object-fit` puts it and its gray fill in the
-/// bars beside it.
+/// The 96×64 fixture decoded, uploaded and drawn at 2× in a 192×128 box with
+/// 12 px corners, plus every `ImageFit` in boxes narrower (100×100) and wider
+/// (160×64) than the image, sharing one headless context.
 #[test]
 #[ignore = "requires GPU backend"]
 fn every_image_fit_places_the_image_as_css_does() {
     let (width, height) = (700, 200);
     let mut ctx = context(width, height);
+    let texture = Texture::fixture();
+
+    // 1. Decoded PNG magnified 2× inside 12 px rounded corners (240×160).
+    let (png_w, png_h) = (240, 160);
+    let decoded_root = View::new()
+        .with_style(move |s| {
+            s.width(png_w as f32)
+                .height(png_h as f32)
+                .padding(Space::Px(16.0))
+                .background(BACKGROUND)
+        })
+        .child(
+            View::new()
+                .raster_image(FIXTURE_PNG)
+                .with_style(|s| s.width(192.0).height(128.0).corner_radius(Radius::Px(12.0))),
+        );
+    let decoded_tree = tree(&mut ctx, decoded_root, png_w, png_h);
+    let pixels = ctx
+        .render_view_tree(&decoded_tree, wgpu::Color::BLACK)
+        .expect("frame renders");
+    let decoded_frame = Frame::new(crop(&pixels, width, png_w, png_h), png_w, png_h);
+    decoded_frame.capture("raster_image/decoded_png");
+
+    let rect = [16.0, 16.0, 192.0, 128.0];
+    let clip = RoundedRect::uniform(rect, 12.0);
+    decoded_frame.assert_stores_within(1, "a decoded PNG at 2×", |x, y| {
+        let d = clip.distance(x, y);
+        if d < -CLEAR_OF_EDGE {
+            drawn(&texture, rect, x, y)
+        } else if d > CLEAR_OF_EDGE {
+            Some((linear_rgb(BACKGROUND), 0.0))
+        } else {
+            None
+        }
+    });
+
+    // 2. Every `ImageFit` mode across narrow (100×100) and wide (160×64) boxes.
     let root = View::new()
         .with_style(move |s| {
             s.width(width as f32)
@@ -226,14 +229,13 @@ fn every_image_fit_places_the_image_as_css_does() {
         })
         .child(fit_row(100.0, 100.0))
         .child(fit_row(160.0, 64.0));
-    let tree = tree(&mut ctx, root);
+    let fit_tree = tree(&mut ctx, root, width, height);
     let pixels = ctx
-        .render_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&fit_tree, wgpu::Color::BLACK)
         .expect("frame renders");
     let frame = Frame::new(pixels, width, height);
     frame.capture("raster_image/fit_modes");
 
-    let texture = Texture::fixture();
     let boxes: Vec<(ImageFit, [f32; 4])> = [(12.0, [100.0, 100.0]), (124.0, [160.0, 64.0])]
         .into_iter()
         .flat_map(|(y, [w, h])| {
@@ -295,9 +297,9 @@ fn raster_image_fades_under_every_opacity_channel() {
                 .child(image().key("clipped")),
         )
         .child(image().key("flattened"));
-    let mut tree = tree(&mut ctx, root);
+    let mut fade_tree = tree(&mut ctx, root, FADE_W, FADE_H);
     for key in ["clipped", "flattened"] {
-        assert!(tree.set_node_transform_by_key(
+        assert!(fade_tree.set_node_transform_by_key(
             key,
             NodeTransform {
                 opacity: 0.5,
@@ -306,7 +308,7 @@ fn raster_image_fades_under_every_opacity_channel() {
         ));
     }
     let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_clipped_view_tree(&fade_tree, wgpu::Color::BLACK)
         .expect("frame renders");
     let frame = Frame::new(pixels, FADE_W, FADE_H);
     frame.capture("raster_image/opacity_channels");
@@ -340,54 +342,51 @@ fn raster_image_fades_under_every_opacity_channel() {
             in_box(i, x, y).then(|| (over(linear_rgb(blue), texel(i, x, y), 0.5), 0.0))
         });
     }
-}
 
-/// A template icon fades through `Style::opacity` exactly like a raster
-/// image: the template branch multiplies the tint's alpha by the stencil, and
-/// the instance opacity applies once after it, so a tinted icon at 0.5 is
-/// half the tint over the backdrop, not a quarter.
-#[test]
-#[ignore = "requires GPU backend"]
-#[cfg(feature = "svg")]
-fn template_image_fades_under_opacity() {
-    const ICON_W: u32 = 160;
-    const ICON_H: u32 = 72;
-    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
-        <rect width='16' height='16' fill='#ffffff'/></svg>";
-    let (tint, blue) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    // A template icon fades through `Style::opacity` exactly like a raster
+    // image: the template branch multiplies the tint's alpha by the stencil,
+    // and the instance opacity applies once after it, so a tinted icon at 0.5
+    // is half the tint over the backdrop, not a quarter.
+    #[cfg(feature = "svg")]
+    {
+        const ICON_W: u32 = 160;
+        const ICON_H: u32 = 72;
+        const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+            <rect width='16' height='16' fill='#ffffff'/></svg>";
+        let tint = Color::rgb(255, 0, 0);
 
-    let mut ctx = context(ICON_W, ICON_H);
-    let icon = move |opacity: f32| {
-        View::new()
-            .svg_image(SVG, true)
-            .with_style(move |s| s.width(48.0).height(48.0).background(tint).opacity(opacity))
-    };
-    let root = View::new()
-        .with_style(move |s| {
-            s.width(ICON_W as f32)
-                .height(ICON_H as f32)
-                .padding(Space::Px(12.0))
-                .gap(Space::Px(12.0))
-                .background(blue)
-        })
-        .child(icon(1.0))
-        .child(icon(0.5));
-    let tree = tree(&mut ctx, root);
-    let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
-        .expect("frame renders");
-    let frame = Frame::new(pixels, ICON_W, ICON_H);
-    frame.capture("raster_image/template_opacity");
+        let icon = move |opacity: f32| {
+            View::new()
+                .svg_image(SVG, true)
+                .with_style(move |s| s.width(48.0).height(48.0).background(tint).opacity(opacity))
+        };
+        let icon_root = View::new()
+            .with_style(move |s| {
+                s.width(ICON_W as f32)
+                    .height(ICON_H as f32)
+                    .padding(Space::Px(12.0))
+                    .gap(Space::Px(12.0))
+                    .background(blue)
+            })
+            .child(icon(1.0))
+            .child(icon(0.5));
+        let icon_tree = tree(&mut ctx, icon_root, ICON_W, ICON_H);
+        let pixels = ctx
+            .render_clipped_view_tree(&icon_tree, wgpu::Color::BLACK)
+            .expect("frame renders");
+        let icon_frame = Frame::new(crop(&pixels, FADE_W, ICON_W, ICON_H), ICON_W, ICON_H);
+        icon_frame.capture("raster_image/template_opacity");
 
-    let in_icon =
-        |left: u32, x: u32, y: u32| (left..left + 48).contains(&x) && (12..60).contains(&y);
-    frame.assert_stores(1, "tinted icons over blue", |x, y| {
-        Some(if in_icon(12, x, y) {
-            linear_rgb(tint)
-        } else if in_icon(72, x, y) {
-            over(linear_rgb(blue), linear_rgb(tint), 0.5)
-        } else {
-            linear_rgb(blue)
-        })
-    });
+        let in_icon =
+            |left: u32, x: u32, y: u32| (left..left + 48).contains(&x) && (12..60).contains(&y);
+        icon_frame.assert_stores(1, "tinted icons over blue", |x, y| {
+            Some(if in_icon(12, x, y) {
+                linear_rgb(tint)
+            } else if in_icon(72, x, y) {
+                over(linear_rgb(blue), linear_rgb(tint), 0.5)
+            } else {
+                linear_rgb(blue)
+            })
+        });
+    }
 }

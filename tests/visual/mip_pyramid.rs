@@ -173,6 +173,7 @@ fn detailed_image() -> Vec<u8> {
 /// ramp/σ/scale, returning the resolved RGBA8 bytes.
 fn resolve(
     harness: &CompositorTestHarness,
+    pipeline: &MipPyramidPipeline,
     source: &[u8],
     ramp: BlurRamp,
     sigma_px: f32,
@@ -180,7 +181,6 @@ fn resolve(
 ) -> Vec<u8> {
     let device = harness.device();
     let queue = harness.queue();
-    let pipeline = MipPyramidPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
     let levels = pyramid_levels(W, H);
     assert_eq!(
         levels, MAX_PROGRESSIVE_LEVELS,
@@ -215,10 +215,14 @@ fn resolve(
 }
 
 /// The separable Gaussian at `sigma` over `source`, for the σ comparison.
-fn gaussian(harness: &CompositorTestHarness, source: &[u8], sigma: f32) -> Vec<u8> {
+fn gaussian(
+    harness: &CompositorTestHarness,
+    blur: &BlurPipeline,
+    source: &[u8],
+    sigma: f32,
+) -> Vec<u8> {
     let device = harness.device();
     let queue = harness.queue();
-    let blur = BlurPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
     let pyramid = Pyramid::new(device, 1);
     upload(queue, &pyramid.texture, source);
     let (_ping_tex, ping_view) = output_texture(device);
@@ -288,23 +292,26 @@ fn full_ramp() -> BlurRamp {
     BlurRamp::linear([0.5, 0.5], [0.5, 0.5])
 }
 
-// ---------------------------------------------------------------------------
-// 1. Calibration: each isolated level's measured variance pins the constant.
-// ---------------------------------------------------------------------------
-
-/// With `variance_scale = 1` a σ equal to the model's own value for level `k`
-/// resolves at exactly `lod = k`, so the output is that level alone,
-/// reconstructed. Its variance over the model's prediction is the correction
-/// the shipped constant must equal.
+/// All four pass-level mip-pyramid properties sharing one device and pipeline:
+/// variance calibration, exact sharp end, Gaussian σ agreement, and monotonic
+/// contrast falloff along a linear ramp.
 #[test]
 #[ignore = "requires GPU backend"]
-fn pyramid_levels_match_the_variance_model_within_the_pinned_scale() {
+fn mip_pyramid_calibration_sharp_end_sigma_and_monotonic_ramp() {
     let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let pipeline = MipPyramidPipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let blur = BlurPipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
     let bar = bar_image();
+
+    // 1. Calibration: each isolated level's measured variance pins the constant.
+    // With `variance_scale = 1` a σ equal to the model's own value for level `k`
+    // resolves at exactly `lod = k`, so the output is that level alone,
+    // reconstructed. Its variance over the model's prediction is the correction
+    // the shipped constant must equal.
     let mut scales = Vec::new();
     for level in 1..=6u32 {
         let sigma = model_variance(level).sqrt() as f32;
-        let out = resolve(&harness, &bar, full_ramp(), sigma, 1.0);
+        let out = resolve(&harness, &pipeline, &bar, full_ramp(), sigma, 1.0);
         let measured = profile_variance(&alpha_row(&out)) - BAR_VARIANCE;
         let scale = measured / model_variance(level);
         println!("level {level}: σ_model {sigma:.3}  var_measured {measured:.3}  scale {scale:.4}");
@@ -324,21 +331,20 @@ fn pyramid_levels_match_the_variance_model_within_the_pinned_scale() {
         "mean scale {mean:.4} drifted from the shipped constant by more than 3%; \
          update PYRAMID_VARIANCE_SCALE"
     );
-}
 
-// ---------------------------------------------------------------------------
-// 2. The sharp end reproduces the source.
-// ---------------------------------------------------------------------------
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn ramp_value_zero_reads_the_source_exactly() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // 2. The sharp end reproduces the source.
     let src = detailed_image();
     // A ramp that starts beyond the right edge: every pixel projects behind
     // `from`, so the whole element reads 0.
     let ramp = BlurRamp::linear([2.0, 0.5], [3.0, 0.5]);
-    let out = resolve(&harness, &src, ramp, 32.0, PYRAMID_VARIANCE_SCALE);
+    let out = resolve(
+        &harness,
+        &pipeline,
+        &src,
+        ramp,
+        32.0,
+        PYRAMID_VARIANCE_SCALE,
+    );
     let worst = src
         .iter()
         .zip(&out)
@@ -349,20 +355,18 @@ fn ramp_value_zero_reads_the_source_exactly() {
         worst <= 1,
         "ramp value 0 should be exact; worst byte error {worst}"
     );
-}
 
-// ---------------------------------------------------------------------------
-// 3. The blurred end has the requested σ.
-// ---------------------------------------------------------------------------
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn full_ramp_matches_the_gaussian_sigma() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    let bar = bar_image();
+    // 3. The blurred end has the requested σ.
     for sigma in [2.0f32, 4.0, 8.0, 16.0, 32.0] {
-        let out = resolve(&harness, &bar, full_ramp(), sigma, PYRAMID_VARIANCE_SCALE);
-        let reference = gaussian(&harness, &bar, sigma);
+        let out = resolve(
+            &harness,
+            &pipeline,
+            &bar,
+            full_ramp(),
+            sigma,
+            PYRAMID_VARIANCE_SCALE,
+        );
+        let reference = gaussian(&harness, &blur, &bar, sigma);
         let fitted = fitted_sigma(&alpha_row(&out));
         let fitted_ref = fitted_sigma(&alpha_row(&reference));
         println!("σ {sigma}: pyramid fit {fitted:.3}, gaussian fit {fitted_ref:.3}");
@@ -378,19 +382,11 @@ fn full_ramp_matches_the_gaussian_sigma() {
             "σ {sigma}: mass {mass_out:.1} vs gaussian {mass_ref:.1}"
         );
     }
-}
 
-// ---------------------------------------------------------------------------
-// 4. Along a ramp the blur only grows.
-// ---------------------------------------------------------------------------
-
-/// A comb of one-pixel bars every 32 px under a horizontal ramp: local
-/// contrast (peak minus trough per period) must fall monotonically left to
-/// right, with a small tolerance for the reconstruction's own texel phase.
-#[test]
-#[ignore = "requires GPU backend"]
-fn linear_ramp_blurs_monotonically() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // 4. Along a ramp the blur only grows.
+    // A comb of one-pixel bars every 32 px under a horizontal ramp: local
+    // contrast (peak minus trough per period) must fall monotonically left to
+    // right, with a small tolerance for the reconstruction's own texel phase.
     const PERIOD: u32 = 32;
     let mut comb = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -401,6 +397,7 @@ fn linear_ramp_blurs_monotonically() {
     }
     let out = resolve(
         &harness,
+        &pipeline,
         &comb,
         BlurRamp::horizontal(),
         12.0,

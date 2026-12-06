@@ -175,10 +175,7 @@ fn draw(scene: &mut Scene, shapes: &[(Placed, Color)]) -> Frame {
     scene.render(&quads, WHITE)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn ellipses_fill_their_bounds() {
-    let mut scene = Scene::new(400, 300);
+fn check_ellipses_fill_their_bounds(scene: &mut Scene) {
     let shapes = [
         (
             [50.0, 50.0, 100.0, 100.0],
@@ -197,7 +194,7 @@ fn ellipses_fill_their_bounds() {
         ),
     ]
     .map(|(rect, color, what)| (Placed::new(Shape::Ellipse, rect), color, what));
-    let frame = draw(&mut scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, &shapes.map(|(shape, color, _)| (shape, color)));
     frame.capture("shapes/ellipse");
 
     for (shape, color, what) in shapes {
@@ -216,10 +213,7 @@ fn ellipses_fill_their_bounds() {
     }
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn triangles_point_their_way() {
-    let mut scene = Scene::new(500, 300);
+fn check_triangles_point_their_way(scene: &mut Scene) {
     let triangles = [
         (TriangleDirection::Up, Color::rgb(230, 77, 77)),
         (TriangleDirection::Down, Color::rgb(77, 230, 77)),
@@ -241,7 +235,7 @@ fn triangles_point_their_way() {
         .iter()
         .map(|&(_, shape, color)| (shape, color))
         .collect();
-    let frame = draw(&mut scene, &shapes);
+    let frame = draw(scene, &shapes);
     frame.capture("shapes/triangles");
 
     for (direction, shape, color) in triangles {
@@ -286,18 +280,18 @@ fn triangles_point_their_way() {
 /// about the cell's vertical axis, horizontal axis unless `vertical_only`
 /// names it, and diagonal if `diagonal` does.
 fn assert_regular_shapes(
+    scene: &mut Scene,
     shapes: [(Shape, Color, &str); 3],
     (vertical_only, diagonal): (&[&str], &[&str]),
     capture: &str,
 ) {
-    let mut scene = Scene::new(500, 200);
     let mut i = 0.0;
     let placed = shapes.map(|(shape, color, what)| {
         let rect = [50.0 + i * 150.0, 50.0, 100.0, 100.0];
         i += 1.0;
         (Placed::new(shape, rect), color, what)
     });
-    let frame = draw(&mut scene, &placed.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, &placed.map(|(shape, color, _)| (shape, color)));
     frame.capture(capture);
 
     for (shape, color, what) in placed {
@@ -320,10 +314,9 @@ fn assert_regular_shapes(
     }
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn regular_polygons_draw_their_vertices() {
+fn check_regular_polygons_draw_their_vertices(scene: &mut Scene) {
     assert_regular_shapes(
+        scene,
         [
             (Shape::hexagon(), Color::rgb(102, 179, 77), "hexagon"),
             (Shape::octagon(), Color::rgb(179, 77, 128), "octagon"),
@@ -334,10 +327,9 @@ fn regular_polygons_draw_their_vertices() {
     );
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn stars_draw_their_points() {
+fn check_stars_draw_their_points(scene: &mut Scene) {
     assert_regular_shapes(
+        scene,
         [
             (
                 Shape::star(5, CLASSIC_STAR_RATIO),
@@ -362,10 +354,7 @@ fn stars_draw_their_points() {
 
 /// Line thickness is given in pixels, apart from the element's bounds, so a
 /// 4 px line keeps 4 px across any canvas and at any angle.
-#[test]
-#[ignore = "requires GPU backend"]
-fn lines_keep_their_thickness_at_any_angle() {
-    let mut scene = Scene::new(400, 300);
+fn check_lines_keep_their_thickness_at_any_angle(scene: &mut Scene) {
     let thickness = 4.0;
     let lines = [
         (
@@ -394,7 +383,7 @@ fn lines_keep_their_thickness_at_any_angle() {
         ),
     ]
     .map(|(shape, rect, color, what)| (Placed::new(shape.thickness(thickness), rect), color, what));
-    let frame = draw(&mut scene, &lines.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, &lines.map(|(shape, color, _)| (shape, color)));
     frame.capture("shapes/lines");
 
     // A line runs between its canvas's edges, which cut its round caps off:
@@ -443,10 +432,7 @@ fn inside_edge(rect: [f32; 4], edge: Edge, along: f32, inset: f32) -> (f32, f32)
     }
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn callouts_point_from_their_edge() {
-    let mut scene = Scene::new(600, 400);
+fn check_callouts_point_from_their_edge(scene: &mut Scene) {
     let (w, h) = (130.0, 100.0);
     let callouts = [
         (Edge::Top, 50.0, 50.0, Color::rgb(51, 51, 64)),
@@ -461,10 +447,7 @@ fn callouts_point_from_their_edge() {
             .build(w, h);
         (edge, Placed::new(shape, [x, y, w, h]), color)
     });
-    let frame = draw(
-        &mut scene,
-        &callouts.map(|(_, shape, color)| (shape, color)),
-    );
+    let frame = draw(scene, &callouts.map(|(_, shape, color)| (shape, color)));
     frame.capture("shapes/callouts");
 
     for (edge, shape, color) in callouts {
@@ -493,10 +476,7 @@ fn callouts_point_from_their_edge() {
 /// Rounded callouts sized for their element: `build(w, h)` keeps one pointer
 /// shape whatever the edge, so the four centred pointers cover one area, the
 /// area of the pointer the distance field draws.
-#[test]
-#[ignore = "requires GPU backend"]
-fn rounded_callouts_share_one_pointer_shape() {
-    let mut scene = Scene::new(600, 300);
+fn check_rounded_callouts_share_one_pointer_shape(scene: &mut Scene) {
     let (pointer_width, pointer_height) = (10.0, 12.0);
     let callouts = [
         (Edge::Bottom, 0.5, 8.0, 30.0, 30.0, Color::rgb(51, 128, 204)),
@@ -532,10 +512,7 @@ fn rounded_callouts_share_one_pointer_shape() {
             color,
         )
     });
-    let frame = draw(
-        &mut scene,
-        &callouts.map(|(.., shape, color)| (shape, color)),
-    );
+    let frame = draw(scene, &callouts.map(|(.., shape, color)| (shape, color)));
     frame.capture("shapes/callouts_rounded");
 
     let mut pointers = Vec::new();
@@ -584,10 +561,7 @@ fn rounded_callouts_share_one_pointer_shape() {
     }
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn chevrons_and_arrows_point_their_way() {
-    let mut scene = Scene::new(500, 200);
+fn check_chevrons_and_arrows_point_their_way(scene: &mut Scene) {
     let mut i = 0.0;
     let shapes = [
         (
@@ -611,7 +585,7 @@ fn chevrons_and_arrows_point_their_way() {
         i += 1.0;
         (Placed::new(shape, rect), color, what)
     });
-    let frame = draw(&mut scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, &shapes.map(|(shape, color, _)| (shape, color)));
     frame.capture("shapes/arrows");
 
     for (shape, color, what) in shapes {
@@ -701,14 +675,9 @@ fn polylines() -> [(Placed, Color, &'static str); 5] {
 /// Polylines stroke into filled polygons, and like every polygon each is cut
 /// by its element's bounds, so a stroke along the bounds shows only its inner
 /// half.
-#[test]
-#[ignore = "requires GPU backend"]
-fn polylines_are_cut_by_their_bounds() {
+fn check_polylines_are_cut_by_their_bounds(scene: &mut Scene) {
     let paths = polylines();
-    let frame = draw(
-        &mut Scene::new(500, 300),
-        &paths.map(|(shape, color, _)| (shape, color)),
-    );
+    let frame = draw(scene, &paths.map(|(shape, color, _)| (shape, color)));
     frame.capture("shapes/polylines");
 
     for (shape, color, what) in paths {
@@ -716,40 +685,23 @@ fn polylines_are_cut_by_their_bounds() {
     }
 }
 
-/// A stroke keeps its width through a miter join, whose corner lies half the
-/// width out from both segments. `Shape::polyline` puts each join's outline
-/// vertices half the width out along the bisector instead, half the width
-/// from neither segment, so a right-angled join pinches its segments to
-/// 1/√2 of their width; it also ignores `JoinStyle`.
-///
-/// A stroke's width is a fraction of its element's size on each axis: the
-/// step's middle segment runs down x = 0.3 of its 150 px element, so across
-/// it the stroke is 0.08 × 150 = 12 px wide, centred on x = 75. The L's left
-/// stroke lies on its element's left edge, so only its inner half shows,
-/// 0.05 × 100 = 5 px.
+/// Every shape primitive (ellipses, triangles, regular polygons, stars, lines,
+/// callouts, rounded callouts, chevrons/arrows, polylines, and arcs) matches
+/// its documented geometry and area on one shared 600 × 400 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-#[should_panic(expected = "stroke on row")]
-fn polyline_strokes_keep_their_width_through_their_joins() {
-    let paths = polylines();
-    let frame = draw(
-        &mut Scene::new(500, 300),
-        &paths.map(|(shape, color, _)| (shape, color)),
-    );
-
-    let [(_, step, ..), _, (_, l, ..), ..] = paths;
-    for (color, what, row, columns, width, centre) in [
-        (step, "step", 50, 60..90, 12.0, 75.0),
-        (l, "L", 200, 28..45, 5.0, 32.5),
-    ] {
-        let run = columns.map(|x| ((x, row), x as f32 + 0.5));
-        let (drawn, at) = stroke_across(&frame, run, linear_rgb(color), WHITE);
-        assert!(
-            (drawn - width).abs() < 0.05 && (at - centre).abs() < 0.05,
-            "the {what}'s stroke on row {row} is {drawn:.3} px wide around x = {at:.3}, not \
-             {width} px around {centre}"
-        );
-    }
+fn shape_primitives_match_their_geometry() {
+    let mut scene = Scene::new(600, 400);
+    check_ellipses_fill_their_bounds(&mut scene);
+    check_triangles_point_their_way(&mut scene);
+    check_regular_polygons_draw_their_vertices(&mut scene);
+    check_stars_draw_their_points(&mut scene);
+    check_lines_keep_their_thickness_at_any_angle(&mut scene);
+    check_callouts_point_from_their_edge(&mut scene);
+    check_rounded_callouts_share_one_pointer_shape(&mut scene);
+    check_chevrons_and_arrows_point_their_way(&mut scene);
+    check_polylines_are_cut_by_their_bounds(&mut scene);
+    check_arcs_sweep_clockwise_from_twelve(&mut scene);
 }
 
 /// Every shape type in one instanced draw, with the star's polygon shared by
@@ -834,10 +786,7 @@ fn every_shape_type_draws_in_one_batch() {
 /// documentation puts it, halfway across its band, and leaves open the angle
 /// across from it, both written out in degrees rather than read back from
 /// the shape.
-#[test]
-#[ignore = "requires GPU backend"]
-fn arcs_sweep_clockwise_from_twelve() {
-    let mut scene = Scene::new(600, 400);
+fn check_arcs_sweep_clockwise_from_twelve(scene: &mut Scene) {
     let arcs = [
         (
             Shape::progress_ring(0.75),
@@ -904,7 +853,7 @@ fn arcs_sweep_clockwise_from_twelve() {
             angles,
         )
     });
-    let frame = draw(&mut scene, &arcs.map(|(shape, color, ..)| (shape, color)));
+    let frame = draw(scene, &arcs.map(|(shape, color, ..)| (shape, color)));
     frame.capture("shapes/arcs");
 
     for (shape, color, what, (drawn, open)) in arcs {

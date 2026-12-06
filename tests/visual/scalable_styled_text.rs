@@ -111,33 +111,100 @@ fn fill_and_union(frame: &Frame, x: u32, y: u32) -> (f32, f32) {
     (g, r)
 }
 
-/// A hard shadow is the label's coverage moved by its offset, at its alpha:
-/// the frame is the white fill over the red shadow over black.
+/// Hard shadow, 2x display scale, and scaled style share one 640×220 SDF
+/// text harness (toggling scale factor between 1.0 and 2.0).
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_hard_shadow_is_the_glyphs_moved() {
-    let mut harness = harness(W, H, 1.0);
-    let frame = render(&mut harness, CLEAR, |c| {
-        label(c.text(TEXT))
-            .color(Color::WHITE)
-            .shadow([1.0, 0.0, 0.0, 0.6], [3.0, 2.0])
-            .queue();
-    });
-    frame.capture("scalable_styled_text/hard_shadow");
-    let c = plain(&mut harness);
-    // The shadow samples the field at its offset, the fill at its own point:
-    // each may round a filter step from the plain glyph's samples.
-    assert_linear(
-        &frame,
-        2.0 * filter_step(40.0) + READBACK,
-        "the white fill over the shadow moved (3, 2) at 0.6",
-        |x, y| {
-            let (x, y) = (i64::from(x), i64::from(y));
-            let fill = c.at(x, y);
-            let shadow = 0.6 * c.at(x - 3, y - 2);
-            [fill + (1.0 - fill) * shadow, fill, fill]
-        },
-    );
+fn scalable_styled_shadow_and_scale() {
+    let mut harness = harness(2 * W, 2 * H, 1.0);
+
+    // 1. A hard shadow is the label's coverage moved by its offset, at its
+    // alpha: the frame is the white fill over the red shadow over black.
+    {
+        let frame = render(&mut harness, CLEAR, |c| {
+            label(c.text(TEXT))
+                .color(Color::WHITE)
+                .shadow([1.0, 0.0, 0.0, 0.6], [3.0, 2.0])
+                .queue();
+        });
+        frame.capture("scalable_styled_text/hard_shadow");
+        let c = plain(&mut harness);
+        assert_linear(
+            &frame,
+            2.0 * filter_step(40.0) + READBACK,
+            "the white fill over the shadow moved (3, 2) at 0.6",
+            |x, y| {
+                let (x, y) = (i64::from(x), i64::from(y));
+                let fill = c.at(x, y);
+                let shadow = 0.6 * c.at(x - 3, y - 2);
+                [fill + (1.0 - fill) * shadow, fill, fill]
+            },
+        );
+    }
+
+    // 2. The styled label at a display scale of 2 is the picture it draws at 1
+    // with its size, place and effects doubled.
+    {
+        harness.compositor_mut().set_scale_factor(2.0);
+        let at_2x = render(&mut harness, CLEAR, |c| {
+            label(c.text(TEXT))
+                .color(Color::WHITE)
+                .shadow_blur(RED, [3.0, 2.0], 2.0)
+                .outline([0.0, 0.0, 1.0, 1.0], 1.5)
+                .queue();
+        });
+        at_2x.capture("scalable_styled_text/at_2x");
+        harness.compositor_mut().set_scale_factor(1.0);
+        let doubled = render(&mut harness, CLEAR, |c| {
+            c.text(TEXT)
+                .at(40.0, 40.0)
+                .size(80.0)
+                .line_height(96.0)
+                .scalable()
+                .color(Color::WHITE)
+                .shadow_blur(RED, [6.0, 4.0], 4.0)
+                .outline([0.0, 0.0, 1.0, 1.0], 3.0)
+                .queue();
+        });
+        assert_linear(
+            &at_2x,
+            filter_step(80.0) + READBACK,
+            "the styled label at 2x is the label drawn twice as large at 1x",
+            |x, y| doubled.linear(x, y),
+        );
+    }
+
+    // 3. A style that scales the label draws the picture the label draws at
+    // the scaled size.
+    {
+        let scaled = render(&mut harness, CLEAR, |c| {
+            label(c.text(TEXT))
+                .color(Color::WHITE)
+                .outline(RED, 1.5)
+                .scale(2.0, 2.0)
+                .queue();
+        });
+        scaled.capture("scalable_styled_text/scaled_style");
+        let larger = render(&mut harness, CLEAR, |c| {
+            c.text(TEXT)
+                .at(20.0, 20.0)
+                .size(80.0)
+                .line_height(96.0)
+                .scalable()
+                .color(Color::WHITE)
+                .outline(RED, 1.5)
+                .queue();
+        });
+        compare_renders(
+            "scalable_styled_text/scaled_style",
+            &larger.pixels,
+            &scaled.pixels,
+            2 * W,
+            2 * H,
+            Fuzz::EXACT,
+        )
+        .expect("a label scaled by its style is the label at the scaled size");
+    }
 }
 
 /// The raster lane's 32-tap Vogel disk, `r = sqrt(i / 32)`, `θ = i · 2.3999632`.
@@ -266,9 +333,15 @@ fn distance_to_glyph(c: &Coverage, width: u32, height: u32) -> Vec<f32> {
 /// the I's middle (whose nearest ink lies on the row), covers whatever lies
 /// within `width - 1` px of the glyphs at least `inside`, and nothing past
 /// `width + 2` px.
-fn assert_outline(name: &str, text: &str, size: f32, width: f32, inside: f32) {
-    let (fw, fh) = (200, 120);
-    let mut harness = harness(fw, fh, 1.0);
+fn assert_outline(
+    harness: &mut CompositorTestHarness,
+    name: &str,
+    text: &str,
+    size: f32,
+    width: f32,
+    inside: f32,
+) {
+    let (fw, fh) = harness.dimensions();
     fn h<'c>(
         c: &'c mut lumina::compositor::Compositor,
         text: &str,
@@ -282,13 +355,11 @@ fn assert_outline(name: &str, text: &str, size: f32, width: f32, inside: f32) {
             .scalable()
             .color(colour)
     }
-    let frame = render(&mut harness, CLEAR, |c| {
+    let frame = render(harness, CLEAR, |c| {
         h(c, text, Color::WHITE, size).outline(RED, width).queue();
     });
     frame.capture(name);
-    let c = coverage(&mut harness, |comp, colour| {
-        h(comp, text, colour, size).queue()
-    });
+    let c = coverage(harness, |comp, colour| h(comp, text, colour, size).queue());
 
     let mut fill_off = 0.0f32;
     for (x, y) in frame.coordinates() {
@@ -348,123 +419,41 @@ fn assert_outline(name: &str, text: &str, size: f32, width: f32, inside: f32) {
     }
 }
 
-/// An outline within the field's reach (a 64 px glyph's reaches 5.3 px) is
-/// the glyph dilated exactly by the true SDF.
+/// The three scalable outline regimes (within the field's reach, past the
+/// field's reach, and a wide outline on a small mark) share one 200×120
+/// harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn an_outline_within_the_fields_reach_is_the_dilated_glyph() {
+fn scalable_styled_outlines() {
+    let mut harness = harness(200, 120, 1.0);
+
+    // 1. Within the field's reach (a 64 px glyph's reaches 5.3 px).
     assert_outline(
+        &mut harness,
         "scalable_styled_text/outline_within_reach",
         "HI",
         64.0,
         3.0,
         0.97,
     );
-}
 
-/// An outline past the field's reach (a 24 px glyph's reaches 2 px) is still
-/// the dilated glyph, and nothing past it: the union of the glyph grown as
-/// far as the field allows, at the centre and around a circle of the rest.
-#[test]
-#[ignore = "requires GPU backend"]
-fn an_outline_past_the_fields_reach_is_the_dilated_glyph_and_nothing_more() {
+    // 2. Past the field's reach (a 24 px glyph's reaches 2 px).
     assert_outline(
+        &mut harness,
         "scalable_styled_text/outline_past_reach",
         "HI",
         24.0,
         4.0,
         0.97,
     );
-}
 
-/// A wide outline on small text, whose period is smaller than the outline's
-/// reach past the field: right beside it the circle of 16 taps passes clear
-/// of the mark, and the glyph grown as far as the field allows, at the
-/// centre, covers what they miss. Two spaces keep the period's outline off
-/// the I's. A tap is the glyph grown as far as the field allows, whole only
-/// half a pixel inside that edge, so where the circle's nearest tap grazes
-/// the mark the union falls short: by a sixteenth at most here, where
-/// without the centre half the pixel beside the mark goes uncovered.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_wide_outline_on_a_small_mark_leaves_no_gap_beside_it() {
+    // 3. Wide outline on a small mark whose period is smaller than the reach.
     assert_outline(
+        &mut harness,
         "scalable_styled_text/outline_small_mark",
         "HI  .",
         16.0,
         4.0,
         0.9,
     );
-}
-
-/// The styled label at a display scale of 2 is the picture it draws at 1
-/// with its size, place and effects doubled: the outline and blur keep their
-/// logical size, and the shadow its offset.
-#[test]
-#[ignore = "requires GPU backend"]
-fn styled_scalable_text_at_2x_is_the_label_drawn_twice_as_large() {
-    let at_2x = render(&mut harness(2 * W, 2 * H, 2.0), CLEAR, |c| {
-        label(c.text(TEXT))
-            .color(Color::WHITE)
-            .shadow_blur(RED, [3.0, 2.0], 2.0)
-            .outline([0.0, 0.0, 1.0, 1.0], 1.5)
-            .queue();
-    });
-    at_2x.capture("scalable_styled_text/at_2x");
-    let doubled = render(&mut harness(2 * W, 2 * H, 1.0), CLEAR, |c| {
-        c.text(TEXT)
-            .at(40.0, 40.0)
-            .size(80.0)
-            .line_height(96.0)
-            .scalable()
-            .color(Color::WHITE)
-            .shadow_blur(RED, [6.0, 4.0], 4.0)
-            .outline([0.0, 0.0, 1.0, 1.0], 3.0)
-            .queue();
-    });
-    // The quads reach past their glyphs by two pixels of the size they were
-    // laid out at, four at 2x and two in the doubled label, so the GPU
-    // interpolates their texture coordinates over different extents and an
-    // edge pixel's samples may round a filter step apart.
-    assert_linear(
-        &at_2x,
-        filter_step(80.0) + READBACK,
-        "the styled label at 2x is the label drawn twice as large at 1x",
-        |x, y| doubled.linear(x, y),
-    );
-}
-
-/// A style that scales the label draws the picture the label draws at the
-/// scaled size: its edges ramp over a pixel of the larger glyph.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_scaled_style_draws_the_label_at_the_larger_size() {
-    let mut harness = harness(2 * W, 2 * H, 1.0);
-    let scaled = render(&mut harness, CLEAR, |c| {
-        label(c.text(TEXT))
-            .color(Color::WHITE)
-            .outline(RED, 1.5)
-            .scale(2.0, 2.0)
-            .queue();
-    });
-    scaled.capture("scalable_styled_text/scaled_style");
-    let larger = render(&mut harness, CLEAR, |c| {
-        c.text(TEXT)
-            .at(20.0, 20.0)
-            .size(80.0)
-            .line_height(96.0)
-            .scalable()
-            .color(Color::WHITE)
-            .outline(RED, 1.5)
-            .queue();
-    });
-    compare_renders(
-        "scalable_styled_text/scaled_style",
-        &larger.pixels,
-        &scaled.pixels,
-        2 * W,
-        2 * H,
-        Fuzz::EXACT,
-    )
-    .expect("a label scaled by its style is the label at the scaled size");
 }

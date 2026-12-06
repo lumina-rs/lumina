@@ -2,10 +2,10 @@
 //! stratum, and its frost samples everything the group drew below it,
 //! including content between two glass panels.
 
-use crate::clipped_backdrop::{H, Rounded, W, checkerboard, glass, group, harness, render};
+use crate::clipped_backdrop::{H, Rounded, W, checkerboard, glass, group, render};
 use lumina::api::{Color, Quad};
 use lumina::math::sdf::sd_rounded_box;
-use lumina::testing::{Fuzz, compare_renders};
+use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 
 const LOWER: Rounded = Rounded {
     x: 30.0,
@@ -75,15 +75,12 @@ fn upper_distance(x: u32, y: u32) -> f32 {
 /// the upper, rotated panel frosts the red into its glass, exactly as it
 /// does when it sits in a group of its own after the rest of the scene,
 /// and the red stands bare where the upper panel does not cover it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_second_stratum_frosts_what_lies_between_the_panels() {
-    let mut harness = harness();
+pub(crate) fn check_nested_strata(harness: &mut CompositorTestHarness) {
     let mut quads = below_upper();
     quads.push(upper());
-    let strata = render(&mut harness, &[group(quads)]);
+    let strata = render(harness, &[group(quads)]);
     strata.capture("clipped_backdrop_nested/two_panels");
-    let groups = render(&mut harness, &[group(below_upper()), group(vec![upper()])]);
+    let groups = render(harness, &[group(below_upper()), group(vec![upper()])]);
 
     compare_renders(
         "clipped_backdrop_nested/two_panels",

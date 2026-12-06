@@ -25,6 +25,14 @@ const BLACK: wgpu::Color = wgpu::Color {
 
 /// An HDR harness: `Rgba16Float` scene, sRGB readback through `HdrResolve`.
 fn hdr_harness(width: u32, height: u32) -> CompositorTestHarness {
+    pollster::block_on(CompositorTestHarness::with_config(
+        HeadlessConfig::new(width, height).hdr(),
+    ))
+    .expect("HDR headless harness")
+}
+
+/// Like [`hdr_harness`] with text enabled, for the glyph-veiling tests.
+fn hdr_text_harness(width: u32, height: u32) -> CompositorTestHarness {
     pollster::block_on(CompositorTestHarness::with_config_and_text(
         HeadlessConfig::new(width, height).hdr(),
     ))
@@ -110,9 +118,9 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
         Some([if in_emitter(x, y) { aces(4.0) } else { 0.0 }; 3])
     });
 
-    let mut render_at = |intensity: f32| {
+    let render_at = |harness: &mut CompositorTestHarness, intensity: f32| {
         set_bloom(
-            &mut harness,
+            harness,
             Some(BloomConfig {
                 intensity,
                 ..Default::default()
@@ -124,7 +132,14 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
             H,
         )
     };
-    let frame = render_at(0.3);
+
+    // Intensity zero adds nothing: the bytes equal bloom-off exactly even
+    // though the chain ran.
+    let zero = render_at(&mut harness, 0.0);
+    assert_eq!(chain_depth(&mut harness), 4, "the chain still ran");
+    assert!(off.pixels == zero.pixels);
+
+    let frame = render_at(&mut harness, 0.3);
     frame.capture("bloom/halo");
     let on = &frame.pixels;
 
@@ -165,7 +180,7 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
     // field ACES's inverse reads back intensity × glow: doubling the intensity
     // doubles it. Summed over the field, the 8-bit rounding of each pixel
     // averages out to well under the 1 % allowed.
-    let doubled = render_at(0.6);
+    let doubled = render_at(&mut harness, 0.6);
     let glow = |frame: &Frame| -> f32 {
         frame
             .coordinates()
@@ -180,12 +195,16 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
     );
 }
 
-/// Content that never crosses the knee is left byte-for-byte alone: the
-/// zero-leak invariant that makes bloom safe to leave on.
+/// Sub-threshold content (including text) is left byte-for-byte alone with
+/// bloom on, while text over a glowing HDR element is veiled by the halo
+/// spilling off the element yet stays legible.
 #[test]
 #[ignore = "requires GPU backend"]
-fn sub_threshold_scene_is_byte_identical_with_bloom_on() {
-    let scene = vec![
+fn bloom_preserves_sub_threshold_scene_and_veils_text_over_glow() {
+    let mut harness = hdr_text_harness(W, H);
+
+    // 1. Sub-threshold scene: zero-leak invariant.
+    let sdr_scene = vec![
         Quad::new()
             .at(0.0, 0.0)
             .size(W as f32, H as f32)
@@ -200,7 +219,6 @@ fn sub_threshold_scene_is_byte_identical_with_bloom_on() {
             .size(40.0, 72.0)
             .color(Color::linear(0.5, 0.5, 0.5, 1.0)),
     ];
-    let mut harness = hdr_harness(W, H);
     let queue_text = |harness: &mut CompositorTestHarness| {
         harness
             .compositor_mut()
@@ -212,10 +230,10 @@ fn sub_threshold_scene_is_byte_identical_with_bloom_on() {
     };
 
     queue_text(&mut harness);
-    let off = harness.render_quads(&scene, BLACK).expect("render");
+    let off = harness.render_quads(&sdr_scene, BLACK).expect("render");
     set_bloom(&mut harness, Some(BloomConfig::default()));
     queue_text(&mut harness);
-    let on = harness.render_quads(&scene, BLACK).expect("render");
+    let on = harness.render_quads(&sdr_scene, BLACK).expect("render");
 
     assert!(
         brightness(&off, 20, 96) > 0 || brightness(&off, 30, 96) > 0,
@@ -223,15 +241,11 @@ fn sub_threshold_scene_is_byte_identical_with_bloom_on() {
     );
     assert_eq!(chain_depth(&mut harness), 4, "bloom ran over the frame");
     assert!(off == on, "bloom leaked into a sub-threshold scene");
-}
 
-/// Text on a glowing element: the glow spills past the element onto the
-/// surroundings and veils the glyphs — lifts them well above their own colour
-/// — which stay legible on it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn text_over_a_glowing_element() {
-    let scene = vec![
+    // 2. Text on a glowing element: the glow spills past the element onto the
+    // surroundings and veils the glyphs — lifts them well above their own
+    // colour — which stay legible on it.
+    let glow_scene = vec![
         Quad::new()
             .at(0.0, 0.0)
             .size(W as f32, H as f32)
@@ -242,7 +256,6 @@ fn text_over_a_glowing_element() {
             .color(Color::linear(3.0, 2.0, 0.5, 1.0))
             .corner_radius(6.0),
     ];
-    let mut harness = hdr_harness(W, H);
     let mut render = |bloom: Option<BloomConfig>| {
         set_bloom(&mut harness, bloom);
         harness
@@ -252,7 +265,7 @@ fn text_over_a_glowing_element() {
             .size(20.0)
             .color(Color::linear(0.02, 0.02, 0.03, 1.0))
             .queue();
-        harness.render_quads(&scene, BLACK).expect("render")
+        harness.render_quads(&glow_scene, BLACK).expect("render")
     };
     let unveiled = render(None);
     let pixels = render(Some(BloomConfig {
@@ -292,29 +305,12 @@ fn text_over_a_glowing_element() {
     );
 }
 
-/// Intensity zero adds nothing: the bytes equal bloom-off exactly.
+/// The chain is as deep as the viewport allows, capped by the config, gone once
+/// bloom is cleared, and rebuilt to the new size on the next encode when the
+/// scene is resized.
 #[test]
 #[ignore = "requires GPU backend"]
-fn zero_intensity_equals_off() {
-    let mut harness = hdr_harness(W, H);
-    let off = harness.render_quads(&emitter(), BLACK).expect("render");
-    set_bloom(
-        &mut harness,
-        Some(BloomConfig {
-            intensity: 0.0,
-            ..Default::default()
-        }),
-    );
-    let zero = harness.render_quads(&emitter(), BLACK).expect("render");
-    assert_eq!(chain_depth(&mut harness), 4, "the chain still ran");
-    assert!(off == zero);
-}
-
-/// The chain is as deep as the viewport allows, capped by the config, and
-/// gone once bloom is cleared.
-#[test]
-#[ignore = "requires GPU backend"]
-fn chain_depth_follows_the_viewport_and_the_cap() {
+fn chain_depth_follows_the_viewport_cap_and_resize() {
     let mut harness = hdr_harness(W, H);
     assert_eq!(chain_depth(&mut harness), 0, "no bloom, no chain");
 
@@ -340,17 +336,6 @@ fn chain_depth_follows_the_viewport_and_the_cap() {
     harness.render_quads(&emitter(), BLACK).expect("render");
     assert_eq!(chain_depth(&mut harness), 0, "cleared");
 
-    let mut tiny = hdr_harness(12, 12);
-    set_bloom(&mut tiny, Some(BloomConfig::default()));
-    tiny.render_quads(&[], BLACK).expect("render");
-    assert_eq!(chain_depth(&mut tiny), 0, "too small for a single 8 px mip");
-}
-
-/// A resized scene gets a chain rebuilt to its new size on the next encode.
-#[test]
-#[ignore = "requires GPU backend"]
-fn chain_rebuilds_when_the_scene_is_resized() {
-    let harness = hdr_harness(W, H);
     let device = harness.context().device();
     let scene_of = |w: u32, h: u32| {
         RenderTarget::new(
@@ -379,6 +364,14 @@ fn chain_rebuilds_when_the_scene_is_resized() {
     resolve.set_bloom_config(BloomConfig::default());
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    resolve
+        .encode(&mut encoder, device, &scene_of(12, 12), &display.view)
+        .expect("bloom chain");
+    assert_eq!(
+        resolve.bloom_chain_depth(),
+        0,
+        "too small for a single 8 px mip"
+    );
     resolve
         .encode(&mut encoder, device, &scene_of(64, 64), &display.view)
         .expect("bloom chain");

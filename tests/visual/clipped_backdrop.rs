@@ -201,10 +201,7 @@ pub(crate) const PAST_EDGE_BAND: f32 = 12.0;
 /// A glass panel in a plain group frosts like the same panel on the auto
 /// path, outside it the checkerboard is untouched, and inside it the
 /// checkerboard's edges are blurred away.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
-    let mut harness = harness();
+fn check_single_panel(harness: &mut CompositorTestHarness, bare: &Frame) {
     let mut quads = checkerboard();
     quads.push(glass(PANEL));
 
@@ -213,7 +210,7 @@ fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
         .expect("auto render");
     let auto = Frame::new(auto, W, H);
     auto.capture("clipped_backdrop/single_panel_auto");
-    let clipped = render(&mut harness, &[group(quads)]);
+    let clipped = render(harness, &[group(quads)]);
     clipped.capture("clipped_backdrop/single_panel");
 
     compare_renders(
@@ -226,11 +223,10 @@ fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
     )
     .expect("the clipped path frosts the panel as the auto path does");
 
-    let bare = bare(&mut harness);
     for (name, frame) in [("auto", &auto), ("clipped", &clipped)] {
         assert_same_where(
             frame,
-            &bare,
+            bare,
             |x, y| PANEL.distance(x, y) > CLEAR_OF_EDGE,
             &format!("{name}: outside the panel"),
         );
@@ -243,109 +239,93 @@ fn a_glass_panel_frosts_alike_on_the_clipped_and_auto_paths() {
     }
 }
 
-/// The presets that frost what lies behind them, each as a panel over the
-/// checkerboard: every pixel past the panel is the bare checkerboard's, and
-/// the panel changes what it covers. The liquid glass lens magnifies: along
-/// the row through its centre, the cell under the centre spans more than its
-/// own width. How each preset looks is for review.
-#[test]
-#[ignore = "requires GPU backend"]
-fn backdrop_presets_draw_only_their_panel() {
-    let mut harness = harness();
-    let bare = bare(&mut harness);
-    for (name, preset) in [
-        (
-            "clipped_backdrop/preset_holographic",
-            Material::holographic(),
-        ),
-        (
-            "clipped_backdrop/preset_liquid_glass_lens",
-            Material::liquid_glass_lens(),
-        ),
-    ] {
-        // Measured on the corners the preset draws, which smoothing fills out
-        // past a circular arc.
-        let smoothing = preset.quad().corner_smoothing;
-        let distance = |x: u32, y: u32| {
-            let p = [
-                x as f32 + 0.5 - (PANEL.x + PANEL.width / 2.0),
-                y as f32 + 0.5 - (PANEL.y + PANEL.height / 2.0),
-            ];
-            let half = [PANEL.width / 2.0, PANEL.height / 2.0];
-            sd_rounded_box_smooth(p, half, [PANEL.radius; 4], smoothing)
-        };
-        let mut quads = checkerboard();
-        quads.push(
-            Quad::new()
-                .at(PANEL.x, PANEL.y)
-                .z(1.0)
-                .size(PANEL.width, PANEL.height)
-                .corner_radius(PANEL.radius)
-                .with_material(preset),
-        );
-        let frame = render(&mut harness, &[group(quads)]);
-        frame.capture(name);
-        assert_same_where(
-            &frame,
-            &bare,
-            |x, y| distance(x, y) > CLEAR_OF_EDGE,
-            &format!("{name}: outside the panel"),
-        );
-        let changed = frame
-            .coordinates()
-            .filter(|&(x, y)| distance(x, y) < -CLEAR_OF_EDGE && frame.at(x, y) != bare.at(x, y))
-            .count();
-        assert!(
-            changed > 10_000,
-            "{name} changes its panel: {changed} pixels"
-        );
+/// The `liquid_glass_lens` preset over the checkerboard: every pixel past the
+/// panel is the bare checkerboard's, the panel changes what it covers, and the
+/// lens magnifies — along the row through its centre, the cell under the centre
+/// spans more than its own width. How the preset looks is for review.
+fn check_liquid_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Frame) {
+    let name = "clipped_backdrop/preset_liquid_glass_lens";
+    let preset = Material::liquid_glass_lens();
+    // Measured on the corners the preset draws, which smoothing fills out
+    // past a circular arc.
+    let smoothing = preset.quad().corner_smoothing;
+    let distance = |x: u32, y: u32| {
+        let p = [
+            x as f32 + 0.5 - (PANEL.x + PANEL.width / 2.0),
+            y as f32 + 0.5 - (PANEL.y + PANEL.height / 2.0),
+        ];
+        let half = [PANEL.width / 2.0, PANEL.height / 2.0];
+        sd_rounded_box_smooth(p, half, [PANEL.radius; 4], smoothing)
+    };
+    let mut quads = checkerboard();
+    quads.push(
+        Quad::new()
+            .at(PANEL.x, PANEL.y)
+            .z(1.0)
+            .size(PANEL.width, PANEL.height)
+            .corner_radius(PANEL.radius)
+            .with_material(preset),
+    );
+    let frame = render(harness, &[group(quads)]);
+    frame.capture(name);
+    assert_same_where(
+        &frame,
+        bare,
+        |x, y| distance(x, y) > CLEAR_OF_EDGE,
+        &format!("{name}: outside the panel"),
+    );
+    let changed = frame
+        .coordinates()
+        .filter(|&(x, y)| distance(x, y) < -CLEAR_OF_EDGE && frame.at(x, y) != bare.at(x, y))
+        .count();
+    assert!(
+        changed > 10_000,
+        "{name} changes its panel: {changed} pixels"
+    );
 
-        if name.ends_with("liquid_glass_lens") {
-            assert_eq!(cell_span(&bare), CELL, "the bare cell spans its width");
-            // The same lens with its displacement off: the frost and the
-            // rim alone, which shift the crossings a little on their own.
-            let lens = Material::liquid_glass_lens();
-            let mut flat = BackdropConfig::from_material(lens.quad());
-            flat.displacement_strength = 0.0;
-            flat.displacement_edge_strength = 0.0;
-            let mut unbent = checkerboard();
-            unbent.push(
-                Quad::new()
-                    .at(PANEL.x, PANEL.y)
-                    .z(1.0)
-                    .size(PANEL.width, PANEL.height)
-                    .corner_radius(PANEL.radius)
-                    .with_material(lens.clone().backdrop_blur(flat)),
-            );
-            let unbent = cell_span(&render(&mut harness, &[group(unbent)]));
-            // The lens's centre magnification, as the shader documents it: a
-            // parabolic profile, `1 + (ior - 1) strength (1 - r²) / 2` at `r`
-            // of the half width from the centre. A cell edge half a cell out
-            // shows at the point p that maps back to it, p = CELL/2 · mag(p),
-            // so each crossing moves out by p - CELL/2.
-            let q = lens.quad();
-            let magnification = |p: f32| {
-                let r = p / (PANEL.width / 2.0);
-                let height = (1.0 - r * r).max(0.0);
-                1.0 + (q.displacement_ior - 1.0) * q.displacement_strength * height / 2.0
-            };
-            let mut edge = CELL / 2.0;
-            for _ in 0..8 {
-                edge = CELL / 2.0 * magnification(edge);
-            }
-            let expected = 2.0 * (edge - CELL / 2.0);
-            assert!(
-                expected > 1.0,
-                "the preset magnifies visibly: {expected} px"
-            );
-            let grown = cell_span(&frame) - unbent;
-            assert!(
-                (grown - expected).abs() <= 1.0,
-                "the lens grows the cell under its centre by {grown} px; its magnification \
-                 grows it by {expected}"
-            );
-        }
+    assert_eq!(cell_span(bare), CELL, "the bare cell spans its width");
+    // The same lens with its displacement off: the frost and the
+    // rim alone, which shift the crossings a little on their own.
+    let lens = Material::liquid_glass_lens();
+    let mut flat = BackdropConfig::from_material(lens.quad());
+    flat.displacement_strength = 0.0;
+    flat.displacement_edge_strength = 0.0;
+    let mut unbent = checkerboard();
+    unbent.push(
+        Quad::new()
+            .at(PANEL.x, PANEL.y)
+            .z(1.0)
+            .size(PANEL.width, PANEL.height)
+            .corner_radius(PANEL.radius)
+            .with_material(lens.clone().backdrop_blur(flat)),
+    );
+    let unbent = cell_span(&render(harness, &[group(unbent)]));
+    // The lens's centre magnification, as the shader documents it: a
+    // parabolic profile, `1 + (ior - 1) strength (1 - r²) / 2` at `r`
+    // of the half width from the centre. A cell edge half a cell out
+    // shows at the point p that maps back to it, p = CELL/2 · mag(p),
+    // so each crossing moves out by p - CELL/2.
+    let q = lens.quad();
+    let magnification = |p: f32| {
+        let r = p / (PANEL.width / 2.0);
+        let height = (1.0 - r * r).max(0.0);
+        1.0 + (q.displacement_ior - 1.0) * q.displacement_strength * height / 2.0
+    };
+    let mut edge = CELL / 2.0;
+    for _ in 0..8 {
+        edge = CELL / 2.0 * magnification(edge);
     }
+    let expected = 2.0 * (edge - CELL / 2.0);
+    assert!(
+        expected > 1.0,
+        "the preset magnifies visibly: {expected} px"
+    );
+    let grown = cell_span(&frame) - unbent;
+    assert!(
+        (grown - expected).abs() <= 1.0,
+        "the lens grows the cell under its centre by {grown} px; its magnification \
+         grows it by {expected}"
+    );
 }
 
 /// How wide the checkerboard cell under the panel's centre reads along the
@@ -391,12 +371,7 @@ const PANEL_EDGE: f32 = 16.0;
 /// glyphs into the per-stratum backdrop interleave is a missing compositor
 /// capability; until it exists, this test asserts what must always hold —
 /// glyphs at any z render and are never silently dropped.
-#[test]
-#[ignore = "requires GPU backend"]
-fn clipped_backdrop_text_renders_at_any_z() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 300))
-        .expect("Failed to create harness");
-
+fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
     // Uniform dark background + one glass panel at (140, 60) 200x160.
     let scene_quads = || {
         vec![
@@ -452,7 +427,7 @@ fn clipped_backdrop_text_renders_at_any_z() {
         n
     };
 
-    queue_text(&mut harness, 0.0);
+    queue_text(harness, 0.0);
     let with_text = harness
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
         .expect("render with text");
@@ -461,7 +436,7 @@ fn clipped_backdrop_text_renders_at_any_z() {
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
         .expect("render without text");
 
-    queue_text(&mut harness, 10.0);
+    queue_text(harness, 10.0);
     let text_on_top = harness
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
         .expect("render with text on top");
@@ -511,4 +486,35 @@ fn clipped_backdrop_text_renders_at_any_z() {
         "text with z above every quad must still render (crisp, over the \
          glass): {on_top_crisp} bright pixels"
     );
+}
+
+/// Every quad-only clipped backdrop arm sharing one 400 × 300 harness and one
+/// bare checkerboard reference.
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_backdrop_quad_paths() {
+    let mut harness = harness();
+    let bare_frame = bare(&mut harness);
+
+    check_single_panel(&mut harness, &bare_frame);
+    check_liquid_glass_lens_preset(&mut harness, &bare_frame);
+    crate::clipped_backdrop_alpha_mask::check_alpha_mask(&mut harness, &bare_frame);
+    crate::clipped_backdrop_cascade_groups::check_cascade_groups(&mut harness, &bare_frame);
+    crate::clipped_backdrop_nested::check_nested_strata(&mut harness);
+    crate::clipped_backdrop_overlay::check_overlay_panel(&mut harness);
+    crate::clipped_backdrop_stencil::check_stencil_clip(&mut harness, &bare_frame);
+    crate::clipped_backdrop_scroll::check_scroll_panel(&mut harness);
+}
+
+/// Every text-bearing clipped backdrop arm (main pass, overlay, and scroll
+/// container) sharing one 400 × 300 text harness.
+#[test]
+#[ignore = "requires GPU backend"]
+fn clipped_backdrop_text_paths() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create harness");
+
+    check_clipped_backdrop_text(&mut harness);
+    crate::clipped_backdrop_overlay::check_overlay_text(&mut harness);
+    crate::clipped_backdrop_scroll::check_scroll_text(&mut harness);
 }

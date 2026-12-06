@@ -51,138 +51,98 @@ fn stencil_compare_default() {
 }
 
 // =============================================================================
-// GPU Tests - Pipeline Creation
+// GPU Tests - Stencil Pipelines & Buffers (shared software HeadlessContext)
 // =============================================================================
 
-/// Test that KawaseStencilPipeline can be created
+/// Stencil pipeline creation (Kawase, Blur, DualFilter) and DepthStencilBuffer
+/// creation/error handling share one software `HeadlessContext`.
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
-fn kawase_stencil_pipeline_creation() {
+fn stencil_pipelines_and_buffers() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-    use lumina::backend::pipelines::KawasePipeline;
-
-    let config = HeadlessConfig::new(100, 100).software();
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let kawase = KawasePipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-    let stencil = kawase.create_stencil_variant(
-        ctx.device(),
-        wgpu::TextureFormat::Bgra8Unorm,
-        StencilCompare::Equal,
-    );
-
-    assert_eq!(stencil.compare(), StencilCompare::Equal);
-}
-
-/// Test that BlurStencilPipeline can be created
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn blur_stencil_pipeline_creation() {
-    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-    use lumina::backend::pipelines::BlurPipeline;
-
-    let config = HeadlessConfig::new(100, 100).software();
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let blur = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-    let stencil = blur.create_stencil_variant(
-        ctx.device(),
-        wgpu::TextureFormat::Bgra8Unorm,
-        StencilCompare::NotEqual,
-    );
-
-    assert_eq!(stencil.compare(), StencilCompare::NotEqual);
-}
-
-/// Test that DualFilterStencilPipeline can be created
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn dual_filter_stencil_pipeline_creation() {
-    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-    use lumina::backend::pipelines::DualFilterPipeline;
-
-    let config = HeadlessConfig::new(100, 100).software();
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let dual_filter = DualFilterPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-    let stencil = dual_filter.create_stencil_variant(
-        ctx.device(),
-        wgpu::TextureFormat::Bgra8Unorm,
-        StencilCompare::Less,
-    );
-
-    assert_eq!(stencil.compare(), StencilCompare::Less);
-}
-
-// =============================================================================
-// GPU Tests - Stencil Buffer Creation
-// =============================================================================
-
-/// Test that DepthStencilBuffer can be created for stencil operations
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn depth_stencil_buffer_creation() {
-    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-    use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
-
-    let config = HeadlessConfig::new(200, 200).software();
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Stencil-only buffer
-    let stencil_only = DepthStencilBuffer::new(
-        ctx.device(),
-        200,
-        200,
-        DepthStencilMode::StencilOnly,
-        Some("Test Stencil Buffer"),
-    );
-    assert!(stencil_only.is_ok());
-    let stencil_only = stencil_only.unwrap();
-    assert_eq!(stencil_only.format, wgpu::TextureFormat::Stencil8);
-    assert!(stencil_only.mode.has_stencil());
-    assert!(!stencil_only.mode.has_depth());
-
-    // Depth-stencil combined buffer
-    let depth_stencil = DepthStencilBuffer::new(
-        ctx.device(),
-        200,
-        200,
-        DepthStencilMode::DepthStencil,
-        Some("Test Depth/Stencil Buffer"),
-    );
-    assert!(depth_stencil.is_ok());
-    let depth_stencil = depth_stencil.unwrap();
-    assert_eq!(
-        depth_stencil.format,
-        wgpu::TextureFormat::Depth24PlusStencil8
-    );
-    assert!(depth_stencil.mode.has_stencil());
-    assert!(depth_stencil.mode.has_depth());
-}
-
-/// Test that DepthStencilMode::None returns error
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn depth_stencil_buffer_none_mode_fails() {
-    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::backend::pipelines::{BlurPipeline, DualFilterPipeline, KawasePipeline};
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
     let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
-    let result = DepthStencilBuffer::new(
-        ctx.device(),
-        100,
-        100,
-        DepthStencilMode::None,
-        Some("Should Fail"),
-    );
-    assert!(result.is_err());
+    // 1. KawaseStencilPipeline creation
+    {
+        let kawase = KawasePipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
+        let stencil = kawase.create_stencil_variant(
+            ctx.device(),
+            wgpu::TextureFormat::Bgra8Unorm,
+            StencilCompare::Equal,
+        );
+        assert_eq!(stencil.compare(), StencilCompare::Equal);
+    }
+
+    // 2. BlurStencilPipeline creation
+    {
+        let blur = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
+        let stencil = blur.create_stencil_variant(
+            ctx.device(),
+            wgpu::TextureFormat::Bgra8Unorm,
+            StencilCompare::NotEqual,
+        );
+        assert_eq!(stencil.compare(), StencilCompare::NotEqual);
+    }
+
+    // 3. DualFilterStencilPipeline creation
+    {
+        let dual_filter = DualFilterPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
+        let stencil = dual_filter.create_stencil_variant(
+            ctx.device(),
+            wgpu::TextureFormat::Bgra8Unorm,
+            StencilCompare::Less,
+        );
+        assert_eq!(stencil.compare(), StencilCompare::Less);
+    }
+
+    // 4. DepthStencilBuffer creation (StencilOnly and DepthStencil)
+    {
+        let stencil_only = DepthStencilBuffer::new(
+            ctx.device(),
+            200,
+            200,
+            DepthStencilMode::StencilOnly,
+            Some("Test Stencil Buffer"),
+        );
+        assert!(stencil_only.is_ok());
+        let stencil_only = stencil_only.unwrap();
+        assert_eq!(stencil_only.format, wgpu::TextureFormat::Stencil8);
+        assert!(stencil_only.mode.has_stencil());
+        assert!(!stencil_only.mode.has_depth());
+
+        let depth_stencil = DepthStencilBuffer::new(
+            ctx.device(),
+            200,
+            200,
+            DepthStencilMode::DepthStencil,
+            Some("Test Depth/Stencil Buffer"),
+        );
+        assert!(depth_stencil.is_ok());
+        let depth_stencil = depth_stencil.unwrap();
+        assert_eq!(
+            depth_stencil.format,
+            wgpu::TextureFormat::Depth24PlusStencil8
+        );
+        assert!(depth_stencil.mode.has_stencil());
+        assert!(depth_stencil.mode.has_depth());
+    }
+
+    // 5. DepthStencilMode::None returns error
+    {
+        let result = DepthStencilBuffer::new(
+            ctx.device(),
+            100,
+            100,
+            DepthStencilMode::None,
+            Some("Should Fail"),
+        );
+        assert!(result.is_err());
+    }
 }
 
 // =============================================================================

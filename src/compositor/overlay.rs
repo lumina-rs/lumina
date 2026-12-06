@@ -265,10 +265,7 @@ mod tests {
         assert!(!OverlayCompositor::resize_is_noop((800, 600), (800, 601)));
     }
 
-    async fn create_overlay(width: u32, height: u32) -> OverlayCompositor {
-        let ctx = HeadlessContext::new(HeadlessConfig::new(width, height))
-            .await
-            .expect("GPU context");
+    fn create_overlay(ctx: &HeadlessContext, width: u32, height: u32) -> OverlayCompositor {
         OverlayCompositor::new(
             ctx.device_arc(),
             ctx.queue_arc(),
@@ -281,120 +278,103 @@ mod tests {
 
     #[test]
     #[ignore = "requires GPU backend"]
-    fn overlay_new_succeeds() {
-        let _overlay = pollster::block_on(create_overlay(800, 600));
-    }
+    fn overlay_compositor_gpu_lifecycle() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(800, 600)))
+            .expect("GPU context");
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_size_matches_constructor() {
-        let overlay = pollster::block_on(create_overlay(1920, 1080));
-        assert_eq!(overlay.size(), (1920, 1080));
-    }
+        // 1. overlay_new_succeeds
+        {
+            let _overlay = create_overlay(&ctx, 800, 600);
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_resize_changes_size() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        overlay.resize(1024, 768).expect("resize");
-        assert_eq!(overlay.size(), (1024, 768));
-    }
+        // 2. overlay_size_matches_constructor
+        {
+            let overlay = create_overlay(&ctx, 1920, 1080);
+            assert_eq!(overlay.size(), (1920, 1080));
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_resize_noop_same_dimensions() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        let tex_ptr = overlay.texture() as *const wgpu::Texture;
-        overlay.resize(800, 600).expect("resize");
-        // Same pointer means texture was not recreated
-        assert_eq!(overlay.texture() as *const wgpu::Texture, tex_ptr);
-        assert_eq!(overlay.size(), (800, 600));
-    }
+        // 3. overlay_resize_changes_size
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            overlay.resize(1024, 768).expect("resize");
+            assert_eq!(overlay.size(), (1024, 768));
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_resize_creates_new_texture() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        overlay.resize(1024, 768).expect("resize");
-        assert_eq!(overlay.texture().size().width, 1024);
-        assert_eq!(overlay.texture().size().height, 768);
-    }
+        // 4. overlay_resize_noop_same_dimensions
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            let tex_ptr = overlay.texture() as *const wgpu::Texture;
+            overlay.resize(800, 600).expect("resize");
+            assert_eq!(overlay.texture() as *const wgpu::Texture, tex_ptr);
+            assert_eq!(overlay.size(), (800, 600));
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_scale_factor_default() {
-        let overlay = pollster::block_on(create_overlay(800, 600));
-        assert_eq!(overlay.scale_factor(), 1.0);
-    }
+        // 5. overlay_resize_creates_new_texture
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            overlay.resize(1024, 768).expect("resize");
+            assert_eq!(overlay.texture().size().width, 1024);
+            assert_eq!(overlay.texture().size().height, 768);
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_set_scale_factor() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        overlay.set_scale_factor(2.0);
-        assert_eq!(overlay.scale_factor(), 2.0);
-    }
+        // 6. overlay_scale_factor_default
+        {
+            let overlay = create_overlay(&ctx, 800, 600);
+            assert_eq!(overlay.scale_factor(), 1.0);
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_compositor_accessors() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        // Immutable access
-        let _compositor = overlay.compositor();
-        // Mutable access — set scale factor through inner compositor
-        overlay.compositor_mut().set_scale_factor(1.5);
-        assert_eq!(overlay.scale_factor(), 1.5);
-    }
+        // 7. overlay_set_scale_factor
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            overlay.set_scale_factor(2.0);
+            assert_eq!(overlay.scale_factor(), 2.0);
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_texture_dimensions() {
-        let overlay = pollster::block_on(create_overlay(800, 600));
-        let tex = overlay.texture();
-        assert_eq!(tex.size().width, 800);
-        assert_eq!(tex.size().height, 600);
-        // texture_view() is accessible
-        let _view = overlay.texture_view();
-    }
+        // 8. overlay_compositor_accessors
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            let _compositor = overlay.compositor();
+            overlay.compositor_mut().set_scale_factor(1.5);
+            assert_eq!(overlay.scale_factor(), 1.5);
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_render_empty_quads() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        let result = overlay.render_immediate(&[], 0.0);
-        assert!(result.is_ok());
-    }
+        // 9. overlay_texture_dimensions
+        {
+            let overlay = create_overlay(&ctx, 800, 600);
+            let tex = overlay.texture();
+            assert_eq!(tex.size().width, 800);
+            assert_eq!(tex.size().height, 600);
+            let _view = overlay.texture_view();
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_render_with_encoder() {
-        let ctx = pollster::block_on(async {
-            HeadlessContext::new(HeadlessConfig::new(800, 600))
-                .await
-                .expect("GPU context")
-        });
-        let device = ctx.device_arc();
-        let queue = ctx.queue_arc();
-        let mut overlay =
-            OverlayCompositor::new(device.clone(), queue, 800, 600, OverlayConfig::default())
-                .expect("overlay");
+        // 10. overlay_render_empty_quads
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            let result = overlay.render_immediate(&[], 0.0);
+            assert!(result.is_ok());
+        }
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("test_encoder"),
-        });
-        let result = overlay.render(&mut encoder, &[], 0.0);
-        assert!(result.is_ok());
-    }
+        // 11. overlay_render_with_encoder
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            let mut encoder =
+                ctx.device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("test_encoder"),
+                    });
+            let result = overlay.render(&mut encoder, &[], 0.0);
+            assert!(result.is_ok());
+        }
 
-    #[test]
-    #[ignore = "requires GPU backend"]
-    fn overlay_multiple_resizes() {
-        let mut overlay = pollster::block_on(create_overlay(800, 600));
-        for (w, h) in [(1024, 768), (640, 480), (1920, 1080), (320, 240)] {
-            overlay.resize(w, h).expect("resize");
-            assert_eq!(overlay.size(), (w, h));
-            assert_eq!(overlay.texture().size().width, w);
-            assert_eq!(overlay.texture().size().height, h);
+        // 12. overlay_multiple_resizes
+        {
+            let mut overlay = create_overlay(&ctx, 800, 600);
+            for (w, h) in [(1024, 768), (640, 480), (1920, 1080), (320, 240)] {
+                overlay.resize(w, h).expect("resize");
+                assert_eq!(overlay.size(), (w, h));
+                assert_eq!(overlay.texture().size().width, w);
+                assert_eq!(overlay.texture().size().height, h);
+            }
         }
     }
 }

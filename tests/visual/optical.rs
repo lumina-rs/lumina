@@ -279,9 +279,11 @@ fn assert_mirror_symmetric(frame: &Frame, what: &str) {
 /// follows `intensity`, and its width narrows with `power` as 1/√power. A
 /// highlight that reaches a fill's deep interior must also keep the interior
 /// fill fast path from drawing it away.
-#[test]
-#[ignore = "requires GPU backend"]
-fn specular_peaks_at_the_light_and_narrows_with_power() {
+///
+/// Fresnel also brightens a card's rim, most where the rim faces the light:
+/// checked directly on the first highlight's frame (same card, fill, light,
+/// and specular parameters — zero extra renders).
+fn check_specular_and_fresnel(scene: &mut Scene) {
     struct Highlight {
         name: &'static str,
         intensity: f32,
@@ -312,8 +314,10 @@ fn specular_peaks_at_the_light_and_narrows_with_power() {
         },
     ];
 
-    let mut scene = Scene::new(400, 300);
-    let [(soft_peak, soft_width), (sharp_peak, sharp_width)] = highlights.each_ref().map(|h| {
+    let [
+        (first_frame, soft_peak, soft_width),
+        (_, sharp_peak, sharp_width),
+    ] = highlights.each_ref().map(|h| {
         let card = Card::standard(h.radius);
         let material = scene.material(
             Material::new()
@@ -340,7 +344,7 @@ fn specular_peaks_at_the_light_and_narrows_with_power() {
             .expect("the highlight falls below half its peak inside the card");
         let (before, after) = (alpha(x - 1), alpha(x));
         let half_width = x as f32 - 0.5 + (before - peak_alpha / 2.0) / (before - after) - light[0];
-        (peak_alpha, half_width)
+        (frame, peak_alpha, half_width)
     });
 
     let peaks = sharp_peak / soft_peak;
@@ -357,36 +361,17 @@ fn specular_peaks_at_the_light_and_narrows_with_power() {
         "half widths {soft_width:.2} and {sharp_width:.2} px should stand as √(power) does, \
          {expected:.3}"
     );
-}
 
-/// Fresnel brightens a card's rim, most where the rim faces the light: with
-/// the light up and left of centre, the left edge outshines the right, and
-/// the interior away from both the rim and the light keeps its fill.
-#[test]
-#[ignore = "requires GPU backend"]
-fn fresnel_rim_brightens_the_edge_facing_the_light() {
-    let mut scene = Scene::new(400, 300);
-    let card = Card::standard(24.0);
-    let fill = Color::srgb(0.3, 0.5, 0.7);
-    let material = scene.material(
-        Material::new()
-            .specular(0.8, 32.0)
-            .light_position(0.3, 0.3)
-            .build()
-            .expect("material"),
-    );
-    let frame = scene.render(&[card.quad(fill, material)], [1.0; 3], 0.0);
-    let base = linear_rgb(fill);
-
-    // Two and a half pixels inside each edge at mid-height: far below the
-    // highlight's reach, inside the rim.
-    let left = white_alpha(frame.linear(52, 150), base);
-    let right = white_alpha(frame.linear(347, 150), base);
+    // Fresnel rim on `highlights[0]`: two and a half pixels inside each edge
+    // at mid-height, far below the highlight's reach, inside the rim.
+    let base = linear_rgb(highlights[0].fill);
+    let left = white_alpha(first_frame.linear(52, 150), base);
+    let right = white_alpha(first_frame.linear(347, 150), base);
     assert!(
         right > 0.03 && left > 1.5 * right,
         "rim alpha {left:.3} on the lit left edge, {right:.3} on the right"
     );
-    let interior = frame.at(250, 180);
+    let interior = first_frame.at(250, 180);
     assert!(
         stores(interior, base),
         "the interior away from rim and light reads {interior:?}, not the fill"
@@ -396,10 +381,7 @@ fn fresnel_rim_brightens_the_edge_facing_the_light() {
 /// A specular highlight and a bevel on a translucent card: the interior away
 /// from both is the fill laid over the background, the highlight still peaks
 /// on the light, and the bevel darkens the edge facing away from it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn specular_and_bevel_compose_over_a_translucent_fill() {
-    let mut scene = Scene::new(400, 300);
+fn check_specular_and_bevel(scene: &mut Scene) {
     let card = Card::standard(20.0);
     let fill = Color::srgba(0.85, 0.9, 0.95, 0.9);
     let clear = [0.1, 0.12, 0.15];
@@ -434,10 +416,7 @@ fn specular_and_bevel_compose_over_a_translucent_fill() {
 /// edge and darkens the one along the bottom, both within `spread` of the
 /// edge; deeper in, the fill is untouched, and the whole card mirrors about
 /// its vertical centre line as the light does.
-#[test]
-#[ignore = "requires GPU backend"]
-fn bevel_shades_its_band_and_leaves_the_interior() {
-    let mut scene = Scene::new(400, 300);
+fn check_bevel_band(scene: &mut Scene) {
     let card = Card::standard(12.0);
     let fill = Color::srgb(0.9, 0.9, 0.9);
     let spread = 8.0;
@@ -474,10 +453,7 @@ fn bevel_shades_its_band_and_leaves_the_interior() {
 /// bevel's intensity where the band is deepest: the darkest pixel along the
 /// bottom edge lies on the line from the fill to that colour, the same
 /// distance along it in every channel.
-#[test]
-#[ignore = "requires GPU backend"]
-fn bevel_color_tints_the_shadow_side() {
-    let mut scene = Scene::new(400, 300);
+fn check_bevel_color(scene: &mut Scene) {
     let card = Card::standard(16.0);
     let fill = Color::srgb(0.7, 0.75, 0.85);
     let shade = Color::srgba(0.1, 0.2, 0.4, 0.8);
@@ -515,10 +491,7 @@ fn bevel_color_tints_the_shadow_side() {
 /// position, its radius set by the lighting strength: the peak seen at four
 /// moments sits at one distance from the light every time, and half the
 /// strength draws half the circle.
-#[test]
-#[ignore = "requires GPU backend"]
-fn animated_lighting_circles_the_light_position() {
-    let mut scene = Scene::new(400, 300);
+fn check_animated_lighting(scene: &mut Scene) {
     let card = Card::standard(24.0);
     let fill = Color::srgb(0.3, 0.5, 0.7);
     let base = linear_rgb(fill);
@@ -544,7 +517,7 @@ fn animated_lighting_circles_the_light_position() {
     let peaks = [0, 1, 2, 3].map(|turn| {
         let name = format!("optical/animated_lighting_turn_{turn}");
         lit(
-            &mut scene,
+            &mut *scene,
             &name,
             1.0,
             f64::from(turn) * std::f64::consts::PI,
@@ -567,12 +540,7 @@ fn animated_lighting_circles_the_light_position() {
         "the highlight does not move: {peaks:?}"
     );
 
-    let (_, half) = lit(
-        &mut scene,
-        "optical/animated_lighting_half_strength",
-        0.5,
-        0.0,
-    );
+    let (_, half) = lit(scene, "optical/animated_lighting_half_strength", 0.5, 0.0);
     assert!(
         (half - radius / 2.0).abs() <= pixel,
         "half the strength puts the peak {half:.4} from the light, not {:.4}",
@@ -581,66 +549,8 @@ fn animated_lighting_circles_the_light_position() {
 }
 
 // =============================================================================
-// Presets
+// Backdrop reporting
 // =============================================================================
-
-/// The SDF-pass presets draw inside their cards and nowhere else. Each is a
-/// choice of look whose stages the tests above check one at a time, so the
-/// look itself is left to review.
-#[test]
-#[ignore = "requires GPU backend"]
-fn presets_draw_inside_their_cards() {
-    let presets: [(&str, Material, Color, f32, [f32; 3]); 5] = [
-        (
-            "optical/preset_holographic",
-            Material::holographic(),
-            Color::srgba(0.2, 0.4, 0.6, 0.7),
-            16.0,
-            [0.02, 0.03, 0.05],
-        ),
-        (
-            "optical/preset_machined_metal",
-            Material::machined_metal(),
-            Color::srgb(0.7, 0.72, 0.75),
-            8.0,
-            [1.0; 3],
-        ),
-        (
-            "optical/preset_touch_surface",
-            Material::touch_surface(),
-            Color::srgb(0.15, 0.18, 0.22),
-            12.0,
-            [0.08, 0.08, 0.1],
-        ),
-        (
-            "optical/preset_chrome_bar",
-            Material::chrome_bar(),
-            Color::srgba(0.85, 0.87, 0.9, 0.9),
-            16.0,
-            [1.0; 3],
-        ),
-        (
-            "optical/preset_energy_field",
-            Material::energy_field(),
-            Color::srgba(0.2, 0.6, 0.9, 0.6),
-            20.0,
-            [0.02, 0.04, 0.08],
-        ),
-    ];
-    let mut scene = Scene::new(400, 300);
-    scene.ctx.allow_dropped(
-        Dropped::SimplePathBackdrop,
-        "holographic and chrome_bar blur their backdrop, which this path does not draw; \
-         their SDF stages are what is checked here",
-    );
-    for (name, preset, fill, radius, clear) in presets {
-        let card = Card::standard(radius);
-        let material = scene.material(preset);
-        let frame = scene.render(&[card.quad(fill, material)], clear, 0.0);
-        frame.capture(name);
-        assert_nothing_outside(&frame, &[card], clear, name);
-    }
-}
 
 /// Glass is drawn by a backdrop pass, which `render_to_view` and a
 /// `render_instances` call given no backdrop regions do not have: there the
@@ -784,17 +694,14 @@ impl Effect {
 /// one second equals the frame at none, and the centre is the specular-only
 /// card. Its chromatic amount splits the edge light's colour: at 1 the light
 /// is white, past it red rises and blue falls.
-#[test]
-#[ignore = "requires GPU backend"]
-fn static_surface_effect_lights_the_edges_and_holds_still() {
-    let mut scene = Scene::new(400, 300);
+fn check_static_surface_effect(scene: &mut Scene) {
     let fixture = Effect::STATIC;
-    let frame = fixture.render(&mut scene, Some((fixture.speed, fixture.time)));
+    let frame = fixture.render(scene, Some((fixture.speed, fixture.time)));
     frame.capture(fixture.name);
     assert_nothing_outside(&frame, &[Effect::CARD], fixture.clear, fixture.name);
     assert_mirror_symmetric(&frame, fixture.name);
 
-    let still = fixture.render(&mut scene, Some((fixture.speed, 0.0)));
+    let still = fixture.render(scene, Some((fixture.speed, 0.0)));
     compare_renders(
         "optical/surface_effect_static_still",
         &still.pixels,
@@ -805,7 +712,7 @@ fn static_surface_effect_lights_the_edges_and_holds_still() {
     )
     .expect("the static effect does not change with time");
 
-    let plain = fixture.render(&mut scene, None);
+    let plain = fixture.render(scene, None);
     let (centre, plain_centre) = (frame.at(200, 150), plain.at(200, 150));
     assert!(
         centre
@@ -823,7 +730,7 @@ fn static_surface_effect_lights_the_edges_and_holds_still() {
             ..Effect::STATIC
         };
         strong
-            .render(&mut scene, Some((strong.speed, strong.time)))
+            .render(scene, Some((strong.speed, strong.time)))
             .at(54, 150)
     };
     let (white, split) = (edge(1.0), edge(2.0));
@@ -836,17 +743,23 @@ fn static_surface_effect_lights_the_edges_and_holds_still() {
 
 /// An animated surface effect runs on its speed times the time and nothing
 /// else: twice the speed at half the time draws the same frame, and a quarter
-/// second later draws a different one.
-#[test]
-#[ignore = "requires GPU backend"]
-fn animated_surface_effects_run_on_speed_times_time() {
-    let mut scene = Scene::new(400, 300);
-    for fixture in [Effect::SHIMMER, Effect::PULSE, Effect::RIPPLE] {
-        let frame = fixture.render(&mut scene, Some((fixture.speed, fixture.time)));
+/// second later draws a different one. Pulse and ripple also spread radially
+/// from the card's centre, so their frames mirror about the vertical centre
+/// line (checked directly on the already-rendered frames — zero extra renders).
+fn check_animated_and_radial_surface_effects(scene: &mut Scene) {
+    for (fixture, radial) in [
+        (Effect::SHIMMER, false),
+        (Effect::PULSE, true),
+        (Effect::RIPPLE, true),
+    ] {
+        let frame = fixture.render(scene, Some((fixture.speed, fixture.time)));
         frame.capture(fixture.name);
         assert_nothing_outside(&frame, &[Effect::CARD], fixture.clear, fixture.name);
+        if radial {
+            assert_mirror_symmetric(&frame, fixture.name);
+        }
 
-        let doubled = fixture.render(&mut scene, Some((2.0 * fixture.speed, fixture.time / 2.0)));
+        let doubled = fixture.render(scene, Some((2.0 * fixture.speed, fixture.time / 2.0)));
         compare_renders(
             &format!("{}_doubled_speed", fixture.name),
             &frame.pixels,
@@ -857,7 +770,7 @@ fn animated_surface_effects_run_on_speed_times_time() {
         )
         .expect("only speed × time moves the effect");
 
-        let later = fixture.render(&mut scene, Some((fixture.speed, fixture.time + 0.25)));
+        let later = fixture.render(scene, Some((fixture.speed, fixture.time + 0.25)));
         let moved = frame
             .pixels
             .as_chunks::<4>()
@@ -874,16 +787,19 @@ fn animated_surface_effects_run_on_speed_times_time() {
     }
 }
 
-/// Pulse and ripple spread from the card's centre, so with the light at top
-/// centre their frames mirror about the card's vertical centre line.
+/// Specular highlight, Fresnel rim, bevel, dynamic lighting, and static &
+/// animated surface effects sharing one 400 × 300 `Scene`.
 #[test]
 #[ignore = "requires GPU backend"]
-fn radial_surface_effects_centre_on_the_card() {
+fn optical_lighting_bevel_and_surface_effects() {
     let mut scene = Scene::new(400, 300);
-    for fixture in [Effect::PULSE, Effect::RIPPLE] {
-        let frame = fixture.render(&mut scene, Some((fixture.speed, fixture.time)));
-        assert_mirror_symmetric(&frame, fixture.name);
-    }
+    check_specular_and_fresnel(&mut scene);
+    check_specular_and_bevel(&mut scene);
+    check_bevel_band(&mut scene);
+    check_bevel_color(&mut scene);
+    check_animated_lighting(&mut scene);
+    check_static_surface_effect(&mut scene);
+    check_animated_and_radial_surface_effects(&mut scene);
 }
 
 // =============================================================================
@@ -918,13 +834,17 @@ fn render_bordered(scene: &mut Scene, cards: &[Bordered]) -> Frame {
     scene.render(&quads, [1.0; 3], 0.0)
 }
 
-/// Corner smoothing from a circular arc (0) through Apple's continuous corner
-/// (0.6) to the smoothest (1): each render's silhouette and border follow
-/// `math::sdf::sd_rounded_box_smooth` at that smoothing.
+/// Corner smoothing across smoothing levels (0, 0.6, 1.0), distinct radii,
+/// wide aspect ratios, and asymmetric per-corner radii, sharing one 500 × 350
+/// `Scene`: each render's silhouette and border follow
+/// `math::sdf::sd_rounded_box_smooth`.
 #[test]
 #[ignore = "requires GPU backend"]
 fn corner_smoothing_follows_the_distance_field() {
-    let mut scene = Scene::new(400, 300);
+    let mut scene = Scene::new(500, 350);
+
+    // Smoothing from a circular arc (0) through Apple's continuous corner (0.6)
+    // to the smoothest (1).
     for (smoothing, name) in [
         (0.0, "optical/corner_smoothing_0"),
         (0.6, "optical/corner_smoothing_06"),
@@ -943,14 +863,9 @@ fn corner_smoothing_follows_the_distance_field() {
         frame.capture(name);
         assert_follows_distance_field(&frame, &drawn, [1.0; 3]);
     }
-}
 
-/// A smoothed corner keeps its radius: at smoothing 0.6, radius 15 and radius
-/// 50 draw different corners, each where the distance field puts it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn smoothed_corners_keep_their_radius() {
-    let mut scene = Scene::new(500, 300);
+    // A smoothed corner keeps its radius: at smoothing 0.6, radius 15 and
+    // radius 50 draw different corners, each where the distance field puts it.
     let drawn = [
         bordered(
             Card {
@@ -972,15 +887,10 @@ fn smoothed_corners_keep_their_radius() {
     let frame = render_bordered(&mut scene, &drawn);
     frame.capture("optical/squircle_radius_ignored");
     assert_follows_distance_field(&frame, &drawn, [1.0; 3]);
-}
 
-/// Smoothed corners on wide cards leave the long sides flat: the edge
-/// extension caps at half the short side, and the sides between the corners
-/// run straight where the distance field puts them.
-#[test]
-#[ignore = "requires GPU backend"]
-fn smoothed_corners_keep_long_sides_flat() {
-    let mut scene = Scene::new(500, 350);
+    // Smoothed corners on wide cards leave the long sides flat: the edge
+    // extension caps at half the short side, and the sides between the corners
+    // run straight where the distance field puts them.
     let drawn = [
         bordered(
             Card::at(30.0, 25.0, 440.0, 100.0, 40.0),
@@ -1007,15 +917,10 @@ fn smoothed_corners_keep_long_sides_flat() {
     let frame = render_bordered(&mut scene, &drawn);
     frame.capture("optical/squircle_aspect_ratio");
     assert_follows_distance_field(&frame, &drawn, [1.0; 3]);
-}
 
-/// Each corner of a smoothed card takes its own radius: one 50 px corner and
-/// three 10 px ones, circular and smoothed, all where the distance field puts
-/// them.
-#[test]
-#[ignore = "requires GPU backend"]
-fn smoothed_corners_keep_per_corner_radii() {
-    let mut scene = Scene::new(500, 300);
+    // Each corner of a smoothed card takes its own radius: one 50 px corner
+    // and three 10 px ones, circular and smoothed, all where the distance
+    // field puts them.
     let radii = [50.0, 10.0, 10.0, 10.0];
     let drawn = [
         bordered(

@@ -84,7 +84,9 @@ fn draw(ctx: &mut HeadlessContext, texts: Vec<PositionedText>, ground: Color) ->
 #[ignore = "requires GPU backend"]
 fn a_letter_past_the_largest_raster_is_that_raster_enlarged() {
     let mut ctx = pollster::block_on(HeadlessContext::new(
-        HeadlessConfig::new(W, H).with_vibrant_text(),
+        HeadlessConfig::new(W, H)
+            .with_vibrant_text()
+            .bundled_fonts_only(),
     ))
     .expect("headless context");
     blend_text_coverage_as_it_is(ctx.compositor_mut());

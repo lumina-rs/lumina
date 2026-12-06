@@ -65,15 +65,17 @@ fn card() -> QuadInstance {
         .color(RED)
 }
 
-/// With no rotation the pivot is inert: a corner origin renders exactly
-/// like the default center origin, shadow or not.
+/// Unrotated origin invariance, rotation pivoting on the origin, and shadow
+/// expansion invariance share one 400×400 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn transform_origin_does_not_move_an_unrotated_quad() {
+fn transform_origin_pivoting() {
     let mut harness =
         pollster::block_on(GradientTestHarness::new(W, H)).expect("Failed to create harness");
     let mat = shadowed_material(&mut harness);
 
+    // 1. With no rotation the pivot is inert: a corner origin renders exactly
+    // like the default center origin, shadow or not.
     let centered = render(&mut harness, &[card()]);
     let cornered = render(&mut harness, &[card().transform_origin(0.0, 0.0)]);
     assert!(
@@ -90,24 +92,15 @@ fn transform_origin_does_not_move_an_unrotated_quad() {
         centered == cornered,
         "corner origin moved an unrotated quad with a shadow"
     );
-}
 
-/// A 90° clockwise turn about the top-left corner (100,100) swings the
-/// 200×100 card from (100..300, 100..200) to (0..100, 100..300).
-#[test]
-#[ignore = "requires GPU backend"]
-fn rotation_pivots_on_transform_origin() {
-    let mut harness =
-        pollster::block_on(GradientTestHarness::new(W, H)).expect("Failed to create harness");
-
-    let pixels = render(
-        &mut harness,
-        &[card()
-            .transform_origin(0.0, 0.0)
-            .rotation_3d(Rotation3D::rotate_z(90.0))],
-    );
-
-    let (x0, y0, x1, y1) = red_bbox(&pixels).expect("red card");
+    // 2. A 90° clockwise turn about the top-left corner (100,100) swings the
+    // 200×100 card from (100..300, 100..200) to (0..100, 100..300).
+    let turned = card()
+        .transform_origin(0.0, 0.0)
+        .rotation_3d(Rotation3D::rotate_z(90.0));
+    let plain_pixels = render(&mut harness, &[turned]);
+    let plain = red_bbox(&plain_pixels).expect("red card");
+    let (x0, y0, x1, y1) = plain;
     assert!(
         x0 <= 1
             && (99..=100).contains(&x1)
@@ -115,25 +108,12 @@ fn rotation_pivots_on_transform_origin() {
             && (299..=300).contains(&y1),
         "card should occupy (0..100, 100..300), got ({x0},{y0})..({x1},{y1})"
     );
-    assert!(pixel_at(&pixels, 200, 150, W).is_some_and(is_white));
-}
+    assert!(pixel_at(&plain_pixels, 200, 150, W).is_some_and(is_white));
 
-/// An outer shadow grows the instanced geometry, but the pivot stays on the
-/// card's own rect: the turned card lands in the same place with or without
-/// the shadow.
-#[test]
-#[ignore = "requires GPU backend"]
-fn shadow_expansion_does_not_move_the_pivot() {
-    let mut harness =
-        pollster::block_on(GradientTestHarness::new(W, H)).expect("Failed to create harness");
-    let mat = shadowed_material(&mut harness);
-
-    let turned = card()
-        .transform_origin(0.0, 0.0)
-        .rotation_3d(Rotation3D::rotate_z(90.0));
-    let plain = red_bbox(&render(&mut harness, &[turned])).expect("red card");
+    // 3. An outer shadow grows the instanced geometry, but the pivot stays on
+    // the card's own rect: the turned card lands in the same place with or
+    // without the shadow.
     let shadowed = red_bbox(&render(&mut harness, &[turned.material(mat)])).expect("red card");
-
     let drift = |a: u32, b: u32| a.abs_diff(b);
     assert!(
         drift(plain.0, shadowed.0) <= 1

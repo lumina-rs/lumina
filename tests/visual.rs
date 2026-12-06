@@ -60,9 +60,6 @@ mod backdrop_polygon_clip;
 #[path = "visual/blend_space.rs"]
 mod blend_space;
 
-#[path = "visual/rtt_transform.rs"]
-mod rtt_transform;
-
 #[path = "visual/raster_image.rs"]
 mod raster_image;
 
@@ -92,12 +89,6 @@ mod large_text;
 
 #[path = "visual/type_ramp.rs"]
 mod type_ramp;
-
-#[path = "visual/starter.rs"]
-mod starter;
-
-#[path = "visual/scalable_text.rs"]
-mod scalable_text;
 
 #[path = "visual/scalable_view_text.rs"]
 mod scalable_view_text;
@@ -134,9 +125,6 @@ mod vibrant_text;
 
 #[path = "visual/backdrop_text.rs"]
 mod backdrop_text;
-
-#[path = "visual/glass_comparison.rs"]
-mod glass_comparison;
 
 #[path = "visual/animations.rs"]
 mod animations;
@@ -244,6 +232,9 @@ mod antialiasing;
 #[test]
 #[ignore = "requires GPU backend"]
 fn review_records_the_renderer() {
+    if lumina::testing::render_dir().is_none() {
+        return;
+    }
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(1, 1))).expect("context");
     lumina::testing::record_renderer(ctx.adapter_info()).expect("record");

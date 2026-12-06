@@ -108,11 +108,7 @@ fn blur() -> FilterChain {
 /// which the layer cache key never sees — so it must never enter the cache:
 /// no hit, and no miss either, on any frame. The same card without a
 /// backdrop still caches (miss, then hit), proving the opt-out is specific.
-#[test]
-#[ignore = "requires GPU backend"]
-fn filtered_backdrop_layer_never_enters_the_layer_cache() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
+fn check_layer_cache_opt_out(harness: &mut CompositorTestHarness) {
     for frame in 1..=2 {
         harness
             .render_clipped_groups(
@@ -173,9 +169,7 @@ const FILTERED: [f32; 4] = [190.0, 35.0, 100.0, 80.0];
 /// Two cards of `material` over the checkerboard, each with text beneath it
 /// and a label above it: the left a plain backdrop group (the control), the
 /// right the same card under `filter: blur(4)`.
-fn render_two_cards(material: &Material) -> Vec<u8> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(WIDE, H)).expect("create harness");
+fn render_two_cards(harness: &mut CompositorTestHarness, material: &Material) -> Vec<u8> {
     for (label, [x, ..]) in [("plain", CONTROL), ("filtered", FILTERED)] {
         harness
             .compositor_mut()
@@ -245,13 +239,22 @@ fn assert_frosted_and_filtered(pixels: &[u8], frost_limit: f32) {
     );
 }
 
-/// Heavy dark glass: the backdrop composites through the material pipeline
-/// (brightness and lens displacement), and the text beneath vanishes into a
-/// 48 px frost — correct, and why the labels above the cards exist.
+/// Heavy dark glass (material pipeline) and light frost (effect-free copy
+/// pipeline) cards side by side with their unfiltered controls, sharing one
+/// 320 × 150 text harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_filtered_dark_glass_card_frosts_before_its_chain_blurs() {
-    let pixels = render_two_cards(&Material::glass(GlassVariant::Regular, ColorScheme::Dark));
+fn filtered_glass_cards_frost_before_their_chain_blurs() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(WIDE, H)).expect("create harness");
+
+    // Heavy dark glass: the backdrop composites through the material pipeline
+    // (brightness and lens displacement), and the text beneath vanishes into a
+    // 48 px frost — correct, and why the labels above the cards exist.
+    let pixels = render_two_cards(
+        &mut harness,
+        &Material::glass(GlassVariant::Regular, ColorScheme::Dark),
+    );
     capture(
         "filter_over_backdrop/filtered_dark_glass_card",
         &pixels,
@@ -260,20 +263,12 @@ fn a_filtered_dark_glass_card_frosts_before_its_chain_blurs() {
     )
     .expect("capture");
     assert_frosted_and_filtered(&pixels, 0.25);
-}
 
-/// Light frost with no material effects: the backdrop composites through the
-/// effect-free *copy* pipeline, whose full-viewport UV map is the path that
-/// needed re-anchoring inside an RTT — a mis-anchored source rect shows as
-/// the wrong patch of checkerboard under the card. The checkerboard and the
-/// text beneath stay legible through the frost (four Kawase iterations —
-/// the default algorithm, so the look does not depend on which blur
-/// pipelines a frame has warmed), blurred once by the frost on both cards
-/// and again by the chain on the right.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_filtered_light_frost_card_frosts_before_its_chain_blurs() {
-    let pixels = render_two_cards(&light_frost());
+    // Light frost with no material effects: the backdrop composites through the
+    // effect-free copy pipeline, whose full-viewport UV map is the path that
+    // needed re-anchoring inside an RTT — a mis-anchored source rect shows as
+    // the wrong patch of checkerboard under the card.
+    let pixels = render_two_cards(&mut harness, &light_frost());
     capture(
         "filter_over_backdrop/filtered_light_frost_card",
         &pixels,
@@ -297,10 +292,7 @@ fn light_frost() -> Material {
 /// pipeline has to re-anchor the frost's source rect from the screen into
 /// the layer: the card draws the bytes it draws with no filter at all. A
 /// source rect left in screen space frosts the wrong patch of checkerboard.
-#[test]
-#[ignore = "requires GPU backend"]
-fn an_identity_chain_leaves_a_frosted_card_as_it_was() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+fn check_identity_chain(harness: &mut CompositorTestHarness) {
     let mut render = |chain| {
         harness
             .render_clipped_groups(
@@ -360,9 +352,7 @@ fn mean_rgb(buf: &[u8], width: u32, x0: u32, x1: u32, y: u32) -> (f32, f32, f32)
 /// card is covered at the frost's opacity, not blurred into it. Pinned as it
 /// is; see the plan's out-of-scope list for the primitive that would change
 /// it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_filtered_layers_strata_interleave_around_its_backdrop() {
+fn check_layer_strata_interleave(harness: &mut CompositorTestHarness) {
     const LAYER: [f32; 4] = [20.0, 20.0, 160.0, 110.0];
     let frost = light_frost();
     let red = Color::srgb(1.0, 0.05, 0.05);
@@ -394,7 +384,6 @@ fn a_filtered_layers_strata_interleave_around_its_backdrop() {
         ..Default::default()
     };
 
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
     let pixels = harness
         .render_clipped_groups(&[checkerboard(), layer], wgpu::Color::BLACK)
         .expect("render");
@@ -436,9 +425,7 @@ fn a_filtered_layers_strata_interleave_around_its_backdrop() {
 /// across text bands: text below the card's z is painted first and the
 /// (opaque) frost covers it, text above the card's z paints crisp on top.
 /// Swapping which label is below proves the band logic, not the text.
-#[test]
-#[ignore = "requires GPU backend"]
-fn filtered_backdrop_layer_keeps_its_place_between_text_bands() {
+fn check_text_band_ordering(harness: &mut CompositorTestHarness) {
     let [cx, cy, cw, ch] = CARD;
     let inside = |pixels: &[u8], pick: fn((u8, u8, u8)) -> bool| {
         (cy as u32 + 8..(cy + ch) as u32 - 8)
@@ -481,9 +468,7 @@ fn filtered_backdrop_layer_keeps_its_place_between_text_bands() {
             .expect("render")
     };
 
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
-    let pixels = render(&mut harness, 0.5, 2.0);
+    let pixels = render(harness, 0.5, 2.0);
     let (hidden, shown) = (inside(&pixels, yellow), inside(&pixels, cyan));
     assert!(
         hidden < 10,
@@ -494,10 +479,25 @@ fn filtered_backdrop_layer_keeps_its_place_between_text_bands() {
         "text above the card's z must paint on top of the filtered layer: {shown} cyan pixels"
     );
 
-    let pixels = render(&mut harness, 2.0, 0.5);
+    let pixels = render(harness, 2.0, 0.5);
     let (shown, hidden) = (inside(&pixels, yellow), inside(&pixels, cyan));
     assert!(
         shown > 40 && hidden < 10,
         "swapped: {shown} yellow (now above) and {hidden} cyan (now below) pixels"
     );
+}
+
+/// Cache opt-out, identity-chain anchoring, multi-stratum interleaving, and
+/// text-band ordering for filtered backdrop layers sharing one 200 × 150 text
+/// harness.
+#[test]
+#[ignore = "requires GPU backend"]
+fn filter_over_backdrop_layer_semantics() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+    // Run cache opt-out first on the fresh harness so the layer cache starts empty.
+    check_layer_cache_opt_out(&mut harness);
+    check_identity_chain(&mut harness);
+    check_layer_strata_interleave(&mut harness);
+    check_text_band_ordering(&mut harness);
 }

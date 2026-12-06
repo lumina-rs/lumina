@@ -33,17 +33,11 @@ fn grey(level: u8) -> Color {
     Color::rgb(level, level, level)
 }
 
-fn context(
-    width: u32,
-    height: u32,
-    hinting: GlyphHinting,
-    dilation: GlyphDilation,
-) -> HeadlessContext {
+fn context(width: u32, height: u32) -> HeadlessContext {
     let config = HeadlessConfig::new(width, height)
         .format(wgpu::TextureFormat::Rgba8Unorm)
-        .glyph_hinting(hinting)
-        .glyph_dilation(dilation)
-        .with_text();
+        .with_text()
+        .bundled_fonts_only();
     pollster::block_on(HeadlessContext::new(config)).expect("headless context")
 }
 
@@ -120,16 +114,19 @@ fn stem(coverage: &[Vec<f32>]) -> Stem {
     }
 }
 
+const SIDE: u32 = 96;
+
 /// A capital I alone in a frame: one upright stem with square ends.
 fn capital_i(
+    ctx: &mut HeadlessContext,
     lane: Lane,
     size: f32,
     greys: Greys,
     hinting: GlyphHinting,
     dilation: GlyphDilation,
 ) -> Stem {
-    const SIDE: u32 = 96;
-    let mut ctx = context(SIDE, SIDE, hinting, dilation);
+    ctx.compositor_mut().set_glyph_hinting(hinting);
+    ctx.compositor_mut().set_glyph_dilation(dilation);
     let text = ctx
         .compositor_mut()
         .text("I")
@@ -153,85 +150,18 @@ fn capital_i(
     stem(&coverage(&pixels, SIDE, greys))
 }
 
-/// At 40 px per em Core Graphics moves an outline 0.2304 px in black ink
-/// and 0.297 px, the farthest it moves any, in white: a stem gains that on
-/// each side and twice that upward, and keeps its foot.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_stem_gains_the_distance_each_side_and_twice_it_upward() {
-    for lane in [Lane::Raster, Lane::Scalable] {
-        for (greys, distance) in [(WHITE_ON_BLACK, 0.297), (BLACK_ON_WHITE, 0.2304)] {
-            let draw = |dilation| capital_i(lane, 40.0, greys, GlyphHinting::Unhinted, dilation);
-            let (plain, thick) = (draw(PLAIN), draw(DILATED));
-            // A raster edge is read from a pixel of 255 levels, and the
-            // target rounds each blend to a byte: two hundredths of a pixel.
-            // A distance field is stored 48 texels to the em and read
-            // between them, which bends an edge by a few hundredths more.
-            // The raster's corners are bevelled the distance each way, which
-            // an end read from its ink shows as an end nearer by the two
-            // bevels' area over the stem's width; the field's are square.
-            let (within, bevels) = match lane {
-                Lane::Raster => (0.02, distance * distance / thick.width()),
-                Lane::Scalable => (0.06, 0.0),
-            };
-            let near = |moved: f32, expected: f32, what: &str| {
-                assert!(
-                    (moved - expected).abs() <= within,
-                    "{lane:?} {greys:?}: the stem's {what} moved {moved}, not {expected} \
-                     ({plain:?} to {thick:?})"
-                );
-            };
-            near(plain.left - thick.left, distance, "left side");
-            near(thick.right - plain.right, distance, "right side");
-            near(plain.top - thick.top, 2.0 * distance - bevels, "top");
-            near(thick.bottom - plain.bottom, -bevels, "foot");
-        }
-    }
-}
-
-/// Text fitted to the pixel grid keeps the rows it was fitted to: its stems
-/// widen by the distance each side, 0.2031 px for white ink at 13 px per em,
-/// and its top stays on the row hinting put it on.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_fitted_glyph_widens_and_keeps_its_height() {
-    let draw = |dilation| {
-        capital_i(
-            Lane::Raster,
-            13.0,
-            WHITE_ON_BLACK,
-            GlyphHinting::Hinted,
-            dilation,
-        )
-    };
-    let (plain, thick) = (draw(PLAIN), draw(DILATED));
-    let widened = thick.width() - plain.width();
-    assert!(
-        (widened - 2.0 * 0.2031).abs() <= 0.02,
-        "{plain:?} to {thick:?}"
-    );
-    // Its bevelled corners bring each end 0.03 of a row nearer.
-    for (end, moved) in [
-        ("top", thick.top - plain.top),
-        ("foot", plain.bottom - thick.bottom),
-    ] {
-        assert!(
-            (moved - 0.2031 * 0.2031 / thick.width()).abs() <= 0.02,
-            "its {end} moved {moved}: {plain:?} to {thick:?}"
-        );
-    }
-}
-
 const SHEET: (u32, u32) = (360, 200);
 
 /// Four lines of text in `greys`: a reading size and a heading size, each
 /// drawn by the raster lane and by the distance-field lane. Returns each
 /// line's ink, in pixels, in that order.
-fn sheet(name: &str, greys: Greys, dilation: GlyphDilation) -> [f32; 4] {
+fn sheet(ctx: &mut HeadlessContext, name: &str, greys: Greys, dilation: GlyphDilation) -> [f32; 4] {
     const LINE: u32 = 50;
     let (width, height) = SHEET;
     // As a window on macOS draws: 13 px is fitted to the grid, 26 px is not.
-    let mut ctx = context(width, height, GlyphHinting::SmallWholeSizes, dilation);
+    ctx.compositor_mut()
+        .set_glyph_hinting(GlyphHinting::SmallWholeSizes);
+    ctx.compositor_mut().set_glyph_dilation(dilation);
     let lines = [
         (Lane::Raster, 13.0),
         (Lane::Raster, 26.0),
@@ -266,16 +196,94 @@ fn sheet(name: &str, greys: Greys, dilation: GlyphDilation) -> [f32; 4] {
     [0, 1, 2, 3].map(|line| ink(&coverage[line * LINE as usize..(line + 1) * LINE as usize]))
 }
 
-/// What dilation adds to a line of text. Core Graphics' smoothed text over
-/// its unsmoothed text weighed 1.12 to 1.15 in black ink and 1.24 to 1.39 in
-/// white at these sizes; a line here is other letters in another face, so
-/// the bounds are wider than that by a few hundredths.
+/// Dilation measurements across stems (unhinted and hinted) and full lines,
+/// sharing one stem context and one sheet context across all settings.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_line_of_text_gains_what_font_smoothing_gives_it() {
-    let gains = |name: &str, greys, least: f32, most: f32| {
-        let plain = sheet(&format!("{name}_plain"), greys, PLAIN);
-        let thick = sheet(&format!("{name}_dilated"), greys, DILATED);
+fn glyph_dilation() {
+    let mut stem_ctx = context(SIDE, SIDE);
+
+    // 1. At 40 px per em Core Graphics moves an outline 0.2304 px in black ink
+    // and 0.297 px, the farthest it moves any, in white: a stem gains that on
+    // each side and twice that upward, and keeps its foot.
+    for lane in [Lane::Raster, Lane::Scalable] {
+        for (greys, distance) in [(WHITE_ON_BLACK, 0.297), (BLACK_ON_WHITE, 0.2304)] {
+            let plain = capital_i(
+                &mut stem_ctx,
+                lane,
+                40.0,
+                greys,
+                GlyphHinting::Unhinted,
+                PLAIN,
+            );
+            let thick = capital_i(
+                &mut stem_ctx,
+                lane,
+                40.0,
+                greys,
+                GlyphHinting::Unhinted,
+                DILATED,
+            );
+            let (within, bevels) = match lane {
+                Lane::Raster => (0.02, distance * distance / thick.width()),
+                Lane::Scalable => (0.06, 0.0),
+            };
+            let near = |moved: f32, expected: f32, what: &str| {
+                assert!(
+                    (moved - expected).abs() <= within,
+                    "{lane:?} {greys:?}: the stem's {what} moved {moved}, not {expected} \
+                     ({plain:?} to {thick:?})"
+                );
+            };
+            near(plain.left - thick.left, distance, "left side");
+            near(thick.right - plain.right, distance, "right side");
+            near(plain.top - thick.top, 2.0 * distance - bevels, "top");
+            near(thick.bottom - plain.bottom, -bevels, "foot");
+        }
+    }
+
+    // 2. Text fitted to the pixel grid keeps the rows it was fitted to: its
+    // stems widen by the distance each side, 0.2031 px for white ink at 13 px
+    // per em, and its top stays on the row hinting put it on.
+    {
+        let plain = capital_i(
+            &mut stem_ctx,
+            Lane::Raster,
+            13.0,
+            WHITE_ON_BLACK,
+            GlyphHinting::Hinted,
+            PLAIN,
+        );
+        let thick = capital_i(
+            &mut stem_ctx,
+            Lane::Raster,
+            13.0,
+            WHITE_ON_BLACK,
+            GlyphHinting::Hinted,
+            DILATED,
+        );
+        let widened = thick.width() - plain.width();
+        assert!(
+            (widened - 2.0 * 0.2031).abs() <= 0.02,
+            "{plain:?} to {thick:?}"
+        );
+        // Its bevelled corners bring each end 0.03 of a row nearer.
+        for (end, moved) in [
+            ("top", thick.top - plain.top),
+            ("foot", plain.bottom - thick.bottom),
+        ] {
+            assert!(
+                (moved - 0.2031 * 0.2031 / thick.width()).abs() <= 0.02,
+                "its {end} moved {moved}: {plain:?} to {thick:?}"
+            );
+        }
+    }
+
+    // 3. What dilation adds to a line of text.
+    let mut sheet_ctx = context(SHEET.0, SHEET.1);
+    let mut gains = |name: &str, greys, least: f32, most: f32| {
+        let plain = sheet(&mut sheet_ctx, &format!("{name}_plain"), greys, PLAIN);
+        let thick = sheet(&mut sheet_ctx, &format!("{name}_dilated"), greys, DILATED);
         let gains = [0, 1, 2, 3].map(|line| thick[line] / plain[line]);
         for gain in gains {
             assert!(
@@ -283,9 +291,6 @@ fn a_line_of_text_gains_what_font_smoothing_gives_it() {
                 "{name}: lines gained {gains:?}"
             );
         }
-        // The heading size is drawn from the outline as designed by both
-        // lanes, so both move the same edges the same way; the field's
-        // texels bend them by under a hundredth of the line's ink.
         let (raster, scalable) = (gains[1], gains[3]);
         assert!(
             (raster - scalable).abs() <= 0.02,

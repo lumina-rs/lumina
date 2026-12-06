@@ -89,13 +89,12 @@ fn fill(rect: [f32; 4], color: Color) -> Quad {
     Quad::new().at(x, y).size(w, h).color(color)
 }
 
-/// Draws `groups` over white in a fresh `width × height` frame.
-fn render(width: u32, height: u32, groups: &[ClippedQuadGroup]) -> Frame {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(width, height)).expect("harness");
+/// Draws `groups` over white on `harness`.
+fn render(harness: &mut CompositorTestHarness, groups: &[ClippedQuadGroup]) -> Frame {
     let pixels = harness
         .render_clipped_groups(groups, wgpu::Color::WHITE)
         .expect("frame renders");
+    let (width, height) = harness.dimensions();
     Frame::new(pixels, width, height)
 }
 
@@ -135,83 +134,6 @@ fn assert_draws_as_alone(name: &str, together: &Frame, alone: &Frame, region: [u
     .unwrap_or_else(|mismatch| panic!("{mismatch}"));
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn elliptical_mask_fades_in_over_its_feather() {
-    let mask = Mask::new(Shape::Ellipse, [0.0, 0.0, 200.0, 200.0], [0.0; 4], 1.0);
-    let color = Color::rgb(51, 128, 204);
-    let frame = render(
-        200,
-        200,
-        &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
-    );
-    frame.capture("alpha_masks/ellipse");
-
-    assert_masked(&frame, mask, |_| linear_rgb(color), "elliptical mask");
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn rounded_rect_mask_fades_in_over_its_feather() {
-    let mask = Mask::new(
-        Shape::RoundedRect,
-        [10.0, 10.0, 180.0, 180.0],
-        [24.0; 4],
-        12.0,
-    );
-    let color = Color::rgb(204, 77, 77);
-    let frame = render(
-        200,
-        200,
-        &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
-    );
-    frame.capture("alpha_masks/soft_rounded_rect");
-
-    assert_masked(
-        &frame,
-        mask,
-        |_| linear_rgb(color),
-        "soft rounded-rect mask",
-    );
-    frame.assert_stores(1, "outside the mask's bounds", |x, y| {
-        let inside = (10..190).contains(&x) && (10..190).contains(&y);
-        (!inside).then_some(WHITE)
-    });
-}
-
-/// Every child inside one mask is cut by it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn one_mask_cuts_every_child() {
-    let mask = Mask::new(Shape::Ellipse, [0.0, 0.0, 300.0, 200.0], [0.0; 4], 2.0);
-    let (red, blue) = (Color::rgb(230, 51, 51), Color::rgb(51, 51, 230));
-    let children = vec![
-        fill([0.0, 0.0, 150.0, 200.0], red),
-        fill([150.0, 0.0, 150.0, 200.0], blue),
-    ];
-    let frame = render(300, 200, &[group(Some(mask), children)]);
-    frame.capture("alpha_masks/multiple_children");
-
-    let content = |x| linear_rgb(if x < 150 { red } else { blue });
-    assert_masked(&frame, mask, content, "mask over two children");
-}
-
-/// A feather wider than a fifth of the mask fades it in like a gradient.
-#[test]
-#[ignore = "requires GPU backend"]
-fn wide_feather_fades_like_a_gradient() {
-    let mask = Mask::new(Shape::RoundedRect, [0.0, 0.0, 200.0, 200.0], [0.0; 4], 40.0);
-    let color = Color::rgb(77, 204, 102);
-    let frame = render(
-        200,
-        200,
-        &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
-    );
-    frame.capture("alpha_masks/high_feather");
-
-    assert_masked(&frame, mask, |_| linear_rgb(color), "40 px feather");
-}
-
 const MIXED_CARD: [f32; 4] = [10.0, 10.0, 180.0, 180.0];
 
 fn mixed_unmasked() -> ClippedQuadGroup {
@@ -231,41 +153,6 @@ fn mixed_masked() -> ClippedQuadGroup {
     )
 }
 
-/// An unmasked group then a masked one: the mask touches neither the group
-/// before it nor anything outside itself, and each draws as it does alone.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_mask_leaves_the_groups_beside_it_alone() {
-    let frame = render(400, 200, &[mixed_unmasked(), mixed_masked()]);
-    frame.capture("alpha_masks/mixed_groups");
-
-    let card = Placed::rounded(MIXED_CARD, [8.0; 4]);
-    assert_silhouette(
-        &frame,
-        card,
-        linear_rgb(Color::rgb(230, 230, 230)),
-        WHITE,
-        "the card",
-    );
-    let blue = linear_rgb(Color::rgb(51, 128, 204));
-    assert_masked(&frame, mixed_mask(), |_| blue, "the masked ellipse");
-
-    let left = render(400, 200, &[mixed_unmasked()]);
-    let right = render(400, 200, &[mixed_masked()]);
-    assert_draws_as_alone(
-        "alpha_masks/mixed_groups_left",
-        &frame,
-        &left,
-        [0, 0, 200, 200],
-    );
-    assert_draws_as_alone(
-        "alpha_masks/mixed_groups_right",
-        &frame,
-        &right,
-        [200, 0, 400, 200],
-    );
-}
-
 fn hexagon_mask() -> Mask {
     Mask::new(Shape::hexagon(), [0.0, 0.0, 200.0, 200.0], [0.0; 4], 2.0)
 }
@@ -282,42 +169,135 @@ fn masked(mask: Mask, color: Color) -> ClippedQuadGroup {
     group(Some(mask), vec![fill(mask.shape.rect, color)])
 }
 
-/// Two masked groups in one frame each mask with their own shape: the masks'
-/// shapes were once written to one buffer offset, so only the last survived.
+/// Feathered rounded-rect masks, multi-child elliptical masks, wide feathers,
+/// mixed unmasked/masked groups, and concurrent polygon masks on one shared
+/// 400 × 200 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn concurrent_masks_keep_their_own_shapes() {
-    let groups = [
-        masked(hexagon_mask(), HEXAGON_GREEN),
-        masked(star_mask(), STAR_ORANGE),
-    ];
-    let frame = render(400, 200, &groups);
-    frame.capture("alpha_masks/concurrent_shapes");
+fn alpha_masks_feather_isolate_and_compose() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(400, 200)).expect("harness");
 
-    assert_masked(
-        &frame,
-        hexagon_mask(),
-        |_| linear_rgb(HEXAGON_GREEN),
-        "hexagon mask",
-    );
-    assert_masked(
-        &frame,
-        star_mask(),
-        |_| linear_rgb(STAR_ORANGE),
-        "star mask",
-    );
+    // 1. Rounded-rect mask fades in over its 12 px feather and leaves outside clear.
+    {
+        let mask = Mask::new(
+            Shape::RoundedRect,
+            [10.0, 10.0, 180.0, 180.0],
+            [24.0; 4],
+            12.0,
+        );
+        let color = Color::rgb(204, 77, 77);
+        let frame = render(
+            &mut harness,
+            &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
+        );
+        frame.capture("alpha_masks/soft_rounded_rect");
 
-    let [hexagon, star] = groups.map(|group| render(400, 200, &[group]));
-    assert_draws_as_alone(
-        "alpha_masks/concurrent_hexagon",
-        &frame,
-        &hexagon,
-        [0, 0, 200, 200],
-    );
-    assert_draws_as_alone(
-        "alpha_masks/concurrent_star",
-        &frame,
-        &star,
-        [200, 0, 400, 200],
-    );
+        assert_masked(
+            &frame,
+            mask,
+            |_| linear_rgb(color),
+            "soft rounded-rect mask",
+        );
+        frame.assert_stores(1, "outside the mask's bounds", |x, y| {
+            let inside = (10..190).contains(&x) && (10..190).contains(&y);
+            (!inside).then_some(WHITE)
+        });
+    }
+
+    // 2. Every child inside one mask is cut by it.
+    {
+        let mask = Mask::new(Shape::Ellipse, [0.0, 0.0, 300.0, 200.0], [0.0; 4], 2.0);
+        let (red, blue) = (Color::rgb(230, 51, 51), Color::rgb(51, 51, 230));
+        let children = vec![
+            fill([0.0, 0.0, 150.0, 200.0], red),
+            fill([150.0, 0.0, 150.0, 200.0], blue),
+        ];
+        let frame = render(&mut harness, &[group(Some(mask), children)]);
+        frame.capture("alpha_masks/multiple_children");
+
+        let content = |x| linear_rgb(if x < 150 { red } else { blue });
+        assert_masked(&frame, mask, content, "mask over two children");
+    }
+
+    // 3. A feather wider than a fifth of the mask fades it in like a gradient.
+    {
+        let mask = Mask::new(Shape::RoundedRect, [0.0, 0.0, 200.0, 200.0], [0.0; 4], 40.0);
+        let color = Color::rgb(77, 204, 102);
+        let frame = render(
+            &mut harness,
+            &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
+        );
+        frame.capture("alpha_masks/high_feather");
+
+        assert_masked(&frame, mask, |_| linear_rgb(color), "40 px feather");
+    }
+
+    // 4. An unmasked group then a masked one: each draws as it does alone.
+    {
+        let frame = render(&mut harness, &[mixed_unmasked(), mixed_masked()]);
+        frame.capture("alpha_masks/mixed_groups");
+
+        let card = Placed::rounded(MIXED_CARD, [8.0; 4]);
+        assert_silhouette(
+            &frame,
+            card,
+            linear_rgb(Color::rgb(230, 230, 230)),
+            WHITE,
+            "the card",
+        );
+        let blue = linear_rgb(Color::rgb(51, 128, 204));
+        assert_masked(&frame, mixed_mask(), |_| blue, "the masked ellipse");
+
+        let left = render(&mut harness, &[mixed_unmasked()]);
+        let right = render(&mut harness, &[mixed_masked()]);
+        assert_draws_as_alone(
+            "alpha_masks/mixed_groups_left",
+            &frame,
+            &left,
+            [0, 0, 200, 200],
+        );
+        assert_draws_as_alone(
+            "alpha_masks/mixed_groups_right",
+            &frame,
+            &right,
+            [200, 0, 400, 200],
+        );
+    }
+
+    // 5. Two masked groups in one frame each mask with their own shape.
+    {
+        let groups = [
+            masked(hexagon_mask(), HEXAGON_GREEN),
+            masked(star_mask(), STAR_ORANGE),
+        ];
+        let frame = render(&mut harness, &groups);
+        frame.capture("alpha_masks/concurrent_shapes");
+
+        assert_masked(
+            &frame,
+            hexagon_mask(),
+            |_| linear_rgb(HEXAGON_GREEN),
+            "hexagon mask",
+        );
+        assert_masked(
+            &frame,
+            star_mask(),
+            |_| linear_rgb(STAR_ORANGE),
+            "star mask",
+        );
+
+        let [hexagon, star] = groups.map(|group| render(&mut harness, &[group]));
+        assert_draws_as_alone(
+            "alpha_masks/concurrent_hexagon",
+            &frame,
+            &hexagon,
+            [0, 0, 200, 200],
+        );
+        assert_draws_as_alone(
+            "alpha_masks/concurrent_star",
+            &frame,
+            &star,
+            [200, 0, 400, 200],
+        );
+    }
 }

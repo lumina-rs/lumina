@@ -19,7 +19,7 @@
 //! Linear `Rgba8Unorm` (not sRGB) so byte values map straight to the `[0, 1]` blend
 //! maths; production composites into the `Rgba16Float` compositor target.
 
-use lumina::backend::pipelines::{BlitPipeline, PremultCompositeParams};
+use lumina::backend::pipelines::{BlitPipeline, PremultCompositeParams, PremultCompositePipeline};
 use lumina::backend::readback::TextureReadback;
 use lumina::testing::CompositorTestHarness;
 
@@ -95,19 +95,16 @@ fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
 /// `w·h·4` target in RGBA8 row order. `opacity`, `clip_rect`, and `clip_radii` are
 /// the composite's coverage inputs; `clip_rect = [0; 4]` disables the SDF clip.
 fn composite(
-    w: u32,
-    h: u32,
+    harness: &CompositorTestHarness,
+    pipeline: &PremultCompositePipeline,
+    (w, h): (u32, u32),
     source: &[u8],
     opacity: f32,
     clip_rect: [f32; 4],
     clip_radii: [f32; 4],
 ) -> Vec<u8> {
-    let harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("create harness");
     let device = harness.device();
     let queue = harness.queue();
-
-    let blit = BlitPipeline::new(device, FORMAT);
-    let composite = blit.create_premult_composite_variant(device, FORMAT);
 
     let (src_tex, src_view) = make_tex(
         device,
@@ -135,7 +132,7 @@ fn composite(
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("premult-composite"),
     });
-    composite.encode(
+    pipeline.encode(
         &mut encoder,
         device,
         &PremultCompositeParams {
@@ -161,11 +158,21 @@ fn composite(
 const W: u32 = 64;
 const H: u32 = 16;
 
+/// Runs all premultiplied-alpha composite proofs on the shared `harness`.
+pub(crate) fn run_all(harness: &CompositorTestHarness) {
+    let blit = BlitPipeline::new(harness.device(), FORMAT);
+    let pipeline = blit.create_premult_composite_variant(harness.device(), FORMAT);
+    premult_composite_over_is_exact(harness, &pipeline);
+    premult_composite_opacity_scales_all_channels(harness, &pipeline);
+    premult_composite_rounded_clip_masks_corners(harness, &pipeline);
+}
+
 /// Premultiplied "over" is exact across opaque, semi-transparent, and transparent
 /// source pixels: `out = src.rgb + bg·(1 − src.a)`, with colour added straight.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_composite_over_is_exact() {
+fn premult_composite_over_is_exact(
+    harness: &CompositorTestHarness,
+    pipeline: &PremultCompositePipeline,
+) {
     // Three vertical bands over the blue background:
     //   [0, 21)  opaque white      premult (255,255,255,255)
     //   [21, 42) half-alpha red    straight red @ a=0.5 → premult (128,0,0,128)
@@ -185,7 +192,7 @@ fn premult_composite_over_is_exact() {
         }
     }
 
-    let out = composite(W, H, &src, 1.0, [0.0; 4], [0.0; 4]);
+    let out = composite(harness, pipeline, (W, H), &src, 1.0, [0.0; 4], [0.0; 4]);
     let row = H / 2;
 
     // Opaque white fully replaces the background (src.a = 1 ⇒ bg contributes 0).
@@ -215,11 +222,12 @@ fn premult_composite_over_is_exact() {
 /// Layer opacity scales coverage by multiplying all four premultiplied channels:
 /// an opaque-white layer at opacity 0.5 is a clean half-veil. `rgb = (0.5,0.5,0.5)
 /// + blue·0.5 = (0.5,0.5,1.0) → ~(128,128,255)`, alpha = 0.5 + 0.5 = 1.0.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_composite_opacity_scales_all_channels() {
+fn premult_composite_opacity_scales_all_channels(
+    harness: &CompositorTestHarness,
+    pipeline: &PremultCompositePipeline,
+) {
     let src = solid(W, H, [255, 255, 255, 255]); // opaque white, premultiplied
-    let out = composite(W, H, &src, 0.5, [0.0; 4], [0.0; 4]);
+    let out = composite(harness, pipeline, (W, H), &src, 0.5, [0.0; 4], [0.0; 4]);
 
     for &(x, y) in &[(8u32, 8u32), (32, 4), (60, 12)] {
         let (r, g, b, a) = texel(&out, W, x, y);
@@ -234,14 +242,23 @@ fn premult_composite_opacity_scales_all_channels() {
 /// The inherited rounded ancestor clip masks the composited result: a fully-rounded
 /// clip (radius = H/2) keeps the centre but erases the corners back to background —
 /// proving the clip is applied to the filtered output, antialiased, for free.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_composite_rounded_clip_masks_corners() {
+fn premult_composite_rounded_clip_masks_corners(
+    harness: &CompositorTestHarness,
+    pipeline: &PremultCompositePipeline,
+) {
     // Square target so a radius-H/2 clip is a centred circle.
     let n = H;
     let src = solid(n, n, [255, 255, 255, 255]); // opaque white
     let radius = n as f32 / 2.0;
-    let out = composite(n, n, &src, 1.0, [0.0, 0.0, n as f32, n as f32], [radius; 4]);
+    let out = composite(
+        harness,
+        pipeline,
+        (n, n),
+        &src,
+        1.0,
+        [0.0, 0.0, n as f32, n as f32],
+        [radius; 4],
+    );
 
     // Centre is inside the circle → opaque white.
     let (r, g, b, a) = texel(&out, n, n / 2, n / 2);

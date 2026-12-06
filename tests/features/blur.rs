@@ -94,49 +94,6 @@ fn blur_algorithm_selection() {
     assert_eq!(dual_filter.algorithm, BlurAlgorithm::DualFilter);
 }
 
-/// Test headless rendering with multiple backdrop regions
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn headless_multiple_backdrop_regions() {
-    use lumina::api::Color;
-    use lumina::backend::buffers::QuadInstance;
-    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-
-    let config = HeadlessConfig::new(800, 600).software();
-    let ctx = pollster::block_on(HeadlessContext::new(config));
-    assert!(
-        ctx.is_ok(),
-        "Failed to create HeadlessContext: {:?}",
-        ctx.err()
-    );
-    let ctx = ctx.unwrap();
-
-    // Create a colorful background
-    let _background = [
-        QuadInstance::new()
-            .at(0.0, 0.0)
-            .size(400.0, 600.0)
-            .color(Color::srgb(0.2, 0.4, 0.8)),
-        QuadInstance::new()
-            .at(400.0, 0.0)
-            .size(400.0, 600.0)
-            .color(Color::srgb(0.8, 0.3, 0.5)),
-    ];
-
-    // Create multiple backdrop regions
-    let regions = [
-        BackdropRegion::frosted_glass(50.0, 50.0, 300.0, 200.0).with_corner_radius(16.0),
-        BackdropRegion::frosted_glass(450.0, 50.0, 300.0, 200.0).with_corner_radius(16.0),
-        BackdropRegion::frosted_glass(250.0, 350.0, 300.0, 200.0).with_corner_radius(16.0),
-    ];
-
-    // Verify we can create regions without error
-    assert_eq!(regions.len(), 3);
-
-    // Verify dimensions are correct
-    assert_eq!(ctx.dimensions(), (800, 600));
-}
-
 /// Test that corner radii are applied correctly
 #[test]
 fn backdrop_region_corner_radii() {

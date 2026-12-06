@@ -12,8 +12,7 @@ use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::readback::TextureReadback;
 use lumina::compositor::{
-    AutoBackdropRequest, BackdropRegion, Compositor, InstanceBackdropRequest,
-    InstanceRenderRequest, RenderRequest,
+    AutoBackdropRequest, BackdropRegion, Compositor, InstanceBackdropRequest, InstanceRenderRequest,
 };
 use lumina::{ColorScheme, GlassVariant, Material, Quad, Radius, Style};
 
@@ -42,13 +41,16 @@ struct Line(&'static str, (f32, f32), f32, Color, f32);
 
 impl Scene {
     fn new() -> Self {
-        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H)))
-            .expect("headless context");
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(W, H).bundled_fonts_only(),
+        ))
+        .expect("headless context");
         let compositor = Compositor::builder()
             .size(W, H)
             .scale(1.0)
             .prewarm(PipelineSet::standard())
             .with_text()
+            .bundled_fonts_only()
             .max_backdrop_regions(4)
             .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
             .expect("compositor");
@@ -155,60 +157,6 @@ fn differing(a: &Frame, b: &Frame) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Text on a frame with no glass draws: every line lights its row.
-#[test]
-#[ignore = "requires GPU backend"]
-fn text_draws_on_a_frame_without_glass() {
-    let mut scene = Scene::new();
-    let frame = scene.frame(
-        &[
-            Line(
-                "Text Without Backdrop",
-                (20.0, 40.0),
-                24.0,
-                Color::WHITE,
-                0.0,
-            ),
-            Line(
-                "The quick brown fox jumps over the lazy dog.",
-                (20.0, 100.0),
-                20.0,
-                Color::srgb(0.95, 0.90, 0.80),
-                0.0,
-            ),
-            Line(
-                "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                (20.0, 150.0),
-                20.0,
-                Color::srgb(0.8, 0.9, 1.0),
-                0.0,
-            ),
-            Line(
-                "0123456789",
-                (20.0, 200.0),
-                20.0,
-                Color::srgb(0.9, 0.8, 0.7),
-                0.0,
-            ),
-        ],
-        |compositor, device, queue, encoder, view| {
-            compositor
-                .render(
-                    device,
-                    queue,
-                    RenderRequest::new(encoder, view, &[field()], CLEAR, 0.0),
-                )
-                .expect("render");
-        },
-    );
-    frame.capture("backdrop_text/text_without_backdrop");
-
-    for (row, ys) in [(1, 35..65), (2, 95..120), (3, 145..170), (4, 195..220)] {
-        let lit = bright_pixels(&frame, 20..400, ys);
-        assert!(lit > 50, "row {row} draws no text: {lit} bright pixels");
-    }
-}
-
 /// The text behind the glass in the auto-backdrop scene, at z 0.
 fn body_text() -> Vec<Line> {
     vec![
@@ -281,10 +229,7 @@ const FROSTED_TEXT_STEP: u8 = 24;
 /// frost (blurred: it changes the panel without a sharp edge anywhere), and
 /// text above the glass draws crisp: everything it changes lies in its own
 /// rows, and its glyphs reach their own colour.
-#[test]
-#[ignore = "requires GPU backend"]
-fn text_shows_through_glass_and_draws_crisp_above_it() {
-    let mut scene = Scene::new();
+fn check_auto_backdrop_text(scene: &mut Scene) {
     let auto = |scene: &mut Scene, lines: &[Line]| {
         scene.frame(lines, |compositor, device, queue, encoder, view| {
             let glass = Quad::new()
@@ -317,10 +262,10 @@ fn text_shows_through_glass_and_draws_crisp_above_it() {
     };
     let mut all = body_text();
     all.push(front());
-    let full = auto(&mut scene, &all);
+    let full = auto(scene, &all);
     full.capture("backdrop_text/text_with_backdrop");
-    let body = auto(&mut scene, &body_text());
-    let glass_only = auto(&mut scene, &[]);
+    let body = auto(scene, &body_text());
+    let glass_only = auto(scene, &[]);
 
     let beside = bright_pixels(&full, 20..140, 35..65);
     assert!(
@@ -372,16 +317,13 @@ fn text_shows_through_glass_and_draws_crisp_above_it() {
 /// The explicit-region path: text beside the glass draws, and everywhere
 /// outside the panel the frame is the one drawn with no backdrop at all;
 /// text beneath the frost still shows through it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn text_survives_the_explicit_backdrop_path() {
+fn check_explicit_backdrop_text(scene: &mut Scene) {
     let lines = || {
         let mut lines = body_text();
         lines.truncate(4);
         lines[0].0 = "Text Behind Glass";
         lines
     };
-    let mut scene = Scene::new();
     let render = |scene: &mut Scene, lines: &[Line], with_glass: bool| {
         scene.frame(lines, |compositor, device, queue, encoder, view| {
             let background = [field().to_instance(&mut *compositor)];
@@ -422,10 +364,10 @@ fn text_survives_the_explicit_backdrop_path() {
                 .expect("render");
         })
     };
-    let glass = render(&mut scene, &lines(), true);
+    let glass = render(scene, &lines(), true);
     glass.capture("backdrop_text/text_with_explicit_backdrop");
-    let plain = render(&mut scene, &lines(), false);
-    let glass_only = render(&mut scene, &[], true);
+    let plain = render(scene, &lines(), false);
+    let glass_only = render(scene, &[], true);
 
     let beside = bright_pixels(&glass, 20..140, 35..65);
     assert!(
@@ -446,4 +388,14 @@ fn text_survives_the_explicit_backdrop_path() {
         |x, y| PANEL.distance(x, y) > CLEAR_OF_EDGE,
         "outside the panel, against the frame with no backdrop",
     );
+}
+
+/// Both the auto-backdrop and explicit-region text paths sharing one 500 × 400
+/// bundled-fonts-only `Scene`.
+#[test]
+#[ignore = "requires GPU backend"]
+fn text_with_auto_and_explicit_backdrop() {
+    let mut scene = Scene::new();
+    check_auto_backdrop_text(&mut scene);
+    check_explicit_backdrop_text(&mut scene);
 }

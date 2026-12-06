@@ -91,12 +91,16 @@ fn solid(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
 /// Runs the **premultiplied** colour-matrix pass over `source` and returns the
 /// `w·h·4` target in RGBA8 row order. One isolated pass — exactly what a layer-filter
 /// chain encodes per `Color` segment.
-fn apply_premult(w: u32, h: u32, source: &[u8], matrix: &ColorMatrix) -> Vec<u8> {
-    let harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("create harness");
+fn apply_premult(
+    harness: &CompositorTestHarness,
+    pipeline: &ColorMatrixPipeline,
+    w: u32,
+    h: u32,
+    source: &[u8],
+    matrix: &ColorMatrix,
+) -> Vec<u8> {
     let device = harness.device();
     let queue = harness.queue();
-
-    let pipeline = ColorMatrixPipeline::new_premultiplied(device, FORMAT);
 
     let (src_tex, src_view) = make_tex(
         device,
@@ -141,6 +145,13 @@ fn apply_premult(w: u32, h: u32, source: &[u8], matrix: &ColorMatrix) -> Vec<u8>
 const W: u32 = 64;
 const H: u32 = 16;
 
+/// Runs all premultiplied colour-matrix pass proofs on the shared `harness`.
+pub(crate) fn run_all(harness: &CompositorTestHarness) {
+    let pipeline = ColorMatrixPipeline::new_premultiplied(harness.device(), FORMAT);
+    premult_color_matrix_scales_offset_by_coverage(harness, &pipeline);
+    premult_color_matrix_no_fringe_across_alpha_edge(harness, &pipeline);
+}
+
 /// A uniform semi-transparent colour through `invert(1)` reproduces the *premultiplied*
 /// straight grade: unpremultiply → invert → re-premultiply by coverage. The input is
 /// straight `(0.75, 0.5, 0.25)` at 50% coverage — premultiplied `(96, 64, 32, 128)` —
@@ -149,11 +160,12 @@ const H: u32 = 16;
 /// shader, matrixing the premultiplied bytes directly, would instead read
 /// `~(159, 191, 223, 128)` — the offset is added at full strength, unscaled by
 /// coverage. So this pins the unpremultiply / re-premultiply round-trip.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_color_matrix_scales_offset_by_coverage() {
+fn premult_color_matrix_scales_offset_by_coverage(
+    harness: &CompositorTestHarness,
+    pipeline: &ColorMatrixPipeline,
+) {
     let src = solid(W, H, [96, 64, 32, 128]);
-    let out = apply_premult(W, H, &src, &ColorMatrix::invert(1.0));
+    let out = apply_premult(harness, pipeline, W, H, &src, &ColorMatrix::invert(1.0));
 
     for &(x, y) in &[(8u32, 8u32), (32, 4), (60, 12)] {
         let (r, g, b, a) = texel(&out, W, x, y);
@@ -174,9 +186,10 @@ fn premult_color_matrix_scales_offset_by_coverage() {
 /// `(0,0,0,0)`. The straight `fs_main` shader would turn the transparent texels into
 /// `(255,255,255,0)` — a premultiplied bright fringe that a following blur would smear
 /// into the halo. Sampled at band interiors so no bilinear tap straddles the edge.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_color_matrix_no_fringe_across_alpha_edge() {
+fn premult_color_matrix_no_fringe_across_alpha_edge(
+    harness: &CompositorTestHarness,
+    pipeline: &ColorMatrixPipeline,
+) {
     // Left half opaque white (premultiplied), right half fully transparent.
     let mut src = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -191,7 +204,7 @@ fn premult_color_matrix_no_fringe_across_alpha_edge() {
         }
     }
 
-    let out = apply_premult(W, H, &src, &ColorMatrix::invert(1.0));
+    let out = apply_premult(harness, pipeline, W, H, &src, &ColorMatrix::invert(1.0));
     let row = H / 2;
 
     // Opaque white → opaque black.

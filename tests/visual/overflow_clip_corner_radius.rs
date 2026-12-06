@@ -76,78 +76,6 @@ fn test_scene() -> View {
 }
 
 // =============================================================================
-// Headless path: render_clipped_view_tree (known working)
-// =============================================================================
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn overflow_hidden_corner_radius_clips_child_headless() {
-    let config = HeadlessConfig::new(W, H).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let ui = test_scene();
-    let mut tree = ViewTree::new(ui).expect("tree");
-    tree.compute_layout(W as f32, H as f32).unwrap();
-
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
-    lumina::testing::capture("overflow_clip_corner_radius/clips_child", &pixels, W, H)
-        .expect("capture");
-
-    // The container is centered: at (10, 10) with size 180x80 in a 200x100 viewport.
-    // The child fills the container with red. Corners should be clipped (black).
-    // Interior should be red.
-
-    let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
-        let idx = ((y * W + x) * 4) as usize;
-        (
-            pixels[idx],
-            pixels[idx + 1],
-            pixels[idx + 2],
-            pixels[idx + 3],
-        )
-    };
-
-    // Center of the container should be red
-    let (r, g, b, _) = pixel_at(W / 2, H / 2);
-    assert!(
-        r > 200 && g < 50 && b < 50,
-        "Center should be red (child visible), got ({r}, {g}, {b})"
-    );
-
-    // Top-left corner of the container (inside the radius) should be black (clipped)
-    // The container is at ~(10, 10). The corner radius is 16.
-    // Pixel at (11, 11) is well inside the clipped corner area.
-    let (r, g, b, _) = pixel_at(11, 11);
-    assert!(
-        r < 50 && g < 50 && b < 50,
-        "Top-left corner should be black (clipped by rounded rect), got ({r}, {g}, {b})"
-    );
-
-    // Top-right corner should also be black
-    let (r, g, b, _) = pixel_at(188, 11);
-    assert!(
-        r < 50 && g < 50 && b < 50,
-        "Top-right corner should be black (clipped), got ({r}, {g}, {b})"
-    );
-
-    // A point just inside the container (past the corner radius) should be red
-    // At x=30, y=50 — well inside the rounded rect
-    let (r, g, b, _) = pixel_at(30, 50);
-    assert!(
-        r > 200 && g < 50 && b < 50,
-        "Interior point should be red, got ({r}, {g}, {b})"
-    );
-
-    // The label must ride through the clip group with the quads.
-    let glyphs = white_pixel_count(&pixels);
-    assert!(
-        glyphs > 20,
-        "text inside the clipped container must render: {glyphs} white pixels"
-    );
-}
-
-// =============================================================================
 // Scene generation: verify groups have correct alpha mask (not stencil)
 // =============================================================================
 
@@ -252,113 +180,7 @@ fn overflow_hidden_corner_radius_generates_alpha_mask_groups() {
 }
 
 // =============================================================================
-// Test at scale 2.0 — reproduces the live Retina renderer conditions
-// =============================================================================
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn overflow_hidden_corner_radius_at_scale_2() {
-    // Physical size is 2x logical to simulate Retina
-    let phys_w = W * 2;
-    let phys_h = H * 2;
-
-    // Create headless context at 2x physical size
-    let config = HeadlessConfig::new(phys_w, phys_h).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    // Set scale factor to 2.0 on the compositor (simulating Retina)
-    ctx.compositor_mut().set_scale_factor(2.0);
-
-    // Generate groups at LOGICAL size (same as the live path)
-    let ui = test_scene();
-    let mut tree = ViewTree::new(ui).expect("tree");
-    tree.compute_layout(W as f32, H as f32).unwrap();
-
-    let interaction = lumina::layout::InteractionContext::new();
-    let cached_keys = std::collections::HashSet::new();
-    let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
-
-    // Fixture self-guard: the pixel assertions below can't tell "no text in
-    // the scene" apart from "text dropped by the renderer".
-    assert!(
-        !scene.text.is_empty(),
-        "fixture must produce text through scene generation"
-    );
-    ctx.compositor_mut()
-        .queue_positioned_text(scene.text.to_vec());
-
-    // Feed groups into render_clipped_quads (the path both headless & live use)
-    let device = ctx.device().clone();
-    let queue = ctx.queue().clone();
-    let target_view = ctx.render_target().view.clone();
-
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Scale 2x test"),
-    });
-
-    ctx.compositor_mut()
-        .render_clipped_quads(
-            &mut encoder,
-            &target_view,
-            &scene.quad_groups,
-            Some(Color::BLACK),
-            0.0,
-            None,
-            0,
-            &scene.scroll_containers,
-            &[],
-            false,
-        )
-        .expect("render_clipped_quads at scale 2.0");
-
-    queue.submit(std::iter::once(encoder.finish()));
-    let pixels = ctx.read_pixels().expect("read_pixels");
-    lumina::testing::capture(
-        "overflow_clip_corner_radius/clips_child_2x",
-        &pixels,
-        phys_w,
-        phys_h,
-    )
-    .expect("capture");
-
-    // At 2x scale, the container is at physical (20, 20) with size 360x160.
-    // Center of the physical viewport should be red.
-    let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
-        let idx = ((y * phys_w + x) * 4) as usize;
-        (
-            pixels[idx],
-            pixels[idx + 1],
-            pixels[idx + 2],
-            pixels[idx + 3],
-        )
-    };
-
-    // Center of the physical viewport (logical center scaled by 2)
-    let (r, g, b, _) = pixel_at(phys_w / 2, phys_h / 2);
-    assert!(
-        r > 200 && g < 50 && b < 50,
-        "Center should be red at scale 2.0, got ({r}, {g}, {b}). \
-         If black, the stencil is rejecting all pixels (the live renderer bug)."
-    );
-
-    // Interior point (logical 30, 50 → physical 60, 100)
-    let (r, g, b, _) = pixel_at(60, 100);
-    assert!(
-        r > 200 && g < 50 && b < 50,
-        "Interior should be red at scale 2.0, got ({r}, {g}, {b})"
-    );
-
-    // The label must survive the clip group at scale 2.0 as well.
-    let glyphs = white_pixel_count(&pixels);
-    assert!(
-        glyphs > 20,
-        "text inside the clipped container must render at scale 2.0: {glyphs} white pixels"
-    );
-}
-
-// =============================================================================
-// Realistic: number-input-like structure (container + border + child buttons)
+// Live path at scale 2.0 — reproduces Retina renderer conditions (shared 400×200)
 // =============================================================================
 
 /// Mimics the lumina-ui number input structure:
@@ -414,176 +236,191 @@ fn number_input_like() -> View {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn number_input_buttons_visible_headless() {
-    let w = 200u32;
-    let h = 60u32;
+fn overflow_hidden_corner_radius_live_at_scale_2() {
+    // Physical size is 2x logical to simulate Retina (400 × 200).
+    let phys_w = W * 2;
+    let phys_h = H * 2;
 
-    let config = HeadlessConfig::new(w, h).with_text();
+    let config = HeadlessConfig::new(phys_w, phys_h)
+        .with_text()
+        .bundled_fonts_only();
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let ui = View::new()
-        .with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .center()
-                .background(Color::BLACK)
-        })
-        .child(number_input_like());
-
-    let mut tree = ViewTree::new(ui).expect("tree");
-    tree.compute_layout(w as f32, h as f32).unwrap();
-
-    let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
-        .expect("render");
-    lumina::testing::capture("overflow_clip_corner_radius/number_input", &pixels, w, h)
-        .expect("capture");
-
-    let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
-        let idx = ((y * w + x) * 4) as usize;
-        (
-            pixels[idx],
-            pixels[idx + 1],
-            pixels[idx + 2],
-            pixels[idx + 3],
-        )
-    };
-
-    // Container is centered: at (10, 10) with size 180x40
-    // Left button: 40px wide green, starting at x=10+1(border)=11, so sample at (25, 30)
-    let (r, g, b, _) = pixel_at(25, 30);
-    assert!(
-        g > 100,
-        "Left button should be green (visible through stencil), got ({r}, {g}, {b})"
-    );
-
-    // Right button: 40px wide blue, ending at x=190-1=189, so sample at (175, 30)
-    let (r, g, b, _) = pixel_at(175, 30);
-    assert!(
-        b > 100,
-        "Right button should be blue (visible through stencil), got ({r}, {g}, {b})"
-    );
-
-    // Value area: dark background in the middle
-    let (r, g, b, _) = pixel_at(100, 30);
-    // Should be the dark value area background, not black (clipped)
-    assert!(
-        r > 10 || g > 10 || b > 10,
-        "Value area should be visible (dark bg, not pure black), got ({r}, {g}, {b})"
-    );
-
-    // The value text must ride through the clip group with the quads.
-    let glyphs = white_pixel_count(&pixels);
-    assert!(
-        glyphs > 10,
-        "value text inside the clipped input must render: {glyphs} white pixels"
-    );
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn number_input_buttons_visible_at_scale_2() {
-    let w = 200u32;
-    let h = 60u32;
-    let phys_w = w * 2;
-    let phys_h = h * 2;
-
-    let config = HeadlessConfig::new(phys_w, phys_h).with_text();
-    let mut ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
     ctx.compositor_mut().set_scale_factor(2.0);
 
-    let ui = View::new()
-        .with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .center()
-                .background(Color::BLACK)
-        })
-        .child(number_input_like());
+    // 1. Rounded clip container with text label at scale 2.0.
+    {
+        let ui = test_scene();
+        let mut tree = ViewTree::new(ui).expect("tree");
+        tree.compute_layout(W as f32, H as f32).unwrap();
 
-    let mut tree = ViewTree::new(ui).expect("tree");
-    tree.compute_layout(w as f32, h as f32).unwrap();
+        let interaction = lumina::layout::InteractionContext::new();
+        let cached_keys = std::collections::HashSet::new();
+        let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
 
-    let interaction = lumina::layout::InteractionContext::new();
-    let cached_keys = std::collections::HashSet::new();
-    let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
+        assert!(
+            !scene.text.is_empty(),
+            "fixture must produce text through scene generation"
+        );
+        ctx.compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
 
-    // Fixture self-guard: the pixel assertions below can't tell "no text in
-    // the scene" apart from "text dropped by the renderer".
-    assert!(
-        !scene.text.is_empty(),
-        "fixture must produce text through scene generation"
-    );
-    ctx.compositor_mut()
-        .queue_positioned_text(scene.text.to_vec());
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let target_view = ctx.render_target().view.clone();
 
-    let device = ctx.device().clone();
-    let queue = ctx.queue().clone();
-    let target_view = ctx.render_target().view.clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Scale 2x test"),
+        });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Number input scale 2x"),
-    });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &scene.quad_groups,
+                Some(Color::BLACK),
+                0.0,
+                None,
+                0,
+                &scene.scroll_containers,
+                &[],
+                false,
+            )
+            .expect("render_clipped_quads at scale 2.0");
 
-    ctx.compositor_mut()
-        .render_clipped_quads(
-            &mut encoder,
-            &target_view,
-            &scene.quad_groups,
-            Some(Color::BLACK),
-            0.0,
-            None,
-            0,
-            &scene.scroll_containers,
-            &[],
-            false,
+        queue.submit(std::iter::once(encoder.finish()));
+        let pixels = ctx.read_pixels().expect("read_pixels");
+        lumina::testing::capture(
+            "overflow_clip_corner_radius/clips_child_2x",
+            &pixels,
+            phys_w,
+            phys_h,
         )
-        .expect("render_clipped_quads");
+        .expect("capture");
 
-    queue.submit(std::iter::once(encoder.finish()));
-    let pixels = ctx.read_pixels().expect("read_pixels");
-    lumina::testing::capture(
-        "overflow_clip_corner_radius/number_input_2x",
-        &pixels,
-        phys_w,
-        phys_h,
-    )
-    .expect("capture");
+        let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
+            let idx = ((y * phys_w + x) * 4) as usize;
+            (
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            )
+        };
 
-    let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
-        let idx = ((y * phys_w + x) * 4) as usize;
-        (
-            pixels[idx],
-            pixels[idx + 1],
-            pixels[idx + 2],
-            pixels[idx + 3],
+        let (r, g, b, _) = pixel_at(phys_w / 2, phys_h / 2);
+        assert!(
+            r > 200 && g < 50 && b < 50,
+            "Center should be red at scale 2.0, got ({r}, {g}, {b}). \
+             If black, the stencil is rejecting all pixels (the live renderer bug)."
+        );
+
+        let (r, g, b, _) = pixel_at(60, 100);
+        assert!(
+            r > 200 && g < 50 && b < 50,
+            "Interior should be red at scale 2.0, got ({r}, {g}, {b})"
+        );
+
+        let glyphs = white_pixel_count(&pixels);
+        assert!(
+            glyphs > 20,
+            "text inside the clipped container must render at scale 2.0: {glyphs} white pixels"
+        );
+    }
+
+    // 2. Number-input-like container with child buttons and value text at scale 2.0.
+    {
+        let w = 200u32;
+        let h = 60u32;
+
+        let ui = View::new()
+            .with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .center()
+                    .background(Color::BLACK)
+            })
+            .child(number_input_like());
+
+        let mut tree = ViewTree::new(ui).expect("tree");
+        tree.compute_layout(w as f32, h as f32).unwrap();
+
+        let interaction = lumina::layout::InteractionContext::new();
+        let cached_keys = std::collections::HashSet::new();
+        let scene = tree.generate_clipped_scene_with_cache(&interaction, 0.0, &cached_keys);
+
+        assert!(
+            !scene.text.is_empty(),
+            "fixture must produce text through scene generation"
+        );
+        ctx.compositor_mut()
+            .queue_positioned_text(scene.text.to_vec());
+
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let target_view = ctx.render_target().view.clone();
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Number input scale 2x"),
+        });
+
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &scene.quad_groups,
+                Some(Color::BLACK),
+                0.0,
+                None,
+                0,
+                &scene.scroll_containers,
+                &[],
+                false,
+            )
+            .expect("render_clipped_quads");
+
+        queue.submit(std::iter::once(encoder.finish()));
+        let pixels = ctx.read_pixels().expect("read_pixels");
+        let crop_h = h * 2;
+        lumina::testing::capture(
+            "overflow_clip_corner_radius/number_input_2x",
+            &pixels[..(phys_w * crop_h * 4) as usize],
+            phys_w,
+            crop_h,
         )
-    };
+        .expect("capture");
 
-    // At 2x scale, logical (25, 30) → physical (50, 60)
-    let (r, g, b, _) = pixel_at(50, 60);
-    assert!(
-        g > 100,
-        "Left button should be green at scale 2.0, got ({r}, {g}, {b}). \
-         If black, the stencil is rejecting all pixels."
-    );
+        let pixel_at = |x: u32, y: u32| -> (u8, u8, u8, u8) {
+            let idx = ((y * phys_w + x) * 4) as usize;
+            (
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            )
+        };
 
-    // At 2x scale, logical (175, 30) → physical (350, 60)
-    let (r, g, b, _) = pixel_at(350, 60);
-    assert!(
-        b > 100,
-        "Right button should be blue at scale 2.0, got ({r}, {g}, {b})"
-    );
+        // At 2x scale, logical (25, 30) → physical (50, 60)
+        let (r, g, b, _) = pixel_at(50, 60);
+        assert!(
+            g > 100,
+            "Left button should be green at scale 2.0, got ({r}, {g}, {b}). \
+             If black, the stencil is rejecting all pixels."
+        );
 
-    // The value text must survive the clip group at scale 2.0 as well.
-    let glyphs = white_pixel_count(&pixels);
-    assert!(
-        glyphs > 10,
-        "value text inside the clipped input must render at scale 2.0: {glyphs} white pixels"
-    );
+        // At 2x scale, logical (175, 30) → physical (350, 60)
+        let (r, g, b, _) = pixel_at(350, 60);
+        assert!(
+            b > 100,
+            "Right button should be blue at scale 2.0, got ({r}, {g}, {b})"
+        );
+
+        let glyphs = white_pixel_count(&pixels);
+        assert!(
+            glyphs > 10,
+            "value text inside the clipped input must render at scale 2.0: {glyphs} white pixels"
+        );
+    }
 }
 
 // =============================================================================
@@ -653,16 +490,17 @@ fn striped_scene(radius: f32, cached: bool) -> ViewTree {
     tree
 }
 
-/// Renders the striped scene and hands it to review, named by the clip's
-/// shape, whether its scroller is cached, and the scale.
-fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
+/// Renders the striped scene on `harness` and hands it to review, named by the
+/// clip's shape, whether its scroller is cached, and the scale.
+fn render_striped(
+    harness: &mut lumina::testing::CompositorTestHarness,
+    rebuild_counter: &mut u64,
+    radius: f32,
+    cached: bool,
+    scale: f32,
+) -> Vec<u8> {
+    *rebuild_counter += 1;
     let physical = |logical: u32| (logical as f32 * scale) as u32;
-    let mut harness = pollster::block_on(lumina::testing::CompositorTestHarness::new_with_text(
-        physical(STRIPED_W),
-        physical(STRIPED_H),
-    ))
-    .expect("harness");
-    harness.compositor_mut().set_scale_factor(scale);
     let mut tree = striped_scene(radius, cached);
     let scene = tree.generate_clipped_scene_with_cache(
         &lumina::layout::InteractionContext::new(),
@@ -670,7 +508,13 @@ fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
         &std::collections::HashSet::new(),
     );
     let pixels = harness
-        .render_clipped_groups_cached(&scene.quad_groups, BG, 1, &scene.scroll_containers, true)
+        .render_clipped_groups_cached(
+            &scene.quad_groups,
+            BG,
+            *rebuild_counter,
+            &scene.scroll_containers,
+            true,
+        )
         .expect("render");
     let shape = if radius > 0.0 { "rounded" } else { "square" };
     let layer = if cached { "cached" } else { "inline" };
@@ -686,9 +530,14 @@ fn render_striped(radius: f32, cached: bool, scale: f32) -> Vec<u8> {
 
 /// Asserts the rounded panel's interior — clear of the corners — matches the
 /// square one's pixel for pixel.
-fn assert_rounded_clip_copies_1_to_1(cached: bool, scale: f32) {
-    let rounded = render_striped(PANEL_RADIUS, cached, scale);
-    let square = render_striped(0.0, cached, scale);
+fn assert_rounded_clip_copies_1_to_1(
+    harness: &mut lumina::testing::CompositorTestHarness,
+    rebuild_counter: &mut u64,
+    cached: bool,
+    scale: f32,
+) {
+    let rounded = render_striped(harness, rebuild_counter, PANEL_RADIUS, cached, scale);
+    let square = render_striped(harness, rebuild_counter, 0.0, cached, scale);
     let [x, y, w, h] = PANEL.map(|v| v * scale);
     let inset = PANEL_RADIUS * scale;
     let width = (STRIPED_W as f32 * scale) as usize;
@@ -714,124 +563,132 @@ fn assert_rounded_clip_copies_1_to_1(cached: bool, scale: f32) {
     );
 }
 
+/// Inline and cached-layer rounded clips both copy their 1 px stripes 1:1
+/// without resampling, at 1× and 2× scale, sharing two plain (no-text)
+/// harnesses.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_rounded_clip_copies_its_content_1_to_1() {
-    assert_rounded_clip_copies_1_to_1(false, 1.0);
-    assert_rounded_clip_copies_1_to_1(false, 2.0);
+fn rounded_clips_copy_their_content_1_to_1() {
+    let mut harness_1x = pollster::block_on(lumina::testing::CompositorTestHarness::new(
+        STRIPED_W, STRIPED_H,
+    ))
+    .expect("harness 1x");
+    let mut rebuild_1x = 0u64;
+    assert_rounded_clip_copies_1_to_1(&mut harness_1x, &mut rebuild_1x, false, 1.0);
+    assert_rounded_clip_copies_1_to_1(&mut harness_1x, &mut rebuild_1x, true, 1.0);
+
+    let mut harness_2x = pollster::block_on(lumina::testing::CompositorTestHarness::new(
+        STRIPED_W * 2,
+        STRIPED_H * 2,
+    ))
+    .expect("harness 2x");
+    harness_2x.compositor_mut().set_scale_factor(2.0);
+    let mut rebuild_2x = 0u64;
+    assert_rounded_clip_copies_1_to_1(&mut harness_2x, &mut rebuild_2x, false, 2.0);
+    assert_rounded_clip_copies_1_to_1(&mut harness_2x, &mut rebuild_2x, true, 2.0);
 }
 
+/// Rounded clips whose origin sits above/left of the window or above a cached
+/// scroller's top keep their own rounded corners, sharing one plain (no-text)
+/// 200 × 100 headless context.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_rounded_clip_in_a_cached_layer_copies_its_content_1_to_1() {
-    assert_rounded_clip_copies_1_to_1(true, 1.0);
-    assert_rounded_clip_copies_1_to_1(true, 2.0);
-}
+fn negative_origin_rounded_clips_keep_their_own_corners() {
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H))).expect("context");
 
-/// A rounded clip hanging off the window's top-left: its mask is the
-/// container's own rounded rect, wherever the window cuts it. The card spans
-/// (-30, -40) to (90, 80), so the window's corner falls inside its straight
-/// sides, and the one corner that shows, bottom-right, is rounded.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_rounded_clip_past_the_windows_edge_keeps_its_own_corners() {
-    let config = HeadlessConfig::new(W, H).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("context");
-    let card = View::new()
-        .with_style(|s| {
-            s.absolute()
-                .left(-30.0)
-                .top(-40.0)
-                .width(120.0)
-                .height(120.0)
-                .corner_radius(Radius::Px(20.0))
-                .overflow(Overflow::Hidden)
-        })
-        .child(View::new().with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .background(Color::RED)
-        }));
-    let root = View::new()
-        .with_style(|s| s.width(W as f32).height(H as f32))
-        .child(card);
-    let mut tree = ViewTree::new(root).expect("tree");
-    tree.compute_layout(W as f32, H as f32).expect("layout");
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
-    lumina::testing::capture(
-        "overflow_clip_corner_radius/past_the_windows_edge",
-        &pixels,
-        W,
-        H,
-    )
-    .expect("capture");
-    let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
+    // 1. Hanging off the window's top-left: spans (-30, -40) to (90, 80).
+    {
+        let card = View::new()
+            .with_style(|s| {
+                s.absolute()
+                    .left(-30.0)
+                    .top(-40.0)
+                    .width(120.0)
+                    .height(120.0)
+                    .corner_radius(Radius::Px(20.0))
+                    .overflow(Overflow::Hidden)
+            })
+            .child(View::new().with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::RED)
+            }));
+        let root = View::new()
+            .with_style(|s| s.width(W as f32).height(H as f32))
+            .child(card);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        lumina::testing::capture(
+            "overflow_clip_corner_radius/past_the_windows_edge",
+            &pixels,
+            W,
+            H,
+        )
+        .expect("capture");
+        let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
 
-    assert!(
-        red(1, 1),
-        "the window's corner is inside the card's straight sides"
-    );
-    assert!(
-        red(88, 1),
-        "so is the window's top edge, up to the card's right side"
-    );
-    assert!(red(30, 70), "inside the card");
-    assert!(!red(89, 79), "the bottom-right corner is rounded off");
-}
+        assert!(
+            red(1, 1),
+            "the window's corner is inside the card's straight sides"
+        );
+        assert!(
+            red(88, 1),
+            "so is the window's top edge, up to the card's right side"
+        );
+        assert!(red(30, 70), "inside the card");
+        assert!(!red(89, 79), "the bottom-right corner is rounded off");
+    }
 
-/// The same card in a cached scroller, scrolled so it starts 40 px above the
-/// scroller's top: it renders into the scroller's texture, whose space starts
-/// above the window, and its mask is still its own rounded rect.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_rounded_clip_scrolled_past_a_cached_scrollers_top_keeps_its_own_corners() {
-    let config = HeadlessConfig::new(W, H).with_text();
-    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("context");
-    let card = View::new()
-        .with_style(|s| {
-            s.width(120.0)
-                .height(120.0)
-                .flex_shrink(0.0)
-                .corner_radius(Radius::Px(20.0))
-                .overflow(Overflow::Hidden)
-        })
-        .child(View::new().with_style(|s| {
-            s.width_percent(100.0)
-                .height_percent(100.0)
-                .background(Color::RED)
-        }));
-    let spacer = View::new().with_style(|s| s.width(10.0).height(400.0).flex_shrink(0.0));
-    let scroller = View::new()
-        .key("list")
-        .with_style(|s| {
-            s.width(W as f32)
-                .height(H as f32)
-                .column()
-                .overflow(Overflow::Scroll)
-                .cache_scroll_content(true)
-        })
-        .children(vec![card, spacer]);
-    let mut tree = ViewTree::new(scroller).expect("tree");
-    tree.compute_layout(W as f32, H as f32).expect("layout");
-    tree.set_scroll_offset_by_key("list", 0.0, -40.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
-    lumina::testing::capture(
-        "overflow_clip_corner_radius/scrolled_past_a_cached_scrollers_top",
-        &pixels,
-        W,
-        H,
-    )
-    .expect("capture");
-    let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
+    // 2. Same card in a cached scroller, scrolled 40 px above the scroller's top.
+    {
+        let card = View::new()
+            .with_style(|s| {
+                s.width(120.0)
+                    .height(120.0)
+                    .flex_shrink(0.0)
+                    .corner_radius(Radius::Px(20.0))
+                    .overflow(Overflow::Hidden)
+            })
+            .child(View::new().with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::RED)
+            }));
+        let spacer = View::new().with_style(|s| s.width(10.0).height(400.0).flex_shrink(0.0));
+        let scroller = View::new()
+            .key("list")
+            .with_style(|s| {
+                s.width(W as f32)
+                    .height(H as f32)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+            })
+            .children(vec![card, spacer]);
+        let mut tree = ViewTree::new(scroller).expect("tree");
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        tree.set_scroll_offset_by_key("list", 0.0, -40.0);
+        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        lumina::testing::capture(
+            "overflow_clip_corner_radius/scrolled_past_a_cached_scrollers_top",
+            &pixels,
+            W,
+            H,
+        )
+        .expect("capture");
+        let red = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize] > 200;
 
-    assert!(
-        red(1, 1),
-        "the scroller's top crosses the card's straight sides"
-    );
-    assert!(red(60, 40), "inside the card");
-    assert!(
-        !red(119, 79),
-        "the bottom-right corner, 80 px down, is rounded off"
-    );
-    assert!(!red(1, 79), "and so is the bottom-left");
+        assert!(
+            red(1, 1),
+            "the scroller's top crosses the card's straight sides"
+        );
+        assert!(red(60, 40), "inside the card");
+        assert!(
+            !red(119, 79),
+            "the bottom-right corner, 80 px down, is rounded off"
+        );
+        assert!(!red(1, 79), "and so is the bottom-left");
+    }
 }

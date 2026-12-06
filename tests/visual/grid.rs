@@ -82,6 +82,57 @@ impl Placed {
     }
 }
 
+/// Lays `root` out with bundled-font text measurement on CPU, asserts each of
+/// `cards` sits at its rect, and asserts scene generation emits a matching quad
+/// and in-bounds label for every card without touching the GPU.
+fn assert_grid_layout(name: &str, (width, height): (u32, u32), root: View, cards: &[Placed]) {
+    let mut tree = ViewTree::new(root).expect("tree");
+    let mut text_renderer = lumina::text::TextRenderer::new_bundled();
+    tree.compute_layout_with_text(width as f32, height as f32, &mut text_renderer)
+        .expect("layout");
+    for card in cards {
+        let (_, bounds) = tree.view_by_key(card.label).expect("a keyed card");
+        let got = [bounds.x, bounds.y, bounds.width, bounds.height];
+        assert!(
+            got.iter().zip(card.rect).all(|(a, b)| (a - b).abs() < 1e-3),
+            "{name}: {} is laid out at {got:?}, not {:?}",
+            card.label,
+            card.rect
+        );
+    }
+
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+    let quads: Vec<[f32; 4]> = scene
+        .quad_groups
+        .iter()
+        .flat_map(|g| &g.quads)
+        .map(|q| [q.position[0], q.position[1], q.size[0], q.size[1]])
+        .collect();
+    for card in cards {
+        assert!(
+            quads
+                .iter()
+                .any(|q| q.iter().zip(card.rect).all(|(a, b)| (a - b).abs() < 1e-3)),
+            "{name}: {} has no quad at {:?} in scene (quads: {quads:?})",
+            card.label,
+            card.rect
+        );
+        let text = scene
+            .text
+            .iter()
+            .find(|text| text.text == card.label)
+            .unwrap_or_else(|| panic!("{name}: {} has no label in the scene", card.label));
+        let label = [text.x, text.y, text.width, text.height];
+        let [lx, ly, lw, lh] = label;
+        let [cx, cy, cw, ch] = card.rect;
+        assert!(
+            lx >= cx + PADDING && ly >= cy && lx + lw <= cx + cw && ly + lh <= cy + ch,
+            "{name}: {}'s label {label:?} lies on its card, past its leading padding",
+            card.label
+        );
+    }
+}
+
 /// Lays `root` out in a `width × height` frame, asserts each of `cards` sits
 /// at its rect, renders the tree, and asserts the render shows the cards
 /// there with their labels.
@@ -229,9 +280,8 @@ fn auto_fill_cards(columns: usize, grid_width: f32) -> Vec<Placed> {
 
 /// Wide container: 488px of grid width fits three 140 px columns, 2 rows.
 #[test]
-#[ignore = "requires GPU backend"]
 fn auto_fill_fits_three_columns_in_a_wide_grid() {
-    assert_grid(
+    assert_grid_layout(
         "auto_fill_wide",
         (520, 260),
         canvas(520.0, 260.0, auto_fill_card_grid()),
@@ -243,9 +293,8 @@ fn auto_fill_fits_three_columns_in_a_wide_grid() {
 /// Paired with the wide grid this is the motivating story: the column count
 /// comes from the container's laid-out width.
 #[test]
-#[ignore = "requires GPU backend"]
 fn auto_fill_fits_two_columns_in_a_narrow_grid() {
-    assert_grid(
+    assert_grid_layout(
         "auto_fill_narrow",
         (360, 360),
         canvas(360.0, 360.0, auto_fill_card_grid()),
@@ -256,7 +305,6 @@ fn auto_fill_fits_two_columns_in_a_narrow_grid() {
 /// A featured card spans two of three equal columns, and the rest flow
 /// after it.
 #[test]
-#[ignore = "requires GPU backend"]
 fn a_card_spans_two_of_three_columns() {
     let featured = card("Featured", PALETTE[3]).with_style(|s| s.grid_column_span(2));
     let grid = View::new()
@@ -273,7 +321,7 @@ fn a_card_spans_two_of_three_columns() {
     let column = (488.0 - 24.0) / 3.0;
     let x = |k: f32| 16.0 + (column + 12.0) * k;
     let placed = Placed::new;
-    assert_grid(
+    assert_grid_layout(
         "column_span",
         (520, 260),
         canvas(520.0, 260.0, grid),
@@ -332,7 +380,6 @@ fn a_dashboard_template_places_header_and_panes() {
 /// Column auto-flow: two fr rows fill top to bottom, then implicit 110px
 /// columns to the right.
 #[test]
-#[ignore = "requires GPU backend"]
 fn column_auto_flow_fills_rows_then_columns() {
     let labels = ["A", "B", "C", "D", "E", "F"];
     let mut grid = View::new().with_style(|s| {
@@ -356,7 +403,7 @@ fn column_auto_flow_fills_rows_then_columns() {
             Placed::new(label, color, [x, y, 110.0, row])
         })
         .collect();
-    assert_grid(
+    assert_grid_layout(
         "auto_flow_column",
         (520, 260),
         canvas(520.0, 260.0, grid),

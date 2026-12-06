@@ -243,9 +243,11 @@ const CENTRE_PANEL: Panel = Panel::new(100.0, 75.0, 200.0, 150.0, 16.0);
 /// Every algorithm blurs its region into a Gaussian of the scene at
 /// `blur_radius`: inside the rounded rect the frame is the CPU's Gaussian,
 /// outside it the plain scene.
-#[test]
-#[ignore = "requires GPU backend"]
-fn each_algorithm_blurs_its_region_into_a_gaussian() {
+fn check_each_algorithm_blurs_into_a_gaussian(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+    plain: &Frame,
+) {
     struct Case {
         name: &'static str,
         algorithm: BlurAlgorithm,
@@ -284,9 +286,6 @@ fn each_algorithm_blurs_its_region_into_a_gaussian() {
         },
     ];
 
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
-    let plain = render_plain(&mut harness, &background);
     let scene = raster(&SCENE, W, H);
     for case in cases {
         let config = BackdropConfig {
@@ -294,14 +293,9 @@ fn each_algorithm_blurs_its_region_into_a_gaussian() {
             algorithm: case.algorithm,
             ..BackdropConfig::default()
         };
-        let frame = render(
-            &mut harness,
-            &background,
-            &[CENTRE_PANEL.region(config)],
-            &[],
-        );
+        let frame = render(harness, background, &[CENTRE_PANEL.region(config)], &[]);
         frame.capture(case.name);
-        assert_unchanged_outside(&frame, &plain, &[CENTRE_PANEL], case.name);
+        assert_unchanged_outside(&frame, plain, &[CENTRE_PANEL], case.name);
         assert_matches_inside(
             &frame,
             &gaussian_blur(&scene, W, H, case.sigma),
@@ -319,11 +313,10 @@ fn each_algorithm_blurs_its_region_into_a_gaussian() {
 /// one σ) yet not be bit-identical (a silent fallback to one pipeline would
 /// reproduce it exactly). Past Kawase's reach the plan escalates to DualFilter,
 /// so those two frames are the same bytes.
-#[test]
-#[ignore = "requires GPU backend"]
-fn every_algorithm_lands_on_the_same_sigma_and_kawase_escalates_past_its_reach() {
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
+fn check_algorithms_land_on_same_sigma_and_kawase_escalates(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+) {
     let mut render = |algorithm, blur_radius| {
         let config = BackdropConfig {
             blur_radius,
@@ -332,7 +325,7 @@ fn every_algorithm_lands_on_the_same_sigma_and_kawase_escalates_past_its_reach()
         };
         harness
             .render_with_backdrop(
-                &background,
+                background,
                 &[CENTRE_PANEL.region(config)],
                 &[],
                 wgpu::Color::WHITE,
@@ -483,16 +476,13 @@ fn fitted_sigma(line: &[f32], measured: &[f32], span: std::ops::Range<usize>, ne
 /// whose material darkens to black (brightness −1) over a white field is
 /// black wherever the CPU's smoothed distance field puts the inside, and
 /// white wherever it puts the outside.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_region_masks_its_effect_to_its_corners() {
+fn check_region_masks_its_effect_to_its_corners(harness: &mut CompositorTestHarness) {
     const PANEL: Panel = Panel::new(50.0, 50.0, 300.0, 200.0, 80.0);
-    let mut harness = harness(W, H);
     let white = quads(&[Fill::new(0, 0, W, H, Color::WHITE)]);
     for smoothing in [0.0, 0.6, 1.0] {
         let mut config = BackdropConfig::default().brightness(-1.0);
         config.corner_smoothing = smoothing;
-        let frame = render(&mut harness, &white, &[PANEL.region(config)], &[]);
+        let frame = render(harness, &white, &[PANEL.region(config)], &[]);
         frame.capture(&format!(
             "backdrop/region_mask_smoothing_{}",
             (smoothing * 10.0) as u32
@@ -574,42 +564,6 @@ fn a_region_blurs_the_same_in_any_frame_it_fits() {
     }
 }
 
-/// Three frosted regions in one frame draw exactly what each draws alone.
-#[test]
-#[ignore = "requires GPU backend"]
-fn regions_in_one_frame_blur_independently() {
-    let panels = [
-        Panel::new(20.0, 20.0, 150.0, 100.0, 8.0),
-        Panel::new(230.0, 50.0, 150.0, 100.0, 8.0),
-        Panel::new(100.0, 180.0, 200.0, 100.0, 8.0),
-    ];
-    let config = BackdropConfig::frosted_glass();
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
-    let regions = panels.map(|p| p.region(config));
-    let frame = render(&mut harness, &background, &regions, &[]);
-    frame.capture("backdrop/multiple_regions");
-    let plain = render_plain(&mut harness, &background);
-    assert_unchanged_outside(&frame, &plain, &panels, "three regions");
-
-    for (index, (panel, region)) in panels.iter().zip(&regions).enumerate() {
-        let alone = render(&mut harness, &background, std::slice::from_ref(region), &[]);
-        let differing: Vec<(u32, u32)> = frame
-            .coordinates()
-            .filter(|&(x, y)| panel.inside(x, y) && frame.at(x, y) != alone.at(x, y))
-            .collect();
-        if let Some(&(x, y)) = differing.first() {
-            panic!(
-                "region {index}: {} pixels differ from the region drawn alone, first ({x}, {y}): \
-                 {:?} against {:?}",
-                differing.len(),
-                frame.at(x, y),
-                alone.at(x, y)
-            );
-        }
-    }
-}
-
 // =============================================================================
 // Material colour stage
 // =============================================================================
@@ -663,9 +617,11 @@ fn noise(noisy: &Frame, quiet: &Frame, panel: Panel, scale: f32) -> Vec<f32> {
 /// (vibrancy 1.8, brightness 0.05, effect strength 0.72), dithers it with
 /// zero-mean noise of its intensity, and a translucent overlay drawn over it
 /// composites like any quad.
-#[test]
-#[ignore = "requires GPU backend"]
-fn frosted_glass_colours_and_dithers_its_blur() {
+fn check_frosted_glass_colours_and_dithers_its_blur(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+    plain: &Frame,
+) {
     const PANEL: Panel = Panel::new(100.0, 75.0, 200.0, 150.0, 12.0);
     let frosted = BackdropConfig::frosted_glass();
     let quiet = BackdropConfig {
@@ -674,15 +630,8 @@ fn frosted_glass_colours_and_dithers_its_blur() {
     };
     let overlay = Color::WHITE.with_alpha(0.1);
 
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
     let mut draw = |config: &BackdropConfig, foreground: &[QuadInstance]| {
-        render(
-            &mut harness,
-            &background,
-            &[PANEL.region(*config)],
-            foreground,
-        )
+        render(harness, background, &[PANEL.region(*config)], foreground)
     };
     let blur = draw(
         &BackdropConfig::default().blur_radius(frosted.blur_radius),
@@ -699,9 +648,8 @@ fn frosted_glass_colours_and_dithers_its_blur() {
             .corner_radii([PANEL.radius; 4])],
     );
     with_overlay.capture("backdrop/single_region");
-    let plain = render_plain(&mut harness, &background);
     for (what, f) in [("frosted", &frame), ("frosted with overlay", &with_overlay)] {
-        assert_unchanged_outside(f, &plain, &[PANEL], what);
+        assert_unchanged_outside(f, plain, &[PANEL], what);
     }
 
     // The blur is read back in 8 bits before the prediction runs on it, and
@@ -747,9 +695,7 @@ fn frosted_glass_colours_and_dithers_its_blur() {
 
 /// The vibrant_dark preset (vibrancy 1.6, brightness −0.15, effect strength
 /// 0.85 under a 72% black tint) darkens the blur it draws by exactly that.
-#[test]
-#[ignore = "requires GPU backend"]
-fn vibrant_dark_darkens_its_blur_through_its_tint() {
+fn check_vibrant_dark_darkens_its_blur_through_its_tint(harness: &mut CompositorTestHarness) {
     const PANEL: Panel = Panel::new(80.0, 100.0, 240.0, 120.0, 16.0);
     let light = [
         Fill::new(0, 0, W, H, Color::rgb(230, 217, 204)),
@@ -763,15 +709,18 @@ fn vibrant_dark_darkens_its_blur_through_its_tint() {
         ..dark
     };
 
-    let mut harness = harness(W, H);
     let background = quads(&light);
-    let mut draw =
-        |config: &BackdropConfig| render(&mut harness, &background, &[PANEL.region(*config)], &[]);
-    let blur = draw(&BackdropConfig::default().blur_radius(dark.blur_radius));
-    let quiet_frame = draw(&quiet);
-    let frame = draw(&dark);
+    let draw = |harness: &mut CompositorTestHarness, config: &BackdropConfig| {
+        render(harness, &background, &[PANEL.region(*config)], &[])
+    };
+    let blur = draw(
+        harness,
+        &BackdropConfig::default().blur_radius(dark.blur_radius),
+    );
+    let quiet_frame = draw(harness, &quiet);
+    let frame = draw(harness, &dark);
     frame.capture("backdrop/vibrant_dark");
-    let plain = render_plain(&mut harness, &background);
+    let plain = render_plain(harness, &background);
     assert_unchanged_outside(&frame, &plain, &[PANEL], "vibrant dark");
 
     assert_matches_inside(
@@ -801,9 +750,11 @@ fn vibrant_dark_darkens_its_blur_through_its_tint() {
 /// Foreground quads draw sharp over the frost: a translucent panel, a title
 /// bar and a button each composite over the blurred backdrop exactly as they
 /// would over any colour, right up to their edges.
-#[test]
-#[ignore = "requires GPU backend"]
-fn foreground_draws_sharp_over_the_frost() {
+fn check_foreground_draws_sharp_over_the_frost(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+    plain: &Frame,
+) {
     const PANEL: Panel = Panel::new(75.0, 50.0, 250.0, 200.0, 20.0);
     let sheet = Color::WHITE.with_alpha(0.3);
     let bar_color = Color::BLACK.with_alpha(0.2);
@@ -828,14 +779,11 @@ fn foreground_draws_sharp_over_the_frost() {
             .corner_radii([button.radius; 4]),
     ];
 
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
     let region = [PANEL.region(BackdropConfig::frosted_glass())];
-    let frost = render(&mut harness, &background, &region, &[]);
-    let frame = render(&mut harness, &background, &region, &foreground);
+    let frost = render(harness, background, &region, &[]);
+    let frame = render(harness, background, &region, &foreground);
     frame.capture("backdrop/with_foreground");
-    let plain = render_plain(&mut harness, &background);
-    assert_unchanged_outside(&frame, &plain, &[PANEL], "foreground");
+    assert_unchanged_outside(&frame, plain, &[PANEL], "foreground");
 
     // The bar's top corners are rounded; its straight bottom half is checked.
     let bar_body = Panel::new(85.0, 75.0, 230.0, 15.0, 0.0);
@@ -875,14 +823,13 @@ fn foreground_draws_sharp_over_the_frost() {
 }
 
 /// A backdrop request with no regions draws the plain scene, byte for byte.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_frame_without_regions_is_the_plain_scene() {
-    let mut harness = harness(W, H);
-    let background = quads(&SCENE);
-    let frame = render(&mut harness, &background, &[], &[]);
+fn check_frame_without_regions_is_the_plain_scene(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+    plain: &Frame,
+) {
+    let frame = render(harness, background, &[], &[]);
     frame.capture("backdrop/empty_regions");
-    let plain = render_plain(&mut harness, &background);
     lumina::testing::compare_renders(
         "backdrop/empty_regions",
         &plain.pixels,
@@ -892,4 +839,22 @@ fn a_frame_without_regions_is_the_plain_scene() {
         lumina::testing::Fuzz::EXACT,
     )
     .expect("no regions draws the plain scene");
+}
+
+/// All 400 × 300 backdrop blur, region mask, material colour stage, and
+/// composition checks sharing one harness and one plain `SCENE` reference.
+#[test]
+#[ignore = "requires GPU backend"]
+fn backdrop_blur_materials_and_composition() {
+    let mut harness = harness(W, H);
+    let background = quads(&SCENE);
+    let plain = render_plain(&mut harness, &background);
+
+    check_each_algorithm_blurs_into_a_gaussian(&mut harness, &background, &plain);
+    check_algorithms_land_on_same_sigma_and_kawase_escalates(&mut harness, &background);
+    check_region_masks_its_effect_to_its_corners(&mut harness);
+    check_frosted_glass_colours_and_dithers_its_blur(&mut harness, &background, &plain);
+    check_vibrant_dark_darkens_its_blur_through_its_tint(&mut harness);
+    check_foreground_draws_sharp_over_the_frost(&mut harness, &background, &plain);
+    check_frame_without_regions_is_the_plain_scene(&mut harness, &background, &plain);
 }

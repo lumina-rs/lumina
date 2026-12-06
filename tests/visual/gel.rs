@@ -237,19 +237,16 @@ fn gel_button(gel: Gel) -> View {
     }
 }
 
-/// Renders the gel over the body pinstripe in linear light.
-fn render_gel(gel: Gel) -> Vec<u8> {
-    render_gel_in(gel, wgpu::TextureFormat::Rgba8UnormSrgb)
+/// Creates a text-enabled harness with an explicit render format — a raw UNORM
+/// format selects gamma-sRGB compositing (`BlendSpace::of_format`), the browser
+/// behavior the reference screenshot was captured under.
+fn harness_for(format: wgpu::TextureFormat) -> CompositorTestHarness {
+    let config = lumina::backend::headless::HeadlessConfig::new(W, H).format(format);
+    pollster::block_on(CompositorTestHarness::with_config_and_text(config)).expect("create harness")
 }
 
-/// Same fixture with an explicit render format — a raw UNORM format selects
-/// gamma-sRGB compositing (`BlendSpace::of_format`), the browser behavior
-/// the reference screenshot was captured under.
-fn render_gel_in(gel: Gel, format: wgpu::TextureFormat) -> Vec<u8> {
-    let config = lumina::backend::headless::HeadlessConfig::new(W, H).format(format);
-    let mut harness = pollster::block_on(CompositorTestHarness::with_config_and_text(config))
-        .expect("create harness");
-
+/// Renders the gel over the body pinstripe on `harness`.
+fn render_gel_on(harness: &mut CompositorTestHarness, gel: Gel) -> Vec<u8> {
     // body { background: repeating-linear-gradient(#F0F0F0 0 4px, #FFF 4px 8px) }
     // — an 8px pattern with hard stops, repeated down the canvas.
     let stripe = 8.0 / H as f32;
@@ -289,25 +286,32 @@ fn render_gel_in(gel: Gel, format: wgpu::TextureFormat) -> Vec<u8> {
         .expect("render gel")
 }
 
-/// The resting gel button: gradient pill, four stacked shadows, blurred shine
-/// and glow clipped by the pill, stroked black label with a blue-tinted
-/// shadow. The gloss sits inside the pill, blur and all, so past the pill's
-/// edge the button draws the same frame without it. (The reference's gloss
-/// never reaches the edge, so the clip itself is
-/// `layer_filter::filter_blur_is_cut_by_a_clipping_ancestor`'s to show.)
+/// The gel button across gloss containment, gamma-sRGB saturation parity, and
+/// `:focus` outer glow, sharing one sRGB harness, one Unorm harness, and a
+/// single render of the resting linear-light button.
 #[test]
 #[ignore = "requires GPU backend"]
-fn gel_button_keeps_its_gloss_inside_the_pill() {
-    let glossed = render_gel(RESTING);
-    capture("gel/gel_button", &glossed, W, H).expect("capture");
-    let bare = render_gel(Gel {
-        gloss: false,
-        ..RESTING
-    });
+fn gel_button_gloss_gamma_and_focus() {
+    let mut srgb = harness_for(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut unorm = harness_for(wgpu::TextureFormat::Rgba8Unorm);
+
+    // The resting gel button: gradient pill, four stacked shadows, blurred
+    // shine and glow clipped by the pill, stroked black label with a
+    // blue-tinted shadow. The gloss sits inside the pill, blur and all, so
+    // past the pill's edge the button draws the same frame without it.
+    let resting = render_gel_on(&mut srgb, RESTING);
+    capture("gel/gel_button", &resting, W, H).expect("capture");
+    let bare = render_gel_on(
+        &mut srgb,
+        Gel {
+            gloss: false,
+            ..RESTING
+        },
+    );
     compare_renders(
         "gel/gloss_outside_the_pill",
         &keep(&bare, false),
-        &keep(&glossed, false),
+        &keep(&resting, false),
         W,
         H,
         Fuzz::EXACT,
@@ -316,24 +320,18 @@ fn gel_button_keeps_its_gloss_inside_the_pill() {
     let inside = compare_renders(
         "gel/gloss_inside_the_pill",
         &keep(&bare, true),
-        &keep(&glossed, true),
+        &keep(&resting, true),
         W,
         H,
         Fuzz::EXACT,
     );
     assert!(inside.is_err(), "the gloss draws nothing inside the pill");
-}
 
-/// The same resting button composited in gamma sRGB, the browser-parity
-/// mode: the target stores colours encoded and blends them as stored, so the
-/// translucent body keeps the saturation linear light washes out (§7.3 item
-/// 11: body over white reads (96,136,211), not (168,174,215)).
-#[test]
-#[ignore = "requires GPU backend"]
-fn gel_button_in_gamma_keeps_its_body_saturated() {
-    let gamma = render_gel_in(RESTING, wgpu::TextureFormat::Rgba8Unorm);
+    // The same resting button composited in gamma sRGB, the browser-parity
+    // mode: the target stores colours encoded and blends them as stored, so
+    // the translucent body keeps the saturation linear light washes out.
+    let gamma = render_gel_on(&mut unorm, RESTING);
     capture("gel/gel_button_srgb", &gamma, W, H).expect("capture");
-    let linear = render_gel(RESTING);
 
     // The canvas's top-left corner, beyond every shadow's reach, holds the
     // pinstripe's #F0F0F0 and white rows as their own bytes: a gamma target
@@ -354,24 +352,22 @@ fn gel_button_in_gamma_keeps_its_body_saturated() {
         rgb.iter().max().unwrap_or(&0) - rgb.iter().min().unwrap_or(&0)
     };
     assert!(
-        saturation(&gamma) > saturation(&linear) + 20,
+        saturation(&gamma) > saturation(&resting) + 20,
         "the body's saturation is {} in gamma and {} in linear light",
         saturation(&gamma),
-        saturation(&linear)
+        saturation(&resting)
     );
-}
 
-/// `:focus` pushes a fifth shadow, a soft blue glow, onto the stack. Outer
-/// shadows paint only outside the pill, so inside it focus changes nothing,
-/// and beside it the glow turns the background blue.
-#[test]
-#[ignore = "requires GPU backend"]
-fn gel_focus_glows_outside_the_pill_only() {
-    let resting = render_gel(RESTING);
-    let focused = render_gel(Gel {
-        focused: true,
-        ..RESTING
-    });
+    // `:focus` pushes a fifth shadow, a soft blue glow, onto the stack. Outer
+    // shadows paint only outside the pill, so inside it focus changes nothing,
+    // and beside it the glow turns the background blue.
+    let focused = render_gel_on(
+        &mut srgb,
+        Gel {
+            focused: true,
+            ..RESTING
+        },
+    );
     capture("gel/gel_button_focus", &focused, W, H).expect("capture");
     compare_renders(
         "gel/focus_inside_the_pill",

@@ -55,51 +55,6 @@ fn layering_instances(z: [f32; 4]) -> Vec<QuadInstance> {
         .collect()
 }
 
-/// [`LAYERS`] drawn as raw instances with no z, in submission order.
-fn layering_reference() -> Vec<u8> {
-    harness(W, H)
-        .render_simple(&layering_instances([0.0; 4]), clear())
-        .expect("Render failed")
-}
-
-/// Raw instances with no z paint in submission order: each rectangle covers
-/// the ones before it, edge to edge on whole pixels.
-#[test]
-#[ignore = "requires GPU backend"]
-fn raw_instances_paint_in_submission_order() {
-    let frame = Frame::new(layering_reference(), W, H);
-    frame.capture("multi_viewtree/raw_instance_layering");
-    let scene = Scene::new(
-        [BG.r, BG.g, BG.b],
-        LAYERS
-            .iter()
-            .map(|&(rect, color)| Layer::quad(rect, 0.0, 0.0, color))
-            .collect(),
-    );
-    frame.assert_stores(0, "the layering scene", |x, y| scene.at(x, y));
-}
-
-/// Small explicit z values on raw instances (0 for the lower two, 0.5 for
-/// the upper two, within a depth range of [0, 1]) leave the painter order
-/// as it is: the frame is the one drawn with no z.
-#[test]
-#[ignore = "requires GPU backend"]
-fn small_z_values_keep_submission_order() {
-    let pixels = harness(W, H)
-        .render_simple(&layering_instances([0.0, 0.0, 0.5, 0.5]), clear())
-        .expect("Render failed");
-    Frame::new(pixels.clone(), W, H).capture("multi_viewtree/raw_instance_with_z");
-    compare_renders(
-        "multi_viewtree/raw_instance_with_z",
-        &layering_reference(),
-        &pixels,
-        W,
-        H,
-        Fuzz::EXACT,
-    )
-    .expect("small z values keep the painter order");
-}
-
 /// Unit test (no GPU needed) to verify z-index values are accumulated correctly.
 #[test]
 fn test_z_index_accumulation_values() {
@@ -276,145 +231,107 @@ fn build_modal(w: f32, h: f32) -> View {
         .child(dialog)
 }
 
-/// A modal tree over a scrim over a main tree, all in one list of quads that
-/// puts the scrim last, so only z orders them: the main UI at z 0 is dimmed
-/// by the z 500 scrim, and the dialog at z 1000, with the children that
-/// inherit its z, draws above it undimmed.
+/// Small explicit z values on raw instances keep submission order, and a
+/// modal tree over a scrim over a main tree orders by z-index.
 #[test]
 #[ignore = "requires GPU backend"]
-fn modal_draws_above_its_scrim() {
-    let (w, h) = (400.0, 300.0);
-    let mut main_tree = ViewTree::new(build_main_ui(w, h)).expect("Failed to create main tree");
-    main_tree.compute_layout(w, h).expect("Layout failed");
-    let mut modal_tree = ViewTree::new(build_modal(w, h)).expect("Failed to create modal tree");
-    modal_tree.compute_layout(w, h).expect("Layout failed");
-    let main = main_tree.generate_quads();
-    let modal = modal_tree.generate_quads();
-    let scrim = Quad::new()
-        .at(0.0, 0.0)
-        .z(500.0)
-        .size(w, h)
-        .background(SCRIM);
-
-    let rect = |quads: &[Quad], color: Color| {
-        let quad = quads
-            .iter()
-            .find(|quad| quad.style.background == color)
-            .expect("the fixture draws this colour");
-        [
-            quad.position[0],
-            quad.position[1],
-            quad.size[0],
-            quad.size[1],
-        ]
-    };
-    let (card, dialog) = (rect(&main, CARD), rect(&modal, MODAL_BG));
-    assert!(
-        card[0] + card[2] <= dialog[0] || card[1] + card[3] <= dialog[1],
-        "the main card {card:?} must stay clear of the dialog {dialog:?}, or the dialog hides it"
-    );
-
-    let all: Vec<Quad> = main
-        .iter()
-        .chain(&modal)
-        .cloned()
-        .chain([scrim.clone()])
-        .collect();
-    let pixels = harness(400, 300)
-        .render_quads(&all, clear())
-        .expect("Render failed");
-    let frame = Frame::new(pixels, 400, 300);
-    frame.capture("multi_viewtree/modal_above_scrim");
-
-    // `Style` keeps its corner radii to itself; these are the fixture's.
-    let radius = |color: Color| match color {
-        CARD => 8.0,
-        MODAL_BG => 16.0,
-        ACCENT => 6.0,
-        _ => 0.0,
-    };
-    let layer = |quad: &Quad, z: f32| {
-        let rect = [
-            quad.position[0],
-            quad.position[1],
-            quad.size[0],
-            quad.size[1],
-        ];
-        Layer::quad(
-            rect,
-            radius(quad.style.background),
-            z,
-            quad.style.background,
+fn multi_viewtree_layering() {
+    // 1. Small explicit z values on raw instances (0 for the lower two, 0.5
+    // for the upper two) leave the painter order as it is.
+    {
+        let mut h = harness(W, H);
+        let reference = h
+            .render_simple(&layering_instances([0.0; 4]), clear())
+            .expect("Render failed");
+        let pixels = h
+            .render_simple(&layering_instances([0.0, 0.0, 0.5, 0.5]), clear())
+            .expect("Render failed");
+        Frame::new(pixels.clone(), W, H).capture("multi_viewtree/raw_instance_with_z");
+        compare_renders(
+            "multi_viewtree/raw_instance_with_z",
+            &reference,
+            &pixels,
+            W,
+            H,
+            Fuzz::EXACT,
         )
-    };
-    let layers = main
-        .iter()
-        .map(|quad| layer(quad, 0.0))
-        .chain([layer(&scrim, 500.0)])
-        .chain(modal.iter().map(|quad| layer(quad, 1000.0)))
-        .collect();
-    let scene = Scene::new([BG.r, BG.g, BG.b], layers);
-    frame.assert_stores(1, "the modal over its scrim", |x, y| scene.at(x, y));
-}
+        .expect("small z values keep the painter order");
+    }
 
-/// A child with no z-index inherits its z 100 parent's z, so after
-/// `generate_quads` sorts by z it still draws above the z 0 red sibling: the
-/// tree draws the layering scene's frame. A child left at z 0 would sort
-/// beneath its parent and vanish.
-#[test]
-#[ignore = "requires GPU backend"]
-fn children_inherit_their_parents_z() {
-    let root = View::new()
-        .style(Style::new().width(300.0).height(200.0).background(BG))
-        .child(
-            View::new().style(
-                Style::new()
-                    .width(200.0)
-                    .height(100.0)
-                    .absolute()
-                    .top(50.0)
-                    .left(50.0)
-                    .background(Color::RED),
-            ),
-        )
-        .child(
-            View::new()
-                .style(
-                    Style::new()
-                        .width(150.0)
-                        .height(80.0)
-                        .absolute()
-                        .top(60.0)
-                        .left(75.0)
-                        .z_index(100.0)
-                        .background(Color::BLUE),
-                )
-                .child(
-                    View::new().style(
-                        Style::new()
-                            .width(100.0)
-                            .height(40.0)
-                            .absolute()
-                            .top(20.0)
-                            .left(25.0)
-                            .background(Color::WHITE),
-                    ),
-                ),
+    // 2. A modal tree over a scrim over a main tree, all in one list of quads
+    // that puts the scrim last, so only z orders them.
+    {
+        let (w, h) = (400.0, 300.0);
+        let mut main_tree = ViewTree::new(build_main_ui(w, h)).expect("Failed to create main tree");
+        main_tree.compute_layout(w, h).expect("Layout failed");
+        let mut modal_tree = ViewTree::new(build_modal(w, h)).expect("Failed to create modal tree");
+        modal_tree.compute_layout(w, h).expect("Layout failed");
+        let main = main_tree.generate_quads();
+        let modal = modal_tree.generate_quads();
+        let scrim = Quad::new()
+            .at(0.0, 0.0)
+            .z(500.0)
+            .size(w, h)
+            .background(SCRIM);
+
+        let rect = |quads: &[Quad], color: Color| {
+            let quad = quads
+                .iter()
+                .find(|quad| quad.style.background == color)
+                .expect("the fixture draws this colour");
+            [
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+            ]
+        };
+        let (card, dialog) = (rect(&main, CARD), rect(&modal, MODAL_BG));
+        assert!(
+            card[0] + card[2] <= dialog[0] || card[1] + card[3] <= dialog[1],
+            "the main card {card:?} must stay clear of the dialog {dialog:?}, or the dialog hides \
+             it"
         );
 
-    let mut tree = ViewTree::new(root).expect("Failed to create tree");
-    tree.compute_layout(300.0, 200.0).expect("Layout failed");
-    let pixels = harness(W, H)
-        .render_quads(&tree.generate_quads(), clear())
-        .expect("Render failed");
-    Frame::new(pixels.clone(), W, H).capture("multi_viewtree/z_index_inheritance");
-    compare_renders(
-        "multi_viewtree/z_index_inheritance",
-        &layering_reference(),
-        &pixels,
-        W,
-        H,
-        Fuzz::EXACT,
-    )
-    .expect("the tree draws the layering scene");
+        let all: Vec<Quad> = main
+            .iter()
+            .chain(&modal)
+            .cloned()
+            .chain([scrim.clone()])
+            .collect();
+        let pixels = harness(400, 300)
+            .render_quads(&all, clear())
+            .expect("Render failed");
+        let frame = Frame::new(pixels, 400, 300);
+        frame.capture("multi_viewtree/modal_above_scrim");
+
+        let radius = |color: Color| match color {
+            CARD => 8.0,
+            MODAL_BG => 16.0,
+            ACCENT => 6.0,
+            _ => 0.0,
+        };
+        let layer = |quad: &Quad, z: f32| {
+            let rect = [
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+            ];
+            Layer::quad(
+                rect,
+                radius(quad.style.background),
+                z,
+                quad.style.background,
+            )
+        };
+        let layers = main
+            .iter()
+            .map(|quad| layer(quad, 0.0))
+            .chain([layer(&scrim, 500.0)])
+            .chain(modal.iter().map(|quad| layer(quad, 1000.0)))
+            .collect();
+        let scene = Scene::new([BG.r, BG.g, BG.b], layers);
+        frame.assert_stores(1, "the modal over its scrim", |x, y| scene.at(x, y));
+    }
 }

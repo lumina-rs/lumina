@@ -73,15 +73,15 @@ fn spread((r, g, b): (u8, u8, u8)) -> i32 {
     r.max(g).max(b) - r.min(g).min(b)
 }
 
-/// Grayscale collapses a saturated fill to neutral grey, a no-op clears it back,
-/// and the round-trip restores the original — proving the filter both runs over
-/// the whole frame and is cleanly removable.
+/// Grayscale collapses a saturated fill to neutral grey and clearing restores
+/// the baseline; `invert(1)` complements each linear channel (`base + inv ≈ 1`);
+/// and the clipped finalize path applies the output filter the same way.
 #[test]
 #[ignore = "requires GPU backend"]
-fn output_filter_grayscale_neutralizes_whole_frame() {
+fn output_filter_grades_unclipped_and_clipped_frames() {
     let mut h = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
 
-    // Baseline: no filter → strongly coloured.
+    // 1. Grayscale neutralizes whole frame, and clearing restores the baseline.
     assert!(h.compositor().output_filter().is_none());
     let base = center_rgb(&h.render_quads(&scene(), CLEAR).expect("render base"));
     assert!(
@@ -89,7 +89,6 @@ fn output_filter_grayscale_neutralizes_whole_frame() {
         "baseline fill should be clearly coloured, got {base:?}"
     );
 
-    // Grayscale(1): the same frame becomes neutral grey.
     h.compositor_mut().set_output_filter(Filter::Grayscale(1.0));
     assert!(h.compositor().output_filter().is_some());
     let grey = center_rgb(&h.render_quads(&scene(), CLEAR).expect("render grey"));
@@ -102,7 +101,6 @@ fn output_filter_grayscale_neutralizes_whole_frame() {
         "grayscale output should be far less saturated than the baseline"
     );
 
-    // Clearing restores the original colour (round-trip; both render direct).
     h.compositor_mut().clear_output_filter();
     assert!(h.compositor().output_filter().is_none());
     let restored = center_rgb(&h.render_quads(&scene(), CLEAR).expect("render restored"));
@@ -111,21 +109,11 @@ fn output_filter_grayscale_neutralizes_whole_frame() {
         d(restored.0, base.0) <= 2 && d(restored.1, base.1) <= 2 && d(restored.2, base.2) <= 2,
         "clearing the filter should restore the baseline: {restored:?} vs {base:?}"
     );
-}
 
-/// `invert(1)` maps each linear channel `c → 1 - c`, so the linearised base and
-/// inverted centre pixels sum to ≈ 1 per channel — an exact, order-independent
-/// invariant that pins the actual maths, not just "something changed".
-#[test]
-#[ignore = "requires GPU backend"]
-fn output_filter_invert_complements_each_channel() {
-    let mut h = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
-    let base = center_rgb(&h.render_quads(&scene(), CLEAR).expect("render base"));
-
+    // 2. `invert(1)` maps each linear channel `c → 1 - c`, so the linearised
+    // base and inverted centre pixels sum to ≈ 1 per channel.
     h.compositor_mut().set_output_filter(Filter::Invert(1.0));
     let inv = center_rgb(&h.render_quads(&scene(), CLEAR).expect("render invert"));
-
     for (channel, b, i) in [
         ("R", base.0, inv.0),
         ("G", base.1, inv.1),
@@ -137,31 +125,25 @@ fn output_filter_invert_complements_each_channel() {
             "invert(1): linear {channel} of base + inverted should sum to 1, got {sum:.3} (bytes {b} + {i})"
         );
     }
-}
 
-/// The clipped render path applies the output filter too (it shares the
-/// `finalize_scene_to_target` finalize as a colour-matrix pass).
-#[test]
-#[ignore = "requires GPU backend"]
-fn output_filter_applies_on_clipped_path() {
-    let mut h = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
-    let base = center_rgb(
+    // 3. The clipped render path applies the output filter too.
+    h.compositor_mut().clear_output_filter();
+    let clipped_base = center_rgb(
         &h.render_clipped_groups(&clipped_scene(), CLEAR)
             .expect("render base"),
     );
     assert!(
-        spread(base) > 40,
-        "clipped baseline should be clearly coloured, got {base:?}"
+        spread(clipped_base) > 40,
+        "clipped baseline should be clearly coloured, got {clipped_base:?}"
     );
 
     h.compositor_mut().set_output_filter(Filter::Grayscale(1.0));
-    let grey = center_rgb(
+    let clipped_grey = center_rgb(
         &h.render_clipped_groups(&clipped_scene(), CLEAR)
             .expect("render grey"),
     );
     assert!(
-        spread(grey) <= 2,
-        "grayscale(1) on the clipped path should neutralise channels, got {grey:?}"
+        spread(clipped_grey) <= 2,
+        "grayscale(1) on the clipped path should neutralise channels, got {clipped_grey:?}"
     );
 }

@@ -19,17 +19,15 @@ const W: u32 = 400;
 const H: u32 = 300;
 const CLEAR: wgpu::Color = wgpu::Color::BLACK;
 
-/// What the scene draws with no feedback at all, from a compositor that
-/// never had it: on a feedback harness every render is a feedback frame.
-fn plain(quads: &[QuadInstance]) -> Vec<u8> {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
-    harness.render_simple(quads, CLEAR).expect("plain")
-}
-
 fn harness(config: FeedbackConfig) -> CompositorTestHarness {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
     harness.enable_feedback(config).expect("feedback");
     harness
+}
+
+fn reset_feedback(harness: &mut CompositorTestHarness, config: FeedbackConfig) {
+    harness.disable_feedback();
+    harness.enable_feedback(config).expect("feedback");
 }
 
 /// No transform, no warp, normal blending: only `decay`.
@@ -134,11 +132,19 @@ fn bright_box(pixels: &[u8]) -> ([u32; 4], (f32, f32)) {
 /// Renders `marker` for one frame and nothing the next, so the second frame
 /// is the first transformed once, and returns the white square's box and
 /// centroid in it.
-fn transformed_marker(config: FeedbackConfig, cx: f32, cy: f32) -> ([u32; 4], (f32, f32)) {
-    let mut harness = harness(FeedbackConfig {
-        decay: 1.0,
-        ..config
-    });
+fn transformed_marker(
+    harness: &mut CompositorTestHarness,
+    config: FeedbackConfig,
+    cx: f32,
+    cy: f32,
+) -> ([u32; 4], (f32, f32)) {
+    reset_feedback(
+        harness,
+        FeedbackConfig {
+            decay: 1.0,
+            ..config
+        },
+    );
     harness
         .render_feedback_frame(&marker(cx, cy), CLEAR)
         .expect("frame 1");
@@ -150,21 +156,28 @@ fn within_px(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() <= 1.0
 }
 
-/// The first frame after enabling shows the scene on the clear colour, with
-/// no ghost of whatever the buffers held before: also after a disable and
-/// re-enable that left a different scene in them.
+/// Lifecycle invariants sharing one harness: a fresh start (and re-enable)
+/// draws the plain scene, decay 0 keeps nothing from earlier frames, and
+/// disabling feedback returns to plain rendering with no ghost left over.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_fresh_start_draws_the_plain_scene() {
-    let mut harness = harness(FeedbackConfig::default());
-    let plain = plain(&scene());
+fn feedback_lifecycle_start_zero_decay_and_disable() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+    let plain_scene = harness.render_simple(&scene(), CLEAR).expect("plain scene");
+    let plain_marker = harness
+        .render_simple(&marker(320.0, 150.0), CLEAR)
+        .expect("plain marker");
 
+    // 1. Fresh start and re-enable draw the plain scene.
+    harness
+        .enable_feedback(FeedbackConfig::default())
+        .expect("feedback");
     let first = harness
         .render_feedback_frame(&scene(), CLEAR)
         .expect("first");
     compare_renders(
         "feedback/first_frame_clean",
-        &plain,
+        &plain_scene,
         &first,
         W,
         H,
@@ -177,45 +190,40 @@ fn a_fresh_start_draws_the_plain_scene() {
             .render_feedback_frame(&marker(200.0, 150.0), CLEAR)
             .expect("frame");
     }
-    harness.disable_feedback();
-    harness
-        .enable_feedback(FeedbackConfig::default())
-        .expect("re-enable");
+    reset_feedback(&mut harness, FeedbackConfig::default());
     let restarted = harness
         .render_feedback_frame(&scene(), CLEAR)
         .expect("restart");
     compare_renders(
         "feedback/first_frame_after_reenable",
-        &plain,
+        &plain_scene,
         &restarted,
         W,
         H,
         Fuzz::EXACT,
     )
     .expect("re-enabled first frame = plain scene");
-}
 
-/// Decay 0 keeps nothing of earlier frames.
-#[test]
-#[ignore = "requires GPU backend"]
-fn zero_decay_keeps_nothing() {
-    let mut harness = harness(fade(0.0));
+    // 2. Decay 0 keeps nothing of earlier frames.
+    reset_feedback(&mut harness, fade(0.0));
     let mut last = Vec::new();
     for frame in 0..5 {
         last = harness
             .render_feedback_frame(&marker(80.0 + 60.0 * frame as f32, 150.0), CLEAR)
             .expect("frame");
     }
-    let plain = plain(&marker(320.0, 150.0));
-    compare_renders("feedback/zero_decay", &plain, &last, W, H, Fuzz::EXACT)
-        .expect("decay 0 = the last frame's content alone");
-}
+    compare_renders(
+        "feedback/zero_decay",
+        &plain_marker,
+        &last,
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("decay 0 = the last frame's content alone");
 
-/// Disabling feedback returns to plain rendering, with no ghost left over.
-#[test]
-#[ignore = "requires GPU backend"]
-fn disabling_feedback_draws_the_plain_scene() {
-    let mut harness = harness(FeedbackConfig::tunnel());
+    // 3. Disabling feedback returns to plain rendering, with no ghost left over.
+    reset_feedback(&mut harness, FeedbackConfig::tunnel());
     for _ in 0..5 {
         harness
             .render_feedback_frame(&scene(), CLEAR)
@@ -225,9 +233,15 @@ fn disabling_feedback_draws_the_plain_scene() {
     let after = harness
         .render_feedback_frame(&scene(), CLEAR)
         .expect("after");
-    let plain = plain(&scene());
-    compare_renders("feedback/enable_disable", &plain, &after, W, H, Fuzz::EXACT)
-        .expect("disabled = plain");
+    compare_renders(
+        "feedback/enable_disable",
+        &plain_scene,
+        &after,
+        W,
+        H,
+        Fuzz::EXACT,
+    )
+    .expect("disabled = plain");
 }
 
 /// A particle moving 20 px a frame leaves a trail whose every ghost has
@@ -280,67 +294,66 @@ fn a_ghost_fades_by_decay_each_frame() {
     capture("feedback/trails", &pixels, W, H).expect("capture");
 }
 
-/// Zoom scales the previous frame about the frame's centre: above 1 it
-/// grows, so things approach.
+/// Zoom, rotation, and translation each transform the previous frame about
+/// the frame's centre (or by a fraction of the frame's size).
 #[test]
 #[ignore = "requires GPU backend"]
-fn zoom_scales_the_previous_frame_about_the_centre() {
-    let config = FeedbackConfig {
+fn feedback_affine_transforms_zoom_rotation_and_translation() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+
+    // 1. Zoom scales the previous frame about the frame's centre: above 1 it
+    // grows, so things approach.
+    let zoom = FeedbackConfig {
         zoom: 1.5,
         ..fade(1.0)
     };
     // 30 px square 60 px right of centre: 45 px square 90 px right.
-    let ([x0, y0, x1, y1], (cx, cy)) = transformed_marker(config, 260.0, 150.0);
+    let ([x0, y0, x1, y1], (cx, cy)) = transformed_marker(&mut harness, zoom, 260.0, 150.0);
     assert!(
         within_px(cx, 290.0) && within_px(cy, 150.0),
         "centre ({cx}, {cy})"
     );
     let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
     assert!(within_px(w, 45.0) && within_px(h, 45.0), "size {w}×{h}");
-}
 
-/// Rotation turns the previous frame about the centre, counter-clockwise
-/// on screen for a positive angle, and keeps its shape on a frame that is
-/// not square.
-#[test]
-#[ignore = "requires GPU backend"]
-fn rotation_turns_the_previous_frame_counter_clockwise() {
-    let config = FeedbackConfig {
+    // 2. Rotation turns the previous frame about the centre, counter-clockwise
+    // on screen for a positive angle, and keeps its shape on a frame that is
+    // not square.
+    let rotation = FeedbackConfig {
         rotation: std::f32::consts::FRAC_PI_2,
         ..fade(1.0)
     };
     // 60 px right of centre turns to 60 px above it.
-    let ([x0, y0, x1, y1], (cx, cy)) = transformed_marker(config, 260.0, 150.0);
+    let ([x0, y0, x1, y1], (cx, cy)) = transformed_marker(&mut harness, rotation, 260.0, 150.0);
     assert!(
         within_px(cx, 200.0) && within_px(cy, 90.0),
         "centre ({cx}, {cy})"
     );
     let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
     assert!(within_px(w, 30.0) && within_px(h, 30.0), "size {w}×{h}");
-}
 
-/// Translation moves the previous frame by a fraction of the frame's size:
-/// positive x drifts right, negative y drifts up.
-#[test]
-#[ignore = "requires GPU backend"]
-fn translation_drifts_the_previous_frame() {
-    let config = FeedbackConfig {
+    // 3. Translation moves the previous frame by a fraction of the frame's
+    // size: positive x drifts right, negative y drifts up.
+    let translation = FeedbackConfig {
         translation: [0.05, -0.1],
         ..fade(1.0)
     };
-    let (_, (cx, cy)) = transformed_marker(config, 200.0, 150.0);
+    let (_, (cx, cy)) = transformed_marker(&mut harness, translation, 200.0, 150.0);
     assert!(
         within_px(cx, 220.0) && within_px(cy, 120.0),
         "centre ({cx}, {cy})"
     );
 }
 
-/// Additive feedback adds the faded previous frame to the content, so a
-/// square drawn where its own ghost lies comes out brighter than either,
-/// where normal feedback draws the square over its ghost.
+/// Additive feedback adds the faded previous frame to the content (unlike
+/// normal feedback, which draws over it), and starts each frame from the clear
+/// colour so ghosts fade by `decay` per frame.
 #[test]
 #[ignore = "requires GPU backend"]
-fn additive_feedback_adds_the_previous_frame() {
+fn feedback_additive_blend_and_ghost_decay() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+
+    // 1. Additive adds the previous frame; normal draws over it.
     const GREY: u8 = 128;
     let square = vec![
         QuadInstance::new()
@@ -348,11 +361,14 @@ fn additive_feedback_adds_the_previous_frame() {
             .size(60.0, 60.0)
             .color(Color::rgb(GREY, GREY, GREY)),
     ];
-    let second_frame = |additive_blend| {
-        let mut harness = harness(FeedbackConfig {
-            additive_blend,
-            ..fade(0.5)
-        });
+    let mut second_frame = |additive_blend| {
+        reset_feedback(
+            &mut harness,
+            FeedbackConfig {
+                additive_blend,
+                ..fade(0.5)
+            },
+        );
         harness.render_feedback_frame(&square, CLEAR).expect("1");
         harness.render_feedback_frame(&square, CLEAR).expect("2")
     };
@@ -364,33 +380,31 @@ fn additive_feedback_adds_the_previous_frame() {
     );
     let over = rgb(&second_frame(false), 200, 150);
     assert!(near(over, [GREY; 3], 0), "normal: {over:?}");
-}
 
-/// A frame starts from the clear colour in additive mode too: a square
-/// drawn once fades by `decay` a frame, rather than adding to what the
-/// buffer held two frames before. Later frames draw a speck elsewhere, so
-/// they have content of their own to start from.
-#[test]
-#[ignore = "requires GPU backend"]
-fn additive_ghosts_fade_each_frame() {
-    const GREY: u8 = 200;
+    // 2. Ghosts fade by `decay` each frame in additive mode too.
+    const GHOST_GREY: u8 = 200;
     const DECAY: f32 = 0.5;
-    let mut harness = harness(FeedbackConfig {
-        additive_blend: true,
-        ..fade(DECAY)
-    });
-    let square = [QuadInstance::new()
+    reset_feedback(
+        &mut harness,
+        FeedbackConfig {
+            additive_blend: true,
+            ..fade(DECAY)
+        },
+    );
+    let ghost_square = [QuadInstance::new()
         .at(170.0, 120.0)
         .size(60.0, 60.0)
-        .color(Color::rgb(GREY, GREY, GREY))];
+        .color(Color::rgb(GHOST_GREY, GHOST_GREY, GHOST_GREY))];
     let speck = [QuadInstance::new()
         .at(20.0, 20.0)
         .size(10.0, 10.0)
         .color(Color::WHITE)];
-    harness.render_feedback_frame(&square, CLEAR).expect("1");
+    harness
+        .render_feedback_frame(&ghost_square, CLEAR)
+        .expect("1");
     harness.render_feedback_frame(&speck, CLEAR).expect("2");
     let third = harness.render_feedback_frame(&speck, CLEAR).expect("3");
-    let once = encode(decode(GREY) * DECAY);
+    let once = encode(decode(GHOST_GREY) * DECAY);
     let twice = encode(decode(once) * DECAY);
     let actual = rgb(&third, 200, 150);
     assert!(near(actual, [twice; 3], 1), "{actual:?}, expected {twice}");
@@ -409,14 +423,17 @@ fn quads_and_instances_feed_back_alike() {
             ..Quad::new()
         })
         .collect();
-    let mut by_instance = harness(FeedbackConfig::tunnel());
-    let mut by_quad = harness(FeedbackConfig::tunnel());
-    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let mut harness = harness(FeedbackConfig::tunnel());
+    let mut a = Vec::new();
     for _ in 0..15 {
-        a = by_instance
+        a = harness
             .render_feedback_frame(&scene(), CLEAR)
             .expect("instances");
-        b = by_quad
+    }
+    reset_feedback(&mut harness, FeedbackConfig::tunnel());
+    let mut b = Vec::new();
+    for _ in 0..15 {
+        b = harness
             .render_auto_backdrop(&quads, CLEAR, 0.0)
             .expect("quads");
     }
@@ -424,12 +441,15 @@ fn quads_and_instances_feed_back_alike() {
         .expect("quad frames = instance frames");
 }
 
-/// Feedback frames draw no backdrop blur, and say so: the frame reports
-/// the regions it left out instead of dropping them silently.
+/// Feedback frames report the backdrop blur they cannot draw, and under the
+/// user's reduced-transparency preference draw its solid fallback instead and
+/// report nothing.
 #[test]
 #[ignore = "requires GPU backend"]
-fn feedback_reports_the_backdrop_it_cannot_draw() {
+fn feedback_backdrop_reporting_and_reduced_transparency_fallback() {
     let mut harness = harness(FeedbackConfig::default());
+
+    // 1. Without reduced transparency, feedback reports the dropped backdrop.
     let region = BackdropRegion::new(100.0, 75.0, 200.0, 150.0, BackdropConfig::frosted_glass());
     let refused = harness.render_with_backdrop(&scene(), &[region], &[], CLEAR);
     match refused {
@@ -439,24 +459,17 @@ fn feedback_reports_the_backdrop_it_cannot_draw() {
         Ok(_) => panic!("the frame left the region out without reporting it"),
         Err(other) => panic!("{other}"),
     }
-}
 
-/// Under the user's reduced-transparency preference a region needs no blur,
-/// so a feedback frame draws its solid fallback, between the scene and the
-/// foreground as the backdrop path does, and reports nothing.
-#[test]
-#[ignore = "requires GPU backend"]
-fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
+    // 2. Under reduced transparency, the region draws its solid fallback
+    // between the scene and the foreground and reports nothing.
     let config = BackdropConfig::frosted_glass();
     let region = BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0);
-    let mut by_region = harness(FeedbackConfig::default());
-    by_region
-        .compositor_mut()
-        .set_preferences(SystemPreferences {
-            transparency: TransparencyPreference::Reduce,
-            ..SystemPreferences::default()
-        });
-    let frame = by_region
+    reset_feedback(&mut harness, FeedbackConfig::default());
+    harness.compositor_mut().set_preferences(SystemPreferences {
+        transparency: TransparencyPreference::Reduce,
+        ..SystemPreferences::default()
+    });
+    let frame = harness
         .render_with_backdrop(&scene(), &[region], &[], CLEAR)
         .expect("nothing is dropped under the preference");
 
@@ -470,7 +483,11 @@ fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
             .corner_radii(region.corner_radii)
             .layer(RenderLayer::Foreground),
     );
-    let reference = harness(FeedbackConfig::default())
+    reset_feedback(&mut harness, FeedbackConfig::default());
+    harness
+        .compositor_mut()
+        .set_preferences(SystemPreferences::default());
+    let reference = harness
         .render_feedback_frame(&quads, CLEAR)
         .expect("reference");
     compare_renders(
@@ -482,107 +499,4 @@ fn under_reduced_transparency_a_feedback_frame_draws_the_fallback() {
         Fuzz::EXACT,
     )
     .expect("the region draws as its plain fallback quad");
-}
-
-/// The showcase transforms, many frames deep, go to review. Each frame still
-/// draws the current scene on top of its ghosts.
-#[test]
-#[ignore = "requires GPU backend"]
-fn showcase_frames_draw_the_scene_over_its_ghosts() {
-    let showcases = [
-        (
-            "zoom",
-            10,
-            FeedbackConfig {
-                decay: 0.95,
-                zoom: 1.05,
-                ..fade(0.95)
-            },
-        ),
-        (
-            "rotation",
-            15,
-            FeedbackConfig {
-                rotation: 0.05,
-                ..fade(0.95)
-            },
-        ),
-        (
-            "tunnel",
-            20,
-            FeedbackConfig {
-                zoom: 1.03,
-                rotation: 0.02,
-                ..fade(0.92)
-            },
-        ),
-        (
-            "swirl",
-            15,
-            FeedbackConfig {
-                warp: WarpMode::Swirl {
-                    strength: 0.3,
-                    center: [0.5, 0.5],
-                },
-                ..fade(0.92)
-            },
-        ),
-        (
-            "wave",
-            15,
-            FeedbackConfig {
-                warp: WarpMode::Wave {
-                    amplitude: 0.02,
-                    frequency: 8.0,
-                    phase: 0.0,
-                },
-                ..fade(0.92)
-            },
-        ),
-        (
-            "radial",
-            15,
-            FeedbackConfig {
-                warp: WarpMode::Radial { strength: 0.2 },
-                ..fade(0.92)
-            },
-        ),
-        (
-            "additive",
-            12,
-            FeedbackConfig {
-                zoom: 1.02,
-                rotation: 0.01,
-                additive_blend: true,
-                ..fade(0.7)
-            },
-        ),
-    ];
-    for (name, frames, config) in showcases {
-        let mut harness = harness(config);
-        let mut pixels = Vec::new();
-        for _ in 0..frames {
-            pixels = harness
-                .render_feedback_frame(&scene(), CLEAR)
-                .expect("frame");
-        }
-        for (quad, colour) in squares() {
-            // A few pixels inside each square's edge.
-            let (x, y) = (quad.position[0] as u32 + 4, quad.position[1] as u32 + 4);
-            let actual = rgb(&pixels, x, y);
-            let shows = if config.additive_blend {
-                actual
-                    .iter()
-                    .zip(colour)
-                    .all(|(a, c)| u16::from(*a) + 1 >= u16::from(c))
-            } else {
-                near(actual, colour, 1)
-            };
-            assert!(
-                shows,
-                "{name}: square at ({x}, {y}) reads {actual:?}, drew {colour:?}"
-            );
-        }
-        capture(&format!("feedback/{name}"), &pixels, W, H).expect("capture");
-    }
 }

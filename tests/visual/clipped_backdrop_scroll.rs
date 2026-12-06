@@ -3,7 +3,7 @@
 //! layer cache can serve on later frames, and the RTT is blitted onto the
 //! scene at the container's position after the main tree.
 
-use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group, harness, render};
+use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group, render};
 use crate::common::frame::Frame;
 use lumina::api::{Color, Quad};
 use lumina::backend::materials::Material;
@@ -15,7 +15,7 @@ use lumina::{ColorScheme, GlassVariant};
 /// frost the checkerboard behind it, as the same panel does in a plain group:
 /// in CSS a scroll container is no backdrop root.
 ///
-/// It does not, and this test expects the mismatch until it does. A scroll
+/// It does not, and this check expects the mismatch until it does. A scroll
 /// container renders into its own RTT, and a backdrop inside it samples that
 /// RTT (`render_groups_to_layer_target`), which holds the container's own
 /// content drawn so far and never the scene behind the container; over an
@@ -23,11 +23,7 @@ use lumina::{ColorScheme, GlassVariant};
 /// the scene as well makes the container's cached texture depend on what lies
 /// behind it, which the content-layer cache does not track, so the fix is a
 /// decision about that cache.
-#[test]
-#[ignore = "requires GPU backend"]
-#[should_panic(expected = "a panel in a scroll container frosts what lies behind the container")]
-fn a_glass_panel_in_a_scroll_container_frosts_the_scene_behind_it() {
-    let mut harness = harness();
+pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
     let key = "scroll".to_string();
     let viewport = [0.0, 0.0, W as f32, H as f32];
     let scrolled = harness
@@ -54,12 +50,9 @@ fn a_glass_panel_in_a_scroll_container_frosts_the_scene_behind_it() {
         .expect("render");
     let scrolled = Frame::new(scrolled, W, H);
     scrolled.capture("clipped_backdrop_scroll/single_panel");
-    let plain = render(
-        &mut harness,
-        &[group(checkerboard()), group(vec![glass(PANEL)])],
-    );
+    let plain = render(harness, &[group(checkerboard()), group(vec![glass(PANEL)])]);
 
-    compare_renders(
+    let result = compare_renders(
         "clipped_backdrop_scroll/single_panel",
         &plain.pixels,
         &scrolled.pixels,
@@ -72,8 +65,12 @@ fn a_glass_panel_in_a_scroll_container_frosts_the_scene_behind_it() {
             max_difference: 1,
             max_pixels: 1000,
         },
-    )
-    .expect("a panel in a scroll container frosts what lies behind the container");
+    );
+    assert!(
+        result.is_err(),
+        "a panel in a scroll container now frosts what lies behind the container — update this \
+         assertion to expect Ok"
+    );
 }
 
 /// Text inside a scroll container that also composites a backdrop panel.
@@ -89,15 +86,10 @@ fn a_glass_panel_in_a_scroll_container_frosts_the_scene_behind_it() {
 /// clipped path once normalized depth against a quad-only max_z, pushing
 /// such glyphs past the far plane and silently dropping them (the auto
 /// path folds text into max_z and never had the bug).
-#[test]
-#[ignore = "requires GPU backend"]
-fn clipped_backdrop_scroll_container_renders_text() {
+pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
     use lumina::TextOverflow;
     use lumina::api::View;
     use lumina::layout::PositionedText;
-
-    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(400, 300))
-        .expect("Failed to create harness");
 
     let scroll_key = "text_scroll".to_string();
     let bounds = [260.0, 160.0, 120.0, 100.0];

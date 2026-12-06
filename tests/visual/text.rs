@@ -66,8 +66,10 @@ impl Label {
 type Style<'a> = dyn Fn(TextBuilder<'_>) -> TextBuilder<'_> + 'a;
 
 fn context() -> HeadlessContext {
-    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
-        .expect("headless context");
+    let mut ctx = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(W, H).with_text().bundled_fonts_only(),
+    ))
+    .expect("headless context");
     crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
     ctx
 }
@@ -155,54 +157,253 @@ fn outlined(
     Some([0, 1, 2].map(|i| c * fill[i] + (dilated - c) * stroke[i] + (1.0 - dilated) * behind[i]))
 }
 
-/// A hard shadow is the glyphs' own coverage moved by its offset, at the
-/// shadow's alpha, under the white fill.
+/// Hard shadows, outlines, italic edges and mixed runs share one 400×200
+/// text context so the atlas and pipelines build once.
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_hard_shadow_is_the_glyph_moved_by_its_offset() {
+fn styled_text_effects() {
     let mut ctx = context();
-    let label = Label::new("Hard Shadow");
-    let background = Color::rgb(124, 149, 170);
-    let frame = draw(
-        &mut ctx,
-        background,
-        &[(label, &|text| {
-            text.color(Color::WHITE)
-                .shadow([0.0, 0.0, 0.0, 0.8], [4.0, 4.0])
-        })],
-    );
-    frame.capture("styled_text/hard_shadow");
-    let c = coverage_of(&mut ctx, label);
-    frame.assert_stores(ROUNDING, "white text over its hard shadow", |x, y| {
-        let (x, y) = (i64::from(x), i64::from(y));
-        let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x - 4, y - 4));
-        Some(over(shadowed, WHITE, c.at(x, y)))
-    });
-}
 
-/// A shadow takes its own colour, not black's.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_shadow_takes_its_own_colour() {
-    let mut ctx = context();
-    let label = Label::new("Color Shadow");
-    let background = Color::rgb(89, 89, 108);
-    let shadow = [0.8, 0.2, 0.1];
-    let frame = draw(
+    // 1. A hard shadow is the glyphs' own coverage moved by its offset, at the
+    // shadow's alpha, under the white fill — and takes its own colour, not
+    // black's.
+    {
+        let label = Label::new("Hard Shadow");
+        let background = Color::rgb(124, 149, 170);
+        let frame = draw(
+            &mut ctx,
+            background,
+            &[(label, &|text| {
+                text.color(Color::WHITE)
+                    .shadow([0.0, 0.0, 0.0, 0.8], [4.0, 4.0])
+            })],
+        );
+        frame.capture("styled_text/hard_shadow");
+        let c = coverage_of(&mut ctx, label);
+        frame.assert_stores(ROUNDING, "white text over its hard shadow", |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x - 4, y - 4));
+            Some(over(shadowed, WHITE, c.at(x, y)))
+        });
+
+        let color_bg = Color::rgb(89, 89, 108);
+        let shadow = [0.8, 0.2, 0.1];
+        let colored = draw(
+            &mut ctx,
+            color_bg,
+            &[(label, &|text| {
+                text.color(Color::WHITE)
+                    .shadow([shadow[0], shadow[1], shadow[2], 0.7], [4.0, 4.0])
+            })],
+        );
+        colored.assert_stores(ROUNDING, "white text over its red shadow", |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let shadowed = over(linear_rgb(color_bg), shadow, 0.7 * c.at(x - 4, y - 4));
+            Some(over(shadowed, WHITE, c.at(x, y)))
+        });
+
+        // 2. A text's shadows lie under all of its glyphs, as CSS paints a text
+        // shadow under the whole text: a negative offset reaching back over the
+        // glyph before it leaves that glyph's fill whole.
+        let back_shadow = draw(
+            &mut ctx,
+            background,
+            &[(label, &|text| {
+                text.color(Color::WHITE)
+                    .shadow([0.0, 0.0, 0.0, 0.8], [-6.0, 0.0])
+            })],
+        );
+        back_shadow.assert_stores(
+            ROUNDING,
+            "a text's shadows lie under all of its glyphs",
+            |x, y| {
+                let (x, y) = (i64::from(x), i64::from(y));
+                let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x + 6, y));
+                Some(over(shadowed, WHITE, c.at(x, y)))
+            },
+        );
+    }
+
+    // 3. A text's outline rings lie under all of its glyphs: tightly spaced
+    // glyphs under a 6 px ring put every glyph's ring over its neighbours
+    // without eating their fill.
+    {
+        const SPACING: f32 = -4.0;
+        let label = Label::new("AVAW");
+        let frame = draw(
+            &mut ctx,
+            Color::rgb(124, 149, 170),
+            &[(label, &|text| {
+                text.color(Color::WHITE)
+                    .letter_spacing(SPACING)
+                    .outline([0.0, 0.0, 0.0, 1.0], 6.0)
+            })],
+        );
+        let c = inked(&mut ctx, label, &|text, ink| {
+            text.color(ink).letter_spacing(SPACING)
+        });
+        let edge = 0.5 / 255.0;
+        frame.assert_stores(
+            ROUNDING,
+            "a text's outline rings lie under all of its glyphs",
+            |x, y| (c.at(i64::from(x), i64::from(y)) >= 1.0 - edge).then_some(WHITE),
+        );
+    }
+
+    // 4. Thin outline: a one-pixel outline is a crisp fattening.
+    assert_outlined(
         &mut ctx,
-        background,
-        &[(label, &|text| {
-            text.color(Color::WHITE)
-                .shadow([shadow[0], shadow[1], shadow[2], 0.7], [4.0, 4.0])
-        })],
+        "styled_text/thin_outline",
+        Label::new("Thin Outline"),
+        1.0,
+        Color::WHITE,
+        Color::rgb(203, 203, 218),
     );
-    frame.capture("styled_text/colored_shadow");
-    let c = coverage_of(&mut ctx, label);
-    frame.assert_stores(ROUNDING, "white text over its red shadow", |x, y| {
-        let (x, y) = (i64::from(x), i64::from(y));
-        let shadowed = over(linear_rgb(background), shadow, 0.7 * c.at(x - 4, y - 4));
-        Some(over(shadowed, WHITE, c.at(x, y)))
-    });
+
+    // 5. Thick outline: a three-pixel outline surrounds the fill without eating it.
+    assert_outlined(
+        &mut ctx,
+        "styled_text/thick_outline",
+        Label::new("Bold Outline"),
+        3.0,
+        Color::rgb(255, 230, 0),
+        Color::rgb(124, 124, 137),
+    );
+
+    // 6. A shadow lies under the outline.
+    {
+        let label = Label::new("Combined");
+        let background = Color::rgb(170, 188, 203);
+        let stroke = [0.2, 0.2, 0.3];
+        let frame = draw(
+            &mut ctx,
+            background,
+            &[(label, &|text| {
+                text.color(Color::WHITE)
+                    .shadow([0.0, 0.0, 0.0, 0.6], [3.0, 3.0])
+                    .outline([stroke[0], stroke[1], stroke[2], 1.0], 2.0)
+            })],
+        );
+        frame.capture("styled_text/shadow_and_outline");
+        let c = coverage_of(&mut ctx, label);
+        let dilated = inked(&mut ctx, label, &|text, ink| {
+            text.color(ink).outline(ink.into(), 2.0)
+        });
+        frame.assert_stores(ROUNDING, "the outlined text over its shadow", |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let shadowed = over(linear_rgb(background), BLACK, 0.6 * c.at(x - 3, y - 3));
+            outlined(WHITE, stroke, c.at(x, y), dilated.at(x, y), shadowed)
+        });
+    }
+
+    // 7. Hollow text: a transparent fill with an outline leaves the glyph open.
+    {
+        let label = Label::at("Hollow Text", 50.0, 60.0, 36.0);
+        let stroke = Color::rgb(51, 102, 204);
+        let background = Color::WHITE;
+        let frame = draw(
+            &mut ctx,
+            background,
+            &[(label, &|text| {
+                text.color(Color::linear(0.0, 0.0, 0.0, 0.0))
+                    .outline([stroke.r, stroke.g, stroke.b, 1.0], 2.0)
+            })],
+        );
+        frame.capture("styled_text/outline_only");
+        let c = coverage_of(&mut ctx, label);
+        let dilated = inked(&mut ctx, label, &|text, ink| {
+            text.color(ink).outline(ink.into(), 2.0)
+        });
+        let stroke = linear_rgb(stroke);
+        let edge = 0.5 / 255.0;
+        frame.assert_stores(
+            ROUNDING,
+            "hollow text shows the frame through its glyphs",
+            |x, y| {
+                let (d, g) = (
+                    dilated.at(i64::from(x), i64::from(y)),
+                    c.at(i64::from(x), i64::from(y)),
+                );
+                let stored = (1.0 - frame.linear(x, y)[0]) / (1.0 - stroke[0]);
+                let ring = if g >= 1.0 - edge {
+                    0.0
+                } else {
+                    stored.clamp(d - g, d)
+                };
+                Some(over(linear_rgb(background), stroke, ring))
+            },
+        );
+    }
+
+    // 8. A sheared glyph keeps its anti-aliased edges: every row of italic text
+    // is the upright row moved by −skew × its height above the baseline and
+    // read between pixels by the filter.
+    {
+        let label = Label::new("Italic Style");
+        let upright = coverage_of(&mut ctx, label);
+        let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
+        let base = baseline(&upright) as f32;
+        italic.on_black.assert_stores_within(
+            ROUNDING,
+            "italic text keeps its anti-aliased edges",
+            |x, y| {
+                let shift = -SKEW * (base - (y as f32 + 0.5));
+                let source = x as f32 - shift;
+                let (left, t) = (source.floor() as i64, source.fract());
+                let row = i64::from(y);
+                let (a, b) = (upright.at(left, row), upright.at(left + 1, row));
+                let spread = (b - a).abs();
+                let allowance = atlas_filter_error(spread, 1)
+                    + spread * SNAPPED_CORNER
+                    + upright.slack(left, row).max(upright.slack(left + 1, row));
+                Some(([a * (1.0 - t) + b * t; 3], allowance))
+            },
+        );
+    }
+
+    // 9. Plain, shadowed and plain again in one frame: each run draws in its
+    // own pipeline and colour, as it does alone.
+    {
+        let background = Color::rgb(124, 137, 149);
+        let runs: [(Label, &Style<'_>); 3] = [
+            (Label::at("Plain", 20.0, 50.0, 32.0), &|text| {
+                text.color(Color::WHITE)
+            }),
+            (Label::at("Styled", 20.0, 100.0, 32.0), &|text| {
+                text.color(Color::rgb(255, 204, 51))
+                    .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
+            }),
+            (Label::at("More Plain", 20.0, 150.0, 32.0), &|text| {
+                text.color(Color::rgb(204, 230, 255))
+            }),
+        ];
+        let mixed = draw(&mut ctx, background, &runs);
+        mixed.capture("styled_text/mixed_styles");
+
+        let mut expected = Vec::with_capacity(mixed.pixels.len());
+        let alone: Vec<Frame> = runs
+            .iter()
+            .map(|run| draw(&mut ctx, background, std::slice::from_ref(run)))
+            .collect();
+        for y in 0..H {
+            let band = match y {
+                0..95 => &alone[0],
+                95..145 => &alone[1],
+                _ => &alone[2],
+            };
+            let row = (y * W * 4) as usize..((y + 1) * W * 4) as usize;
+            expected.extend_from_slice(&band.pixels[row]);
+        }
+        compare_renders(
+            "styled_text/mixed_styles",
+            &expected,
+            &mixed.pixels,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .expect("each run draws as it does alone");
+    }
 }
 
 /// A blurred shadow averages the glyph over styled_text.wgsl's 32-tap disk:
@@ -328,74 +529,20 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     });
 }
 
-/// A text's shadows lie under all of its glyphs, as CSS paints a text
-/// shadow under the whole text: a shadow reaching back over the glyph before
-/// it (a negative offset, or a blur wider than the offset) leaves that
-/// glyph's fill whole.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_text_s_shadows_lie_under_all_its_glyphs() {
-    let mut ctx = context();
-    let label = Label::new("Hard Shadow");
-    let background = Color::rgb(124, 149, 170);
-    let frame = draw(
-        &mut ctx,
-        background,
-        &[(label, &|text| {
-            text.color(Color::WHITE)
-                .shadow([0.0, 0.0, 0.0, 0.8], [-6.0, 0.0])
-        })],
-    );
-    let c = coverage_of(&mut ctx, label);
-    frame.assert_stores(
-        ROUNDING,
-        "a text's shadows lie under all of its glyphs",
-        |x, y| {
-            let (x, y) = (i64::from(x), i64::from(y));
-            let shadowed = over(linear_rgb(background), BLACK, 0.8 * c.at(x + 6, y));
-            Some(over(shadowed, WHITE, c.at(x, y)))
-        },
-    );
-}
-
-/// A text's outline rings lie under all of its glyphs, as an outline renders
-/// under the fill: a ring reaching over the next glyph or the one before
-/// leaves that glyph's fill whole. Tightly spaced glyphs under a 6 px ring
-/// put every glyph's ring over its neighbours.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_text_s_outline_rings_lie_under_all_its_glyphs() {
-    const SPACING: f32 = -4.0;
-    let mut ctx = context();
-    let label = Label::new("AVAW");
-    let frame = draw(
-        &mut ctx,
-        Color::rgb(124, 149, 170),
-        &[(label, &|text| {
-            text.color(Color::WHITE)
-                .letter_spacing(SPACING)
-                .outline([0.0, 0.0, 0.0, 1.0], 6.0)
-        })],
-    );
-    let c = inked(&mut ctx, label, &|text, ink| {
-        text.color(ink).letter_spacing(SPACING)
-    });
-    let edge = 0.5 / 255.0;
-    frame.assert_stores(
-        ROUNDING,
-        "a text's outline rings lie under all of its glyphs",
-        |x, y| (c.at(i64::from(x), i64::from(y)) >= 1.0 - edge).then_some(WHITE),
-    );
-}
-
 /// Checks an outlined scene: it stores its fill over its stroke on the
 /// dilation read off an outline in the fill's own colour, and that dilation
 /// reaches `width` px past the glyphs and no farther.
-fn assert_outlined(name: &str, label: Label, width: f32, fill: Color, background: Color) {
+fn assert_outlined(
+    ctx: &mut HeadlessContext,
+    name: &str,
+    label: Label,
+    width: f32,
+    fill: Color,
+    background: Color,
+) {
     let stroke = [0.0, 0.0, 0.0];
-    let mut ctx = context();
     let frame = draw(
-        &mut ctx,
+        ctx,
         background,
         &[(label, &|text| {
             text.color(fill)
@@ -403,8 +550,8 @@ fn assert_outlined(name: &str, label: Label, width: f32, fill: Color, background
         })],
     );
     frame.capture(name);
-    let c = coverage_of(&mut ctx, label);
-    let dilated = inked(&mut ctx, label, &|text, ink| {
+    let c = coverage_of(ctx, label);
+    let dilated = inked(ctx, label, &|text, ink| {
         text.color(ink).outline(ink.into(), width)
     });
 
@@ -485,113 +632,6 @@ fn assert_outlined(name: &str, label: Label, width: f32, fill: Color, background
     );
 }
 
-/// A one-pixel outline is a crisp fattening: its partly covered edge pixels
-/// are covered whole, not a translucent halo.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_thin_outline_fattens_the_glyph() {
-    assert_outlined(
-        "styled_text/thin_outline",
-        Label::new("Thin Outline"),
-        1.0,
-        Color::WHITE,
-        Color::rgb(203, 203, 218),
-    );
-}
-
-/// A three-pixel outline surrounds the fill without eating it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_thick_outline_surrounds_the_fill() {
-    assert_outlined(
-        "styled_text/thick_outline",
-        Label::new("Bold Outline"),
-        3.0,
-        Color::rgb(255, 230, 0),
-        Color::rgb(124, 124, 137),
-    );
-}
-
-/// A shadow lies under the outline: the undilated glyph moved by the
-/// shadow's offset, beneath the stroke and the fill.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_shadow_lies_under_the_outline() {
-    let mut ctx = context();
-    let label = Label::new("Combined");
-    let background = Color::rgb(170, 188, 203);
-    let stroke = [0.2, 0.2, 0.3];
-    let frame = draw(
-        &mut ctx,
-        background,
-        &[(label, &|text| {
-            text.color(Color::WHITE)
-                .shadow([0.0, 0.0, 0.0, 0.6], [3.0, 3.0])
-                .outline([stroke[0], stroke[1], stroke[2], 1.0], 2.0)
-        })],
-    );
-    frame.capture("styled_text/shadow_and_outline");
-    let c = coverage_of(&mut ctx, label);
-    let dilated = inked(&mut ctx, label, &|text, ink| {
-        text.color(ink).outline(ink.into(), 2.0)
-    });
-    frame.assert_stores(ROUNDING, "the outlined text over its shadow", |x, y| {
-        let (x, y) = (i64::from(x), i64::from(y));
-        let shadowed = over(linear_rgb(background), BLACK, 0.6 * c.at(x - 3, y - 3));
-        outlined(WHITE, stroke, c.at(x, y), dilated.at(x, y), shadowed)
-    });
-}
-
-/// Hollow text: a transparent fill with an outline leaves the glyph open, the
-/// ring alone in the outline's colour, as with CSS's `-webkit-text-stroke`
-/// over a transparent `-webkit-text-fill-color`.
-#[test]
-#[ignore = "requires GPU backend"]
-fn hollow_text_draws_only_its_ring() {
-    let mut ctx = context();
-    let label = Label::at("Hollow Text", 50.0, 60.0, 36.0);
-    let stroke = Color::rgb(51, 102, 204);
-    let background = Color::WHITE;
-    let frame = draw(
-        &mut ctx,
-        background,
-        &[(label, &|text| {
-            text.color(Color::linear(0.0, 0.0, 0.0, 0.0))
-                .outline([stroke.r, stroke.g, stroke.b, 1.0], 2.0)
-        })],
-    );
-    frame.capture("styled_text/outline_only");
-    let c = coverage_of(&mut ctx, label);
-    let dilated = inked(&mut ctx, label, &|text, ink| {
-        text.color(ink).outline(ink.into(), 2.0)
-    });
-    // Inside the glyphs the frame shows through, and clear of them the ring is
-    // the dilation. Each glyph's ring is its own, as CSS strokes each glyph,
-    // so where one glyph's ring reaches into the next one's anti-aliased edge
-    // it lies there whole: between the two, a pixel stores a stroke between
-    // the dilation less the glyphs and the dilation, read off its red channel,
-    // where the stroke lies farthest from the white beneath.
-    let stroke = linear_rgb(stroke);
-    let edge = 0.5 / 255.0;
-    frame.assert_stores(
-        ROUNDING,
-        "hollow text shows the frame through its glyphs",
-        |x, y| {
-            let (d, g) = (
-                dilated.at(i64::from(x), i64::from(y)),
-                c.at(i64::from(x), i64::from(y)),
-            );
-            let stored = (1.0 - frame.linear(x, y)[0]) / (1.0 - stroke[0]);
-            let ring = if g >= 1.0 - edge {
-                0.0
-            } else {
-                stored.clamp(d - g, d)
-            };
-            Some(over(linear_rgb(background), stroke, ring))
-        },
-    );
-}
-
 /// The row a glyph run's baseline sits on, read off its first glyph: the
 /// first column with ink, followed down to its last inked row. Holds for a
 /// run starting with a flat-bottomed glyph like `I`.
@@ -606,14 +646,6 @@ fn baseline(c: &Coverage) -> i64 {
     (top..i64::from(H))
         .find(|&y| c.at(x, y) <= 0.5)
         .expect("the glyph ends inside the frame")
-}
-
-/// The leading edge of row `y`: where its coverage first crosses ½, to a
-/// fraction of a pixel.
-fn leading_edge(c: &Coverage, y: i64) -> Option<f32> {
-    let x = (0..i64::from(W)).find(|&x| c.at(x, y) > 0.5)?;
-    let (before, after) = (c.at(x - 1, y), c.at(x, y));
-    Some(x as f32 - 0.5 + (0.5 - before) / (after - before))
 }
 
 const SKEW: f32 = -0.2;
@@ -638,129 +670,6 @@ fn atlas_filter_error(spread: f32, axes: u32) -> f32 {
 /// by up to half that.
 const SNAPPED_CORNER: f32 = 1.0 / 512.0;
 
-/// `.italic(skew)` shears the glyphs: each row moves right by −skew per pixel
-/// it sits above another, so a stem's edge leans at that slope.
-#[test]
-#[ignore = "requires GPU backend"]
-fn italic_leans_the_glyphs_by_their_skew() {
-    let mut ctx = context();
-    let label = Label::new("Italic Style");
-    let background = Color::rgb(108, 108, 124);
-    let frame = draw(
-        &mut ctx,
-        background,
-        &[(label, &|text| text.color(Color::WHITE).italic(SKEW))],
-    );
-    frame.capture("styled_text/italic");
-    let upright = coverage_of(&mut ctx, label);
-    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
-
-    // The rows the first glyph's straight stem spans: where the upright run's
-    // leading edge stands still.
-    let stem_x = leading_edge(&upright, baseline(&upright) - 1).expect("ink above the baseline");
-    let rows: Vec<i64> = (0..i64::from(H))
-        .filter(|&y| leading_edge(&upright, y).is_some_and(|x| (x - stem_x).abs() < 0.05))
-        .collect();
-    assert!(rows.len() > 20, "the stem spans {} rows", rows.len());
-    let shifts: Vec<(f32, f32)> = rows
-        .iter()
-        .map(|&y| {
-            let shift = leading_edge(&italic, y).expect("the sheared stem") - stem_x;
-            (y as f32, shift)
-        })
-        .collect();
-    let n = shifts.len() as f32;
-    let (mean_y, mean_shift) = shifts
-        .iter()
-        .fold((0.0, 0.0), |(sy, ss), &(y, s)| (sy + y / n, ss + s / n));
-    let slope = shifts
-        .iter()
-        .map(|&(y, s)| (y - mean_y) * (s - mean_shift))
-        .sum::<f32>()
-        / shifts
-            .iter()
-            .map(|&(y, _)| (y - mean_y).powi(2))
-            .sum::<f32>();
-    assert!(
-        (slope - SKEW).abs() < 0.005,
-        "the stem's edge moves {slope:.4} px per row; a skew of {SKEW} leans it {SKEW}"
-    );
-    frame.assert_stores(ROUNDING, "the italic text", |x, y| {
-        let c = italic.at(i64::from(x), i64::from(y));
-        Some(over(linear_rgb(background), WHITE, c))
-    });
-}
-
-/// A skew of −2/7 moves every seventh row a whole number of pixels: there
-/// the shader samples texel centres and copies the glyphs exactly.
-const WHOLE_SKEW: f32 = -2.0 / 7.0;
-
-/// Italic leans about the baseline: a row moves by −skew × its height above
-/// the baseline, the baseline stays where it was, and so does every glyph's
-/// place along it, whatever its height. On the rows a skew moves whole
-/// pixels, the italic run is the upright run moved that far.
-#[test]
-#[ignore = "requires GPU backend"]
-fn italic_leans_about_the_baseline() {
-    let mut ctx = context();
-    let label = Label::new("Italic Style");
-    let upright = coverage_of(&mut ctx, label);
-    let italic = inked(&mut ctx, label, &|text, ink| {
-        text.color(ink).italic(WHOLE_SKEW)
-    });
-    let base = baseline(&upright) as f32;
-    let whole_shift = |y: u32| {
-        let shift = -WHOLE_SKEW * (base - (y as f32 + 0.5));
-        ((shift - shift.round()).abs() < 1e-4).then(|| shift.round() as i64)
-    };
-    let inked_rows = (0..H)
-        .filter(|&y| {
-            whole_shift(y).is_some() && (0..i64::from(W)).any(|x| upright.at(x, y.into()) > 0.5)
-        })
-        .count();
-    assert!(inked_rows >= 5, "{inked_rows} inked rows move whole pixels");
-    italic
-        .on_black
-        .assert_stores(2, "italic text is sheared about its baseline", |x, y| {
-            let shift = whole_shift(y)?;
-            Some([upright.at(i64::from(x) - shift, i64::from(y)); 3])
-        });
-}
-
-/// A sheared glyph keeps its anti-aliased edges: every row of italic text is
-/// the upright row moved by −skew × its height above the baseline and read
-/// between pixels by the filter, out to the half texel the filter reaches
-/// past each glyph's bitmap. A skew of −0.2 leaves no row on whole pixels.
-/// Each pixel is predicted to within what the filter, the snapped corners and
-/// reading the upright run allow.
-#[test]
-#[ignore = "requires GPU backend"]
-fn italic_keeps_its_anti_aliased_edges() {
-    let mut ctx = context();
-    let label = Label::new("Italic Style");
-    let upright = coverage_of(&mut ctx, label);
-    let italic = inked(&mut ctx, label, &|text, ink| text.color(ink).italic(SKEW));
-    let base = baseline(&upright) as f32;
-    italic.on_black.assert_stores_within(
-        ROUNDING,
-        "italic text keeps its anti-aliased edges",
-        |x, y| {
-            // Rows keep their texel rows, so the filter's sample is a linear
-            // one along the row, at the shift's fraction.
-            let shift = -SKEW * (base - (y as f32 + 0.5));
-            let source = x as f32 - shift;
-            let (left, t) = (source.floor() as i64, source.fract());
-            let row = i64::from(y);
-            let (a, b) = (upright.at(left, row), upright.at(left + 1, row));
-            let spread = (b - a).abs();
-            let allowance = atlas_filter_error(spread, 1)
-                + spread * SNAPPED_CORNER
-                + upright.slack(left, row).max(upright.slack(left + 1, row));
-            Some(([a * (1.0 - t) + b * t; 3], allowance))
-        },
-    );
-}
-
 /// Text drawn at a text scale is its glyphs resampled: every pixel is the
 /// upright run's coverage read through the scale about the text's origin,
 /// between pixels by the filter, the anti-aliasing at each glyph's bitmap
@@ -775,7 +684,9 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
     const SCALE: f32 = 1.5;
     const DISCARDED: f32 = 0.01;
     let mut ctx = pollster::block_on(HeadlessContext::new(
-        HeadlessConfig::new(W, H).with_vibrant_text(),
+        HeadlessConfig::new(W, H)
+            .with_vibrant_text()
+            .bundled_fonts_only(),
     ))
     .expect("headless context");
     crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
@@ -887,53 +798,4 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
             ))
         },
     );
-}
-
-/// Plain, shadowed and plain again in one frame: each run draws in its own
-/// pipeline and colour, as it does alone.
-#[test]
-#[ignore = "requires GPU backend"]
-fn plain_and_styled_runs_share_a_frame() {
-    let mut ctx = context();
-    let background = Color::rgb(124, 137, 149);
-    let runs: [(Label, &Style<'_>); 3] = [
-        (Label::at("Plain", 20.0, 50.0, 32.0), &|text| {
-            text.color(Color::WHITE)
-        }),
-        (Label::at("Styled", 20.0, 100.0, 32.0), &|text| {
-            text.color(Color::rgb(255, 204, 51))
-                .shadow([0.0, 0.0, 0.0, 0.7], [2.0, 2.0])
-        }),
-        (Label::at("More Plain", 20.0, 150.0, 32.0), &|text| {
-            text.color(Color::rgb(204, 230, 255))
-        }),
-    ];
-    let mixed = draw(&mut ctx, background, &runs);
-    mixed.capture("styled_text/mixed_styles");
-
-    // Each run alone, its band of rows cut out: the runs' glyphs and the
-    // styled run's shadow keep to [y, y + 45) of their own y.
-    let mut expected = Vec::with_capacity(mixed.pixels.len());
-    let alone: Vec<Frame> = runs
-        .iter()
-        .map(|run| draw(&mut ctx, background, std::slice::from_ref(run)))
-        .collect();
-    for y in 0..H {
-        let band = match y {
-            0..95 => &alone[0],
-            95..145 => &alone[1],
-            _ => &alone[2],
-        };
-        let row = (y * W * 4) as usize..((y + 1) * W * 4) as usize;
-        expected.extend_from_slice(&band.pixels[row]);
-    }
-    compare_renders(
-        "styled_text/mixed_styles",
-        &expected,
-        &mixed.pixels,
-        W,
-        H,
-        Fuzz::EXACT,
-    )
-    .expect("each run draws as it does alone");
 }

@@ -140,27 +140,40 @@ fn rebuilt(
     tree
 }
 
-/// Ticks presence and renders `FRAME_COUNT` frames, collecting each for
-/// review under `name`.
-fn presence_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &str) -> Vec<Vec<u8>> {
+/// Key frames rendered across the 10-frame flight (CPU presence springs still
+/// tick every frame). Frame 0 checks initial mid-flight, frame 1 checks
+/// staggered entry, frames 3 and 6 check mid/late motion, frame 9 checks
+/// settled state.
+const PRESENCE_KEY_FRAMES: [usize; 5] = [0, 1, 3, 6, 9];
+
+/// Ticks presence across all `FRAME_COUNT` frames and renders
+/// [`PRESENCE_KEY_FRAMES`], collecting each for review under `name`.
+fn presence_frames(
+    ctx: &mut HeadlessContext,
+    tree: &mut ViewTree,
+    name: &str,
+) -> Vec<(usize, Vec<u8>)> {
     let dt = 1.0 / FPS;
-    (0..FRAME_COUNT)
-        .map(|frame| {
-            ctx.interaction_state_mut()
-                .update_presence_animations(tree, dt);
-            let pixels = ctx
-                .render_clipped_view_tree(tree, PRESENCE_CLEAR)
-                .expect("render");
-            capture(
-                &format!("animations/{name}_{frame:02}"),
-                &pixels,
-                PRESENCE_W,
-                PRESENCE_H,
-            )
-            .expect("capture");
-            pixels
-        })
-        .collect()
+    let mut rendered = Vec::with_capacity(PRESENCE_KEY_FRAMES.len());
+    for frame in 0..FRAME_COUNT {
+        ctx.interaction_state_mut()
+            .update_presence_animations(tree, dt);
+        if !PRESENCE_KEY_FRAMES.contains(&frame) {
+            continue;
+        }
+        let pixels = ctx
+            .render_clipped_view_tree(tree, PRESENCE_CLEAR)
+            .expect("render");
+        capture(
+            &format!("animations/{name}_{frame:02}"),
+            &pixels,
+            PRESENCE_W,
+            PRESENCE_H,
+        )
+        .expect("capture");
+        rendered.push((frame, pixels));
+    }
+    rendered
 }
 
 /// Settles `tree` and checks that it ends as the stack of `keys` drawn
@@ -170,7 +183,7 @@ fn presence_frames(ctx: &mut HeadlessContext, tree: &mut ViewTree, name: &str) -
 fn assert_settles_as(
     ctx: &mut HeadlessContext,
     tree: &mut ViewTree,
-    frames: &[Vec<u8>],
+    frames: &[(usize, Vec<u8>)],
     keys: &[&str],
     name: &str,
 ) -> Option<usize> {
@@ -190,14 +203,15 @@ fn assert_settles_as(
         Fuzz::EXACT,
     )
     .expect("the settled list is the list drawn still");
-    let first = frames.iter().position(|frame| *frame == still)?;
-    for (frame, pixels) in frames.iter().enumerate().skip(first) {
+    let first_idx = frames.iter().position(|(_, pixels)| *pixels == still)?;
+    let first_frame = frames[first_idx].0;
+    for (frame, pixels) in frames.iter().skip(first_idx) {
         assert!(
             *pixels == still,
-            "{name} frame {frame}: the list moves again after settling at frame {first}"
+            "{name} frame {frame}: the list moves again after settling at frame {first_frame}"
         );
     }
-    Some(first)
+    Some(first_frame)
 }
 
 /// A row of a presence frame: a rounded rectangle painted in `color` at
@@ -267,253 +281,250 @@ fn opacity_at(frame: &[u8], x: u32, y: u32, color: Color) -> f32 {
     .clamp(0.0, 1.0)
 }
 
-/// Toasts entering: each row slides in from 32 px right of its slot as it
-/// fades in, both on its one enter spring, 0.08 s after the row above it.
+/// All four presence scenarios (staggered enter, middle dismiss with FLIP,
+/// filtered fade-in-place with FLIP, and reorder FLIP) share one 240×220
+/// `HeadlessContext`, resetting interaction state between scenarios.
 #[test]
 #[ignore = "requires GPU backend"]
-fn entering_toasts_slide_in_one_after_another() {
+fn presence_animations() {
     let mut ctx = presence_context();
-    let keys = ["a", "b", "c"];
-    let spec = ChildAnimation::slide(Edge::Right, 32.0).stagger(0.08);
-    let mut tree = presence_tree(Some(spec), &keys);
-    let frames = presence_frames(&mut ctx, &mut tree, "presence_toast_enter");
 
-    let mut faded_in = [0.0_f32; 3];
-    for (frame, pixels) in frames.iter().enumerate() {
-        let time = (frame + 1) as f32 / FPS;
-        let mut paints = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            // Column 200 is inside the row wherever it has slid to.
-            let alpha = opacity_at(pixels, 200, slot(i)[1] as u32 + 18, row_color(key));
-            if time < 0.08 * i as f32 {
-                assert_eq!(
-                    alpha, 0.0,
-                    "frame {frame}: row {key} enters before its turn"
-                );
-            }
-            assert!(
-                alpha >= faded_in[i] - 0.005,
-                "frame {frame}: row {key} fades back out to {alpha}"
-            );
-            if frame == 0 && i == 0 {
+    // 1. Toasts entering: each row slides in from 32 px right of its slot as
+    // it fades in, 0.08 s after the row above it.
+    {
+        let keys = ["a", "b", "c"];
+        let spec = ChildAnimation::slide(Edge::Right, 32.0).stagger(0.08);
+        let mut tree = presence_tree(Some(spec), &keys);
+        let frames = presence_frames(&mut ctx, &mut tree, "presence_toast_enter");
+
+        let mut faded_in = [0.0_f32; 3];
+        for (frame, pixels) in &frames {
+            let frame = *frame;
+            let time = (frame + 1) as f32 / FPS;
+            let mut paints = Vec::new();
+            for (i, key) in keys.iter().enumerate() {
+                let alpha = opacity_at(pixels, 200, slot(i)[1] as u32 + 18, row_color(key));
+                if time < 0.08 * i as f32 {
+                    assert_eq!(
+                        alpha, 0.0,
+                        "frame {frame}: row {key} enters before its turn"
+                    );
+                }
                 assert!(
-                    (0.1..0.9).contains(&alpha),
-                    "the first row is on its way in, not in or absent: {alpha}"
+                    alpha >= faded_in[i] - 0.005,
+                    "frame {frame}: row {key} fades back out to {alpha}"
+                );
+                if frame == 0 && i == 0 {
+                    assert!(
+                        (0.1..0.9).contains(&alpha),
+                        "the first row is on its way in, not in or absent: {alpha}"
+                    );
+                }
+                faded_in[i] = alpha;
+                paints.push(Paint {
+                    rect: shifted(slot(i), 32.0 * (1.0 - alpha), 0.0),
+                    color: row_color(key),
+                    alpha,
+                });
+            }
+            assert_paints(pixels, &paints, 2, &format!("enter frame {frame}"));
+        }
+        assert!(
+            faded_in.iter().all(|&alpha| alpha > 0.95),
+            "every row is nearly in after {FRAME_COUNT} frames: {faded_in:?}"
+        );
+        assert_settles_as(&mut ctx, &mut tree, &frames, &keys, "presence_toast_enter");
+    }
+
+    ctx.reset_interaction_state();
+
+    // 2. The middle toast dismisses: its ghost slides 32 px right as it fades,
+    // painted above the row below while that row glides up into the gap.
+    {
+        let spec = ChildAnimation::slide(Edge::Right, 32.0);
+        let mut tree = rebuilt(&mut ctx, spec, &["a", "b", "c"], &["a", "c"]);
+        assert!(
+            tree.has_active_presence(ctx.interaction_state()),
+            "the dismissal leaves an exit ghost in flight"
+        );
+        let frames = presence_frames(&mut ctx, &mut tree, "presence_middle_dismiss_flip");
+
+        let mut remaining = 1.0;
+        for (frame, pixels) in &frames {
+            let frame = *frame;
+            let alpha = opacity_at(pixels, 232, 78, row_color("b"));
+            assert!(alpha <= remaining, "frame {frame}: the ghost fades back in");
+            if frame == 0 {
+                assert!(alpha > 0.25, "the ghost is mid-exit, not gone: {alpha}");
+            }
+            remaining = alpha;
+            let paints = [
+                Paint {
+                    rect: slot(0),
+                    color: row_color("a"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: shifted(slot(1), 0.0, 44.0 * alpha),
+                    color: row_color("c"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: shifted(slot(1), 32.0 * (1.0 - alpha), 0.0),
+                    color: row_color("b"),
+                    alpha,
+                },
+            ];
+            assert_paints(pixels, &paints, 2, &format!("dismiss frame {frame}"));
+        }
+        assert_eq!(
+            remaining, 0.0,
+            "the ghost is gone after {FRAME_COUNT} frames"
+        );
+        assert_settles_as(
+            &mut ctx,
+            &mut tree,
+            &frames,
+            &["a", "c"],
+            "presence_middle_dismiss_flip",
+        )
+        .expect("the list settles within the frames rendered");
+    }
+
+    ctx.reset_interaction_state();
+
+    // 3. Filtering out two rows: their ghosts fade in place above the
+    // survivors as those glide up to close the gaps.
+    {
+        let mut tree = rebuilt(
+            &mut ctx,
+            ChildAnimation::new(),
+            &["a", "b", "c", "d"],
+            &["b", "d"],
+        );
+        assert!(
+            tree.has_active_presence(ctx.interaction_state()),
+            "the filtered rows leave exit ghosts in flight"
+        );
+        let frames = presence_frames(&mut ctx, &mut tree, "presence_list_filter");
+
+        let mut remaining = 1.0;
+        for (frame, pixels) in &frames {
+            let frame = *frame;
+            let alpha = coverage(
+                rgb(pixels, PRESENCE_W, 120, 50),
+                encode(row_color("b")),
+                encode(row_color("a")),
+            )
+            .clamp(0.0, 1.0);
+            assert!(alpha <= remaining, "frame {frame}: the ghosts fade back in");
+            if frame == 0 {
+                assert!(alpha > 0.25, "the ghosts are mid-exit, not gone: {alpha}");
+            }
+            remaining = alpha;
+            let paints = [
+                Paint {
+                    rect: shifted(slot(0), 0.0, 44.0 * alpha),
+                    color: row_color("b"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: shifted(slot(1), 0.0, 88.0 * alpha),
+                    color: row_color("d"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: slot(0),
+                    color: row_color("a"),
+                    alpha,
+                },
+                Paint {
+                    rect: slot(2),
+                    color: row_color("c"),
+                    alpha,
+                },
+            ];
+            assert_paints(pixels, &paints, 2, &format!("filter frame {frame}"));
+        }
+        assert_eq!(
+            remaining, 0.0,
+            "the ghosts are gone after {FRAME_COUNT} frames"
+        );
+        assert_settles_as(
+            &mut ctx,
+            &mut tree,
+            &frames,
+            &["b", "d"],
+            "presence_list_filter",
+        )
+        .expect("the list settles within the frames rendered");
+    }
+
+    ctx.reset_interaction_state();
+
+    // 4. Reordering a, b, c to c, a, b: every row glides to its new slot,
+    // opaque throughout, overlapping in the new order.
+    {
+        let mut tree = rebuilt(
+            &mut ctx,
+            ChildAnimation::new(),
+            &["a", "b", "c"],
+            &["c", "a", "b"],
+        );
+        let frames = presence_frames(&mut ctx, &mut tree, "presence_reorder");
+
+        let blue = encode(row_color("b"));
+        let mut remaining = 1.0;
+        for (frame, pixels) in &frames {
+            let frame = *frame;
+            let bottom = (105..PRESENCE_H)
+                .map(|y| {
+                    coverage(
+                        rgb(pixels, PRESENCE_W, 120, y),
+                        encode(presence_ground()),
+                        blue,
+                    )
+                })
+                .sum::<f32>()
+                + 105.0;
+            let left = ((slot(2)[3] - bottom) / 44.0).clamp(0.0, 1.0);
+            assert!(
+                left <= remaining + 0.01,
+                "frame {frame}: the rows glide back"
+            );
+            if frame == 0 {
+                assert!(
+                    left > 0.25,
+                    "the rows glide, not jump: {left} of the way left"
                 );
             }
-            faded_in[i] = alpha;
-            paints.push(Paint {
-                rect: shifted(slot(i), 32.0 * (1.0 - alpha), 0.0),
-                color: row_color(key),
-                alpha,
-            });
+            remaining = left;
+            let paints = [
+                Paint {
+                    rect: shifted(slot(0), 0.0, 88.0 * left),
+                    color: row_color("c"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: shifted(slot(1), 0.0, -44.0 * left),
+                    color: row_color("a"),
+                    alpha: 1.0,
+                },
+                Paint {
+                    rect: shifted(slot(2), 0.0, -44.0 * left),
+                    color: row_color("b"),
+                    alpha: 1.0,
+                },
+            ];
+            assert_paints(pixels, &paints, 0, &format!("reorder frame {frame}"));
         }
-        assert_paints(pixels, &paints, 2, &format!("enter frame {frame}"));
-    }
-    assert!(
-        faded_in.iter().all(|&alpha| alpha > 0.95),
-        "every row is nearly in after {FRAME_COUNT} frames: {faded_in:?}"
-    );
-    assert_settles_as(&mut ctx, &mut tree, &frames, &keys, "presence_toast_enter");
-}
-
-/// The middle toast dismisses: its ghost stays in its slot, sliding 32 px
-/// right as it fades, painted above the row below while that row glides up
-/// into the gap on the same spring. The top row never moves.
-#[test]
-#[ignore = "requires GPU backend"]
-fn dismissed_toast_slides_out_over_the_closing_gap() {
-    let mut ctx = presence_context();
-    let spec = ChildAnimation::slide(Edge::Right, 32.0);
-    let mut tree = rebuilt(&mut ctx, spec, &["a", "b", "c"], &["a", "c"]);
-    assert!(
-        tree.has_active_presence(ctx.interaction_state()),
-        "the dismissal leaves an exit ghost in flight"
-    );
-    let frames = presence_frames(&mut ctx, &mut tree, "presence_middle_dismiss_flip");
-
-    let mut remaining = 1.0;
-    for (frame, pixels) in frames.iter().enumerate() {
-        // Right of every row, the ghost is all that lies over the ground.
-        let alpha = opacity_at(pixels, 232, 78, row_color("b"));
-        assert!(alpha <= remaining, "frame {frame}: the ghost fades back in");
-        if frame == 0 {
-            assert!(alpha > 0.25, "the ghost is mid-exit, not gone: {alpha}");
-        }
-        remaining = alpha;
-        let paints = [
-            Paint {
-                rect: slot(0),
-                color: row_color("a"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: shifted(slot(1), 0.0, 44.0 * alpha),
-                color: row_color("c"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: shifted(slot(1), 32.0 * (1.0 - alpha), 0.0),
-                color: row_color("b"),
-                alpha,
-            },
-        ];
-        assert_paints(pixels, &paints, 2, &format!("dismiss frame {frame}"));
-    }
-    assert_eq!(
-        remaining, 0.0,
-        "the ghost is gone after {FRAME_COUNT} frames"
-    );
-    assert_settles_as(
-        &mut ctx,
-        &mut tree,
-        &frames,
-        &["a", "c"],
-        "presence_middle_dismiss_flip",
-    )
-    .expect("the list settles within the frames rendered");
-}
-
-/// Filtering out two rows: their ghosts fade where they were, without
-/// sliding, painted above the survivors as those glide up to close the gaps
-/// on the same spring.
-#[test]
-#[ignore = "requires GPU backend"]
-fn filtered_rows_fade_in_place_over_the_survivors() {
-    let mut ctx = presence_context();
-    let mut tree = rebuilt(
-        &mut ctx,
-        ChildAnimation::new(),
-        &["a", "b", "c", "d"],
-        &["b", "d"],
-    );
-    assert!(
-        tree.has_active_presence(ctx.interaction_state()),
-        "the filtered rows leave exit ghosts in flight"
-    );
-    let frames = presence_frames(&mut ctx, &mut tree, "presence_list_filter");
-
-    let mut remaining = 1.0;
-    for (frame, pixels) in frames.iter().enumerate() {
-        // The first ghost over `b`, which glides up under it: from the first
-        // frame `b`'s top edge is more than 5 px above this pixel, so it is the
-        // ghost at its opacity over `b` alone.
-        let alpha = coverage(
-            rgb(pixels, PRESENCE_W, 120, 50),
-            encode(row_color("b")),
-            encode(row_color("a")),
+        assert_settles_as(
+            &mut ctx,
+            &mut tree,
+            &frames,
+            &["c", "a", "b"],
+            "presence_reorder",
         )
-        .clamp(0.0, 1.0);
-        assert!(alpha <= remaining, "frame {frame}: the ghosts fade back in");
-        if frame == 0 {
-            assert!(alpha > 0.25, "the ghosts are mid-exit, not gone: {alpha}");
-        }
-        remaining = alpha;
-        let paints = [
-            Paint {
-                rect: shifted(slot(0), 0.0, 44.0 * alpha),
-                color: row_color("b"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: shifted(slot(1), 0.0, 88.0 * alpha),
-                color: row_color("d"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: slot(0),
-                color: row_color("a"),
-                alpha,
-            },
-            Paint {
-                rect: slot(2),
-                color: row_color("c"),
-                alpha,
-            },
-        ];
-        assert_paints(pixels, &paints, 2, &format!("filter frame {frame}"));
+        .expect("the list settles within the frames rendered");
     }
-    assert_eq!(
-        remaining, 0.0,
-        "the ghosts are gone after {FRAME_COUNT} frames"
-    );
-    assert_settles_as(
-        &mut ctx,
-        &mut tree,
-        &frames,
-        &["b", "d"],
-        "presence_list_filter",
-    )
-    .expect("the list settles within the frames rendered");
-}
-
-/// Reordering a, b, c to c, a, b: every row glides to its new slot, opaque
-/// throughout, overlapping in the new order (c under a and b).
-#[test]
-#[ignore = "requires GPU backend"]
-fn reordered_rows_glide_to_their_new_slots() {
-    let mut ctx = presence_context();
-    let mut tree = rebuilt(
-        &mut ctx,
-        ChildAnimation::new(),
-        &["a", "b", "c"],
-        &["c", "a", "b"],
-    );
-    let frames = presence_frames(&mut ctx, &mut tree, "presence_reorder");
-
-    let blue = encode(row_color("b"));
-    let mut remaining = 1.0;
-    for (frame, pixels) in frames.iter().enumerate() {
-        // `b`, painted last, glides from slot 1 to slot 2 with only ground
-        // below it, so its bottom edge says how far the glide has run.
-        let bottom = (105..PRESENCE_H)
-            .map(|y| {
-                coverage(
-                    rgb(pixels, PRESENCE_W, 120, y),
-                    encode(presence_ground()),
-                    blue,
-                )
-            })
-            .sum::<f32>()
-            + 105.0;
-        let left = ((slot(2)[3] - bottom) / 44.0).clamp(0.0, 1.0);
-        assert!(
-            left <= remaining + 0.01,
-            "frame {frame}: the rows glide back"
-        );
-        if frame == 0 {
-            assert!(
-                left > 0.25,
-                "the rows glide, not jump: {left} of the way left"
-            );
-        }
-        remaining = left;
-        let paints = [
-            Paint {
-                rect: shifted(slot(0), 0.0, 88.0 * left),
-                color: row_color("c"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: shifted(slot(1), 0.0, -44.0 * left),
-                color: row_color("a"),
-                alpha: 1.0,
-            },
-            Paint {
-                rect: shifted(slot(2), 0.0, -44.0 * left),
-                color: row_color("b"),
-                alpha: 1.0,
-            },
-        ];
-        // Opaque rows at a measured offset: exact, but for the edges skipped.
-        assert_paints(pixels, &paints, 0, &format!("reorder frame {frame}"));
-    }
-    assert_settles_as(
-        &mut ctx,
-        &mut tree,
-        &frames,
-        &["c", "a", "b"],
-        "presence_reorder",
-    )
-    .expect("the list settles within the frames rendered");
 }

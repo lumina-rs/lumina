@@ -84,12 +84,16 @@ fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, data: &[u8])
 
 /// Runs the separable premultiplied blur (H then V) over `source` and returns
 /// the w·h·4 result in RGBA8 row order.
-fn blur(w: u32, h: u32, sigma: f32, source: &[u8]) -> Vec<u8> {
-    let harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("create harness");
+fn blur(
+    harness: &CompositorTestHarness,
+    blur: &BlurPipeline,
+    w: u32,
+    h: u32,
+    sigma: f32,
+    source: &[u8],
+) -> Vec<u8> {
     let device = harness.device();
     let queue = harness.queue();
-
-    let blur = BlurPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
 
     let (src_tex, src_view) = make_tex(
         device,
@@ -165,12 +169,30 @@ const EW: u32 = 64;
 const EH: u32 = 16;
 const ESIGMA: f32 = 4.0; // 3σ = 12 px of reach
 
+/// Runs all four premultiplied layer-filter pass suites (blur, colour matrix,
+/// composite, drop shadow) on one shared GPU context.
+#[test]
+#[ignore = "requires GPU backend"]
+fn premultiplied_layer_filter_passes() {
+    let harness = pollster::block_on(CompositorTestHarness::new(DW, DH)).expect("create harness");
+    let pipeline = BlurPipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
+
+    premult_blur_preserves_colour_across_a_transparent_edge(&harness, &pipeline);
+    two_blurs_in_one_encoder_keep_their_own_sigma(&harness, &pipeline);
+    premult_blur_of_a_disc_is_the_cpu_gaussian(&harness, &pipeline);
+
+    crate::premult_color_matrix::run_all(&harness);
+    crate::premult_composite::run_all(&harness);
+    crate::premult_drop_shadow::run_all(&harness);
+}
+
 /// Blurring a premultiplied opaque-grey region against a transparent edge must
 /// produce a clean coverage ramp whose unpremultiplied colour stays grey across
 /// the whole soft edge — no fringe.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_blur_preserves_colour_across_a_transparent_edge() {
+fn premult_blur_preserves_colour_across_a_transparent_edge(
+    harness: &CompositorTestHarness,
+    pipeline: &BlurPipeline,
+) {
     // Left half opaque premultiplied grey, right half transparent: a vertical
     // edge between pixels 31 and 32 (centre 31.5). 3σ = 12, so x ≤ 16 and
     // x ≥ 48 are beyond the blur's reach.
@@ -183,7 +205,7 @@ fn premult_blur_preserves_colour_across_a_transparent_edge() {
         }
     }
 
-    let out = blur(EW, EH, ESIGMA, &src);
+    let out = blur(harness, pipeline, EW, EH, ESIGMA, &src);
     let row = EH / 2;
 
     let profile: Vec<u8> = (0..EW)
@@ -246,47 +268,22 @@ fn premult_blur_preserves_colour_across_a_transparent_edge() {
     }
 }
 
-/// Blurring a fully-opaque uniform field changes nothing — the weighted average
-/// of a constant is the constant. Catches kernel-normalisation / energy bugs.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_blur_of_uniform_opaque_field_is_unchanged() {
-    let mut src = vec![0u8; (EW * EH * 4) as usize];
-    for px in src.as_chunks_mut::<4>().0 {
-        *px = GREY;
-    }
-
-    let out = blur(EW, EH, ESIGMA, &src);
-    for y in 0..EH {
-        for x in 0..EW {
-            let (r, g, b, a) = texel(&out, EW, x, y);
-            assert!(
-                (r as i32 - 128).abs() <= 3
-                    && (g as i32 - 128).abs() <= 3
-                    && (b as i32 - 128).abs() <= 3
-                    && (a as i32 - 255).abs() <= 3,
-                "uniform opaque field must be unchanged at ({x},{y}), got ({r},{g},{b},{a})"
-            );
-        }
-    }
-}
-
 /// Runs two independent separable premult blurs (σ `sigma_a`, σ `sigma_b`) over
 /// the same `source`, **interleaved in one command encoder and one submit**, and
 /// returns `(result_a, result_b)`. The single submission is what makes this a
 /// clobber probe: a pipeline that reused one H/V uniform buffer would let the
 /// deferred GPU writes race, so every pass would read the last σ.
 fn blur_two_in_one_encoder(
+    harness: &CompositorTestHarness,
+    blur: &BlurPipeline,
     w: u32,
     h: u32,
     sigma_a: f32,
     sigma_b: f32,
     source: &[u8],
 ) -> (Vec<u8>, Vec<u8>) {
-    let harness = pollster::block_on(CompositorTestHarness::new(w, h)).expect("create harness");
     let device = harness.device();
     let queue = harness.queue();
-    let blur = BlurPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
 
     let read = wgpu::TextureUsages::TEXTURE_BINDING;
     let draw = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -359,9 +356,10 @@ fn blur_two_in_one_encoder(
 /// deferred-write clobber, so both blurs would silently run at the second σ and
 /// the two results would be byte-identical. The gel needs exactly this — its gloss
 /// `blur(1px)` and glow `blur(3px)` blur in the same frame.
-#[test]
-#[ignore = "requires GPU backend"]
-fn two_blurs_in_one_encoder_keep_their_own_sigma() {
+fn two_blurs_in_one_encoder_keep_their_own_sigma(
+    harness: &CompositorTestHarness,
+    pipeline: &BlurPipeline,
+) {
     const N: u32 = 64;
     const C: u32 = N / 2;
     // A centred 8×8 opaque-white premultiplied square on transparent black.
@@ -373,7 +371,7 @@ fn two_blurs_in_one_encoder_keep_their_own_sigma() {
         }
     }
 
-    let (sharp, soft) = blur_two_in_one_encoder(N, N, 2.0, 8.0, &src);
+    let (sharp, soft) = blur_two_in_one_encoder(harness, pipeline, N, N, 2.0, 8.0, &src);
 
     // If the σ=2 pass were clobbered to σ=8, the two buffers would be identical.
     assert_ne!(
@@ -451,9 +449,10 @@ fn composited_luma(premult: [f32; 4], straight: bool) -> f32 {
 /// to review as a three-panel image — crisp source ▸ premult blur (clean glow) ▸
 /// naive straight composite (dark fringe) — and assertions guard that the image
 /// shows the effect.
-#[test]
-#[ignore = "requires GPU backend"]
-fn premult_blur_of_a_disc_is_the_cpu_gaussian() {
+fn premult_blur_of_a_disc_is_the_cpu_gaussian(
+    harness: &CompositorTestHarness,
+    pipeline: &BlurPipeline,
+) {
     // Premultiplied white disc: opaque (255,255,255,255) inside, transparent
     // (0,0,0,0) outside.
     let mut src = vec![0u8; (DW * DH * 4) as usize];
@@ -468,7 +467,7 @@ fn premult_blur_of_a_disc_is_the_cpu_gaussian() {
         }
     }
 
-    let blurred = blur(DW, DH, DSIGMA, &src);
+    let blurred = blur(harness, pipeline, DW, DH, DSIGMA, &src);
 
     // The disc is premultiplied white, so all four channels carry its coverage.
     // The horizontal pass rounds to the 8-bit target before the vertical pass

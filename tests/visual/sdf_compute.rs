@@ -337,10 +337,7 @@ fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_arc_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_arc(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_arc_cases();
     let fns = extract_fn(SDF_WGSL, "sd_arc");
     let shader = format!(
@@ -358,7 +355,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_arc", &gpu, &refs, 0.01);
 }
 
@@ -445,10 +442,7 @@ fn build_rounded_box_cases() -> (Vec<RoundedBoxCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_rounded_box_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_rounded_box(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_rounded_box_cases();
     // sd_rounded_box calls sd_rounded_corner on its over-half path
     let fn_corner = extract_fn(SDF_WGSL, "sd_rounded_corner");
@@ -469,7 +463,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_rounded_box", &gpu, &refs, 0.01);
 }
 
@@ -546,10 +540,7 @@ fn build_smooth_box_cases() -> (Vec<SmoothBoxCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_rounded_box_smooth_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_rounded_box_smooth(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_smooth_box_cases();
     // sd_rounded_box_smooth calls sd_rounded_box (which calls
     // sd_rounded_corner) and sdf_corner_cubic, so extract all four
@@ -575,7 +566,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_rounded_box_smooth", &gpu, &refs, 0.05);
 }
 
@@ -658,10 +649,7 @@ fn build_shadow_cases() -> (Vec<ShadowCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_rounded_box_shadow_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_rounded_box_shadow(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_shadow_cases();
     // rounded_box_shadow calls sd_rounded_box (σ=0 path; which calls
     // sd_rounded_corner), gaussian_pdf, and rounded_box_shadow_x (which calls
@@ -700,7 +688,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("rounded_box_shadow", &gpu, &refs, 1e-3);
 }
 
@@ -744,10 +732,7 @@ fn build_spread_cases() -> (Vec<SpreadCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_spread_corner_radius_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_spread_corner_radius(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_spread_cases();
     let fns = extract_fn(SDF_WGSL, "spread_corner_radius");
     let shader = format!(
@@ -765,7 +750,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("spread_corner_radius", &gpu, &refs, 1e-4);
 }
 
@@ -821,10 +806,7 @@ fn build_ellipse_cases() -> (Vec<EllipseCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_ellipse_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_ellipse(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_ellipse_cases();
     let fns = extract_fn(SDF_WGSL, "sd_ellipse");
     let shader = format!(
@@ -842,7 +824,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_ellipse", &gpu, &refs, 0.01);
 }
 
@@ -923,10 +905,7 @@ fn build_line_cases() -> (Vec<LineCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_line_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_line(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_line_cases();
     // sd_line calls sd_box_2d for square caps, so extract both
     let fn_box = extract_fn(SDF_WGSL, "sd_box_2d");
@@ -947,7 +926,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     // Use higher tolerance for flat cap cases (1e10 values)
     let tolerance = 0.1;
     assert_gpu_matches("sd_line", &gpu, &refs, tolerance);
@@ -1027,10 +1006,7 @@ fn build_polygon_cases() -> (Vec<PolygonCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_polygon_general_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_polygon_general(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_polygon_cases();
     let fns = extract_fn(SDF_WGSL, "sd_polygon_general");
     let shader = format!(
@@ -1052,7 +1028,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_polygon_general", &gpu, &refs, 0.01);
 }
 
@@ -1148,10 +1124,7 @@ fn build_polygon_rounded_cases() -> (Vec<PolygonRoundedCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_sd_polygon_rounded_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_sd_polygon_rounded(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_polygon_rounded_cases();
     // sd_polygon_rounded calls sd_polygon_general, so extract both
     let fn_pg = extract_fn(SDF_WGSL, "sd_polygon_general");
@@ -1180,7 +1153,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len());
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len());
     assert_gpu_matches("sd_polygon_rounded", &gpu, &refs, 0.01);
 }
 
@@ -1279,10 +1252,7 @@ fn build_brightness_cases() -> (Vec<BrightnessCase>, Vec<f32>) {
     (cases, refs)
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gpu_apply_brightness_matches_reference() {
-    let (device, queue) = gpu_device();
+fn check_apply_brightness(device: &wgpu::Device, queue: &wgpu::Queue) {
     let (cases, refs) = build_brightness_cases();
     let fn_brightness = extract_fn(MATERIAL_WGSL, "apply_brightness");
     let shader = format!(
@@ -1303,6 +1273,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}"#,
         n = cases.len()
     );
-    let gpu = run_compute(&device, &queue, &shader, &cases, cases.len() * 3);
+    let gpu = run_compute(device, queue, &shader, &cases, cases.len() * 3);
     assert_gpu_matches("apply_brightness", &gpu, &refs, 1e-5);
+}
+
+/// Evaluates all ten WGSL SDF and material helper functions on one shared GPU
+/// device/queue and verifies each against its Rust reference.
+#[test]
+#[ignore = "requires GPU backend"]
+fn gpu_shader_helpers_match_rust_references() {
+    let (device, queue) = gpu_device();
+    check_sd_arc(&device, &queue);
+    check_sd_rounded_box(&device, &queue);
+    check_sd_rounded_box_smooth(&device, &queue);
+    check_rounded_box_shadow(&device, &queue);
+    check_spread_corner_radius(&device, &queue);
+    check_sd_ellipse(&device, &queue);
+    check_sd_line(&device, &queue);
+    check_sd_polygon_general(&device, &queue);
+    check_sd_polygon_rounded(&device, &queue);
+    check_apply_brightness(&device, &queue);
 }

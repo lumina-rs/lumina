@@ -25,10 +25,7 @@ const H: u32 = 200;
 ///
 /// The triangle's apex is top-centre, so the *top corners* of its bounding box
 /// are far outside the shape — that is where an unmasked composite shows.
-fn render_triangle_region(border_blend: f32) -> Vec<u8> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-
+fn render_triangle_region(harness: &mut CompositorTestHarness, border_blend: f32) -> Vec<u8> {
     let polygon_id = harness
         .compositor_mut()
         .polygons_mut()
@@ -64,9 +61,7 @@ fn render_triangle_region(border_blend: f32) -> Vec<u8> {
 
 /// The background colour, as rendered with no region at all — the reference for
 /// "nothing was composited here".
-fn plain_background() -> Vec<u8> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+fn plain_background(harness: &mut CompositorTestHarness) -> Vec<u8> {
     let background = vec![
         QuadInstance::new()
             .at(0.0, 0.0)
@@ -83,75 +78,73 @@ fn luma(px: &[u8], x: u32, y: u32) -> i32 {
     (px[o] as i32 + px[o + 1] as i32 + px[o + 2] as i32) / 3
 }
 
+/// The adaptive-vibrancy temporal path must clip to a polygon region's shape
+/// (leaving the bounding box's corners untouched) and still anti-alias its
+/// diagonal edge when `border_blend = 1.0` asks for a hard edge.
 #[test]
 #[ignore = "requires GPU backend"]
-fn adaptive_composite_clips_to_a_polygon_region() {
-    let plain = plain_background();
-    let rendered = render_triangle_region(0.0);
+fn adaptive_composite_clips_and_anti_aliases_polygon_region() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+    let plain = plain_background(&mut harness);
 
-    // Region bounds are (40, 40) to (200, 160); the up-triangle's apex is at
-    // x = 120, so both top corners of the box are empty. Sample well inside
-    // them, clear of the edge falloff.
-    for (x, y, name) in [(48u32, 48u32, "top-left"), (192, 48, "top-right")] {
-        let before = luma(&plain, x, y);
-        let after = luma(&rendered, x, y);
+    // 1. Polygon clipping (border_blend = 0.0): region bounds are (40, 40) to
+    // (200, 160); the up-triangle's apex is at x = 120, so both top corners of
+    // the box are empty.
+    {
+        let rendered = render_triangle_region(&mut harness, 0.0);
+
+        for (x, y, name) in [(48u32, 48u32, "top-left"), (192, 48, "top-right")] {
+            let before = luma(&plain, x, y);
+            let after = luma(&rendered, x, y);
+            assert!(
+                (before - after).abs() <= 2,
+                "adaptive composite leaked outside the polygon at the {name} corner \
+                 ({x},{y}): background {before}, rendered {after} — the region's shape \
+                 is not masking the temporal path"
+            );
+        }
+
+        // ...and it must actually be compositing inside the triangle, or the test
+        // above would pass on a region that rendered nothing at all.
+        let inside = luma(&rendered, 120, 140);
+        let inside_plain = luma(&plain, 120, 140);
         assert!(
-            (before - after).abs() <= 2,
-            "adaptive composite leaked outside the polygon at the {name} corner \
-             ({x},{y}): background {before}, rendered {after} — the region's shape \
-             is not masking the temporal path"
+            (inside_plain - inside).abs() > 4,
+            "the adaptive composite did not render inside the triangle: \
+             background {inside_plain}, rendered {inside}"
         );
     }
 
-    // ...and it must actually be compositing inside the triangle, or the test
-    // above would pass on a region that rendered nothing at all.
-    let inside = luma(&rendered, 120, 140);
-    let inside_plain = luma(&plain, 120, 140);
-    assert!(
-        (inside_plain - inside).abs() > 4,
-        "the adaptive composite did not render inside the triangle: \
-         background {inside_plain}, rendered {inside}"
-    );
-}
+    // 2. Hard border_blend = 1.0 still anti-aliases: the width is floored at a
+    // pixel rather than a 0.5px sub-pixel ramp, so the triangle's left diagonal
+    // puts intermediate pixels across at least 40 of 50 rows.
+    {
+        let rendered = render_triangle_region(&mut harness, 1.0);
 
-/// A hard edge must not be sharper than one pixel. `border_blend = 1.0` asked
-/// for a 0.5px feather — a ramp narrower than the sampling grid, which buys
-/// aliasing rather than sharpness — so the width is floored at a pixel, where
-/// the mask is the shape's true area coverage.
-///
-/// Measured on the triangle's left diagonal, the orientation that shows the
-/// stair-stepping: a correctly filtered edge puts at least a few pixels at
-/// intermediate values down that run.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_hard_border_blend_still_anti_aliases() {
-    let plain = plain_background();
-    let rendered = render_triangle_region(1.0);
-
-    // Walk rows across the lower half and count, per row, how many pixels on the
-    // left diagonal are neither fully background nor fully composited.
-    let mut partial_rows = 0;
-    for y in 100..150u32 {
-        let mut has_partial = false;
-        for x in 40..120u32 {
-            let bg = luma(&plain, x, y);
-            let px = luma(&rendered, x, y);
-            let delta = (bg - px).abs();
-            // Between "untouched" and "fully inside" for this row.
-            let inside = (bg - luma(&rendered, 118, y)).abs();
-            if inside > 4 && delta > 2 && delta < inside - 2 {
-                has_partial = true;
-                break;
+        let mut partial_rows = 0;
+        for y in 100..150u32 {
+            let mut has_partial = false;
+            for x in 40..120u32 {
+                let bg = luma(&plain, x, y);
+                let px = luma(&rendered, x, y);
+                let delta = (bg - px).abs();
+                // Between "untouched" and "fully inside" for this row.
+                let inside = (bg - luma(&rendered, 118, y)).abs();
+                if inside > 4 && delta > 2 && delta < inside - 2 {
+                    has_partial = true;
+                    break;
+                }
+            }
+            if has_partial {
+                partial_rows += 1;
             }
         }
-        if has_partial {
-            partial_rows += 1;
-        }
+        assert!(
+            partial_rows >= 40,
+            "a hard border_blend must still anti-alias its diagonal edge; only \
+             {partial_rows} of 50 rows had a partially covered pixel (a sub-pixel \
+             feather leaves a hard staircase)"
+        );
     }
-    assert!(
-        partial_rows >= 40,
-        "a hard border_blend must still anti-alias its diagonal edge; only \
-         {partial_rows} of 50 rows had a partially covered pixel (a sub-pixel \
-         feather leaves a hard staircase)"
-    );
 }

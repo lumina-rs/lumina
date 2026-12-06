@@ -86,14 +86,18 @@ fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, data: &[u8]) {
     );
 }
 
-/// Runs the Kawase passes of `plan` over the bar and returns the result row.
-fn kawase_profile(harness: &CompositorTestHarness, plan: KawasePlan) -> Vec<f64> {
+/// Runs the Kawase passes of `plan` over `bar` and returns the result row.
+fn kawase_profile(
+    harness: &CompositorTestHarness,
+    pipeline: &KawasePipeline,
+    bar: &[u8],
+    plan: KawasePlan,
+) -> Vec<f64> {
     let device = harness.device();
     let queue = harness.queue();
-    let pipeline = KawasePipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
     let (a_tex, a_view) = texture(device, "kawase a");
     let (b_tex, b_view) = texture(device, "kawase b");
-    upload(queue, &a_tex, &bar_image());
+    upload(queue, &a_tex, bar);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("kawase plan test"),
     });
@@ -117,14 +121,18 @@ fn kawase_profile(harness: &CompositorTestHarness, plan: KawasePlan) -> Vec<f64>
     )
 }
 
-/// Runs the DualFilter passes of `plan` over the bar and returns the result row.
-fn dual_filter_profile(harness: &CompositorTestHarness, plan: DualFilterPlan) -> Vec<f64> {
+/// Runs the DualFilter passes of `plan` over `bar` and returns the result row.
+fn dual_filter_profile(
+    harness: &CompositorTestHarness,
+    pipeline: &DualFilterPipeline,
+    bar: &[u8],
+    plan: DualFilterPlan,
+) -> Vec<f64> {
     let device = harness.device();
     let queue = harness.queue();
-    let pipeline = DualFilterPipeline::new(device, wgpu::TextureFormat::Rgba8Unorm);
     let (a_tex, a_view) = texture(device, "dual a");
     let (b_tex, b_view) = texture(device, "dual b");
-    upload(queue, &a_tex, &bar_image());
+    upload(queue, &a_tex, bar);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("dual filter plan test"),
     });
@@ -181,20 +189,26 @@ fn fitted_sigma(profile: &[f64]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Calibration
+// 1 & 2. Calibration and sigma planning (pass-level, 1024×32)
 // ---------------------------------------------------------------------------
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn kawase_passes_match_the_variance_model_within_the_pinned_scale() {
+fn kawase_and_dual_filter_calibration_and_sigma_planning() {
     let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let kawase = KawasePipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let dual = DualFilterPipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let bar = bar_image();
+
+    // Kawase calibration.
     let mut scales = Vec::new();
     for n in 1..=KAWASE_MAX_ITERATIONS {
         let plan = KawasePlan {
             iterations: n,
             offset_scale: 1.0,
         };
-        let measured = profile_variance(&kawase_profile(&harness, plan)) - BAR_VARIANCE;
+        let measured =
+            profile_variance(&kawase_profile(&harness, &kawase, &bar, plan)) - BAR_VARIANCE;
         let scale = measured / kawase_model_variance(n, 1.0) as f64;
         println!("kawase n={n}: var {measured:.3}  scale {scale:.4}");
         scales.push(scale);
@@ -212,19 +226,16 @@ fn kawase_passes_match_the_variance_model_within_the_pinned_scale() {
         (mean - KAWASE_VARIANCE_SCALE as f64).abs() / KAWASE_VARIANCE_SCALE as f64 <= 0.03,
         "kawase mean scale {mean:.4} drifted; update KAWASE_VARIANCE_SCALE"
     );
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn dual_filter_levels_match_the_variance_model_within_the_pinned_scale() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // DualFilter calibration.
     let mut scales = Vec::new();
     for n in 1..=DUAL_FILTER_MAX_LEVELS {
         let plan = DualFilterPlan {
             levels: n,
             offset: 1.0,
         };
-        let measured = profile_variance(&dual_filter_profile(&harness, plan)) - BAR_VARIANCE;
+        let measured =
+            profile_variance(&dual_filter_profile(&harness, &dual, &bar, plan)) - BAR_VARIANCE;
         let scale = measured / dual_filter_model_variance(n, 1.0) as f64;
         println!("dual n={n}: var {measured:.3}  scale {scale:.4}");
         scales.push(scale);
@@ -244,34 +255,22 @@ fn dual_filter_levels_match_the_variance_model_within_the_pinned_scale() {
             <= 0.03,
         "dual mean scale {mean:.4} drifted; update DUAL_FILTER_VARIANCE_SCALE"
     );
-}
 
-// ---------------------------------------------------------------------------
-// 2. The planner lands on σ
-// ---------------------------------------------------------------------------
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn planned_kawase_fits_the_requested_sigma() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // Planned Kawase fits the requested σ.
     for sigma in [1.5f32, 3.0, 6.0, 9.0, 11.0] {
         let plan = kawase_plan(sigma).expect("within Kawase's reach");
-        let fitted = fitted_sigma(&kawase_profile(&harness, plan));
+        let fitted = fitted_sigma(&kawase_profile(&harness, &kawase, &bar, plan));
         println!("kawase σ {sigma}: plan {plan:?} fits {fitted:.3}");
         assert!(
             (fitted - sigma as f64).abs() / sigma as f64 <= 0.05,
             "kawase σ {sigma}: fitted {fitted:.3}, more than 5% off"
         );
     }
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn planned_dual_filter_fits_the_requested_sigma() {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    // Planned DualFilter fits the requested σ.
     for sigma in [3.0f32, 6.0, 12.0, 24.0, 30.0] {
         let plan = dual_filter_plan(sigma);
-        let fitted = fitted_sigma(&dual_filter_profile(&harness, plan));
+        let fitted = fitted_sigma(&dual_filter_profile(&harness, &dual, &bar, plan));
         println!("dual σ {sigma}: plan {plan:?} fits {fitted:.3}");
         assert!(
             (fitted - sigma as f64).abs() / sigma as f64 <= 0.05,
@@ -290,13 +289,12 @@ const SCENE_H: u32 = 48;
 /// A white bar on black through a backdrop region of `region_w` logical px
 /// centred on the bar, blurred by `algorithm` at `radius` and `capture`.
 fn backdrop_bar_profile(
+    harness: &mut CompositorTestHarness,
     algorithm: BlurAlgorithm,
     radius: f32,
     capture: f32,
     region_w: f32,
 ) -> Vec<f64> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(SCENE_W, SCENE_H)).expect("create harness");
     let background = [
         QuadInstance::new()
             .at(0.0, 0.0)
@@ -343,14 +341,24 @@ fn srgb_to_linear(byte: u8) -> f64 {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn every_algorithm_renders_the_requested_sigma_at_both_capture_scales() {
+fn backdrop_blur_radius_matches_sigma_end_to_end() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(SCENE_W, SCENE_H)).expect("create harness");
+
+    // Every algorithm renders the requested σ at both capture scales.
     for algorithm in [
         BlurAlgorithm::Gaussian,
         BlurAlgorithm::Kawase,
         BlurAlgorithm::DualFilter,
     ] {
         for capture in [0.5f32, 1.0] {
-            let fitted = fitted_sigma(&backdrop_bar_profile(algorithm, 8.0, capture, 600.0));
+            let fitted = fitted_sigma(&backdrop_bar_profile(
+                &mut harness,
+                algorithm,
+                8.0,
+                capture,
+                600.0,
+            ));
             println!("{algorithm:?} at capture {capture}: blur(8) fits σ {fitted:.3}");
             assert!(
                 (fitted - 8.0).abs() / 8.0 <= 0.08,
@@ -358,18 +366,17 @@ fn every_algorithm_renders_the_requested_sigma_at_both_capture_scales() {
             );
         }
     }
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn the_same_radius_blurs_narrow_and_wide_regions_alike() {
+    // The same radius blurs narrow and wide regions alike.
     let narrow = fitted_sigma(&backdrop_bar_profile(
+        &mut harness,
         BlurAlgorithm::Kawase,
         6.0,
         0.5,
         120.0,
     ));
     let wide = fitted_sigma(&backdrop_bar_profile(
+        &mut harness,
         BlurAlgorithm::Kawase,
         6.0,
         0.5,
@@ -380,11 +387,8 @@ fn the_same_radius_blurs_narrow_and_wide_regions_alike() {
         (narrow - wide).abs() / wide <= 0.05,
         "region size changed the blur: {narrow:.3} vs {wide:.3}"
     );
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_region_flush_with_the_viewport_edge_keeps_its_sigma() {
+    // A region flush with the viewport edge keeps its σ.
     // The region spans the scene's full height, so the padded box is clamped
     // top and bottom and the copy is a thin strip in its slot. The blit
     // duplicates the scene's edge rows into the rest of the slot; were the
@@ -392,7 +396,7 @@ fn a_region_flush_with_the_viewport_edge_keeps_its_sigma() {
     // levels would lose most of their taps to it and hand back a hollowed
     // kernel with a sharp core, fitting σ 33 here rather than 50.
     for algorithm in [BlurAlgorithm::DualFilter, BlurAlgorithm::Gaussian] {
-        let profile = backdrop_bar_profile(algorithm, 50.0, 0.5, 600.0);
+        let profile = backdrop_bar_profile(&mut harness, algorithm, 50.0, 0.5, 600.0);
         let fitted = fitted_sigma(&profile);
         let centre = (SCENE_W / 2) as usize;
         let peak = profile[centre];

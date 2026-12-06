@@ -12,7 +12,7 @@ use lumina::api::{
     ViewRange,
 };
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-use lumina::layout::{InteractionContext, ViewTree};
+use lumina::layout::ViewTree;
 use lumina::testing::{Fuzz, capture, compare_renders};
 use lumina::{Radius, Space};
 
@@ -100,115 +100,111 @@ fn assert_matches_baked(name: &str, driven: &[u8], expected: &[u8]) {
     capture(name, driven, W, H).expect("capture");
 }
 
-/// `b3` rises 60px and fades in from 0.2 as it enters the viewport; rendered
-/// halfway through its entry. The driven frame must be byte-identical to the
-/// same tree built with the interpolated style baked in: the timeline styles
-/// the frame for the offset it paints, never a stale one.
+/// View-entry keyframes, root-scroll style, and hover-over-keyframes priority
+/// share one 240×220 `HeadlessContext`, resetting interaction state between
+/// scenarios.
 #[test]
 #[ignore = "requires GPU backend"]
-fn view_entry_midway() {
+fn scroll_timelines() {
     let mut ctx = context();
-    let entry = |key: &str, view: View| {
-        if key == "b3" {
-            view.scroll_timeline(ScrollTimeline::view(ViewRange::Entry))
-                .scroll_keyframes([
-                    (
-                        0.0,
-                        StyleOverride::new()
-                            .translation(0.0, 60.0)
-                            .subtree_opacity(0.2),
-                    ),
-                    (1.0, StyleOverride::new()),
-                ])
-        } else {
-            view
-        }
-    };
-    let mut tree = page(&entry);
 
-    // b3's top is at 16 + 3 × 92 = 292 in content space; it enters over
-    // scroll 72..152. Halfway: 112.
-    let scroll = 112.0;
-    let driven = render_scrolled(&mut ctx, &mut tree, scroll);
-    let progress = ctx
-        .interaction_state_mut()
-        .scroll_progress("b3")
-        .expect("b3 has progress");
-    assert!((progress - 0.5).abs() < 1e-4, "progress {progress}");
+    // 1. `b3` rises 60px and fades in from 0.2 as it enters the viewport;
+    // rendered halfway through its entry.
+    {
+        let entry = |key: &str, view: View| {
+            if key == "b3" {
+                view.scroll_timeline(ScrollTimeline::view(ViewRange::Entry))
+                    .scroll_keyframes([
+                        (
+                            0.0,
+                            StyleOverride::new()
+                                .translation(0.0, 60.0)
+                                .subtree_opacity(0.2),
+                        ),
+                        (1.0, StyleOverride::new()),
+                    ])
+            } else {
+                view
+            }
+        };
+        let mut tree = page(&entry);
 
-    let mut expected = baked("b3", |s| s.translation(0.0, 30.0).subtree_opacity(0.6));
-    let expected = render_scrolled(&mut ctx, &mut expected, scroll);
-    assert_matches_baked("scroll_timeline/view_entry_midway", &driven, &expected);
-}
+        let scroll = 112.0;
+        let driven = render_scrolled(&mut ctx, &mut tree, scroll);
+        let progress = ctx
+            .interaction_state_mut()
+            .scroll_progress("b3")
+            .expect("b3 has progress");
+        assert!((progress - 0.5).abs() < 1e-4, "progress {progress}");
 
-/// `b2` shrinks to half size and fades to 0.3 over the page's whole range;
-/// rendered a quarter of the way down, where it is in full view.
-#[test]
-#[ignore = "requires GPU backend"]
-fn scroll_root_quarter() {
-    let mut ctx = context();
-    let mut tree = page(&|key, view| {
-        if key == "b2" {
-            view.scroll_timeline(ScrollTimeline::scroll().source(ScrollSource::Root))
-                .scroll_style(StyleOverride::new().scale(0.5).subtree_opacity(0.3))
-        } else {
-            view
-        }
-    });
-    let (_, content_height) = tree.content_size_by_key("vp").expect("content size");
-    let scroll = 0.25 * (content_height - H as f32);
-    let driven = render_scrolled(&mut ctx, &mut tree, scroll);
-    let progress = ctx
-        .interaction_state_mut()
-        .scroll_progress("b2")
-        .expect("b2 has progress");
-    assert!((progress - 0.25).abs() < 1e-4, "progress {progress}");
-    // b2's top is 16 + 2 × 92 = 200 in content space; the subject must be
-    // in full view for the frame to show what the timeline did to it.
-    let top = 16.0 + 2.0 * (BOX + GAP) - scroll;
-    assert!(top >= 0.0 && top + BOX <= H as f32, "b2 in view at {top}");
+        let mut expected = baked("b3", |s| s.translation(0.0, 30.0).subtree_opacity(0.6));
+        let expected = render_scrolled(&mut ctx, &mut expected, scroll);
+        assert_matches_baked("scroll_timeline/view_entry_midway", &driven, &expected);
+    }
 
-    // A quarter of the way from 1 to 0.5 and from 1 to 0.3.
-    let mut expected = baked("b2", |s| s.scale_uniform(0.875).subtree_opacity(0.825));
-    let expected = render_scrolled(&mut ctx, &mut expected, scroll);
-    assert_matches_baked("scroll_timeline/scroll_root_quarter", &driven, &expected);
-}
+    ctx.reset_interaction_state();
 
-/// A hovered box keeps its hover translation even while its scroll keyframes
-/// ask for another: interaction states sit above scroll keyframes.
-#[test]
-#[ignore = "requires GPU backend"]
-fn hover_wins_over_keyframes() {
-    let mut ctx = context();
-    let mut tree = page(&|key, view| {
-        if key == "b1" {
-            view.scroll_timeline(ScrollTimeline::view(ViewRange::Cover))
-                .scroll_style(StyleOverride::new().translation(60.0, 0.0))
-                .hover_style(StyleOverride::new().translation(-40.0, 0.0))
-                .transition(Transition::INSTANT)
-        } else {
-            view
-        }
-    });
-    ctx.interaction_state_mut()
-        .init_animations_from_tree(&tree, Transition::INSTANT);
-    ctx.interaction_state_mut().set_hovered(Some("b1"));
-    ctx.interaction_state_mut().update_animations(1.0);
+    // 2. `b2` shrinks to half size and fades to 0.3 over the page's whole
+    // range; rendered a quarter of the way down, where it is in full view.
+    {
+        let mut tree = page(&|key, view| {
+            if key == "b2" {
+                view.scroll_timeline(ScrollTimeline::scroll().source(ScrollSource::Root))
+                    .scroll_style(StyleOverride::new().scale(0.5).subtree_opacity(0.3))
+            } else {
+                view
+            }
+        });
+        let (_, content_height) = tree.content_size_by_key("vp").expect("content size");
+        let scroll = 0.25 * (content_height - H as f32);
+        let driven = render_scrolled(&mut ctx, &mut tree, scroll);
+        let progress = ctx
+            .interaction_state_mut()
+            .scroll_progress("b2")
+            .expect("b2 has progress");
+        assert!((progress - 0.25).abs() < 1e-4, "progress {progress}");
+        let top = 16.0 + 2.0 * (BOX + GAP) - scroll;
+        assert!(top >= 0.0 && top + BOX <= H as f32, "b2 in view at {top}");
 
-    let driven = render_scrolled(&mut ctx, &mut tree, 60.0);
-    let progress = ctx
-        .interaction_state_mut()
-        .scroll_progress("b1")
-        .expect("b1 has progress");
-    assert!(progress > 0.0 && progress < 1.0, "mid-cover: {progress}");
+        let mut expected = baked("b2", |s| s.scale_uniform(0.875).subtree_opacity(0.825));
+        let expected = render_scrolled(&mut ctx, &mut expected, scroll);
+        assert_matches_baked("scroll_timeline/scroll_root_quarter", &driven, &expected);
+    }
 
-    // The hover translation replaces the keyframes' rather than adding to it.
-    *ctx.interaction_state_mut() = InteractionContext::new();
-    let mut expected = baked("b1", |s| s.translation(-40.0, 0.0));
-    let expected = render_scrolled(&mut ctx, &mut expected, 60.0);
-    assert_matches_baked(
-        "scroll_timeline/hover_wins_over_keyframes",
-        &driven,
-        &expected,
-    );
+    ctx.reset_interaction_state();
+
+    // 3. A hovered box keeps its hover translation even while its scroll
+    // keyframes ask for another: interaction states sit above scroll keyframes.
+    {
+        let mut tree = page(&|key, view| {
+            if key == "b1" {
+                view.scroll_timeline(ScrollTimeline::view(ViewRange::Cover))
+                    .scroll_style(StyleOverride::new().translation(60.0, 0.0))
+                    .hover_style(StyleOverride::new().translation(-40.0, 0.0))
+                    .transition(Transition::INSTANT)
+            } else {
+                view
+            }
+        });
+        ctx.interaction_state_mut()
+            .init_animations_from_tree(&tree, Transition::INSTANT);
+        ctx.interaction_state_mut().set_hovered(Some("b1"));
+        ctx.interaction_state_mut().update_animations(1.0);
+
+        let driven = render_scrolled(&mut ctx, &mut tree, 60.0);
+        let progress = ctx
+            .interaction_state_mut()
+            .scroll_progress("b1")
+            .expect("b1 has progress");
+        assert!(progress > 0.0 && progress < 1.0, "mid-cover: {progress}");
+
+        ctx.reset_interaction_state();
+        let mut expected = baked("b1", |s| s.translation(-40.0, 0.0));
+        let expected = render_scrolled(&mut ctx, &mut expected, 60.0);
+        assert_matches_baked(
+            "scroll_timeline/hover_wins_over_keyframes",
+            &driven,
+            &expected,
+        );
+    }
 }

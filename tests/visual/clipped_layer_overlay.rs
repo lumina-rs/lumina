@@ -83,9 +83,11 @@ fn overlay_layer_label() -> PositionedText {
     }
 }
 
-fn render(groups: &[ClippedQuadGroup], text: Vec<PositionedText>) -> Vec<u8> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+fn render(
+    harness: &mut CompositorTestHarness,
+    groups: &[ClippedQuadGroup],
+    text: Vec<PositionedText>,
+) -> Vec<u8> {
     harness.compositor_mut().queue_positioned_text(text);
     harness
         .render_clipped_groups(groups, wgpu::Color::BLACK)
@@ -99,21 +101,28 @@ fn bright_pixels_in(pixels: &[u8], rect: [u32; 4]) -> usize {
         .count()
 }
 
-/// The inspector's case: a badge and its label, both on the overlay layer,
-/// handed in with the main tree's content at z 0. Both land above the tree
-/// overlay, and the label above its badge: the frame is the red overlay
-/// everywhere but the badge, and the badge with the label's coverage of
-/// white laid over it.
+/// `RenderLayer::Overlay` quads and text both draw above tree overlays —
+/// together (the inspector's badge-and-label case) and with text alone —
+/// sharing one 200 × 100 text harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn overlay_layer_quads_and_text_draw_above_tree_overlays() {
+fn overlay_layer_draws_above_tree_overlays() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("create harness");
+
+    // Inspector's case: a badge and its label, both on the overlay layer,
+    // handed in with the main tree's content at z 0.
     let badge_color = Color::rgb(20, 40, 160);
     let mut groups = floor_and_red_overlay();
     groups[0]
         .quads
         .push(solid(BADGE, 0.0, badge_color).layer(RenderLayer::Overlay));
 
-    let frame = Frame::new(render(&groups, vec![overlay_layer_label()]), W, H);
+    let frame = Frame::new(
+        render(&mut harness, &groups, vec![overlay_layer_label()]),
+        W,
+        H,
+    );
     frame.capture("clipped_layer_overlay/badge_and_label");
 
     // The label alone, white over black with that paper stated, stores its
@@ -126,7 +135,7 @@ fn overlay_layer_quads_and_text_draw_above_tree_overlays() {
         paper: Some([0.0; 3]),
         ..overlay_layer_label()
     };
-    let mask = Frame::new(render(&[black_floor], vec![on_black]), W, H);
+    let mask = Frame::new(render(&mut harness, &[black_floor], vec![on_black]), W, H);
 
     let rect = |r: [u32; 4]| r.map(|v| v as f32);
     // Layers listed in the order the phases draw them.
@@ -142,15 +151,14 @@ fn overlay_layer_quads_and_text_draw_above_tree_overlays() {
     frame.assert_stores(2, "the badge and label over the overlay", |x, y| {
         scene.at(x, y)
     });
-}
 
-/// Overlay-layer text with no overlay-layer quad still gets a phase above the
-/// tree overlays.
-#[test]
-#[ignore = "requires GPU backend"]
-fn overlay_layer_text_alone_draws_above_tree_overlays() {
-    let pixels = render(&floor_and_red_overlay(), vec![overlay_layer_label()]);
-
+    // Overlay-layer text with no overlay-layer quad still gets a phase above
+    // the tree overlays.
+    let pixels = render(
+        &mut harness,
+        &floor_and_red_overlay(),
+        vec![overlay_layer_label()],
+    );
     let glyphs = bright_pixels_in(&pixels, BADGE);
     assert!(
         glyphs > 0,

@@ -89,8 +89,8 @@ fn max_red_width(pixels: &[u8], width: u32, height: u32) -> u32 {
 
 /// How far a projected quad's summed coverage may stray from its area, in px²
 /// per px of edge: ten times the coverage estimator's error on the trapezoid
-/// of [`perspective_foreshortening_matches_closed_form`] (0.002), and a fifth
-/// of the 0.1 px² per px an edge a tenth of a pixel out of place adds.
+/// of [`perspective_projection`] (0.002), and a fifth of the 0.1 px² per px
+/// an edge a tenth of a pixel out of place adds.
 const COVERAGE_ERROR_PER_EDGE_PX: f32 = 0.02;
 
 /// How far a projected quad's centroid, read from its pixels' coverage, may
@@ -344,257 +344,166 @@ fn rotate_x_positive_tilts_top_away_from_viewer() {
     assert!(w > 1.0, "receding edge must get w > 1, got {w}");
 }
 
-/// Without a camera a 3D rotation projects orthographically, the
-/// backwards-compatibility contract: rotate_x(60) squashes the quad to rows
-/// 100..200 (150 ± 100 cos 60°), every one spanning x 100..300, with no
-/// foreshortening.
+/// Perspective projection scenes (orthographic fallback, foreshortened
+/// trapezoid, unrotated identity, lifted `transform_origin_z`, near-plane
+/// saturation, and ViewTree perspective cascade) share one 400×300 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn rotate_x_without_a_camera_projects_orthographically() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-    let quad = Tilted {
-        rect: [100.0, 50.0, 200.0, 200.0],
-        radius: 0.0,
-        angle: 60.0,
-        camera: None,
-        color: RED,
-    };
-
-    let frame = render(&mut harness, &[quad]);
-    frame.capture("perspective/rotate_x_orthographic");
-    assert_projects(&frame, "orthographic rotate_x", &[quad]);
-    assert_covers_its_projection(&frame, &quad);
-}
-
-/// The same rotation through a camera: the top edge recedes toward the
-/// vanishing point and narrows, the bottom edge comes toward the viewer and
-/// widens — a trapezoid, not a squashed rectangle.
-///
-/// Quad 200x200 centered at (200, 150), rotate_x(60°), camera distance
-/// d = 800 with the vanishing point at the quad center. For an edge at
-/// local y = ±100 (y-down):
-///
-/// ```text
-/// z    = ±100·sin60° = ±86.60      (top edge negative = receding)
-/// w    = 1 − z/d                    (top 1.10825, bottom 0.89175)
-/// y'   = 150 ± 100·cos60°/w         (top 104.88, bottom 206.07)
-/// half = 100/w                      (top 90.23 → width 180.5,
-///                                    bottom 112.14 → width 224.3)
-/// ```
-///
-/// Every pixel clear of an edge is checked against that projection, and the
-/// pixels together cover its area.
-#[test]
-#[ignore = "requires GPU backend"]
-fn perspective_foreshortening_matches_closed_form() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-    let quad = Tilted {
-        rect: [100.0, 50.0, 200.0, 200.0],
-        radius: 0.0,
-        angle: 60.0,
-        camera: Some((800.0, [200.0, 150.0])),
-        color: RED,
-    };
-
-    let frame = render(&mut harness, &[quad]);
-    frame.capture("perspective/rotate_x_foreshortened");
-    assert_projects(&frame, "foreshortened rotate_x", &[quad]);
-    assert_covers_its_projection(&frame, &quad);
-}
-
-/// A camera on unrotated geometry is a mathematical no-op (every vertex
-/// stays on the quad plane, so w = 1). This must hold to the byte, because
-/// the tree cascade attaches the camera to every quad under a perspective
-/// container, rotated or not.
-#[test]
-#[ignore = "requires GPU backend"]
-fn perspective_camera_on_unrotated_quad_is_identity() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
-
-    let plain = [QuadInstance::new()
-        .at(100.0, 50.0)
-        .size(200.0, 200.0)
-        .color(RED)
-        .corner_radius(24.0)];
-    let with_camera = [plain[0].perspective(800.0, [10.0, 10.0])];
-
-    let a = harness
-        .render_simple(&plain, wgpu::Color::WHITE)
-        .expect("Render failed");
-    let b = harness
-        .render_simple(&with_camera, wgpu::Color::WHITE)
-        .expect("Render failed");
-    assert!(
-        a == b,
-        "camera on unrotated quad must be pixel-identical to no camera"
-    );
-}
-
-/// `transform_origin_z` lifts the rotation pivot off the quad plane
-/// (CSS transform-origin's z length). With the pivot 50px behind the
-/// plane, every point of the rotated quad ends up nearer the viewer
-/// (z_view = y·sinθ + 50·(1−cosθ) + ... > plane-pivot case), so the whole
-/// projection magnifies relative to origin_z = 0.
-#[test]
-#[ignore = "requires GPU backend"]
-fn transform_origin_z_lifts_pivot_off_the_plane() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(400, 300)).expect("Failed to create harness");
-
-    let base = QuadInstance::new()
-        .at(100.0, 50.0)
-        .size(200.0, 200.0)
-        .color(RED)
-        .rotation_3d(Rotation3D::rotate_x(60.0))
-        .perspective(800.0, [200.0, 150.0]);
-    let lifted = base.transform_origin_3d(0.5, 0.5, 50.0);
-
-    let a = harness
-        .render_simple(&[base], wgpu::Color::WHITE)
-        .expect("Render failed");
-    let b = harness
-        .render_simple(&[lifted], wgpu::Color::WHITE)
-        .expect("Render failed");
-
-    // origin_z = 50, θ = 60°: z_view gains 50·(1−cos60°) = +25 everywhere,
-    // so the near (bottom) edge goes from w = 0.8917 to 0.8605 and its
-    // width from 224.3 to ~232.4.
-    let width_a = max_red_width(&a, 400, 300) as f32;
-    let width_b = max_red_width(&b, 400, 300) as f32;
-    assert!(
-        (width_a - 224.3).abs() <= 6.0,
-        "plane-pivot width: expected ~224.3, got {width_a}"
-    );
-    assert!(
-        (width_b - 232.4).abs() <= 6.0,
-        "lifted-pivot width: expected ~232.4, got {width_b}"
-    );
-}
-
-/// The launcher-fold arrangement: a column of quads sharing ONE camera,
-/// folding progressively toward both ends. All receding edges must aim at
-/// the same vanishing point (the strip center) — one coherent 3D space,
-/// not per-quad vanishing points.
-#[test]
-#[ignore = "requires GPU backend"]
-fn quads_sharing_a_camera_aim_at_one_vanishing_point() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-
-    // Strip centered at x = 200; five 48px quads, angles rolling
-    // +60 → 0 → −60 like the Unity launcher fold.
-    let quads: Vec<Tilted> = [60.0, 30.0, 0.0, -30.0, -60.0]
-        .into_iter()
-        .zip(FOLD_COLORS)
-        .enumerate()
-        .map(|(i, (angle, color))| Tilted {
-            rect: [176.0, 21.0 + i as f32 * 55.0, 48.0, 48.0],
-            radius: 8.0,
-            angle,
-            camera: Some((600.0, [200.0, 150.0])),
-            color,
-        })
-        .collect();
-
-    let frame = render(&mut harness, &quads);
-    frame.capture("perspective/shared_vanishing_point");
-    assert_projects(&frame, "a fold through one camera", &quads);
-}
-
-/// Geometry approaching the camera plane saturates (w clamped at 0.05,
-/// max 20x magnification) instead of inverting or producing NaN. At
-/// rotate_x(89°) with d = 100, the near edge reaches z ≈ 99.98 ≈ d where
-/// unclamped w would nearly vanish and throw the edge thousands of pixels
-/// down. Clamped, it lands at 150 + 100 cos 89° / 0.05 ≈ 184.9, spanning the
-/// frame, while the far edge stays at w ≈ 2.
-#[test]
-#[ignore = "requires GPU backend"]
-fn geometry_nearing_the_camera_saturates_instead_of_inverting() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-    let quad = Tilted {
-        rect: [100.0, 50.0, 200.0, 200.0],
-        radius: 0.0,
-        angle: 89.0,
-        camera: Some((100.0, [200.0, 150.0])),
-        color: RED,
-    };
-
-    let frame = render(&mut harness, &[quad]);
-    frame.capture("perspective/near_plane_clamp");
-    assert_projects(&frame, "a quad at the camera plane", &[quad]);
-}
-
-/// The full ViewTree path: `Style::perspective` on a container cascades a
-/// shared camera to its children's quads (fill through the layout walk) —
-/// the exact API the Unity-launcher fold builds on. Assembled with flex
-/// column layout, no hand-built instances, it draws the bytes the same quads
-/// draw built by hand through the container's camera.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_perspective_container_projects_its_children_through_its_camera() {
+fn perspective_projection() {
     use lumina::{Style, View, ViewTree};
 
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
-    let angles = [70.0, 35.0, 0.0, -35.0, -70.0];
-    let mut container = View::new().style(
-        Style::new()
-            .width(W as f32)
-            .height(H as f32)
-            .perspective(600.0)
-            .center()
-            .column()
-            .gap(Space::Px(8.0)),
-    );
-    for (angle, color) in angles.iter().zip(FOLD_COLORS) {
-        container = container.child(
-            View::new().style(
-                Style::new()
-                    .width(48.0)
-                    .height(48.0)
-                    .background(color)
-                    .corner_radius(Radius::Px(10.0))
-                    .rotation_3d(Rotation3D::rotate_x(*angle)),
-            ),
+    // 1. Without a camera a 3D rotation projects orthographically.
+    {
+        let quad = Tilted {
+            rect: [100.0, 50.0, 200.0, 200.0],
+            radius: 0.0,
+            angle: 60.0,
+            camera: None,
+            color: RED,
+        };
+        let frame = render(&mut harness, &[quad]);
+        frame.capture("perspective/rotate_x_orthographic");
+        assert_projects(&frame, "orthographic rotate_x", &[quad]);
+        assert_covers_its_projection(&frame, &quad);
+    }
+
+    // 2. The same rotation through a camera foreshortens to the closed-form
+    // trapezoid.
+    {
+        let quad = Tilted {
+            rect: [100.0, 50.0, 200.0, 200.0],
+            radius: 0.0,
+            angle: 60.0,
+            camera: Some((800.0, [200.0, 150.0])),
+            color: RED,
+        };
+        let frame = render(&mut harness, &[quad]);
+        frame.capture("perspective/rotate_x_foreshortened");
+        assert_projects(&frame, "foreshortened rotate_x", &[quad]);
+        assert_covers_its_projection(&frame, &quad);
+    }
+
+    // 3. A camera on unrotated geometry is a pixel-exact identity.
+    {
+        let plain = [QuadInstance::new()
+            .at(100.0, 50.0)
+            .size(200.0, 200.0)
+            .color(RED)
+            .corner_radius(24.0)];
+        let with_camera = [plain[0].perspective(800.0, [10.0, 10.0])];
+        let a = harness
+            .render_simple(&plain, wgpu::Color::WHITE)
+            .expect("Render failed");
+        let b = harness
+            .render_simple(&with_camera, wgpu::Color::WHITE)
+            .expect("Render failed");
+        assert!(
+            a == b,
+            "camera on unrotated quad must be pixel-identical to no camera"
         );
     }
 
-    let mut tree = ViewTree::new(container).expect("Failed to create ViewTree");
-    tree.compute_layout(W as f32, H as f32)
-        .expect("Layout failed");
-    let pixels = harness
-        .render_quads(&tree.generate_quads(), wgpu::Color::WHITE)
-        .expect("Render failed");
-    let from_tree = Frame::new(pixels, W, H);
-    from_tree.capture("perspective/viewtree_fold");
+    // 4. `transform_origin_z` lifts the rotation pivot off the quad plane.
+    {
+        let base = QuadInstance::new()
+            .at(100.0, 50.0)
+            .size(200.0, 200.0)
+            .color(RED)
+            .rotation_3d(Rotation3D::rotate_x(60.0))
+            .perspective(800.0, [200.0, 150.0]);
+        let lifted = base.transform_origin_3d(0.5, 0.5, 50.0);
+        let a = harness
+            .render_simple(&[base], wgpu::Color::WHITE)
+            .expect("Render failed");
+        let b = harness
+            .render_simple(&[lifted], wgpu::Color::WHITE)
+            .expect("Render failed");
+        let width_a = max_red_width(&a, W, H) as f32;
+        let width_b = max_red_width(&b, W, H) as f32;
+        assert!(
+            (width_a - 224.3).abs() <= 6.0,
+            "plane-pivot width: expected ~224.3, got {width_a}"
+        );
+        assert!(
+            (width_b - 232.4).abs() <= 6.0,
+            "lifted-pivot width: expected ~232.4, got {width_b}"
+        );
+    }
 
-    // A centred column of five 48 px quads 8 px apart is 272 px tall, from
-    // y = 14; the container's camera looks from its centre.
-    let by_hand: Vec<Tilted> = angles
-        .into_iter()
-        .zip(FOLD_COLORS)
-        .enumerate()
-        .map(|(i, (angle, color))| Tilted {
-            rect: [176.0, 14.0 + i as f32 * 56.0, 48.0, 48.0],
-            radius: 10.0,
-            angle,
-            camera: Some((600.0, [200.0, 150.0])),
-            color,
-        })
-        .collect();
-    assert_projects(&from_tree, "the container's fold", &by_hand);
-    compare_renders(
-        "perspective/viewtree_fold",
-        &render(&mut harness, &by_hand).pixels,
-        &from_tree.pixels,
-        W,
-        H,
-        Fuzz::EXACT,
-    )
-    .expect("the tree draws the quads it lays out, through its camera");
+    // 5. Geometry approaching the camera plane saturates (w clamped at 0.05)
+    // instead of inverting or producing NaN.
+    {
+        let quad = Tilted {
+            rect: [100.0, 50.0, 200.0, 200.0],
+            radius: 0.0,
+            angle: 89.0,
+            camera: Some((100.0, [200.0, 150.0])),
+            color: RED,
+        };
+        let frame = render(&mut harness, &[quad]);
+        frame.capture("perspective/near_plane_clamp");
+        assert_projects(&frame, "a quad at the camera plane", &[quad]);
+    }
+
+    // 6. `Style::perspective` on a ViewTree container cascades a shared camera
+    // to its children's quads.
+    {
+        let angles = [70.0, 35.0, 0.0, -35.0, -70.0];
+        let mut container = View::new().style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .perspective(600.0)
+                .center()
+                .column()
+                .gap(Space::Px(8.0)),
+        );
+        for (angle, color) in angles.iter().zip(FOLD_COLORS) {
+            container = container.child(
+                View::new().style(
+                    Style::new()
+                        .width(48.0)
+                        .height(48.0)
+                        .background(color)
+                        .corner_radius(Radius::Px(10.0))
+                        .rotation_3d(Rotation3D::rotate_x(*angle)),
+                ),
+            );
+        }
+
+        let mut tree = ViewTree::new(container).expect("Failed to create ViewTree");
+        tree.compute_layout(W as f32, H as f32)
+            .expect("Layout failed");
+        let pixels = harness
+            .render_quads(&tree.generate_quads(), wgpu::Color::WHITE)
+            .expect("Render failed");
+        let from_tree = Frame::new(pixels, W, H);
+        from_tree.capture("perspective/viewtree_fold");
+
+        let by_hand: Vec<Tilted> = angles
+            .into_iter()
+            .zip(FOLD_COLORS)
+            .enumerate()
+            .map(|(i, (angle, color))| Tilted {
+                rect: [176.0, 14.0 + i as f32 * 56.0, 48.0, 48.0],
+                radius: 10.0,
+                angle,
+                camera: Some((600.0, [200.0, 150.0])),
+                color,
+            })
+            .collect();
+        assert_projects(&from_tree, "the container's fold", &by_hand);
+        compare_renders(
+            "perspective/viewtree_fold",
+            &render(&mut harness, &by_hand).pixels,
+            &from_tree.pixels,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .expect("the tree draws the quads it lays out, through its camera");
+    }
 }

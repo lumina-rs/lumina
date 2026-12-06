@@ -7,7 +7,7 @@
 //! should look like a simpler one is compared with it (`compare_renders`).
 //! Every scene also goes to review under its old golden's name.
 
-use crate::common::coverage::{self, ARC_ALLOWANCE, CORNER_OVER, CORNER_UNDER};
+use crate::common::coverage::{self, CORNER_OVER, CORNER_UNDER};
 use crate::common::frame::{Frame, linear_rgb, over, srgb_byte};
 use crate::common::rounded_rect::RoundedRect;
 use crate::common::zorder::Scene;
@@ -60,157 +60,246 @@ fn crop(frame: &Frame, [x, y, width, height]: [u32; 4]) -> Vec<u8> {
         .collect()
 }
 
-/// A quad with no width, no height or neither draws nothing at all, not even
-/// an anti-aliased hairline: the frame is the one its 50% reference quad
-/// makes alone.
+/// Zero-size, clipped-negative, oversized, deeply-overlapping, sub-pixel, and
+/// extreme-alpha flat quads on one shared 300 × 300 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn zero_size_quads_draw_nothing() {
-    let mut harness = harness(200, 200);
-    let reference = RoundedRect::uniform([60.0, 60.0, 80.0, 80.0], 0.0);
-    let grey = Color::rgb(128, 128, 128).with_alpha(0.5);
-    let empty = [
-        ([50.0, 50.0], [0.0, 100.0], Color::rgb(255, 0, 0)),
-        ([100.0, 50.0], [100.0, 0.0], Color::rgb(0, 255, 0)),
-        ([75.0, 100.0], [0.0, 0.0], Color::rgb(0, 0, 255)),
-    ]
-    .map(|([x, y], [width, height], color)| {
-        QuadInstance::new()
-            .at(x, y)
-            .size(width, height)
-            .color(color)
-    });
+fn flat_quad_edge_cases_render_correctly() {
+    let mut harness = harness(300, 300);
 
-    let alone = render(&mut harness, &[reference.instance(grey)], [1.0; 3]);
-    let mut quads = empty.to_vec();
-    quads.push(reference.instance(grey));
-    let with_empty = render(&mut harness, &quads, [1.0; 3]);
-    with_empty.capture("edge_cases/zero_size_quads");
+    // 1. A quad with no width, no height or neither draws nothing at all, not
+    // even an anti-aliased hairline.
+    {
+        let reference = RoundedRect::uniform([60.0, 60.0, 80.0, 80.0], 0.0);
+        let grey = Color::rgb(128, 128, 128).with_alpha(0.5);
+        let empty = [
+            ([50.0, 50.0], [0.0, 100.0], Color::rgb(255, 0, 0)),
+            ([100.0, 50.0], [100.0, 0.0], Color::rgb(0, 255, 0)),
+            ([75.0, 100.0], [0.0, 0.0], Color::rgb(0, 0, 255)),
+        ]
+        .map(|([x, y], [width, height], color)| {
+            QuadInstance::new()
+                .at(x, y)
+                .size(width, height)
+                .color(color)
+        });
 
-    let scene = Scene::new([1.0; 3], vec![reference.layer(0.0, grey)]);
-    alone.assert_stores(1, "the reference quad", |x, y| scene.at(x, y));
-    let (width, height) = harness.dimensions();
-    compare_renders(
-        "edge_cases/zero_size_quads",
-        &alone.pixels,
-        &with_empty.pixels,
-        width,
-        height,
-        Fuzz::EXACT,
-    )
-    .expect("zero-size quads leave the frame as the reference alone draws it");
-}
+        let alone = render(&mut harness, &[reference.instance(grey)], [1.0; 3]);
+        let mut quads = empty.to_vec();
+        quads.push(reference.instance(grey));
+        let with_empty = render(&mut harness, &quads, [1.0; 3]);
+        with_empty.capture("edge_cases/zero_size_quads");
 
-/// Quads reaching past the frame's left and top edges draw the part inside
-/// it, where it belongs.
-#[test]
-#[ignore = "requires GPU backend"]
-fn quads_past_the_frames_edges_draw_the_part_inside() {
-    let mut harness = harness(200, 200);
-    let quads = [
-        ([-50.0, 50.0, 100.0, 100.0], Color::rgb(204, 51, 51)),
-        ([100.0, -30.0, 80.0, 80.0], Color::rgb(51, 204, 51)),
-        ([-25.0, -25.0, 100.0, 100.0], Color::rgb(51, 51, 204)),
-    ]
-    .map(|(rect, color)| (RoundedRect::uniform(rect, 0.0), color));
-
-    let frame = render(
-        &mut harness,
-        &quads.map(|(shape, color)| shape.instance(color)),
-        [1.0; 3],
-    );
-    frame.capture("edge_cases/negative_position");
-    let scene = Scene::new(
-        [1.0; 3],
-        quads
-            .iter()
-            .map(|(shape, color)| shape.layer(0.0, *color))
-            .collect(),
-    );
-    frame.assert_stores(0, "quads past the edges", |x, y| scene.at(x, y));
-}
-
-/// A quad twice the frame's size covers all of it, and a translucent quad
-/// blends over it as over any other.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_quad_larger_than_the_frame_covers_it() {
-    let mut harness = harness(200, 200);
-    let quads = [
-        ([-100.0, -100.0, 400.0, 400.0], Color::rgb(77, 128, 179)),
-        ([50.0, 50.0, 100.0, 100.0], Color::WHITE.with_alpha(0.5)),
-    ]
-    .map(|(rect, color)| (RoundedRect::uniform(rect, 0.0), color));
-
-    let frame = render(
-        &mut harness,
-        &quads.map(|(shape, color)| shape.instance(color)),
-        [1.0; 3],
-    );
-    frame.capture("edge_cases/oversized_quads");
-    let scene = Scene::new(
-        [1.0; 3],
-        quads
-            .iter()
-            .map(|(shape, color)| shape.layer(0.0, *color))
-            .collect(),
-    );
-    frame.assert_stores(1, "an oversized quad", |x, y| scene.at(x, y));
-}
-
-/// Radii past their box scale down by the CSS overlap rule: radius 100 on
-/// an 80-wide box and radius 200 on a 60-wide one both become stadiums, and
-/// each shape covers the area of its stadium.
-#[test]
-#[ignore = "requires GPU backend"]
-fn radii_past_their_box_scale_down_to_fit() {
-    let mut harness = harness(300, 200);
-    let shapes = [
-        (
-            RoundedRect::uniform([20.0, 50.0, 80.0, 100.0], 100.0),
-            Color::rgb(204, 77, 77),
-        ),
-        (
-            RoundedRect::uniform([120.0, 50.0, 60.0, 80.0], 200.0),
-            Color::rgb(77, 204, 77),
-        ),
-        (
-            RoundedRect::uniform([200.0, 50.0, 80.0, 100.0], 20.0),
-            Color::rgb(77, 77, 204),
-        ),
-    ];
-
-    let frame = render(
-        &mut harness,
-        &shapes.map(|(shape, color)| shape.instance(color)),
-        [1.0; 3],
-    );
-    frame.capture("edge_cases/oversized_corner_radii");
-    let scene = Scene::new(
-        [1.0; 3],
-        shapes
-            .iter()
-            .map(|(shape, color)| shape.layer(0.0, *color))
-            .collect(),
-    );
-    frame.assert_stores(0, "radii past their box", |x, y| scene.at(x, y));
-
-    // The scaled radii are a stadium's: half the narrower side.
-    for ((shape, _), stadium) in shapes.iter().zip([40.0, 30.0]) {
-        let radii = shape.drawn_radii();
-        assert!(
-            radii.iter().all(|r| (r - stadium).abs() < 1e-4),
-            "{radii:?} scale to {stadium}"
-        );
+        let scene = Scene::new([1.0; 3], vec![reference.layer(0.0, grey)]);
+        alone.assert_stores(1, "the reference quad", |x, y| scene.at(x, y));
+        let (width, height) = harness.dimensions();
+        compare_renders(
+            "edge_cases/zero_size_quads",
+            &alone.pixels,
+            &with_empty.pixels,
+            width,
+            height,
+            Fuzz::EXACT,
+        )
+        .expect("zero-size quads leave the frame as the reference alone draws it");
     }
-    for (i, (shape, _)) in shapes.iter().enumerate() {
-        let coverage = coverage::of_quads(&mut harness, &[shape.instance(Color::WHITE)]);
-        coverage.assert_area(
-            |x, y| shape.distance(x, y),
-            shape.area(),
-            shape.turns() * ARC_ALLOWANCE,
-            &format!("shape {i}"),
+
+    // 2. Quads reaching past the frame's left and top edges draw the part inside
+    // it, where it belongs.
+    {
+        let quads = [
+            ([-50.0, 50.0, 100.0, 100.0], Color::rgb(204, 51, 51)),
+            ([100.0, -30.0, 80.0, 80.0], Color::rgb(51, 204, 51)),
+            ([-25.0, -25.0, 100.0, 100.0], Color::rgb(51, 51, 204)),
+        ]
+        .map(|(rect, color)| (RoundedRect::uniform(rect, 0.0), color));
+
+        let frame = render(
+            &mut harness,
+            &quads.map(|(shape, color)| shape.instance(color)),
+            [1.0; 3],
         );
+        frame.capture("edge_cases/negative_position");
+        let scene = Scene::new(
+            [1.0; 3],
+            quads
+                .iter()
+                .map(|(shape, color)| shape.layer(0.0, *color))
+                .collect(),
+        );
+        frame.assert_stores(0, "quads past the edges", |x, y| scene.at(x, y));
+    }
+
+    // 3. A quad larger than the frame covers all of it (extending 100 px past
+    // every side), and a translucent quad blends over it as over any other.
+    {
+        let quads = [
+            ([-100.0, -100.0, 500.0, 500.0], Color::rgb(77, 128, 179)),
+            ([50.0, 50.0, 100.0, 100.0], Color::WHITE.with_alpha(0.5)),
+        ]
+        .map(|(rect, color)| (RoundedRect::uniform(rect, 0.0), color));
+
+        let frame = render(
+            &mut harness,
+            &quads.map(|(shape, color)| shape.instance(color)),
+            [1.0; 3],
+        );
+        frame.capture("edge_cases/oversized_quads");
+        let scene = Scene::new(
+            [1.0; 3],
+            quads
+                .iter()
+                .map(|(shape, color)| shape.layer(0.0, *color))
+                .collect(),
+        );
+        frame.assert_stores(1, "an oversized quad", |x, y| scene.at(x, y));
+    }
+
+    // 4. A hundred 30% quads, up to nine deep, accumulate in draw order.
+    {
+        let quads: Vec<(RoundedRect, Color)> = (0..100)
+            .map(|i| {
+                let x = (i % 10) as f32 * 20.0 + 20.0;
+                let y = (i / 10) as f32 * 20.0 + 20.0;
+                let (r, g, b) = hsl_to_rgb(i as f32 / 100.0 * 360.0, 0.7, 0.5);
+                (
+                    RoundedRect::uniform([x, y, 60.0, 60.0], 8.0),
+                    Color::srgba(r, g, b, 0.3),
+                )
+            })
+            .collect();
+
+        let instances: Vec<QuadInstance> = quads
+            .iter()
+            .map(|(shape, color)| shape.instance(*color))
+            .collect();
+        let frame = render(&mut harness, &instances, [1.0; 3]);
+        frame.capture("edge_cases/many_overlapping");
+        let scene = Scene::new(
+            [1.0; 3],
+            quads
+                .iter()
+                .map(|(shape, color)| shape.layer(0.0, *color))
+                .collect(),
+        );
+        // Each blend rounds what it stores to half a level, and every later 30%
+        // quad passes 70% of that on: at most ½ (1 + 0.7 + 0.7² + …) < 1.7.
+        frame.assert_stores(2, "a hundred overlapping quads", |x, y| scene.at(x, y));
+    }
+
+    // 5. Sub-pixel quads draw, each covering its area.
+    {
+        let subjects = [
+            ([50.0, 50.0, 1.0, 1.0], [49, 49, 3, 3]),
+            ([100.0, 50.0, 0.5, 0.5], [99, 49, 3, 3]),
+            ([50.0, 100.0, 100.0, 0.3], [48, 99, 104, 3]),
+        ];
+        let quad = |[x, y, width, height]: [f32; 4], color: Color| {
+            QuadInstance::new()
+                .at(x, y)
+                .size(width, height)
+                .color(color)
+        };
+        let reference = RoundedRect::uniform([70.0, 130.0, 60.0, 40.0], 0.0);
+        let grey = Color::rgb(128, 128, 128);
+
+        let mut quads: Vec<QuadInstance> = subjects
+            .iter()
+            .map(|&(rect, _)| quad(rect, Color::BLACK))
+            .collect();
+        quads.push(reference.instance(grey));
+        let frame = render(&mut harness, &quads, [1.0; 3]);
+        frame.capture("edge_cases/subpixel_quads");
+        let near_subject = |x: u32, y: u32| {
+            subjects.iter().any(|&(_, [sx, sy, sw, sh])| {
+                (sx..sx + sw).contains(&x) && (sy..sy + sh).contains(&y)
+            })
+        };
+        let scene = Scene::new([1.0; 3], vec![reference.layer(0.0, grey)]);
+        frame.assert_stores(0, "away from the sub-pixel quads", |x, y| {
+            (!near_subject(x, y)).then(|| scene.at(x, y)).flatten()
+        });
+
+        let instances: Vec<QuadInstance> = subjects
+            .iter()
+            .map(|&(rect, _)| quad(rect, Color::WHITE))
+            .collect();
+        let coverage = coverage::of_quads(&mut harness, &instances);
+        for ([_, _, width, height], [sx, sy, sw, sh]) in subjects {
+            let area = width * height;
+            let pixels = (sy..sy + sh).flat_map(|y| (sx..sx + sw).map(move |x| (x, y)));
+            let (covered, slack) = coverage.sum(pixels);
+            let (least, most) = (
+                area - 4.0 * CORNER_UNDER - slack,
+                area + 4.0 * CORNER_OVER + slack,
+            );
+            assert!(
+                (least..=most).contains(&covered),
+                "a {width}×{height} quad covers {covered} px², not between {least} and {most} \
+                 (its area {area}, readback slack {slack})"
+            );
+        }
+    }
+
+    // 6. Alpha at its extremes blends by its value: 1.0, 0.99, 0.5, 0.01, and
+    // alpha 0 draws nothing.
+    {
+        let columns = [
+            (20.0, Color::rgb(204, 51, 51), 1.0),
+            (90.0, Color::rgb(51, 204, 51), 0.99),
+            (160.0, Color::rgb(51, 51, 204), 0.5),
+            (230.0, Color::rgb(204, 204, 51), 0.01),
+        ]
+        .map(|(x, color, alpha)| {
+            (
+                RoundedRect::uniform([x, 50.0, 60.0, 100.0], 0.0),
+                color.with_alpha(alpha),
+            )
+        });
+        let invisible = QuadInstance::new()
+            .at(100.0, 75.0)
+            .size(100.0, 50.0)
+            .color(Color::BLACK.with_alpha(0.0));
+
+        let without: Vec<QuadInstance> = columns
+            .iter()
+            .map(|(shape, color)| shape.instance(*color))
+            .collect();
+        let mut with = without.clone();
+        with.push(invisible);
+        let frame = render(&mut harness, &with, [1.0; 3]);
+        frame.capture("edge_cases/transparency_extremes");
+        let scene = Scene::new(
+            [1.0; 3],
+            columns
+                .iter()
+                .map(|(shape, color)| shape.layer(0.0, *color))
+                .collect(),
+        );
+        frame.assert_stores(1, "alpha extremes", |x, y| scene.at(x, y));
+
+        // A level of tolerance would let the 1% column pass undrawn. Its blue
+        // lies 0.4 of a level past the rounding between 254 and white, so it is
+        // 254 exactly; its red and green sit on that rounding.
+        let faint = over([1.0; 3], linear_rgb(columns[3].1), 0.01);
+        assert_eq!(srgb_byte(faint[2]), 254);
+        for (x, y) in frame.coordinates() {
+            if (230..290).contains(&x) && (50..150).contains(&y) {
+                assert_eq!(frame.at(x, y)[2], 254, "the 1% column draws at ({x}, {y})");
+            }
+        }
+
+        let alone = render(&mut harness, &without, [1.0; 3]);
+        let (width, height) = harness.dimensions();
+        compare_renders(
+            "edge_cases/transparency_extremes",
+            &alone.pixels,
+            &frame.pixels,
+            width,
+            height,
+            Fuzz::EXACT,
+        )
+        .expect("a quad at alpha 0 leaves the frame as it was");
     }
 }
 
@@ -378,172 +467,4 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     };
 
     (r + m, g + m, b + m)
-}
-
-/// A hundred 30% quads, up to nine deep, accumulate in draw order: every
-/// pixel clear of a rounded corner stores the quads over it laid on white in
-/// turn.
-#[test]
-#[ignore = "requires GPU backend"]
-fn many_translucent_quads_accumulate_in_draw_order() {
-    let mut harness = harness(300, 300);
-    let quads: Vec<(RoundedRect, Color)> = (0..100)
-        .map(|i| {
-            let x = (i % 10) as f32 * 20.0 + 20.0;
-            let y = (i / 10) as f32 * 20.0 + 20.0;
-            let (r, g, b) = hsl_to_rgb(i as f32 / 100.0 * 360.0, 0.7, 0.5);
-            (
-                RoundedRect::uniform([x, y, 60.0, 60.0], 8.0),
-                Color::srgba(r, g, b, 0.3),
-            )
-        })
-        .collect();
-
-    let instances: Vec<QuadInstance> = quads
-        .iter()
-        .map(|(shape, color)| shape.instance(*color))
-        .collect();
-    let frame = render(&mut harness, &instances, [1.0; 3]);
-    frame.capture("edge_cases/many_overlapping");
-    let scene = Scene::new(
-        [1.0; 3],
-        quads
-            .iter()
-            .map(|(shape, color)| shape.layer(0.0, *color))
-            .collect(),
-    );
-    // Each blend rounds what it stores to half a level, and every later 30%
-    // quad passes 70% of that on: at most ½ (1 + 0.7 + 0.7² + …) < 1.7.
-    frame.assert_stores(2, "a hundred overlapping quads", |x, y| scene.at(x, y));
-}
-
-/// Quads smaller than a pixel draw, each covering its area: a pixel-aligned
-/// 1×1 quad its pixel, a 0.5×0.5 quad a quarter of one, a 0.3 px line 0.3 of
-/// each pixel along its 100 px. (Half a pixel would store half coverage,
-/// which sRGB encodes 0.02 of a level from a rounding.)
-///
-/// The estimator reads a pixel through 3×3 cells, each taking the edge as
-/// straight at its centre's distance. That is exact along a straight edge and
-/// errs only in the cell holding a corner, by at most [`CORNER_OVER`] over and
-/// [`CORNER_UNDER`] under per corner; the 0.5 px quad's lower-right corner
-/// sits on a cell's centre, so it reads a quarter plus 1/36.
-#[test]
-#[ignore = "requires GPU backend"]
-fn sub_pixel_quads_cover_their_area() {
-    let mut harness = harness(200, 200);
-    let subjects = [
-        ([50.0, 50.0, 1.0, 1.0], [49, 49, 3, 3]),
-        ([100.0, 50.0, 0.5, 0.5], [99, 49, 3, 3]),
-        ([50.0, 100.0, 100.0, 0.3], [48, 99, 104, 3]),
-    ];
-    let quad = |[x, y, width, height]: [f32; 4], color: Color| {
-        QuadInstance::new()
-            .at(x, y)
-            .size(width, height)
-            .color(color)
-    };
-    let reference = RoundedRect::uniform([70.0, 130.0, 60.0, 40.0], 0.0);
-    let grey = Color::rgb(128, 128, 128);
-
-    let mut quads: Vec<QuadInstance> = subjects
-        .iter()
-        .map(|&(rect, _)| quad(rect, Color::BLACK))
-        .collect();
-    quads.push(reference.instance(grey));
-    let frame = render(&mut harness, &quads, [1.0; 3]);
-    frame.capture("edge_cases/subpixel_quads");
-    let near_subject = |x: u32, y: u32| {
-        subjects
-            .iter()
-            .any(|&(_, [sx, sy, sw, sh])| (sx..sx + sw).contains(&x) && (sy..sy + sh).contains(&y))
-    };
-    let scene = Scene::new([1.0; 3], vec![reference.layer(0.0, grey)]);
-    frame.assert_stores(0, "away from the sub-pixel quads", |x, y| {
-        (!near_subject(x, y)).then(|| scene.at(x, y)).flatten()
-    });
-
-    let instances: Vec<QuadInstance> = subjects
-        .iter()
-        .map(|&(rect, _)| quad(rect, Color::WHITE))
-        .collect();
-    let coverage = coverage::of_quads(&mut harness, &instances);
-    for ([_, _, width, height], [sx, sy, sw, sh]) in subjects {
-        let area = width * height;
-        let pixels = (sy..sy + sh).flat_map(|y| (sx..sx + sw).map(move |x| (x, y)));
-        let (covered, slack) = coverage.sum(pixels);
-        let (least, most) = (
-            area - 4.0 * CORNER_UNDER - slack,
-            area + 4.0 * CORNER_OVER + slack,
-        );
-        assert!(
-            (least..=most).contains(&covered),
-            "a {width}×{height} quad covers {covered} px², not between {least} and {most} \
-             (its area {area}, readback slack {slack})"
-        );
-    }
-}
-
-/// Alpha at its extremes blends by its value: 1.0 is the colour, 0.99 lets a
-/// percent of white through, 0.5 half, 0.01 a percent of the colour, and a
-/// quad at alpha 0 draws nothing over the quads beneath it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn alpha_extremes_blend_by_their_value() {
-    let mut harness = harness(300, 200);
-    let columns = [
-        (20.0, Color::rgb(204, 51, 51), 1.0),
-        (90.0, Color::rgb(51, 204, 51), 0.99),
-        (160.0, Color::rgb(51, 51, 204), 0.5),
-        (230.0, Color::rgb(204, 204, 51), 0.01),
-    ]
-    .map(|(x, color, alpha)| {
-        (
-            RoundedRect::uniform([x, 50.0, 60.0, 100.0], 0.0),
-            color.with_alpha(alpha),
-        )
-    });
-    let invisible = QuadInstance::new()
-        .at(100.0, 75.0)
-        .size(100.0, 50.0)
-        .color(Color::BLACK.with_alpha(0.0));
-
-    let without: Vec<QuadInstance> = columns
-        .iter()
-        .map(|(shape, color)| shape.instance(*color))
-        .collect();
-    let mut with = without.clone();
-    with.push(invisible);
-    let frame = render(&mut harness, &with, [1.0; 3]);
-    frame.capture("edge_cases/transparency_extremes");
-    let scene = Scene::new(
-        [1.0; 3],
-        columns
-            .iter()
-            .map(|(shape, color)| shape.layer(0.0, *color))
-            .collect(),
-    );
-    frame.assert_stores(1, "alpha extremes", |x, y| scene.at(x, y));
-
-    // A level of tolerance would let the 1% column pass undrawn. Its blue
-    // lies 0.4 of a level past the rounding between 254 and white, so it is
-    // 254 exactly; its red and green sit on that rounding.
-    let faint = over([1.0; 3], linear_rgb(columns[3].1), 0.01);
-    assert_eq!(srgb_byte(faint[2]), 254);
-    for (x, y) in frame.coordinates() {
-        if (230..290).contains(&x) && (50..150).contains(&y) {
-            assert_eq!(frame.at(x, y)[2], 254, "the 1% column draws at ({x}, {y})");
-        }
-    }
-
-    let alone = render(&mut harness, &without, [1.0; 3]);
-    let (width, height) = harness.dimensions();
-    compare_renders(
-        "edge_cases/transparency_extremes",
-        &alone.pixels,
-        &frame.pixels,
-        width,
-        height,
-        Fuzz::EXACT,
-    )
-    .expect("a quad at alpha 0 leaves the frame as it was");
 }

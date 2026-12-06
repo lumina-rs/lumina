@@ -65,10 +65,7 @@ const GEL_SRC: [f64; 4] = [0.0, 65.0 / 255.0, 184.0 / 255.0, 0.625];
 const WHITE3: [f64; 3] = [1.0, 1.0, 1.0];
 const SHINE_SRC: [f64; 4] = [1.0, 1.0, 1.0, 0.3];
 
-fn render_center(format: wgpu::TextureFormat, quads: &[QuadInstance]) -> [u8; 4] {
-    let config = HeadlessConfig::new(W, H).format(format);
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::with_config(config)).expect("create harness");
+fn render_center(harness: &mut CompositorTestHarness, quads: &[QuadInstance]) -> [u8; 4] {
     let pixels = harness
         .render_simple(quads, wgpu::Color::WHITE)
         .expect("render");
@@ -86,18 +83,29 @@ fn assert_rgb(actual: [u8; 4], expected: [f64; 3], tol: i32, what: &str) {
     }
 }
 
-/// The single-blend acceptance number: gel blue over white reads the
-/// browser's bytes under gamma compositing and the linear-light bytes under
-/// the default — both computed, with the browser triple cross-checked.
+/// Single-blend gel blue, stacked white shine, and dark linear clear in both
+/// blend spaces, sharing one linear and one gamma harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn gel_number_selects_blend_space() {
+fn gel_shine_and_clear_select_blend_space() {
+    let mut gamma_harness = pollster::block_on(CompositorTestHarness::with_config(
+        HeadlessConfig::new(W, H).format(wgpu::TextureFormat::Rgba8Unorm),
+    ))
+    .expect("create gamma harness");
+    let mut linear_harness = pollster::block_on(CompositorTestHarness::with_config(
+        HeadlessConfig::new(W, H).format(wgpu::TextureFormat::Rgba8UnormSrgb),
+    ))
+    .expect("create linear harness");
+
+    // 1. Single-blend acceptance number: gel blue over white reads the
+    // browser's bytes under gamma compositing and the linear-light bytes under
+    // the default — both computed, with the browser triple cross-checked.
     let body = [QuadInstance::new()
         .at(0.0, 0.0)
         .size(W as f32, H as f32)
         .color(gel_blue())];
 
-    let gamma = render_center(wgpu::TextureFormat::Rgba8Unorm, &body);
+    let gamma = render_center(&mut gamma_harness, &body);
     let expected_gamma = gamma_over(GEL_SRC, WHITE3);
     assert_rgb(
         gamma,
@@ -112,21 +120,16 @@ fn gel_number_selects_blend_space() {
         "computed gamma expectation should equal the browser-measured triple"
     );
 
-    let linear = render_center(wgpu::TextureFormat::Rgba8UnormSrgb, &body);
+    let linear = render_center(&mut linear_harness, &body);
     assert_rgb(
         linear,
         linear_over(GEL_SRC, WHITE3),
         2,
         "linear blend of gel blue over white",
     );
-}
 
-/// The stacked case the gel shine exposed: 30% white over the translucent
-/// body compounds two blends, and the two spaces diverge hardest on the red
-/// channel (the tint-killing "solid shine" effect).
-#[test]
-#[ignore = "requires GPU backend"]
-fn shine_stack_selects_blend_space() {
+    // 2. Stacked shine: 30% white over the translucent body compounds two
+    // blends, and the two spaces diverge hardest on the red channel.
     let quads = [
         QuadInstance::new()
             .at(0.0, 0.0)
@@ -138,11 +141,11 @@ fn shine_stack_selects_blend_space() {
             .color(Color::srgba(1.0, 1.0, 1.0, 0.3)),
     ];
 
-    let gamma = render_center(wgpu::TextureFormat::Rgba8Unorm, &quads);
+    let gamma = render_center(&mut gamma_harness, &quads);
     let expected_gamma = gamma_over(SHINE_SRC, gamma_over(GEL_SRC, WHITE3));
     assert_rgb(gamma, expected_gamma, 2, "gamma shine stack");
 
-    let linear = render_center(wgpu::TextureFormat::Rgba8UnormSrgb, &quads);
+    let linear = render_center(&mut linear_harness, &quads);
     let expected_linear = linear_over(SHINE_SRC, linear_over(GEL_SRC, WHITE3));
     assert_rgb(linear, expected_linear, 2, "linear shine stack");
 
@@ -154,6 +157,42 @@ fn shine_stack_selects_blend_space() {
         linear[0],
         gamma[0]
     );
+
+    // 3. A linear-light clear must display the same under both blend spaces:
+    // the sRGB-view target encodes on store, while the raw UNORM target needs
+    // the compositor to encode the clear value itself. Both the flat planner
+    // path (`render_simple`) and the clipped-group path are checked.
+    // Linear 0.005 encodes to byte 16; stored raw it would read as byte 1.
+    let dark = wgpu::Color {
+        r: 0.005,
+        g: 0.005,
+        b: 0.005,
+        a: 1.0,
+    };
+    let expected = to_byte(enc(0.005));
+
+    for (format, harness) in [
+        (wgpu::TextureFormat::Rgba8UnormSrgb, &mut linear_harness),
+        (wgpu::TextureFormat::Rgba8Unorm, &mut gamma_harness),
+    ] {
+        let flat = harness.render_simple(&[], dark).expect("render flat");
+        let flat = pixel_at(&flat, W / 2, H / 2, W).expect("center in bounds");
+        let clipped = harness
+            .render_clipped_groups(&[], dark)
+            .expect("render clipped");
+        let clipped = pixel_at(&clipped, W / 2, H / 2, W).expect("center in bounds");
+
+        for (path, actual) in [("flat", flat), ("clipped", clipped)] {
+            for (channel, &value) in actual.iter().take(3).enumerate() {
+                let a = value as i32;
+                assert!(
+                    (a - expected).abs() <= 1,
+                    "{format:?} {path} path: channel {channel} read {a}, expected {expected} \
+                     (a raw, unencoded clear reads as 1)"
+                );
+            }
+        }
+    }
 }
 
 const FIXTURE_WIDTH: u32 = 320;
@@ -303,19 +342,18 @@ fn assert_fixture_pixels(frame: &Frame, checks: &[(&str, (u32, u32), [f64; 3])])
     }
 }
 
-/// Under the default linear compositing the fixture's translucent stack
-/// blends decoded light — the card over the background and the shine over the
-/// card read `linear_over`'s values — while opaque content and the gradient
-/// authored in linear light come out as they do under gamma compositing, and
-/// the blurred white card's halo only brightens the background.
+/// Under linear compositing the fixture's translucent stack blends decoded
+/// light while under gamma (browser) compositing it blends encoded bytes;
+/// opaque content and the gradient authored in linear light agree in both
+/// modes, and the blurred white card's halo only brightens the background.
 #[test]
 #[ignore = "requires GPU backend"]
-fn blend_space_fixture_in_linear_light() {
-    let frame = render_blend_space_fixture(wgpu::TextureFormat::Rgba8UnormSrgb);
-    frame.capture("blend_space/fixture_linear");
+fn blend_space_fixture_in_linear_and_gamma() {
+    let linear = render_blend_space_fixture(wgpu::TextureFormat::Rgba8UnormSrgb);
+    linear.capture("blend_space/fixture_linear");
     let card = linear_over(GEL_SRC, FIXTURE_BACKGROUND);
     assert_fixture_pixels(
-        &frame,
+        &linear,
         &[
             ("background", (10, 10), FIXTURE_BACKGROUND),
             ("card over background", (160, 80), card),
@@ -324,10 +362,11 @@ fn blend_space_fixture_in_linear_light() {
     );
 
     let gamma = render_blend_space_fixture(wgpu::TextureFormat::Rgba8Unorm);
+    gamma.capture("blend_space/fixture_srgb");
     let differing = (120..145)
         .flat_map(|y| (28..292).map(move |x| (x, y)))
         .filter(|&(x, y)| {
-            let (a, b) = (frame.at(x, y), gamma.at(x, y));
+            let (a, b) = (linear.at(x, y), gamma.at(x, y));
             (0..3).any(|c| a[c].abs_diff(b[c]) > 1)
         })
         .count();
@@ -335,21 +374,11 @@ fn blend_space_fixture_in_linear_light() {
         differing, 0,
         "a gradient authored in linear light should not move with the blend space"
     );
-    assert_halo_climbs_to_white(&frame);
-}
+    assert_halo_climbs_to_white(&linear);
 
-/// Under gamma (browser) compositing the translucent stack blends encoded
-/// bytes, with browser integer arithmetic exact, opaque content keeps its
-/// colour, and the blurred white card's halo climbs from the background to
-/// white without dipping below it.
-#[test]
-#[ignore = "requires GPU backend"]
-fn blend_space_fixture_in_gamma() {
-    let frame = render_blend_space_fixture(wgpu::TextureFormat::Rgba8Unorm);
-    frame.capture("blend_space/fixture_srgb");
     let bytes = |rgb: [u8; 3]| rgb.map(|c| f64::from(c) / 255.0);
     assert_fixture_pixels(
-        &frame,
+        &gamma,
         &[
             // Opaque content must not shift with the blend space — this
             // catches any writer pipeline missing its output encode (the
@@ -363,51 +392,5 @@ fn blend_space_fixture_in_gamma() {
             ("shine over card", (160, 52), bytes([137, 165, 219])),
         ],
     );
-
-    assert_halo_climbs_to_white(&frame);
-}
-
-/// A linear-light clear must display the same under both blend spaces: the
-/// sRGB-view target encodes on store, while the raw UNORM target needs the
-/// compositor to encode the clear value itself. Both the flat planner path
-/// (`render_simple`) and the clipped-group path are checked, with no quads
-/// so nothing but the clear reaches the target.
-#[test]
-#[ignore = "requires GPU backend"]
-fn dark_clear_displays_the_same_in_both_blend_spaces() {
-    // Linear 0.005 encodes to byte 16; stored raw it would read as byte 1.
-    let dark = wgpu::Color {
-        r: 0.005,
-        g: 0.005,
-        b: 0.005,
-        a: 1.0,
-    };
-    let expected = to_byte(enc(0.005));
-
-    for format in [
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        wgpu::TextureFormat::Rgba8Unorm,
-    ] {
-        let config = HeadlessConfig::new(W, H).format(format);
-        let mut harness =
-            pollster::block_on(CompositorTestHarness::with_config(config)).expect("create harness");
-
-        let flat = harness.render_simple(&[], dark).expect("render flat");
-        let flat = pixel_at(&flat, W / 2, H / 2, W).expect("center in bounds");
-        let clipped = harness
-            .render_clipped_groups(&[], dark)
-            .expect("render clipped");
-        let clipped = pixel_at(&clipped, W / 2, H / 2, W).expect("center in bounds");
-
-        for (path, actual) in [("flat", flat), ("clipped", clipped)] {
-            for (channel, &value) in actual.iter().take(3).enumerate() {
-                let a = value as i32;
-                assert!(
-                    (a - expected).abs() <= 1,
-                    "{format:?} {path} path: channel {channel} read {a}, expected {expected} \
-                     (a raw, unencoded clear reads as 1)"
-                );
-            }
-        }
-    }
+    assert_halo_climbs_to_white(&gamma);
 }

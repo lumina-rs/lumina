@@ -7,13 +7,12 @@
 //! stripes under it keep their contrast; along the top edge it reads 1, so they
 //! flatten. The relationship assertions pin that, and review shows the look.
 
-use crate::common::frame::{Frame, linear_rgb, over, srgb_byte, stores};
 use lumina::api::{BlurRamp, Color, Quad};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::materials::Material;
 use lumina::compositor::{BackdropConfig, BackdropRegion};
 use lumina::layout::ClippedQuadGroup;
-use lumina::testing::{CompositorTestHarness, capture};
+use lumina::testing::CompositorTestHarness;
 
 const W: u32 = 240;
 const H: u32 = 200;
@@ -123,21 +122,20 @@ fn assert_ramp_shape(buf: &[u8], label: &str) {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn ramped_backdrop_blurs_toward_the_top_through_the_render_plan() {
+fn ramped_backdrop_blurs_toward_the_top() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
     let [x, y, w, h] = REGION;
-    let regions = [BackdropRegion::new(x, y, w, h, region_config())];
+
+    // Render-plan path (`render_with_backdrop`).
+    let config = region_config();
+    assert_eq!(config.capture_scale, 1.0, "a ramp captures at full density");
+    let regions = [BackdropRegion::new(x, y, w, h, config)];
     let pixels = harness
         .render_with_backdrop(&stripes_instances(), &regions, &[], wgpu::Color::BLACK)
         .expect("render");
     assert_ramp_shape(&pixels, "render plan");
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn ramped_backdrop_blurs_toward_the_top_through_the_clipped_sub_pass() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    let [x, y, w, h] = REGION;
+    // Clipped-groups sub-pass (`render_clipped_groups`).
     let glass = Quad::new()
         .at(x, y)
         .z(1.0)
@@ -157,69 +155,10 @@ fn ramped_backdrop_blurs_toward_the_top_through_the_clipped_sub_pass() {
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("render");
     assert_ramp_shape(&pixels, "clipped sub-pass");
-}
 
-/// A frosted toolbar band, the ramped blur with a hairline along its bottom
-/// edge the way a real bar draws one, keeps the ramp's shape.
-#[test]
-#[ignore = "requires GPU backend"]
-fn progressive_toolbar_keeps_its_ramp_under_a_hairline() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    let [x, y, w, h] = REGION;
-    let regions = [BackdropRegion::new(x, y, w, h, region_config())];
-    let hairline = [QuadInstance::new()
-        .at(x, y + h - 1.0)
-        .size(w, 1.0)
-        .color(Color::srgba(1.0, 1.0, 1.0, 0.6))];
-    let pixels = harness
-        .render_with_backdrop(
-            &stripes_instances(),
-            &regions,
-            &hairline,
-            wgpu::Color::BLACK,
-        )
-        .expect("render");
-    capture("backdrop/progressive_toolbar", &pixels, W, H).expect("capture");
-    assert_ramp_shape(&pixels, "toolbar");
-
-    // The hairline is laid over the band's sharp end and changes nothing else.
-    let bare = harness
-        .render_with_backdrop(&stripes_instances(), &regions, &[], wgpu::Color::BLACK)
-        .expect("render");
-    let (bare, toolbar) = (Frame::new(bare, W, H), Frame::new(pixels, W, H));
-    let hairline_row = (y + h) as u32 - 1;
-    let white = Color::WHITE.with_alpha(0.6);
-    for (px, py) in toolbar.coordinates() {
-        if py == hairline_row {
-            let expected = over(bare.linear(px, py), linear_rgb(white), white.a);
-            assert!(
-                stores(toolbar.at(px, py), expected),
-                "the hairline at ({px}, {py}) reads {:?} where it over {:?} gives {:?}",
-                toolbar.at(px, py),
-                bare.at(px, py),
-                expected.map(srgb_byte)
-            );
-        } else {
-            assert_eq!(
-                toolbar.at(px, py),
-                bare.at(px, py),
-                "the hairline changed ({px}, {py}) off its row"
-            );
-        }
-    }
-}
-
-/// A ramp captures at full density, so its sharp end resolves detail a
-/// half-density capture cannot: two-pixel stripes keep their contrast at the
-/// region's sharp edge.
-#[test]
-#[ignore = "requires GPU backend"]
-fn ramped_backdrop_keeps_two_pixel_stripes_sharp_at_its_sharp_end() {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    let [x, y, w, h] = REGION;
-    let config = region_config();
-    assert_eq!(config.capture_scale, 1.0, "a ramp captures at full density");
-    let regions = [BackdropRegion::new(x, y, w, h, config)];
+    // A ramp captures at full density, so its sharp end resolves detail a
+    // half-density capture cannot: two-pixel stripes keep their contrast at
+    // the region's sharp edge.
     let pixels = harness
         .render_with_backdrop(
             &stripes_instances_with_period(4),

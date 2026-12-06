@@ -24,7 +24,7 @@ const BLACK: wgpu::Color = wgpu::Color {
 };
 
 fn hdr10_harness() -> CompositorTestHarness {
-    pollster::block_on(CompositorTestHarness::with_config_and_text(
+    pollster::block_on(CompositorTestHarness::with_config(
         HeadlessConfig::new(W, H).hdr10(),
     ))
     .expect("HDR10 headless harness")
@@ -92,10 +92,13 @@ fn drawn_at(x: u32, y: u32) -> [f32; 3] {
         .map_or([0.0; 3], |&(_, color)| color)
 }
 
-/// The resolve stage reports the display it encodes for.
+/// The resolve stage reports the PQ display it encodes for, SDR white lands
+/// at reference white on the PQ curve and black at zero whichever operator
+/// runs, passthrough carries the 4x emitter above white, and ACES rolls it
+/// off to just under.
 #[test]
 #[ignore = "requires GPU backend"]
-fn hdr10_harness_resolves_for_a_pq_display() {
+fn hdr10_signal_follows_the_pq_curve() {
     let mut harness = hdr10_harness();
     let display = harness
         .context_mut()
@@ -104,15 +107,7 @@ fn hdr10_harness_resolves_for_a_pq_display() {
         .display();
     assert_eq!(display.encoding, DisplayEncoding::Bt2100Pq);
     assert_eq!(display.sdr_white_nits, HDR10_REFERENCE_WHITE_NITS);
-}
 
-/// SDR white lands at reference white on the PQ curve and black at zero,
-/// whichever operator runs; passthrough carries the 4x emitter above white,
-/// ACES rolls it off to just under.
-#[test]
-#[ignore = "requires GPU backend"]
-fn hdr10_signal_follows_the_pq_curve() {
-    let mut harness = hdr10_harness();
     let white = pq_byte(HDR10_REFERENCE_WHITE_NITS);
     let quarter = pq_byte(HDR10_REFERENCE_WHITE_NITS * 0.25);
 

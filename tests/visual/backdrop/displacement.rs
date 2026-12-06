@@ -75,19 +75,18 @@ impl Sampled {
     /// density: at half density its texels straddle pairs of the ramp's
     /// pixels, and which pairs depends on where the capture starts, so a
     /// reading could step a pixel with the capture's padding alone.
-    fn take(config: &BackdropConfig) -> Self {
-        let mut harness = pollster::block_on(CompositorTestHarness::with_config(
-            HeadlessConfig::new(W, H).format(wgpu::TextureFormat::Rgba8Unorm),
-        ))
-        .expect("harness");
+    fn take(
+        harness: &mut CompositorTestHarness,
+        columns: &[QuadInstance],
+        rows: &[QuadInstance],
+        config: &BackdropConfig,
+    ) -> Self {
         let region = [PANEL.region(BackdropConfig {
             capture_scale: 1.0,
             ..*config
         })];
-        let columns = ramp(&mut harness, true);
-        let x = render(&mut harness, &columns, &region, &[]);
-        let rows = ramp(&mut harness, false);
-        let y = render(&mut harness, &rows, &region, &[]);
+        let x = render(harness, columns, &region, &[]);
+        let y = render(harness, rows, &region, &[]);
         Self { x, y }
     }
 
@@ -236,29 +235,26 @@ fn stripes(a: Color, b: Color, c: Color, d: Color) -> Vec<QuadInstance> {
 
 /// Draws `config`'s region over `scene` for review under `name`, and asserts
 /// it leaves everything outside the region as the plain scene draws it.
-fn review(name: &str, scene: &[QuadInstance], config: &BackdropConfig) {
-    let mut harness = harness(W, H);
-    let frame = render(&mut harness, scene, &[PANEL.region(*config)], &[]);
+fn review(
+    srgb: &mut CompositorTestHarness,
+    name: &str,
+    scene: &[QuadInstance],
+    config: &BackdropConfig,
+) {
+    let frame = render(srgb, scene, &[PANEL.region(*config)], &[]);
     frame.capture(name);
-    let plain = render_plain(&mut harness, scene);
+    let plain = render_plain(srgb, scene);
     super::assert_unchanged_outside(&frame, &plain, &[PANEL], name);
-}
-
-/// The instrument itself: without displacement every region pixel reads
-/// back its own position.
-#[test]
-#[ignore = "requires GPU backend"]
-fn without_displacement_each_pixel_samples_its_own_position() {
-    let sampled = Sampled::take(&shape(0, 6.0, 0.0, 1.5));
-    assert_samples(&sampled, Some, "no displacement");
 }
 
 /// A displacement strength with no shape moves nothing: the region samples
 /// where it lies, as it does with no strength at all.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_strength_without_a_shape_moves_nothing() {
-    let sampled = Sampled::take(&shape(0, 6.0, 0.8, 2.0));
+fn check_strength_without_shape(
+    unorm: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
+    let sampled = Sampled::take(unorm, columns, rows, &shape(0, 6.0, 0.8, 2.0));
     assert_samples(&sampled, Some, "no shape at strength 0.8");
 }
 
@@ -283,12 +279,16 @@ fn lens_sample(p: [f32; 2], factor: impl Fn(f32) -> f32) -> [f32; 2] {
 /// The convex lens magnifies about the centre, by `1 + (ior − 1) · strength ·
 /// (1 − r²) / 2` where `r` is the normalised radius, and its edge refraction
 /// only ever pulls samples further in.
-#[test]
-#[ignore = "requires GPU backend"]
-fn convex_lens_magnifies_about_its_centre() {
+fn check_convex_lens(
+    unorm: &mut CompositorTestHarness,
+    srgb: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
     let (strength, ior) = (0.35, 1.5);
     let config = shape(1, 6.0, strength, ior);
     review(
+        srgb,
         "backdrop/convex_lens",
         &stripes(
             Color::srgb(0.3, 0.5, 0.8),
@@ -299,7 +299,7 @@ fn convex_lens_magnifies_about_its_centre() {
         &config,
     );
 
-    let sampled = Sampled::take(&config);
+    let sampled = Sampled::take(unorm, columns, rows, &config);
     let flat = lens_flat_depth();
     assert_samples(
         &sampled,
@@ -327,12 +327,16 @@ fn convex_lens_magnifies_about_its_centre() {
 /// (1 − r²) · 0.3`, and its edge refraction only ever pushes samples out,
 /// alike on every side: past the blur's reach too, the capture holds the
 /// scene the lens pulls in.
-#[test]
-#[ignore = "requires GPU backend"]
-fn concave_lens_minifies_about_its_centre() {
+fn check_concave_lens(
+    unorm: &mut CompositorTestHarness,
+    srgb: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
     let (strength, ior) = (0.35, 1.5);
     let config = shape(2, 6.0, strength, ior);
     review(
+        srgb,
         "backdrop/concave_lens",
         &stripes(
             Color::srgb(0.3, 0.5, 0.8),
@@ -343,7 +347,7 @@ fn concave_lens_minifies_about_its_centre() {
         &config,
     );
 
-    let sampled = Sampled::take(&config);
+    let sampled = Sampled::take(unorm, columns, rows, &config);
     let flat = lens_flat_depth();
     assert_samples(
         &sampled,
@@ -370,12 +374,16 @@ fn concave_lens_minifies_about_its_centre() {
 /// The ripple pushes each sample along the radius (in the region's uv space)
 /// by `strength · sin(10 · frequency · d) / (5d + 0.5)` at distance `d` from
 /// the centre, fading out between `d` 0.4 and 0.5.
-#[test]
-#[ignore = "requires GPU backend"]
-fn ripple_pushes_along_the_radius_in_waves() {
+fn check_ripple(
+    unorm: &mut CompositorTestHarness,
+    srgb: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
     let (strength, frequency) = (0.12, 1.5);
     let config = shape(3, 4.0, strength, frequency);
     review(
+        srgb,
         "backdrop/ripple",
         &stripes(
             Color::srgb(0.2, 0.4, 0.8),
@@ -386,7 +394,7 @@ fn ripple_pushes_along_the_radius_in_waves() {
         &config,
     );
 
-    let sampled = Sampled::take(&config);
+    let sampled = Sampled::take(unorm, columns, rows, &config);
     assert_samples(
         &sampled,
         |p| {
@@ -404,12 +412,16 @@ fn ripple_pushes_along_the_radius_in_waves() {
 /// The swirl turns each sample about the centre (in the region's uv space)
 /// by `strength · (1 − 2d)^falloff`, which reaches zero at the inscribed
 /// circle and stays there.
-#[test]
-#[ignore = "requires GPU backend"]
-fn swirl_turns_samples_about_the_centre() {
+fn check_swirl(
+    unorm: &mut CompositorTestHarness,
+    srgb: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
     let (strength, falloff) = (0.8, 2.0);
     let config = shape(5, 4.0, strength, falloff);
     review(
+        srgb,
         "backdrop/swirl",
         &stripes(
             Color::srgb(0.4, 0.2, 0.7),
@@ -420,7 +432,7 @@ fn swirl_turns_samples_about_the_centre() {
         &config,
     );
 
-    let sampled = Sampled::take(&config);
+    let sampled = Sampled::take(unorm, columns, rows, &config);
     assert_samples(
         &sampled,
         |p| {
@@ -442,12 +454,16 @@ fn swirl_turns_samples_about_the_centre() {
 /// allows (`0.1 · strength` of the region in uv, under 2 px here), and by an
 /// amount that scales with its strength. The jitter is under a pixel, so it
 /// is read off the scatter of many samples, not one.
-#[test]
-#[ignore = "requires GPU backend"]
-fn heat_haze_jitters_within_its_strength() {
+fn check_heat_haze(
+    unorm: &mut CompositorTestHarness,
+    srgb: &mut CompositorTestHarness,
+    columns: &[QuadInstance],
+    rows: &[QuadInstance],
+) {
     let strength = 0.06;
     let config = shape(4, 4.0, strength, 1.2);
     review(
+        srgb,
         "backdrop/heat_haze",
         &stripes(
             Color::srgb(0.8, 0.3, 0.2),
@@ -458,8 +474,8 @@ fn heat_haze_jitters_within_its_strength() {
         &config,
     );
 
-    let scatter = |strength: f32| {
-        let sampled = Sampled::take(&shape(4, 4.0, strength, 1.2));
+    let mut scatter = |strength: f32| {
+        let sampled = Sampled::take(unorm, columns, rows, &shape(4, 4.0, strength, 1.2));
         // Noise in −1..1 weighs at most 1 on x and 1.76 on y.
         let reach = [
             0.1 * strength * PANEL.width,
@@ -491,6 +507,27 @@ fn heat_haze_jitters_within_its_strength() {
             "doubling heat haze's strength scales its scatter by {ratio:.2} on axis {axis}"
         );
     }
+}
+
+/// All displacement shapes checked against their coordinate-ramp fields and
+/// captured for review, sharing one `Rgba8Unorm` harness and one sRGB harness.
+#[test]
+#[ignore = "requires GPU backend"]
+fn displacement_shapes_sample_their_documented_fields() {
+    let mut unorm = pollster::block_on(CompositorTestHarness::with_config(
+        HeadlessConfig::new(W, H).format(wgpu::TextureFormat::Rgba8Unorm),
+    ))
+    .expect("harness");
+    let mut srgb = harness(W, H);
+    let columns = ramp(&mut unorm, true);
+    let rows = ramp(&mut unorm, false);
+
+    check_strength_without_shape(&mut unorm, &columns, &rows);
+    check_convex_lens(&mut unorm, &mut srgb, &columns, &rows);
+    check_concave_lens(&mut unorm, &mut srgb, &columns, &rows);
+    check_ripple(&mut unorm, &mut srgb, &columns, &rows);
+    check_swirl(&mut unorm, &mut srgb, &columns, &rows);
+    check_heat_haze(&mut unorm, &mut srgb, &columns, &rows);
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {

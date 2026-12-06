@@ -95,12 +95,16 @@ fn rect_fill(rect: [u32; 4], rgba: [u8; 4]) -> Vec<u8> {
 /// Runs one drop-shadow composite pass over the given premultiplied `content`
 /// and `blurred` byte buffers and returns the `W·H·4` target in RGBA8 row order
 /// — exactly what a layer-filter chain encodes per `DropShadow` segment.
-fn run_pass(content: &[u8], blurred: &[u8], offset: [f32; 2], color: [f32; 4]) -> Vec<u8> {
-    let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+fn run_pass(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+    content: &[u8],
+    blurred: &[u8],
+    offset: [f32; 2],
+    color: [f32; 4],
+) -> Vec<u8> {
     let device = harness.device();
     let queue = harness.queue();
-
-    let pipeline = DropShadowPipeline::new(device, FORMAT);
 
     let src_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let (content_tex, content_view) = make_tex(device, "drop-shadow content", src_usage);
@@ -144,18 +148,29 @@ fn run_pass(content: &[u8], blurred: &[u8], offset: [f32; 2], color: [f32; 4]) -
 /// makes any misplaced shadow unambiguous.
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
+/// Runs all drop-shadow pass proofs on the shared `harness`.
+pub(crate) fn run_all(harness: &CompositorTestHarness) {
+    let pipeline = DropShadowPipeline::new(harness.device(), FORMAT);
+    drop_shadow_lands_at_positive_offset(harness, &pipeline);
+    drop_shadow_tint_is_the_premultiplied_product(harness, &pipeline);
+    drop_shadow_content_composites_over_the_shadow(harness, &pipeline);
+    drop_shadow_shows_through_translucent_content(harness, &pipeline);
+    drop_shadow_masks_taps_outside_the_buffer(harness, &pipeline);
+}
+
 /// The shadow lands at `+offset`, and only there: an opaque coverage block at
 /// `[8, 4, 16, 8]` with offset `(32, 12)` paints the tint over the shifted rect
 /// — the original position stays empty. Over transparent content the output is
 /// the pure shadow, so this pins the sampling direction (`uv − offset`, not
 /// `uv + offset`) in both axes.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_lands_at_positive_offset() {
+fn drop_shadow_lands_at_positive_offset(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+) {
     let content = vec![0u8; (W * H * 4) as usize];
     let blurred = rect_fill([8, 4, 16, 8], [255, 255, 255, 255]);
 
-    let out = run_pass(&content, &blurred, [32.0, 12.0], RED);
+    let out = run_pass(harness, pipeline, &content, &blurred, [32.0, 12.0], RED);
 
     // Interior of the shifted rect ([40, 56) × [16, 24)): the full tint.
     let (r, g, b, a) = texel(&out, 48, 20);
@@ -177,15 +192,23 @@ fn drop_shadow_lands_at_positive_offset() {
 /// `(0.25, 0, 0, 0.25)` — bytes `(64, 0, 0, 64)`. A straight (unpremultiplied)
 /// emission would write `(255, 0, 0, 64)`; forgetting the colour's own alpha
 /// would write `(128, 0, 0, 128)`. Both are far outside the tolerance.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_tint_is_the_premultiplied_product() {
+fn drop_shadow_tint_is_the_premultiplied_product(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+) {
     let content = vec![0u8; (W * H * 4) as usize];
     // Uniform half coverage; the blurred buffer is premultiplied so a coverage-
     // only field is (0, 0, 0, 128).
     let blurred = rect_fill([0, 0, W, H], [0, 0, 0, 128]);
 
-    let out = run_pass(&content, &blurred, [0.0, 0.0], [1.0, 0.0, 0.0, 0.5]);
+    let out = run_pass(
+        harness,
+        pipeline,
+        &content,
+        &blurred,
+        [0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.5],
+    );
 
     for &(x, y) in &[(8u32, 8u32), (32, 16), (56, 24)] {
         let (r, g, b, a) = texel(&out, x, y);
@@ -201,9 +224,10 @@ fn drop_shadow_tint_is_the_premultiplied_product() {
 /// vanishes behind it (output = content exactly); where the content is absent
 /// the shadow shows. A pass that put the shadow on top would tint the white
 /// block red.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_content_composites_over_the_shadow() {
+fn drop_shadow_content_composites_over_the_shadow(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+) {
     // Opaque white content block; coverage follows the content (the real
     // arm feeds the blurred copy of this same buffer). Zero offset makes the
     // shadow land exactly under the block.
@@ -211,7 +235,7 @@ fn drop_shadow_content_composites_over_the_shadow() {
     let content = rect_fill(block, [255, 255, 255, 255]);
     let blurred = content.clone();
 
-    let out = run_pass(&content, &blurred, [0.0, 0.0], RED);
+    let out = run_pass(harness, pipeline, &content, &blurred, [0.0, 0.0], RED);
 
     // Under the opaque content: pure content, no red bleed.
     let (r, g, b, a) = texel(&out, 28, 16);
@@ -232,14 +256,15 @@ fn drop_shadow_content_composites_over_the_shadow() {
 /// 50% white content over full red shadow coverage blends to
 /// `content + shadow·(1 − a_content)` = `(0.5+0.5, 0.5, 0.5, 1.0)` — pink, not
 /// the pure content and not the pure shadow. This is the OVER operator itself.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_shows_through_translucent_content() {
+fn drop_shadow_shows_through_translucent_content(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+) {
     // Premultiplied 50% white everywhere; full coverage everywhere.
     let content = rect_fill([0, 0, W, H], [128, 128, 128, 128]);
     let blurred = rect_fill([0, 0, W, H], [0, 0, 0, 255]);
 
-    let out = run_pass(&content, &blurred, [0.0, 0.0], RED);
+    let out = run_pass(harness, pipeline, &content, &blurred, [0.0, 0.0], RED);
 
     let (r, g, b, a) = texel(&out, 32, 16);
     assert!(
@@ -256,13 +281,14 @@ fn drop_shadow_shows_through_translucent_content() {
 /// pixel at `x < 16` samples `shadow_uv.x < 0`, and ClampToEdge alone would
 /// replicate the opaque edge texel across that whole band. The `step()` mask
 /// must zero it instead.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_masks_taps_outside_the_buffer() {
+fn drop_shadow_masks_taps_outside_the_buffer(
+    harness: &CompositorTestHarness,
+    pipeline: &DropShadowPipeline,
+) {
     let content = vec![0u8; (W * H * 4) as usize];
     let blurred = rect_fill([0, 0, W, H], [255, 255, 255, 255]);
 
-    let out = run_pass(&content, &blurred, [16.0, 0.0], RED);
+    let out = run_pass(harness, pipeline, &content, &blurred, [16.0, 0.0], RED);
 
     // The out-of-range band: exactly empty, not a clamped smear.
     for &x in &[0u32, 4, 12] {

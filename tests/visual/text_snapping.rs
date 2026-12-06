@@ -29,131 +29,97 @@ fn assert_on_grid(x: f32, y: f32, what: &str) {
     );
 }
 
-fn harness(scale: f32) -> CompositorTestHarness {
+#[test]
+#[ignore = "requires GPU backend"]
+fn raster_glyphs_snap_to_device_pixel_grid() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(320, 64)).expect("harness");
-    harness
-        .compositor_mut()
-        .text_renderer_mut()
-        .expect("text renderer")
-        .set_scale_factor(scale);
-    harness
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn plain_glyphs_snap_at_1x() {
-    let mut harness = harness(1.0);
     let queue = harness.queue().clone();
-    let (renderer, atlas) = harness
-        .compositor_mut()
-        .text_resources_mut()
-        .expect("text resources");
-    let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-    let instances =
-        renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
-    assert!(
-        instances.len() > 20,
-        "expected a glyph per visible character"
-    );
-    for i in &instances {
-        assert_on_grid(i.position[0], i.position[1], "plain 1x");
+
+    // 1. Plain glyphs snap at 1x.
+    {
+        harness
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer")
+            .set_scale_factor(1.0);
+        let (renderer, atlas) = harness
+            .compositor_mut()
+            .text_resources_mut()
+            .expect("text resources");
+        let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
+        let instances =
+            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
+        assert!(
+            instances.len() > 20,
+            "expected a glyph per visible character"
+        );
+        for i in &instances {
+            assert_on_grid(i.position[0], i.position[1], "plain 1x");
+        }
+
+        // 2. Styled glyphs snap (the quad is padded by the whole-pixel shadow offset).
+        let style = TextStyle::new()
+            .fill([0.0, 0.0, 0.0, 1.0])
+            .shadow([0.0, 0.0, 0.0, 0.5], [1.0, 1.0])
+            .letter_spacing(0.3);
+        let styled = renderer.prepare_buffer_styled(&buffer, atlas, &queue, [16.3, 256.35], style);
+        assert!(styled.len() > 20, "expected a glyph per visible character");
+        for i in &styled {
+            assert_on_grid(i.position[0], i.position[1], "styled");
+        }
+
+        // 3. Transformed glyphs snap under identity.
+        let transformed = renderer.prepare_buffer_with_transform(
+            &buffer,
+            atlas,
+            &queue,
+            [16.3, 256.35],
+            [0.0; 4],
+            lumina::text::TextTransform::default(),
+        );
+        assert!(
+            transformed.len() > 20,
+            "expected a glyph per visible character"
+        );
+        for i in &transformed {
+            assert_on_grid(i.position[0], i.position[1], "transformed");
+        }
+
+        // 4. Two origins a whole number of pixels apart produce identical quads
+        // shifted by that amount — the invariant the instance cache relies on
+        // when it reuses an entry with a position delta.
+        let b =
+            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [28.3, 300.35], [0.0; 4], 0.3);
+        assert_eq!(instances.len(), b.len());
+        for (ga, gb) in instances.iter().zip(&b) {
+            assert_eq!(ga.uv, gb.uv, "same phase must sample the same raster");
+            assert!(((gb.position[0] - ga.position[0]) - 12.0).abs() < 1e-3);
+            assert!(((gb.position[1] - ga.position[1]) - 44.0).abs() < 1e-3);
+        }
     }
-}
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn plain_glyphs_snap_at_fractional_dpr() {
-    let scale = 1.5;
-    let mut harness = harness(scale);
-    let queue = harness.queue().clone();
-    let (renderer, atlas) = harness
-        .compositor_mut()
-        .text_resources_mut()
-        .expect("text resources");
-    let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-    let instances =
-        renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
-    assert!(
-        instances.len() > 20,
-        "expected a glyph per visible character"
-    );
-    for i in &instances {
-        assert_on_grid(i.position[0] * scale, i.position[1] * scale, "plain 1.5x");
-    }
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn styled_glyphs_snap() {
-    let mut harness = harness(1.0);
-    let queue = harness.queue().clone();
-    let (renderer, atlas) = harness
-        .compositor_mut()
-        .text_resources_mut()
-        .expect("text resources");
-    let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-    let style = TextStyle::new()
-        .fill([0.0, 0.0, 0.0, 1.0])
-        .shadow([0.0, 0.0, 0.0, 0.5], [1.0, 1.0])
-        .letter_spacing(0.3);
-    let instances = renderer.prepare_buffer_styled(&buffer, atlas, &queue, [16.3, 256.35], style);
-    assert!(
-        instances.len() > 20,
-        "expected a glyph per visible character"
-    );
-    // The quad is padded by the whole-pixel shadow offset, so it stays on the grid.
-    for i in &instances {
-        assert_on_grid(i.position[0], i.position[1], "styled");
-    }
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn transformed_glyphs_snap_under_identity() {
-    let mut harness = harness(1.0);
-    let queue = harness.queue().clone();
-    let (renderer, atlas) = harness
-        .compositor_mut()
-        .text_resources_mut()
-        .expect("text resources");
-    let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-    let instances = renderer.prepare_buffer_with_transform(
-        &buffer,
-        atlas,
-        &queue,
-        [16.3, 256.35],
-        [0.0; 4],
-        lumina::text::TextTransform::default(),
-    );
-    assert!(
-        instances.len() > 20,
-        "expected a glyph per visible character"
-    );
-    for i in &instances {
-        assert_on_grid(i.position[0], i.position[1], "transformed");
-    }
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn the_same_phase_reuses_the_same_rasters() {
-    // Two origins a whole number of pixels apart produce identical quads
-    // shifted by that amount — the invariant the instance cache relies on
-    // when it reuses an entry with a position delta.
-    let mut harness = harness(1.0);
-    let queue = harness.queue().clone();
-    let (renderer, atlas) = harness
-        .compositor_mut()
-        .text_resources_mut()
-        .expect("text resources");
-    let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-    let a = renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
-    let b = renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [28.3, 300.35], [0.0; 4], 0.3);
-    assert_eq!(a.len(), b.len());
-    for (ga, gb) in a.iter().zip(&b) {
-        assert_eq!(ga.uv, gb.uv, "same phase must sample the same raster");
-        assert!(((gb.position[0] - ga.position[0]) - 12.0).abs() < 1e-3);
-        assert!(((gb.position[1] - ga.position[1]) - 44.0).abs() < 1e-3);
+    // 5. Plain glyphs snap at fractional DPR (1.5x).
+    {
+        let scale = 1.5;
+        harness
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer")
+            .set_scale_factor(scale);
+        let (renderer, atlas) = harness
+            .compositor_mut()
+            .text_resources_mut()
+            .expect("text resources");
+        let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
+        let instances =
+            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
+        assert!(
+            instances.len() > 20,
+            "expected a glyph per visible character"
+        );
+        for i in &instances {
+            assert_on_grid(i.position[0] * scale, i.position[1] * scale, "plain 1.5x");
+        }
     }
 }

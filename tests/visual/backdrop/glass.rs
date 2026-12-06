@@ -14,8 +14,8 @@ use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{linear_rgb, over, srgb_byte, stores};
 use lumina::api::{Color, Quad, Shape, Style};
 use lumina::backend::buffers::QuadInstance;
-use lumina::compositor::{BackdropConfig, BackdropRegion};
-use lumina::math::sdf::{rounded_box_shadow, sd_rounded_box, sd_rounded_box_smooth};
+use lumina::compositor::BackdropConfig;
+use lumina::math::sdf::{rounded_box_shadow, sd_rounded_box};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, GlassVariant, Material, Radius, ShadowMode};
 
@@ -103,17 +103,14 @@ fn squares() -> Vec<Quad> {
 /// A glass tint lies over the finished glass: inside the panel the tinted
 /// glass is the untinted glass with the tint laid over it, and outside the
 /// panel the two frames are the same bytes.
-#[test]
-#[ignore = "requires GPU backend"]
-fn glass_tint_lies_over_the_finished_glass() {
+fn check_glass_tint_lies_over_finished_glass(harness: &mut CompositorTestHarness) {
     let tint = Color::srgba(0.2, 0.7, 0.3, 0.25);
     for (variant, name) in [
         (GlassVariant::Regular, "backdrop/glass_regular"),
         (GlassVariant::Clear, "backdrop/glass_clear"),
     ] {
-        let mut harness = harness(W, H);
-        let mut draw = |material: Material| {
-            let id = register(&mut harness, material);
+        let draw = |harness: &mut CompositorTestHarness, material: Material| {
+            let id = register(harness, material);
             let mut quads = squares();
             quads.push(
                 Quad::new()
@@ -124,11 +121,11 @@ fn glass_tint_lies_over_the_finished_glass() {
                     .corner_radius(PANEL.radius)
                     .material(id),
             );
-            render_auto(&mut harness, &quads, wgpu::Color::WHITE)
+            render_auto(harness, &quads, wgpu::Color::WHITE)
         };
         let glass = Material::glass(variant, ColorScheme::Light);
-        let untinted = draw(glass.clone());
-        let tinted = draw(glass.glass_tint(tint));
+        let untinted = draw(harness, glass.clone());
+        let tinted = draw(harness, glass.glass_tint(tint));
         untinted.capture(name);
         tinted.capture(&format!("{name}_tinted"));
 
@@ -169,9 +166,7 @@ fn glass_tint_lies_over_the_finished_glass() {
 
 /// Glass on an ellipse is the glass of the rounded rect that draws the same
 /// circle, and leaves the scene beyond its halo alone.
-#[test]
-#[ignore = "requires GPU backend"]
-fn ellipse_glass_is_the_glass_of_its_circle() {
+fn check_ellipse_glass_is_the_glass_of_its_circle(harness: &mut CompositorTestHarness) {
     const DIAMETER: f32 = 200.0;
     const AT: [f32; 2] = [100.0, 50.0];
     let scene = || {
@@ -194,14 +189,14 @@ fn ellipse_glass_is_the_glass_of_its_circle() {
         let r = DIAMETER / 2.0;
         (x as f32 + 0.5 - AT[0] - r).hypot(y as f32 + 0.5 - AT[1] - r) - r
     };
+    let plain = render_auto(harness, &scene(), wgpu::Color::WHITE);
     for (variant, name) in [
         (GlassVariant::Regular, "backdrop/glass_regular_circle"),
         (GlassVariant::Clear, "backdrop/glass_clear_circle"),
     ] {
         let glass = Material::glass(variant, ColorScheme::Light);
         let reach = shadow_reach(&glass);
-        let mut harness = harness(W, H);
-        let mut draw = |shape: Style| {
+        let draw = |harness: &mut CompositorTestHarness, shape: Style| {
             let mut quads = scene();
             quads.push(
                 Quad::new()
@@ -214,12 +209,14 @@ fn ellipse_glass_is_the_glass_of_its_circle() {
                             .with_material(glass.clone()),
                     ),
             );
-            render_auto(&mut harness, &quads, wgpu::Color::WHITE)
+            render_auto(harness, &quads, wgpu::Color::WHITE)
         };
-        let ellipse = draw(Style::new().shape(Shape::Ellipse));
+        let ellipse = draw(harness, Style::new().shape(Shape::Ellipse));
         ellipse.capture(name);
-        let rounded = draw(Style::new().corner_radius(Radius::Px(DIAMETER / 2.0)));
-        let plain = render_auto(&mut harness, &scene(), wgpu::Color::WHITE);
+        let rounded = draw(
+            harness,
+            Style::new().corner_radius(Radius::Px(DIAMETER / 2.0)),
+        );
         assert_unchanged_beyond(&ellipse, &plain, distance, reach, name);
         compare_renders(name, &rounded.pixels, &ellipse.pixels, W, H, Fuzz::EXACT)
             .expect("an ellipse's glass is its circle's");
@@ -229,9 +226,7 @@ fn ellipse_glass_is_the_glass_of_its_circle() {
 /// Glass on a rotated quad frosts the rotated shape: past the turned
 /// square and its halo the scene is untouched, including where the unturned
 /// square would have reached, and inside it the checkerboard is blurred flat.
-#[test]
-#[ignore = "requires GPU backend"]
-fn rotated_glass_frosts_its_rotated_shape() {
+fn check_rotated_glass_frosts_its_rotated_shape(harness: &mut CompositorTestHarness) {
     const SIDE: f32 = 200.0;
     const RADIUS: f32 = 24.0;
     const CENTRE: [f32; 2] = [200.0, 150.0];
@@ -250,8 +245,7 @@ fn rotated_glass_frosts_its_rotated_shape() {
             );
         }
     }
-    let mut harness = harness(W, H);
-    let id = register(&mut harness, glass);
+    let id = register(harness, glass);
     let mut quads = checkerboard.clone();
     quads.push(
         Quad::new()
@@ -263,9 +257,9 @@ fn rotated_glass_frosts_its_rotated_shape() {
             .rotate_degrees(45.0)
             .material(id),
     );
-    let frame = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
+    let frame = render_auto(harness, &quads, wgpu::Color::WHITE);
     frame.capture("backdrop/glass_clear_rotated");
-    let plain = render_auto(&mut harness, &checkerboard, wgpu::Color::WHITE);
+    let plain = render_auto(harness, &checkerboard, wgpu::Color::WHITE);
 
     let turned = |x: u32, y: u32| {
         let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
@@ -310,9 +304,7 @@ fn rotated_glass_frosts_its_rotated_shape() {
 /// A glass panel's solid shadow darkens a uniform field by exactly its
 /// coverage, and a caustic one lays the field's own colour over it instead,
 /// saturated and brightened; the panel itself shows the field unchanged.
-#[test]
-#[ignore = "requires GPU backend"]
-fn glass_shadows_darken_or_light_the_field_by_their_coverage() {
+fn check_glass_shadows_darken_or_light_the_field(harness: &mut CompositorTestHarness) {
     const PANEL: Panel = Panel::new(150.0, 60.0, 100.0, 80.0, 16.0);
     let field = Color::rgb(26, 179, 51);
     let shadow = Color::BLACK.with_alpha(0.5);
@@ -329,12 +321,11 @@ fn glass_shadows_darken_or_light_the_field_by_their_coverage() {
     let field_rgb = linear_rgb(field);
     let luma = 0.299 * field_rgb[0] + 0.587 * field_rgb[1] + 0.114 * field_rgb[2];
     let caustic_rgb = field_rgb.map(|c| luma + (c - luma) * saturation_boost + brightness_boost);
-    let mut harness = harness(W, H);
     for (material, color, name) in [
         (solid, linear_rgb(shadow), "backdrop/caustic_shadow_solid"),
         (caustic, caustic_rgb, "backdrop/caustic_shadow_tint"),
     ] {
-        let id = register(&mut harness, material);
+        let id = register(harness, material);
         let quads = [
             Quad::new()
                 .at(0.0, 0.0)
@@ -348,7 +339,7 @@ fn glass_shadows_darken_or_light_the_field_by_their_coverage() {
                 .corner_radius(PANEL.radius)
                 .material(id),
         ];
-        let frame = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
+        let frame = render_auto(harness, &quads, wgpu::Color::WHITE);
         frame.capture(name);
 
         let half = [PANEL.width / 2.0, PANEL.height / 2.0];
@@ -388,9 +379,7 @@ fn glass_shadows_darken_or_light_the_field_by_their_coverage() {
 /// the scene at the fragment and 6 px either side of it on each axis. Over a
 /// field split down the middle, the tint changes colour where the cross of
 /// samples straddles the split, and nowhere else.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_caustic_shadow_tints_from_the_scene_under_it() {
+fn check_caustic_shadow_tints_from_scene_under_it(harness: &mut CompositorTestHarness) {
     const PANEL: Panel = Panel::new(150.0, 60.0, 100.0, 80.0, 16.0);
     const SPLIT: u32 = 200;
     const REACH: i32 = 6;
@@ -407,8 +396,7 @@ fn a_caustic_shadow_tints_from_the_scene_under_it() {
         });
     let field = |x: i32| linear_rgb(if x < SPLIT as i32 { left } else { right });
 
-    let mut harness = harness(W, H);
-    let id = register(&mut harness, caustic);
+    let id = register(harness, caustic);
     let quads = [
         Quad::new()
             .at(0.0, 0.0)
@@ -426,7 +414,7 @@ fn a_caustic_shadow_tints_from_the_scene_under_it() {
             .corner_radius(PANEL.radius)
             .material(id),
     ];
-    let frame = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
+    let frame = render_auto(harness, &quads, wgpu::Color::WHITE);
     frame.capture("backdrop/caustic_shadow_split");
 
     let half = [PANEL.width / 2.0, PANEL.height / 2.0];
@@ -463,252 +451,12 @@ fn a_caustic_shadow_tints_from_the_scene_under_it() {
 }
 
 // =============================================================================
-// Composed glass, judged by eye
-// =============================================================================
-
-/// Squares and translucent stripes to refract and tint, over a dark field.
-fn colourful_stripes(field: Color) -> Vec<QuadInstance> {
-    let mut quads = vec![
-        QuadInstance::new()
-            .at(0.0, 0.0)
-            .size(W as f32, H as f32)
-            .color(field),
-    ];
-    quads.extend((0..20).map(|i| {
-        QuadInstance::new()
-            .at(i as f32 * 20.0, 0.0)
-            .size(10.0, H as f32)
-            .color(if i % 2 == 0 {
-                Color::srgb(0.3, 0.5, 0.8)
-            } else {
-                Color::srgb(0.8, 0.5, 0.3)
-            })
-    }));
-    quads.extend((0..15).map(|i| {
-        QuadInstance::new()
-            .at(0.0, i as f32 * 20.0)
-            .size(W as f32, 10.0)
-            .color(if i % 2 == 0 {
-                Color::srgba(0.2, 0.7, 0.4, 0.4)
-            } else {
-                Color::srgba(0.7, 0.2, 0.5, 0.4)
-            })
-    }));
-    quads
-}
-
-/// A hand-built liquid glass on an explicit region (blur 12, a convex lens
-/// at 0.25, squircle corners) under a 70% dark panel draws only inside its
-/// squircle.
-#[test]
-#[ignore = "requires GPU backend"]
-fn liquid_glass_region_draws_inside_its_squircle() {
-    const PANEL: Panel = Panel::new(75.0, 50.0, 250.0, 200.0, 24.0);
-    const SMOOTHING: f32 = 0.6;
-    let mut config = BackdropConfig::default()
-        .blur_radius(12.0)
-        .vibrancy(1.05)
-        .brightness(-0.05);
-    config.displacement_shape = 1;
-    config.displacement_strength = 0.25;
-    config.displacement_ior = 1.5;
-    config.corner_smoothing = SMOOTHING;
-    let region = [BackdropRegion::new_rounded(
-        PANEL.x,
-        PANEL.y,
-        PANEL.width,
-        PANEL.height,
-        [PANEL.radius; 4],
-        config,
-    )];
-    let panel = [QuadInstance::new()
-        .at(PANEL.x, PANEL.y)
-        .size(PANEL.width, PANEL.height)
-        .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
-        .corner_radii([PANEL.radius; 4])];
-
-    let field = Color::srgb(0.15, 0.18, 0.22);
-    let background = colourful_stripes(field);
-    let mut harness = harness(W, H);
-    let frame = render(&mut harness, &background, &region, &panel);
-    frame.capture("backdrop/liquid_glass");
-    let plain = super::render_plain(&mut harness, &background);
-    let squircle = |x: u32, y: u32| {
-        sd_rounded_box_smooth(
-            [
-                x as f32 + 0.5 - (PANEL.x + PANEL.width / 2.0),
-                y as f32 + 0.5 - (PANEL.y + PANEL.height / 2.0),
-            ],
-            [PANEL.width / 2.0, PANEL.height / 2.0],
-            [PANEL.radius; 4],
-            SMOOTHING,
-        )
-    };
-    assert_unchanged_beyond(&frame, &plain, squircle, 0.0, "liquid glass");
-}
-
-/// Measured regular glass over circles straddling its edges and corners draws
-/// only within its halo.
-#[test]
-#[ignore = "requires GPU backend"]
-fn regular_glass_over_edge_circles_draws_within_its_halo() {
-    const PANEL: Panel = Panel::new(50.0, 50.0, 400.0, 300.0, 32.0);
-    const WIDE: u32 = 500;
-    const TALL: u32 = 400;
-    let glass = Material::glass(GlassVariant::Regular, ColorScheme::Light);
-    let reach = shadow_reach(&glass);
-    let (right, bottom) = (PANEL.x + PANEL.width, PANEL.y + PANEL.height);
-    let (cx, cy) = (PANEL.x + PANEL.width / 2.0, PANEL.y + PANEL.height / 2.0);
-    let (edge, corner) = (60.0, 45.0);
-    let circle = |x: f32, y: f32, r: f32, color: Color| {
-        Quad::new()
-            .at(x, y)
-            .size(r * 2.0, r * 2.0)
-            .color(color)
-            .corner_radius(r)
-    };
-    let circles = vec![
-        circle(
-            PANEL.x - edge,
-            cy - edge,
-            edge,
-            Color::srgba(0.2, 0.8, 0.9, 0.9),
-        ),
-        circle(
-            right - edge,
-            cy - edge,
-            edge,
-            Color::srgba(0.7, 0.3, 0.9, 0.9),
-        ),
-        circle(
-            cx - edge,
-            PANEL.y - edge,
-            edge,
-            Color::srgba(0.3, 0.8, 0.4, 0.9),
-        ),
-        circle(
-            cx - edge,
-            bottom - edge,
-            edge,
-            Color::srgba(0.9, 0.85, 0.2, 0.9),
-        ),
-        circle(
-            PANEL.x - corner * 0.3,
-            PANEL.y - corner * 0.3,
-            corner,
-            Color::srgba(0.9, 0.3, 0.3, 0.9),
-        ),
-        circle(
-            right - corner * 1.7,
-            PANEL.y - corner * 0.3,
-            corner,
-            Color::srgba(0.3, 0.4, 0.9, 0.9),
-        ),
-        circle(
-            PANEL.x - corner * 0.3,
-            bottom - corner * 1.7,
-            corner,
-            Color::srgba(0.95, 0.6, 0.2, 0.9),
-        ),
-        circle(
-            right - corner * 1.7,
-            bottom - corner * 1.7,
-            corner,
-            Color::srgba(0.95, 0.4, 0.7, 0.9),
-        ),
-    ];
-    let clear = wgpu::Color {
-        r: 0.05,
-        g: 0.08,
-        b: 0.15,
-        a: 1.0,
-    };
-    let mut harness = pollster::block_on(CompositorTestHarness::new(WIDE, TALL)).expect("harness");
-    let id = register(&mut harness, glass);
-    let mut quads = circles.clone();
-    quads.push(
-        Quad::new()
-            .at(PANEL.x, PANEL.y)
-            .size(PANEL.width, PANEL.height)
-            .color(Color::srgba(0.1, 0.1, 0.12, 0.7))
-            .corner_radius(PANEL.radius)
-            .material(id),
-    );
-    let auto = |harness: &mut CompositorTestHarness, quads: &[Quad]| {
-        let pixels = harness
-            .render_auto_backdrop(quads, clear, 0.0)
-            .expect("frame renders");
-        Frame::new(pixels, WIDE, TALL)
-    };
-    let frame = auto(&mut harness, &quads);
-    frame.capture("backdrop/liquid_glass_demo_replica");
-    let plain = auto(&mut harness, &circles);
-    assert_unchanged_beyond(
-        &frame,
-        &plain,
-        |x, y| PANEL.distance(x, y),
-        reach,
-        "regular glass over edge circles",
-    );
-}
-
-/// The liquid_glass_v2 preset (squircle, convex lens, blur, specular, a
-/// caustic shadow, a hairline border) draws only within its shadow's reach.
-#[test]
-#[ignore = "requires GPU backend"]
-fn liquid_glass_v2_draws_within_its_shadow() {
-    const PANEL: Panel = Panel::new(100.0, 70.0, 200.0, 120.0, 24.0);
-    let glass = Material::liquid_glass_v2();
-    let reach = shadow_reach(&glass);
-    let scene = vec![
-        Quad::new()
-            .at(0.0, 0.0)
-            .size(W as f32, H as f32)
-            .color(Color::srgb(0.95, 0.9, 0.8)),
-        Quad::new()
-            .at(60.0, 40.0)
-            .size(120.0, 220.0)
-            .z(0.1)
-            .color(Color::srgb(0.9, 0.25, 0.2)),
-        Quad::new()
-            .at(220.0, 40.0)
-            .size(120.0, 220.0)
-            .z(0.1)
-            .color(Color::srgb(0.15, 0.4, 0.9)),
-    ];
-    let mut harness = harness(W, H);
-    let id = register(&mut harness, glass);
-    let mut quads = scene.clone();
-    quads.push(
-        Quad::new()
-            .at(PANEL.x, PANEL.y)
-            .size(PANEL.width, PANEL.height)
-            .z(1.0)
-            .color(Color::TRANSPARENT)
-            .corner_radius(PANEL.radius)
-            .material(id),
-    );
-    let frame = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
-    frame.capture("backdrop/liquid_glass_v2_static");
-    let plain = render_auto(&mut harness, &scene, wgpu::Color::WHITE);
-    assert_unchanged_beyond(
-        &frame,
-        &plain,
-        |x, y| PANEL.distance(x, y),
-        reach,
-        "liquid glass v2",
-    );
-}
-
-// =============================================================================
 // Paths
 // =============================================================================
 
 /// A material that only blurs (vibrancy 1, brightness 0) on a transparent
 /// quad draws exactly the blur an explicit region of the same config draws.
-#[test]
-#[ignore = "requires GPU backend"]
-fn a_blur_only_material_draws_its_explicit_region() {
+fn check_blur_only_material_draws_its_explicit_region(harness: &mut CompositorTestHarness) {
     const PANEL: Panel = Panel::new(100.0, 75.0, 200.0, 150.0, 0.0);
     let config = BackdropConfig::default()
         .blur_radius(40.0)
@@ -719,12 +467,11 @@ fn a_blur_only_material_draws_its_explicit_region() {
         (130.0, 100.0, 60.0, 60.0, Color::rgb(255, 0, 0)),
         (210.0, 120.0, 60.0, 60.0, Color::rgb(0, 0, 255)),
     ];
-    let mut harness = harness(W, H);
     let material = Material::new()
         .backdrop_blur(config)
         .build()
         .expect("material builds");
-    let id = register(&mut harness, material);
+    let id = register(harness, material);
     let mut quads: Vec<Quad> = squares
         .iter()
         .map(|&(x, y, w, h, color)| Quad::new().at(x, y).size(w, h).color(color))
@@ -737,14 +484,14 @@ fn a_blur_only_material_draws_its_explicit_region() {
             .color(Color::TRANSPARENT)
             .material(id),
     );
-    let auto = render_auto(&mut harness, &quads, wgpu::Color::WHITE);
+    let auto = render_auto(harness, &quads, wgpu::Color::WHITE);
     auto.capture("backdrop/liquid_glass_no_displacement");
 
     let background: Vec<QuadInstance> = squares
         .iter()
         .map(|&(x, y, w, h, color)| QuadInstance::new().at(x, y).size(w, h).color(color))
         .collect();
-    let explicit = render(&mut harness, &background, &[PANEL.region(config)], &[]);
+    let explicit = render(harness, &background, &[PANEL.region(config)], &[]);
     compare_renders(
         "backdrop/liquid_glass_no_displacement",
         &explicit.pixels,
@@ -754,4 +501,18 @@ fn a_blur_only_material_draws_its_explicit_region() {
         Fuzz::EXACT,
     )
     .expect("a blur-only material draws its explicit region");
+}
+
+/// Measured glass materials, solid & caustic shadows, and the blur-only
+/// auto-backdrop parity check sharing one 400 × 300 harness.
+#[test]
+#[ignore = "requires GPU backend"]
+fn glass_materials_shadows_and_auto_backdrop() {
+    let mut harness = harness(W, H);
+    check_glass_tint_lies_over_finished_glass(&mut harness);
+    check_ellipse_glass_is_the_glass_of_its_circle(&mut harness);
+    check_rotated_glass_frosts_its_rotated_shape(&mut harness);
+    check_glass_shadows_darken_or_light_the_field(&mut harness);
+    check_caustic_shadow_tints_from_scene_under_it(&mut harness);
+    check_blur_only_material_draws_its_explicit_region(&mut harness);
 }

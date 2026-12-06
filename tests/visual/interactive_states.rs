@@ -83,14 +83,19 @@ fn ring_drawn(pixels: &[u8]) -> bool {
         .all(|(channel, ring)| channel.abs_diff(ring) <= 2)
 }
 
-/// Keyboard focus draws the focused style's ring, and nothing else: the
-/// frame equals the unfocused button carrying the same ring in its own style.
+/// Keyboard focus ring, hidden pointer focus, and interaction-group focus
+/// propagation share one 200×100 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn visible_focus_draws_the_focused_ring() {
+fn focus_rings_and_interaction_groups() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
-    let focused = render_focus(&mut harness, &focus_scene(false), Some(true));
+
+    // 1. Keyboard focus draws the focused style's ring, and nothing else: the
+    // frame equals the unfocused button carrying the same ring in its own
+    // style.
+    let tree = focus_scene(false);
+    let focused = render_focus(&mut harness, &tree, Some(true));
     let reference = render_focus(&mut harness, &focus_scene(true), None);
     assert!(ring_drawn(&reference), "the reference draws a ring");
     compare_renders(
@@ -103,31 +108,60 @@ fn visible_focus_draws_the_focused_ring() {
     )
     .expect("focused = ring in the base style");
     capture("interactive/focus_ring_visible", &focused, FOCUS_W, FOCUS_H).expect("capture");
-}
 
-/// Pointer focus leaves the ring hidden: the frame equals the unfocused
-/// button, while the same focus made visible does draw the ring.
-#[test]
-#[ignore = "requires GPU backend"]
-fn hidden_focus_draws_no_ring() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
-    let tree = focus_scene(false);
-    let focused = render_focus(&mut harness, &tree, Some(false));
+    // 2. Pointer focus leaves the ring hidden: the frame equals the unfocused
+    // button, while the same focus made visible does draw the ring.
+    let hidden = render_focus(&mut harness, &tree, Some(false));
     let unfocused = render_focus(&mut harness, &tree, None);
     compare_renders(
         "interactive/focus_ring_hidden",
         &unfocused,
-        &focused,
+        &hidden,
         FOCUS_W,
         FOCUS_H,
         Fuzz::EXACT,
     )
     .expect("pointer focus = unfocused");
     assert!(
-        ring_drawn(&render_focus(&mut harness, &tree, Some(true))),
+        ring_drawn(&focused),
         "the focus this test hides is focus that draws a ring when visible"
     );
+
+    // 3. Tab onto a row rings the box inside it that follows the row's focus,
+    // and rings nothing else.
+    let group_focused = render_group_focus(&mut harness, &mut group_focus_scene(false), true);
+    let group_reference = render_group_focus(&mut harness, &mut group_focus_scene(true), false);
+
+    let ring_px = rgb_at(&group_reference, FOCUS_W, 28, FOCUS_H / 2);
+    assert!(
+        ring_px
+            .iter()
+            .zip(FOCUS_RING_RGB)
+            .all(|(channel, ring)| channel.abs_diff(ring) <= 2),
+        "the reference rings the box: {ring_px:?}"
+    );
+    compare_renders(
+        "interactive/group_focus_ring",
+        &group_reference,
+        &group_focused,
+        FOCUS_W,
+        FOCUS_H,
+        Fuzz::EXACT,
+    )
+    .expect("Tab on the row = ring in the box's base style");
+
+    let group_unfocused = render_group_focus(&mut harness, &mut group_focus_scene(false), false);
+    assert_ne!(
+        group_unfocused, group_focused,
+        "the ring is drawn only by focus"
+    );
+    capture(
+        "interactive/group_focus_ring",
+        &group_focused,
+        FOCUS_W,
+        FOCUS_H,
+    )
+    .expect("capture");
 }
 
 // ============================================================================
@@ -207,42 +241,6 @@ fn render_group_focus(
     harness
         .render_quads(&tree.generate_animated_quads(&ctx), CLEAR)
         .expect("render")
-}
-
-/// Tab onto a row rings the box inside it that follows the row's focus, and
-/// rings nothing else: the frame equals the unfocused row whose box carries
-/// the ring in its own style.
-#[test]
-#[ignore = "requires GPU backend"]
-fn keyboard_focus_on_a_group_rings_the_part_that_follows_it() {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(FOCUS_W, FOCUS_H)).expect("harness");
-    let focused = render_group_focus(&mut harness, &mut group_focus_scene(false), true);
-    let reference = render_group_focus(&mut harness, &mut group_focus_scene(true), false);
-
-    // The row spans x 30..170 and the box x 30..54, so the ring's left side
-    // is x 27..30: outside the row the box sits flush in.
-    let ring_px = rgb_at(&reference, FOCUS_W, 28, FOCUS_H / 2);
-    assert!(
-        ring_px
-            .iter()
-            .zip(FOCUS_RING_RGB)
-            .all(|(channel, ring)| channel.abs_diff(ring) <= 2),
-        "the reference rings the box: {ring_px:?}"
-    );
-    compare_renders(
-        "interactive/group_focus_ring",
-        &reference,
-        &focused,
-        FOCUS_W,
-        FOCUS_H,
-        Fuzz::EXACT,
-    )
-    .expect("Tab on the row = ring in the box's base style");
-
-    let unfocused = render_group_focus(&mut harness, &mut group_focus_scene(false), false);
-    assert_ne!(unfocused, focused, "the ring is drawn only by focus");
-    capture("interactive/group_focus_ring", &focused, FOCUS_W, FOCUS_H).expect("capture");
 }
 
 // ============================================================================
@@ -333,259 +331,224 @@ fn outlined(quad: Quad) -> Vec<Quad> {
     vec![quad, outline]
 }
 
-/// A 3 px ring at a 2 px offset around a rotated ellipse: the band is the
-/// ellipse's exact offset curve, so its width is the same along both
-/// semi-axes and the gap is the offset on both.
+/// SDF outline bands (rotated ellipse, squircle, over glass lens, and over a
+/// later sibling) share one 240×200 harness.
 #[test]
 #[ignore = "requires GPU backend"]
-fn outline_rotated_ellipse_band_is_uniform() {
-    const W: u32 = 200;
-    const H: u32 = 200;
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-
-    let rotation = 30.0_f32.to_radians();
-    let quads = outlined(Quad {
-        position: [40.0, 60.0, 0.0],
-        size: [120.0, 80.0],
-        style: Style::new()
-            .background(FACE)
-            .shape(Shape::Ellipse)
-            .rotate(rotation)
-            .outline(3.0, RING)
-            .outline_offset(2.0),
-        ..Quad::new()
-    });
-
-    let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
-
-    let (cx, cy) = (100.0, 100.0);
-    let major = runs_along_ray(&pixels, W, cx, cy, rotation);
-    let minor = runs_along_ray(&pixels, W, cx, cy, rotation + std::f32::consts::FRAC_PI_2);
-    assert!(
-        within_px(major.0, 60.0) && within_px(minor.0, 40.0),
-        "face semi-axes should be 60 and 40: {major:?} {minor:?}"
-    );
-    for (name, (_, gap, ring)) in [("major", major), ("minor", minor)] {
-        assert!(
-            within_px(gap, 2.0),
-            "{name}: gap should be the 2 px offset, got {gap}"
-        );
-        assert!(
-            within_px(ring, 3.0),
-            "{name}: band should be 3 px wide, got {ring}"
-        );
-    }
-
-    capture("interactive/outline_rotated_ellipse", &pixels, W, H).expect("capture");
-}
-
-/// A squircle's corner bulges out past a circular one, so the ring must bulge
-/// with it: the gap along the diagonal is the offset, as on the flat sides.
-#[test]
-#[ignore = "requires GPU backend"]
-fn outline_squircle_band_follows_the_face() {
-    const W: u32 = 200;
-    const H: u32 = 200;
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-
-    let quads = outlined(Quad {
-        position: [40.0, 40.0, 0.0],
-        size: [120.0, 120.0],
-        style: Style::new()
-            .background(FACE)
-            .corner_radius(Radius::Px(48.0))
-            .with_material(Material::new().corner_smoothing(1.0))
-            .outline(3.0, RING)
-            .outline_offset(3.0),
-        ..Quad::new()
-    });
-
-    let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
-
-    let (cx, cy) = (100.0, 100.0);
-    let side = runs_along_ray(&pixels, W, cx, cy, 0.0);
-    let diagonal = runs_along_ray(&pixels, W, cx, cy, std::f32::consts::FRAC_PI_4);
-    assert!(
-        within_px(side.0, 60.0),
-        "face half-width should be 60: {side:?}"
-    );
-    for (name, (_, gap, ring)) in [("side", side), ("diagonal", diagonal)] {
-        assert!(
-            within_px(gap, 3.0),
-            "{name}: gap should be the 3 px offset, got {gap}"
-        );
-        assert!(
-            within_px(ring, 3.0),
-            "{name}: band should be 3 px wide, got {ring}"
-        );
-    }
-    // Smoothing pushes the corner out past the circular arc (12·√2 + 48 ≈ 65
-    // along the diagonal); a ring built for the circular arc would sit off
-    // the face here, and the gap above would show it.
-    assert!(
-        diagonal.0 > 66.0,
-        "a squircle's diagonal extent exceeds a circle's: {diagonal:?}"
-    );
-
-    capture("interactive/outline_squircle", &pixels, W, H).expect("capture");
-}
-
-/// A glass lens keeps its own thin border while outlined: the ring is a
-/// separate band outside the lens, so every lens pixel renders as it did
-/// unselected and only the band differs.
-#[test]
-#[ignore = "requires GPU backend"]
-fn outline_over_glass_keeps_the_lens_border() {
-    const W: u32 = 200;
-    const H: u32 = 200;
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
-
-    // Stripes under the lens so the blur has something to show.
-    let mut scene: Vec<Quad> = (0..10)
-        .map(|i| Quad {
-            position: [i as f32 * 20.0, 0.0, 0.0],
-            size: [20.0, 200.0],
-            style: Style::new().background(if i % 2 == 0 {
-                Color::srgb(0.2, 0.6, 0.9)
-            } else {
-                Color::srgb(0.9, 0.7, 0.2)
-            }),
-            ..Quad::new()
-        })
-        .collect();
-    let lens = Quad {
-        position: [50.0, 60.0, 1.0],
-        size: [100.0, 80.0],
-        style: Style::new()
-            .corner_radius(Radius::Px(24.0))
-            .rotate(20.0_f32.to_radians())
-            .with_material(
-                Material::new()
-                    .backdrop_blur(BackdropConfig::default().blur_radius(8.0))
-                    .border(2.0, FACE),
-            )
-            .outline(3.0, RING)
-            .outline_offset(2.0),
-        ..Quad::new()
-    };
-    let outline = lens.outline_clone().expect("visible outline");
-    scene.push(lens);
-
-    let unselected = harness
-        .render_auto_backdrop(&scene, CLEAR, 0.0)
-        .expect("Render failed");
-    scene.push(outline);
-    let selected = harness
-        .render_auto_backdrop(&scene, CLEAR, 0.0)
-        .expect("Render failed");
-
-    // Inside the lens (its blurred fill and its white border) nothing changes.
-    let (cx, cy) = (100.0, 100.0);
-    let inside: Vec<(u32, u32)> = (0..8)
-        .flat_map(|i| {
-            let a = i as f32 * std::f32::consts::FRAC_PI_4 + 20.0_f32.to_radians();
-            [(a, 20.0), (a, 35.0)]
-        })
-        .map(|(a, r)| ((cx + a.cos() * r) as u32, (cy + a.sin() * r) as u32))
-        .collect();
-    for (x, y) in inside {
-        assert_eq!(
-            rgb_at(&unselected, W, x, y),
-            rgb_at(&selected, W, x, y),
-            "lens pixel ({x}, {y}) changed when outlined"
-        );
-    }
-    // Along the lens's own x axis its right edge is 50 px out, the 2 px
-    // white border just inside it, the gap and then the 3 px band.
-    let axis = 20.0_f32.to_radians();
-    let at = |r: f32, pixels: &[u8]| {
-        rgb_at(
-            pixels,
-            W,
-            (cx + axis.cos() * r) as u32,
-            (cy + axis.sin() * r) as u32,
-        )
-    };
-    let border_px = at(49.0, &selected);
-    assert_eq!(
-        classify(border_px),
-        Paint::Face,
-        "lens border should stay white: {border_px:?}"
-    );
-    assert_eq!(border_px, at(49.0, &unselected));
-
-    // The band exists and is the ring colour, on both renders' difference.
-    let changed = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .filter(|&(x, y)| rgb_at(&unselected, W, x, y) != rgb_at(&selected, W, x, y))
-        .count();
-    assert!(
-        (1000..=2600).contains(&changed),
-        "a 3 px band around a 100x80 lens changes ~1.3k pixels, got {changed}"
-    );
-    let ring_px = at(50.0 + 2.0 + 1.5, &selected);
-    assert_eq!(
-        classify(ring_px),
-        Paint::Ring,
-        "band beside the lens: {ring_px:?}"
-    );
-    assert_eq!(
-        at(50.0 + 1.0, &selected),
-        at(50.0 + 1.0, &unselected),
-        "the gap beside the lens shows the scene, not the band"
-    );
-
-    capture("interactive/outline_over_glass", &selected, W, H).expect("capture");
-}
-
-/// The band paints above a later sibling at the element's own z, the way a
-/// focused list row's ring crosses into the next row.
-#[test]
-#[ignore = "requires GPU backend"]
-fn outline_paints_over_a_later_sibling() {
+fn sdf_outline_bands() {
     const W: u32 = 240;
-    const H: u32 = 120;
+    const H: u32 = 200;
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
 
-    let first = Quad {
-        position: [20.0, 20.0, 0.0],
-        size: [100.0, 80.0],
-        style: Style::new().background(FACE).outline(4.0, RING),
-        ..Quad::new()
-    };
-    let outline = first.outline_clone().expect("visible outline");
-    assert_eq!(outline.position[2], OUTLINE_Z_LIFT);
-    let later = Quad {
-        position: [120.0, 20.0, 0.0],
-        size: [100.0, 80.0],
-        style: Style::new().background(Color::srgb(0.3, 0.3, 0.9)),
-        ..Quad::new()
-    };
-    let quads = vec![first, later, outline];
+    // 1. A 3 px ring at a 2 px offset around a rotated ellipse: uniform width
+    // and gap along both semi-axes.
+    {
+        let rotation = 30.0_f32.to_radians();
+        let quads = outlined(Quad {
+            position: [40.0, 60.0, 0.0],
+            size: [120.0, 80.0],
+            style: Style::new()
+                .background(FACE)
+                .shape(Shape::Ellipse)
+                .rotate(rotation)
+                .outline(3.0, RING)
+                .outline_offset(2.0),
+            ..Quad::new()
+        });
+        let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
 
-    let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
+        let (cx, cy) = (100.0, 100.0);
+        let major = runs_along_ray(&pixels, W, cx, cy, rotation);
+        let minor = runs_along_ray(&pixels, W, cx, cy, rotation + std::f32::consts::FRAC_PI_2);
+        assert!(
+            within_px(major.0, 60.0) && within_px(minor.0, 40.0),
+            "face semi-axes should be 60 and 40: {major:?} {minor:?}"
+        );
+        for (name, (_, gap, ring)) in [("major", major), ("minor", minor)] {
+            assert!(
+                within_px(gap, 2.0),
+                "{name}: gap should be the 2 px offset, got {gap}"
+            );
+            assert!(
+                within_px(ring, 3.0),
+                "{name}: band should be 3 px wide, got {ring}"
+            );
+        }
+        capture("interactive/outline_rotated_ellipse", &pixels, W, H).expect("capture");
+    }
 
-    let over_sibling = rgb_at(&pixels, W, 122, 60);
-    assert_eq!(
-        classify(over_sibling),
-        Paint::Ring,
-        "band over the later sibling: {over_sibling:?}"
-    );
-    let sibling = rgb_at(&pixels, W, 140, 60);
-    assert!(
-        sibling[2] > 128 && sibling[0] < 128,
-        "sibling shows past the band: {sibling:?}"
-    );
-    let (_, gap, ring) = runs_along_ray(&pixels, W, 70.0, 60.0, std::f32::consts::PI);
-    assert!(
-        within_px(gap, 0.0),
-        "no offset: the band starts at the edge, got {gap}"
-    );
-    assert!(within_px(ring, 4.0), "band should be 4 px wide, got {ring}");
+    // 2. A squircle's corner bulges out past a circular one, so the ring
+    // bulges with it along the diagonal.
+    {
+        let quads = outlined(Quad {
+            position: [40.0, 40.0, 0.0],
+            size: [120.0, 120.0],
+            style: Style::new()
+                .background(FACE)
+                .corner_radius(Radius::Px(48.0))
+                .with_material(Material::new().corner_smoothing(1.0))
+                .outline(3.0, RING)
+                .outline_offset(3.0),
+            ..Quad::new()
+        });
+        let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
 
-    capture("interactive/outline_over_sibling", &pixels, W, H).expect("capture");
+        let (cx, cy) = (100.0, 100.0);
+        let side = runs_along_ray(&pixels, W, cx, cy, 0.0);
+        let diagonal = runs_along_ray(&pixels, W, cx, cy, std::f32::consts::FRAC_PI_4);
+        assert!(
+            within_px(side.0, 60.0),
+            "face half-width should be 60: {side:?}"
+        );
+        for (name, (_, gap, ring)) in [("side", side), ("diagonal", diagonal)] {
+            assert!(
+                within_px(gap, 3.0),
+                "{name}: gap should be the 3 px offset, got {gap}"
+            );
+            assert!(
+                within_px(ring, 3.0),
+                "{name}: band should be 3 px wide, got {ring}"
+            );
+        }
+        assert!(
+            diagonal.0 > 66.0,
+            "a squircle's diagonal extent exceeds a circle's: {diagonal:?}"
+        );
+        capture("interactive/outline_squircle", &pixels, W, H).expect("capture");
+    }
+
+    // 3. A glass lens keeps its own thin border while outlined: every lens
+    // pixel renders as it did unselected and only the band differs.
+    {
+        let mut scene: Vec<Quad> = (0..12)
+            .map(|i| Quad {
+                position: [i as f32 * 20.0, 0.0, 0.0],
+                size: [20.0, H as f32],
+                style: Style::new().background(if i % 2 == 0 {
+                    Color::srgb(0.2, 0.6, 0.9)
+                } else {
+                    Color::srgb(0.9, 0.7, 0.2)
+                }),
+                ..Quad::new()
+            })
+            .collect();
+        let lens = Quad {
+            position: [50.0, 60.0, 1.0],
+            size: [100.0, 80.0],
+            style: Style::new()
+                .corner_radius(Radius::Px(24.0))
+                .rotate(20.0_f32.to_radians())
+                .with_material(
+                    Material::new()
+                        .backdrop_blur(BackdropConfig::default().blur_radius(8.0))
+                        .border(2.0, FACE),
+                )
+                .outline(3.0, RING)
+                .outline_offset(2.0),
+            ..Quad::new()
+        };
+        let outline = lens.outline_clone().expect("visible outline");
+        scene.push(lens);
+
+        let unselected = harness
+            .render_auto_backdrop(&scene, CLEAR, 0.0)
+            .expect("Render failed");
+        scene.push(outline);
+        let selected = harness
+            .render_auto_backdrop(&scene, CLEAR, 0.0)
+            .expect("Render failed");
+
+        let (cx, cy) = (100.0, 100.0);
+        let inside: Vec<(u32, u32)> = (0..8)
+            .flat_map(|i| {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4 + 20.0_f32.to_radians();
+                [(a, 20.0), (a, 35.0)]
+            })
+            .map(|(a, r)| ((cx + a.cos() * r) as u32, (cy + a.sin() * r) as u32))
+            .collect();
+        for (x, y) in inside {
+            assert_eq!(
+                rgb_at(&unselected, W, x, y),
+                rgb_at(&selected, W, x, y),
+                "lens pixel ({x}, {y}) changed when outlined"
+            );
+        }
+        let axis = 20.0_f32.to_radians();
+        let at = |r: f32, pixels: &[u8]| {
+            rgb_at(
+                pixels,
+                W,
+                (cx + axis.cos() * r) as u32,
+                (cy + axis.sin() * r) as u32,
+            )
+        };
+        let border_px = at(49.0, &selected);
+        assert_eq!(
+            classify(border_px),
+            Paint::Face,
+            "lens border should stay white: {border_px:?}"
+        );
+        assert_eq!(border_px, at(49.0, &unselected));
+
+        let changed = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgb_at(&unselected, W, x, y) != rgb_at(&selected, W, x, y))
+            .count();
+        assert!(
+            (1000..=2600).contains(&changed),
+            "a 3 px band around a 100x80 lens changes ~1.3k pixels, got {changed}"
+        );
+        let ring_px = at(50.0 + 2.0 + 1.5, &selected);
+        assert_eq!(
+            classify(ring_px),
+            Paint::Ring,
+            "band beside the lens: {ring_px:?}"
+        );
+        assert_eq!(
+            at(50.0 + 1.0, &selected),
+            at(50.0 + 1.0, &unselected),
+            "the gap beside the lens shows the scene, not the band"
+        );
+        capture("interactive/outline_over_glass", &selected, W, H).expect("capture");
+    }
+
+    // 4. The band paints above a later sibling at the element's own z.
+    {
+        let first = Quad {
+            position: [20.0, 20.0, 0.0],
+            size: [100.0, 80.0],
+            style: Style::new().background(FACE).outline(4.0, RING),
+            ..Quad::new()
+        };
+        let outline = first.outline_clone().expect("visible outline");
+        assert_eq!(outline.position[2], OUTLINE_Z_LIFT);
+        let later = Quad {
+            position: [120.0, 20.0, 0.0],
+            size: [100.0, 80.0],
+            style: Style::new().background(Color::srgb(0.3, 0.3, 0.9)),
+            ..Quad::new()
+        };
+        let quads = vec![first, later, outline];
+        let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
+
+        let over_sibling = rgb_at(&pixels, W, 122, 60);
+        assert_eq!(
+            classify(over_sibling),
+            Paint::Ring,
+            "band over the later sibling: {over_sibling:?}"
+        );
+        let sibling = rgb_at(&pixels, W, 140, 60);
+        assert!(
+            sibling[2] > 128 && sibling[0] < 128,
+            "sibling shows past the band: {sibling:?}"
+        );
+        let (_, gap, ring) = runs_along_ray(&pixels, W, 70.0, 60.0, std::f32::consts::PI);
+        assert!(
+            within_px(gap, 0.0),
+            "no offset: the band starts at the edge, got {gap}"
+        );
+        assert!(within_px(ring, 4.0), "band should be 4 px wide, got {ring}");
+        capture("interactive/outline_over_sibling", &pixels, W, H).expect("capture");
+    }
 }

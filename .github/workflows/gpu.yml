@@ -67,13 +67,14 @@ jobs:
       # nextest gives each test its own process: lavapipe crashes in the
       # Vulkan loader when one process's threads create and drop instances
       # side by side, which is how `cargo test` runs them.
-      # The ignored tests that are not GPU tests are left out: the WGSL
-      # browser gate needs Chrome (extended.yml's wasm job runs it) and the
-      # clipboard round trips need a system clipboard.
+      # The ignored tests that are not GPU correctness tests are left out: the
+      # WGSL browser gate needs Chrome (extended.yml's wasm job runs it), the
+      # clipboard round trips need a system clipboard, and `performance` runs
+      # 100-frame timing loops that belong on real hardware.
       - run: >-
           cargo nextest run --features testing,hdr,text-sdf,svg
           --run-ignored only --no-fail-fast
-          -E 'not binary(wgsl_web_validation) and not test(/^platform::desktop::clipboard::/)'
+          -E 'not binary(wgsl_web_validation) and not binary(performance) and not test(/^platform::desktop::clipboard::/)'
         env:
           LUMINA_ADAPTER: llvmpipe
       # A failing reftest writes its reference, its render and their

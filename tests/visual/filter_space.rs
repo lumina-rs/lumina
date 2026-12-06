@@ -86,9 +86,11 @@ fn stripe_background() -> Vec<QuadInstance> {
 
 /// Renders a full-canvas backdrop blur over the stripe field and returns the
 /// center pixel's red channel — the space-revealing half-mix value.
-fn backdrop_stripe_mix(algorithm: BlurAlgorithm, filter_space: BlendSpace) -> u8 {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
+fn backdrop_stripe_mix(
+    harness: &mut CompositorTestHarness,
+    algorithm: BlurAlgorithm,
+    filter_space: BlendSpace,
+) -> u8 {
     // Pure blur: no tint, no vibrancy, no noise — the sampled pixel must be
     // the blur's own output, nothing composited on top. σ ≫ the 32px stripe
     // period, so the field fully converges to the half-mix.
@@ -109,42 +111,26 @@ fn backdrop_stripe_mix(algorithm: BlurAlgorithm, filter_space: BlendSpace) -> u8
     pixel_at(&pixels, W / 2, H / 2, W).expect("center in bounds")[0]
 }
 
-fn assert_backdrop_mixes(algorithm: BlurAlgorithm, gamma_mix: i32) {
+fn assert_backdrop_mixes(
+    harness: &mut CompositorTestHarness,
+    algorithm: BlurAlgorithm,
+    gamma_mix: i32,
+) {
     assert_mix(
-        backdrop_stripe_mix(algorithm, BlendSpace::Linear),
+        backdrop_stripe_mix(harness, algorithm, BlendSpace::Linear),
         LINEAR_MIX,
         &format!("{algorithm:?} backdrop blur (linear)"),
     );
     assert_mix(
-        backdrop_stripe_mix(algorithm, BlendSpace::Srgb),
+        backdrop_stripe_mix(harness, algorithm, BlendSpace::Srgb),
         gamma_mix,
         &format!("{algorithm:?} backdrop blur (srgb)"),
     );
 }
 
-#[test]
-#[ignore = "requires GPU backend"]
-fn gaussian_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::Gaussian, GAMMA_MIX);
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn kawase_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::Kawase, DILUTED_GAMMA_MIX);
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn dual_filter_backdrop_stripe_mix() {
-    assert_backdrop_mixes(BlurAlgorithm::DualFilter, DILUTED_GAMMA_MIX);
-}
-
 /// Renders a stripe-filled view carrying `filter: blur(24)` in the given
 /// space through the real scene pipeline, and returns the center pixel.
-fn layer_blur_stripe_mix(filter_space: BlendSpace) -> u8 {
-    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-
+fn layer_blur_stripe_mix(harness: &mut CompositorTestHarness, filter_space: BlendSpace) -> u8 {
     let mut root = View::new().with_style(|s| {
         s.width(W as f32)
             .height(H as f32)
@@ -173,42 +159,25 @@ fn layer_blur_stripe_mix(filter_space: BlendSpace) -> u8 {
     pixel_at(&pixels, W / 2, H / 2, W).expect("center in bounds")[0]
 }
 
+/// Backdrop blurs (Gaussian, Kawase, DualFilter) and layer blur each converge
+/// to the 50/50 stripe mix of their working filter space.
 #[test]
 #[ignore = "requires GPU backend"]
-fn layer_blur_respects_filter_space() {
+fn stripe_mix_follows_filter_space() {
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Gaussian, GAMMA_MIX);
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Kawase, DILUTED_GAMMA_MIX);
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::DualFilter, DILUTED_GAMMA_MIX);
     assert_mix(
-        layer_blur_stripe_mix(BlendSpace::Linear),
+        layer_blur_stripe_mix(&mut harness, BlendSpace::Linear),
         LINEAR_MIX,
         "layer blur (linear)",
     );
     assert_mix(
-        layer_blur_stripe_mix(BlendSpace::Srgb),
+        layer_blur_stripe_mix(&mut harness, BlendSpace::Srgb),
         GAMMA_MIX,
         "layer blur (srgb)",
     );
-}
-
-/// Exploratory readout of every blur in both spaces — run with
-/// `--nocapture` to see the raw values.
-#[test]
-#[ignore = "requires GPU backend"]
-fn report_stripe_mixes() {
-    for algorithm in [
-        BlurAlgorithm::Gaussian,
-        BlurAlgorithm::Kawase,
-        BlurAlgorithm::DualFilter,
-    ] {
-        for space in [BlendSpace::Linear, BlendSpace::Srgb] {
-            let mix = backdrop_stripe_mix(algorithm, space);
-            println!("{algorithm:?} / {space:?}: mix = {mix}");
-        }
-    }
-    for space in [BlendSpace::Linear, BlendSpace::Srgb] {
-        println!(
-            "LayerBlur / {space:?}: mix = {}",
-            layer_blur_stripe_mix(space)
-        );
-    }
 }
 
 const FRINGE_WIDTH: u32 = 320;
@@ -421,16 +390,20 @@ fn layer_blur_fringe_follows_its_filter_space() {
     );
 }
 
-/// A layer of one colour gives a filter nothing to mix differently: blurred,
-/// progressively blurred or drop-shadowed in gamma sRGB, it renders as it does
-/// in linear light. Each pixel's colour is encoded before alpha scales it, as a
-/// browser's layer holds it, and decoded the same way, so only where colours
-/// meet do the spaces part.
+/// A layer of one colour filters the same in either space (only where colours
+/// meet do linear light and gamma sRGB part), while a drop-shadow in gamma
+/// sRGB under translucent content mixes the card's colour and the shadow tint
+/// as encoded values.
 #[test]
 #[ignore = "requires GPU backend"]
-fn one_colour_filters_the_same_in_either_space() {
+fn one_colour_invariance_and_gamma_drop_shadow_mixing() {
     const SIZE: u32 = 96;
-    const CARD: Color = Color::rgb(64, 160, 224);
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(SIZE, SIZE)).expect("create harness");
+
+    // 1. One-colour layer: blur, progressive blur and drop-shadow render alike
+    // in linear light and gamma sRGB.
+    const SOLID_CARD: Color = Color::rgb(64, 160, 224);
     let filters = [
         ("blur", Filter::Blur(3.0)),
         (
@@ -446,8 +419,6 @@ fn one_colour_filters_the_same_in_either_space() {
             },
         ),
     ];
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(SIZE, SIZE)).expect("create harness");
     for (name, filter) in filters {
         // Square on whole pixels: no pixel is part card, so a drop-shadow's
         // OVER never mixes card and shadow within a pixel.
@@ -469,7 +440,8 @@ fn one_colour_filters_the_same_in_either_space() {
                                 .filter(FilterChain::new(filter).filter_space(space))
                         })
                         .child(
-                            View::new().with_style(|s| s.width(40.0).height(40.0).background(CARD)),
+                            View::new()
+                                .with_style(|s| s.width(40.0).height(40.0).background(SOLID_CARD)),
                         ),
                 );
             let mut tree = ViewTree::new(root).expect("tree");
@@ -500,22 +472,12 @@ fn one_colour_filters_the_same_in_either_space() {
         )
         .expect("a layer of one colour filters the same in either space");
     }
-}
 
-/// A drop-shadow in gamma sRGB lays its shadow under translucent content the
-/// way a browser's layer does: the content's colour and the tint each encoded,
-/// premultiplied, and laid one over the other, then decoded back to linear
-/// light. Where the half-transparent blue card overlaps its red shadow, the
-/// two mix as encoded values.
-#[test]
-#[ignore = "requires GPU backend"]
-fn drop_shadow_in_gamma_mixes_encoded_colour() {
-    const SIZE: u32 = 96;
+    // 2. Drop-shadow in gamma sRGB under a translucent card mixes the content
+    // and shadow tint as encoded values.
     const CARD: Color = Color::rgba(64, 160, 224, 128);
     const SHADOW_ALPHA: f32 = 0.55;
     const OFFSET: [u32; 2] = [4, 6];
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(SIZE, SIZE)).expect("create harness");
     let root = View::new()
         .with_style(|s| {
             s.width(SIZE as f32)

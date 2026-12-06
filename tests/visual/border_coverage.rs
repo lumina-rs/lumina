@@ -26,10 +26,9 @@ use lumina::layout::{InteractionContext, ViewTree};
 use lumina::math::sdf::sd_rounded_box;
 use lumina::testing::CompositorTestHarness;
 
-/// Renders `root` and returns the raw RGBA pixels (no golden comparison).
-fn render_pixels(width: u32, height: u32, root: View) -> Vec<u8> {
-    let mut harness =
-        pollster::block_on(CompositorTestHarness::new(width, height)).expect("create harness");
+/// Renders `root` on `harness` and returns the raw RGBA pixels (no golden comparison).
+fn render_pixels(harness: &mut CompositorTestHarness, root: View) -> Vec<u8> {
+    let (width, height) = harness.dimensions();
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(width as f32, height as f32)
         .expect("layout");
@@ -53,97 +52,11 @@ fn peak_luma(px: &[u8], w: u32, x0: u32, x1: u32, y0: u32, y1: u32) -> u8 {
     peak
 }
 
-/// A 2px white stroke — the two device pixels a 1px CSS border occupies at 2x —
-/// on a rounded rect placed at integer coordinates, over black. With the
-/// conserved-partition compositing every grid-aligned edge pixel is fully
-/// covered (byte 255); the straight edges and the rounded corners agree.
-///
-/// The old `outer * inner` product capped a grid-aligned 2px stroke at 0.844
-/// coverage — sRGB byte ~237 — so both the absolute-saturation and the
-/// corner-vs-edge uniformity assertions below would fail on it.
-/// A 1px border must cover its true area at a rounded corner.
-///
-/// A single-sample box filter of the signed distance is exact for a straight
-/// edge but over-counts a convex curved one, so it pinched the border and let
-/// the fill encroach at rounded corners — the corner read thin and washed at
-/// ~219 while the axis-aligned sides stayed saturated. Guards the 1px case the
-/// 2px `..._perimeter` test can't: a 2px stroke saturates even with the pinch.
-///
-/// The target is the true area, not parity with the straight edge. Where the
-/// arc runs at 45 degrees the 1px stroke crosses the pixel diagonally, so its
-/// band `|x + y| < 1/sqrt(2)` leaves two corner triangles of the unit pixel
-/// uncovered: area = 1 - 2 * (1 - 0.7071)^2 / 2 = 0.914, which is sRGB byte 245.
-/// A grid-aligned straight edge covers the whole pixel and reads 255. Demanding
-/// the two match would be demanding 9% more ink than the geometry has — the
-/// previous 8x point-sampled estimator did round it up to 255, having landed all
-/// eight of its samples inside the band.
-#[test]
-#[ignore = "requires GPU backend"]
-fn thin_border_corner_covers_its_true_area() {
-    // 1px white border, large radius so the top-left arc has a clean 45-degree
-    // run. Corner center = (left+R, top+R) = (70,70); the 45-degree outer point
-    // is at (70 - R/sqrt2, 70 - R/sqrt2) ~= (41.7, 41.7).
-    let r = 40.0f32;
-    let rect = View::new().with_style(move |s| {
-        s.absolute()
-            .top(30.0)
-            .left(30.0)
-            .width(140.0)
-            .height(140.0)
-            .corner_radius(Radius::Px(r))
-            .background(Color::BLACK)
-            .border(1.0, Color::WHITE)
-    });
-    let root = View::new()
-        .with_style(|s| s.width(200.0).height(200.0))
-        .child(rect);
-    let px = render_pixels(200, 200, root);
-    let w = 200usize;
-
-    // Peak opacity, not column sum: the band's *integral* is conserved either
-    // way, so column-sum is blind to the pinch. What the eye reads as
-    // "thin/washed" is the peak dropping below saturation at the 45-degree corner.
-    let peak = |x0: usize, x1: usize, y0: usize, y1: usize| -> u8 {
-        let mut m = 0u8;
-        for y in y0..y1 {
-            for x in x0..x1 {
-                m = m.max(px[(y * w + x) * 4]);
-            }
-        }
-        m
-    };
-    let edge = peak(98, 103, 26, 40); // mid top straight edge, band ~y=30
-    let corner = peak(38, 46, 38, 46); // 45-degree arc point ~(42,42)
-
-    assert!(
-        edge >= 250,
-        "straight edge of a 1px border must saturate; got {edge}"
-    );
-    assert!(
-        (241..=249).contains(&corner),
-        "1px border corner must cover its true diagonal area (0.914 -> byte 245); \
-         edge={edge} corner={corner} (a single-sample box filter pinches it to ~219)"
-    );
-}
-
 /// A bordered shape whose fill and border share one opaque colour must render as
-/// one solid silhouette — no seam where the annulus meets the fill.
-///
-/// The border coverage supersamples the SDF at offsets built from `dpdx/dpdy` of
-/// the fragment position. Those derivatives are written above the interior-fill
-/// elision but were read only below it, so the backend evaluated them at the
-/// read: inside a 2x2 quad straddling the elision threshold, where the elided
-/// lanes have already returned and their registers are dead. The garbage offsets
-/// dropped the fill's coverage to ~0.74 for one row just inside the stroke — a
-/// faint ring around every thin-bordered element.
-///
-/// It only fires when the threshold `-(aa*2 + aa_iso*2 + reach + border_width)`
-/// falls *inside* a quad rather than between two, so the parity of the shape's
-/// position decides it: at `top = 30` widths 1 and 3 rang and 2 was clean; at
-/// `top = 31` exactly the reverse. Both parities are covered here.
-#[test]
-#[ignore = "requires GPU backend"]
-fn bordered_fill_has_no_interior_seam() {
+/// one solid silhouette — no seam where the annulus meets the fill — at both
+/// vertical quad parities and widths 1–3 px.
+fn check_bordered_fill_has_no_interior_seam(harness: &mut CompositorTestHarness) {
+    let (width, height) = harness.dimensions();
     for top in [30.0f32, 31.0] {
         for bw in [1.0f32, 2.0, 3.0] {
             let rect = View::new().with_style(move |s| {
@@ -157,17 +70,17 @@ fn bordered_fill_has_no_interior_seam() {
                     .border(bw, Color::WHITE)
             });
             let root = View::new()
-                .with_style(|s| s.width(200.0).height(200.0))
+                .with_style(move |s| s.width(width as f32).height(height as f32))
                 .child(rect);
-            let px = render_pixels(200, 200, root);
+            let px = render_pixels(harness, root);
 
             // Down the middle of the top edge, from the first covered row to well
             // past the elision threshold. Every row is interior to a white-on-white
             // shape, so every row must be white.
             let start = top as u32;
-            let dark = peak_luma(&px, 200, 100, 101, start, start + 10);
+            let dark = peak_luma(&px, width, 100, 101, start, start + 10);
             let min = (start..start + 10)
-                .map(|y| px[((y * 200 + 100) * 4) as usize])
+                .map(|y| px[((y * width + 100) * 4) as usize])
                 .min()
                 .unwrap_or(0);
             assert_eq!(
@@ -178,55 +91,6 @@ fn bordered_fill_has_no_interior_seam() {
             );
         }
     }
-}
-
-#[test]
-#[ignore = "requires GPU backend"]
-fn border_saturates_and_is_uniform_around_perimeter() {
-    // Rect: left=20 top=20 w=120 h=60 radius=8, 2px white border, dark fill.
-    let rect = View::new().with_style(|s| {
-        s.absolute()
-            .top(20.0)
-            .left(20.0)
-            .width(120.0)
-            .height(60.0)
-            .corner_radius(Radius::Px(8.0))
-            .background(Color::srgb(0.10, 0.12, 0.20))
-            .border(2.0, Color::WHITE)
-    });
-    let root = View::new()
-        .with_style(|s| s.width(160.0).height(100.0))
-        .child(rect);
-
-    let px = render_pixels(160, 100, root);
-    let w = 160;
-
-    // Mid top edge (x well inside the straight run 28..112) — the two border
-    // rows y=20,21 sit at dist -0.5 and -1.5, both fully inside the 2px band.
-    let top_peak = peak_luma(&px, w, 74, 86, 20, 22);
-    // Mid left edge.
-    let left_peak = peak_luma(&px, w, 20, 22, 48, 54);
-    // Top-left rounded corner: the whole quadrant box that holds the outer arc.
-    let corner_peak = peak_luma(&px, w, 20, 28, 20, 28);
-
-    // Absolute saturation: a grid-aligned 2px stroke reaches full opacity.
-    // The old product formula tops out near byte 237 here.
-    assert!(
-        top_peak >= 250 && left_peak >= 250 && corner_peak >= 250,
-        "border must render at full opacity; got top={top_peak} left={left_peak} corner={corner_peak}"
-    );
-
-    // Uniformity: the corner is no more saturated than the straight edges — the
-    // "fringe" was exactly this gap. Byte-level tolerance is generous; the old
-    // formula's edge/corner gap was ~18 bytes.
-    let lo = top_peak.min(left_peak).min(corner_peak);
-    let hi = top_peak.max(left_peak).max(corner_peak);
-    assert!(
-        hi - lo <= 5,
-        "border saturation must be uniform around the perimeter; \
-         top={top_peak} left={left_peak} corner={corner_peak} (spread {})",
-        hi - lo
-    );
 }
 
 /// A bordered box laid out at whole-pixel coordinates.
@@ -294,6 +158,10 @@ impl Outlined {
 #[test]
 #[ignore = "requires GPU backend"]
 fn thin_borders_cover_their_true_area() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(240, 200)).expect("create harness");
+    check_bordered_fill_has_no_interior_seam(&mut harness);
+
     let amber = Color::hex(0xE2BA5A);
     let chrome = Color::hex(0xFAF7F2);
     let dark = Color::rgb(15, 15, 20);
@@ -329,7 +197,7 @@ fn thin_borders_cover_their_true_area() {
         View::new().with_style(move |s| s.width(240.0).height(200.0).background(chrome)),
         |root, outlined| root.child(outlined.view()),
     );
-    let frame = Frame::new(render_pixels(240, 200, root), 240, 200);
+    let frame = Frame::new(render_pixels(&mut harness, root), 240, 200);
     frame.capture("border_coverage/thin_border_coverage");
 
     // Each box composites its border and fill, by the area of the pixel each

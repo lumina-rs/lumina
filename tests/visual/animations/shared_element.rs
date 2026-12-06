@@ -103,7 +103,9 @@ fn hero_detail_route() -> View {
 }
 
 fn hero_ctx() -> HeadlessContext {
-    let config = HeadlessConfig::new(HERO_W, HERO_H).with_text();
+    let config = HeadlessConfig::new(HERO_W, HERO_H)
+        .with_text()
+        .bundled_fonts_only();
     pollster::block_on(HeadlessContext::new(config)).expect("context")
 }
 
@@ -455,29 +457,6 @@ fn within_container(hero: &HeroFrame) -> Vec<u8> {
     pixels
 }
 
-/// The card → detail morph across a rebuild: the red rounded card grows
-/// into the blue square header, its silhouette continuous (radius 14 → 0,
-/// background red → blue) while "Card" fades out and "Detail" fades in. The
-/// hidden live destination never draws, so outside the container only the
-/// detail page shows.
-#[test]
-#[ignore = "requires GPU backend"]
-fn shared_element_morphs_the_card_into_the_header() {
-    let mut ctx = hero_ctx();
-    let mut tree = hero_rebuild(&mut ctx, hero_card_route(), hero_detail_route());
-    let frames = hero_frames(&mut ctx, &mut tree, "shared_element_morph");
-
-    let mut flown = 0.0;
-    for (frame, hero) in frames.iter().enumerate() {
-        assert!(hero.progress > flown, "frame {frame}: the flight stalls");
-        flown = hero.progress;
-        let what = format!("morph frame {frame}");
-        let ink = assert_hero_frame(hero, &|_| Some(detail_page()), &what);
-        assert_both_labels_ink(hero, ink, &what);
-    }
-    assert!(flown > 0.95, "ten frames sweep the flight: {flown}");
-}
-
 /// The paragraph both relayout endpoints carry: long enough to wrap to many
 /// lines in the narrow card and two in the wide header.
 const HERO_PARA: &str = "A shared element morph that reflows its paragraph line by line";
@@ -557,105 +536,6 @@ fn paragraph_lines(fragment: &FrozenFragment) -> (u32, f32) {
     ((text.height / HERO_PARA_LINE).round() as u32, text.width)
 }
 
-/// A text-heavy hero opted into per-frame relayout: both endpoints re-lay
-/// their paragraph out inside the interpolated box every frame (tick →
-/// layout → render), so it reflows line by line as the box widens instead of
-/// stretching two frozen copies. The container still morphs (red rounded →
-/// blue square).
-#[test]
-#[ignore = "requires GPU backend"]
-fn relayout_hero_reflows_its_paragraph_as_the_box_widens() {
-    let mut ctx = hero_ctx();
-    let mut tree = hero_rebuild(
-        &mut ctx,
-        hero_relayout_card_route(),
-        hero_relayout_detail_route(),
-    );
-
-    let dt = 1.0 / FPS;
-    let mut lines = [u32::MAX; 2];
-    for frame in 0..FRAME_COUNT {
-        // Relayout heroes reflow at the layout tail, so the sequence needs the
-        // per-frame layout a cross-fade can skip.
-        tree.update_shared_transition(dt);
-        hero_layout(&mut ctx, &mut tree);
-        let hero = HeroFrame::render(&mut ctx, &tree);
-        capture(
-            &format!("animations/shared_element_relayout_{frame:02}"),
-            &hero.pixels,
-            HERO_W,
-            HERO_H,
-        )
-        .expect("capture");
-
-        let what = format!("relayout frame {frame}");
-        let inner = hero.sample().rect.width - 2.0 * HERO_RELAYOUT_PADDING;
-        for (lane, end) in [&hero.morph.from, &hero.morph.to].into_iter().enumerate() {
-            let (count, widest) = paragraph_lines(&end.fragment);
-            assert!(
-                count <= lines[lane],
-                "{what}: endpoint {lane} rewraps to more lines ({count}) as the box widens"
-            );
-            // The scratch tree lays out at the box's exact width and rounds
-            // its edges to whole pixels, as every layout does.
-            assert!(
-                widest <= inner + 1.0,
-                "{what}: endpoint {lane}'s {widest} px paragraph overflows the {inner} px box"
-            );
-            lines[lane] = count;
-        }
-        assert_eq!(
-            paragraph_lines(&hero.morph.from.fragment).0,
-            paragraph_lines(&hero.morph.to.fragment).0,
-            "{what}: the endpoints, alike inside, wrap alike"
-        );
-        assert_hero_frame(&hero, &|_| Some(detail_page()), &what);
-    }
-    assert_eq!(
-        lines,
-        [2, 2],
-        "the paragraph ends on the header's two lines"
-    );
-}
-
-/// The hero riding a screen push: both screens slide on the hero's spring
-/// (the outgoing one parallaxing and dimming beneath) while the card flies
-/// from the outgoing screen's layout to the incoming one's, above both, with
-/// both live copies hidden. The flight is the rebuild morph's, pixel for
-/// pixel, inside the container.
-#[test]
-#[ignore = "requires GPU backend"]
-fn shared_element_rides_a_screen_push() {
-    let mut ctx = hero_ctx();
-    let mut tree = hero_push(&mut ctx, hero_card_route(), hero_detail_route());
-    let frames = hero_frames(&mut ctx, &mut tree, "shared_element_push");
-
-    let mut morph_ctx = hero_ctx();
-    let mut morph_tree = hero_rebuild(&mut morph_ctx, hero_card_route(), hero_detail_route());
-    let dt = 1.0 / FPS;
-    for (frame, hero) in frames.iter().enumerate() {
-        let what = format!("push frame {frame}");
-        let ink = assert_hero_frame(hero, &push_page(hero.progress), &what);
-        assert_both_labels_ink(hero, ink, &what);
-
-        morph_tree.update_shared_transition(dt);
-        let morph = HeroFrame::render(&mut morph_ctx, &morph_tree);
-        assert_eq!(
-            morph.progress, hero.progress,
-            "{what}: the push flies the rebuild's spring"
-        );
-        compare_renders(
-            &format!("animations/shared_element_push_{frame:02}_flight"),
-            &within_container(&morph),
-            &within_container(hero),
-            HERO_W,
-            HERO_H,
-            Fuzz::EXACT,
-        )
-        .expect("the hero flies as it does across a rebuild");
-    }
-}
-
 /// The shadowed old route: an elevated white card on a warm light page,
 /// light so the elevation is what shows.
 fn hero_card_route_shadowed() -> View {
@@ -720,68 +600,6 @@ fn hero_detail_route_shadowed() -> View {
                         .text_color(Color::rgb(26, 31, 51)),
                 ),
         )
-}
-
-/// An elevated hero casts one shadow, the container's, interpolated from
-/// the card's (blur 10, offset 5) to the header's (blur 28, offset 14): the
-/// endpoints' own silhouette shadows are stripped, so nothing darkens twice.
-/// Outside the container each frame equals the page with a single quad of
-/// the container's geometry casting the sampled shadow.
-#[test]
-#[ignore = "requires GPU backend"]
-fn shared_element_casts_one_interpolated_shadow() {
-    let mut ctx = hero_ctx();
-    let mut tree = hero_rebuild(
-        &mut ctx,
-        hero_card_route_shadowed(),
-        hero_detail_route_shadowed(),
-    );
-    let frames = hero_frames(&mut ctx, &mut tree, "shared_element_shadow");
-
-    for (frame, hero) in frames.iter().enumerate() {
-        let what = format!("shadow frame {frame}");
-        let sample = hero.sample();
-        assert_eq!(sample.box_shadows.len(), 1, "{what}: one shadow");
-        let page = Quad::new()
-            .at(0.0, 0.0)
-            .size(HERO_W as f32, HERO_H as f32)
-            .color(shadowed_detail_page());
-        let mut container = Quad::new()
-            .at(sample.rect.x, sample.rect.y)
-            .size(sample.rect.width, sample.rect.height)
-            .color(sample.background)
-            .corner_radii(sample.corner_radii);
-        container.style.box_shadows = sample.box_shadows.clone();
-        let quads = [page, container];
-        let cast = ctx
-            .frame(HERO_CLEAR)
-            .quads(&quads)
-            .render()
-            .expect("render");
-        let outside = |pixels: &[u8]| {
-            let mut pixels = pixels.to_vec();
-            for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = (
-                    (i as u32 % HERO_W) as f32 + 0.5,
-                    (i as u32 / HERO_W) as f32 + 0.5,
-                );
-                if rounded_rect_distance(sample.rect, sample.corner_radii, x, y) <= 1.0 {
-                    pixel.copy_from_slice(&[0, 0, 0, 255]);
-                }
-            }
-            pixels
-        };
-        compare_renders(
-            &format!("animations/shared_element_shadow_{frame:02}_outside"),
-            &outside(&cast),
-            &outside(&hero.pixels),
-            HERO_W,
-            HERO_H,
-            Fuzz::EXACT,
-        )
-        .expect("outside the container, one quad casts the shadow");
-        assert_hero_frame(hero, &|_| None, &what);
-    }
 }
 
 /// An isolated sum whose layers hold one content and weigh 1 between them is
@@ -867,99 +685,6 @@ fn an_isolated_sum_of_one_content_is_that_content() {
     }
 }
 
-/// Navigating back mid-flight turns the hero around where it is. Three ticks
-/// into the card → detail flight, the back navigation's first frame, drawn
-/// before any scene is regenerated, shows the container and both contents
-/// exactly where they were: no snap to rest, and no hole where the carried
-/// content must already be bound. The flight was still heading for the detail
-/// when it turned and a retargeted spring keeps its velocity, so the box
-/// coasts one more frame outward, then flies back toward the card.
-#[test]
-#[ignore = "requires GPU backend"]
-fn reversed_hero_turns_back_where_it_is() {
-    let mut ctx = hero_ctx();
-    let mut tree = hero_rebuild(&mut ctx, hero_card_route(), hero_detail_route());
-    let dt = 1.0 / FPS;
-    for _ in 0..3 {
-        tree.update_shared_transition(dt);
-    }
-    // The flight's third frame, as `shared_element_morph` draws it.
-    let before = HeroFrame::render(&mut ctx, &tree);
-    assert_hero_frame(&before, &|_| Some(detail_page()), "reversal: before");
-
-    tree.begin_shared_transition(HERO_SPRING);
-    tree.set_root(hero_card_route()).expect("set_root");
-    hero_layout(&mut ctx, &mut tree);
-    let turned = HeroFrame::render(&mut ctx, &tree);
-    capture(
-        "animations/shared_element_reversal_01",
-        &turned.pixels,
-        HERO_W,
-        HERO_H,
-    )
-    .expect("capture");
-    assert_eq!(
-        turned.sample().rect,
-        before.sample().rect,
-        "the reversed flight starts from the box where it was"
-    );
-    // The reversal adds the flight's two layers in the opposite order, and a
-    // half-float sum agrees with itself across orders to a twentieth of a
-    // level: one only where a value lies on a rounding tie, here a few of the
-    // labels' anti-aliased edge pixels. A snap or a hole moves thousands of
-    // pixels by many levels.
-    let reordered = Fuzz {
-        max_difference: 1,
-        max_pixels: 100,
-    };
-    compare_renders(
-        "animations/shared_element_reversal_01",
-        &within_container(&before),
-        &within_container(&turned),
-        HERO_W,
-        HERO_H,
-        reordered,
-    )
-    .expect("the reversal shows the flight as it was");
-    assert_hero_frame(&turned, &|_| Some(card_page()), "reversal frame 1");
-
-    let mut last = turned.sample();
-    for frame in 2..6 {
-        tree.update_shared_transition(dt);
-        let hero = HeroFrame::render(&mut ctx, &tree);
-        capture(
-            &format!("animations/shared_element_reversal_{frame:02}"),
-            &hero.pixels,
-            HERO_W,
-            HERO_H,
-        )
-        .expect("capture");
-        let what = format!("reversal frame {frame}");
-        assert_hero_frame(&hero, &|_| Some(card_page()), &what);
-        let sample = hero.sample();
-        let widths = sample.rect.width.total_cmp(&last.rect.width);
-        let heights = sample.rect.height.total_cmp(&last.rect.height);
-        let radii = sample.corner_radii[0].total_cmp(&last.corner_radii[0]);
-        if frame == 2 {
-            // 50 ms on, a 500 ms spring that turned at this speed is still
-            // 2% of the flight past where it turned; from rest it would
-            // already be 7% of it back.
-            assert_eq!(
-                (widths, heights, radii),
-                (Ordering::Greater, Ordering::Greater, Ordering::Less),
-                "{what}: the box coasts outward on the velocity it turned with"
-            );
-        } else {
-            assert_eq!(
-                (widths, heights, radii),
-                (Ordering::Less, Ordering::Less, Ordering::Greater),
-                "{what}: the box shrinks and rounds toward the card"
-            );
-        }
-        last = sample;
-    }
-}
-
 /// The card route with a continuously rotating accent bar inside the hero:
 /// the live content whose advance through the flight is the claim under
 /// test. 0.75 rev/s at 20 fps turns the bar 13.5° a frame.
@@ -1041,40 +766,268 @@ fn hero_bar(width: f32, height: f32) -> View {
         .animate(ContinuousAnimation::Rotate(HERO_BAR_SPEED))
 }
 
-/// Animated content inside a hero riding a screen push stays live: the bars
-/// in both endpoints keep turning through the flight, the outgoing one not
-/// frozen at its last frame and the incoming one not stuttering. Each frame
-/// draws the bars where the flight's fragments carry them, at the angle the
-/// flight's clock implies.
+/// All six 320×240 shared-element hero transitions (rebuild morph, screen
+/// push comparing against the morph frames, relayout reflow, interpolated
+/// shadow, mid-flight reversal, and live animated content during push) share
+/// one `hero_ctx()`.
 #[test]
 #[ignore = "requires GPU backend"]
-fn live_hero_content_keeps_animating_through_a_push() {
+fn shared_element_hero_transitions() {
     let mut ctx = hero_ctx();
-    let mut tree = hero_push(&mut ctx, hero_card_route_live(), hero_detail_route_live());
-    let frames = hero_frames(&mut ctx, &mut tree, "shared_element_live_push");
+    let dt = 1.0 / FPS;
 
-    for (frame, hero) in frames.iter().enumerate() {
-        let what = format!("live push frame {frame}");
-        for (end, size) in [
-            (&hero.morph.from, [22.0, 6.0]),
-            (&hero.morph.to, [40.0, 10.0]),
-        ] {
-            let bar = end
-                .fragment
-                .quads
-                .iter()
-                .find(|quad| quad.size == size)
-                .expect("the endpoint carries its bar");
-            // The flight's clock starts at the freeze and runs by the frames'
-            // dt, so each endpoint's bar has turned as far as its own clock.
-            let angle = TAU * (HERO_BAR_SPEED * (frame + 1) as f32 / FPS).fract();
-            assert!(
-                (bar.style.rotation - angle).abs() < 1e-5,
-                "{what}: the {size:?} bar is at {} rad, the clock at {angle}",
-                bar.style.rotation
-            );
+    // 1. Rebuild morph: card → detail header.
+    let morph_frames = {
+        let mut tree = hero_rebuild(&mut ctx, hero_card_route(), hero_detail_route());
+        let frames = hero_frames(&mut ctx, &mut tree, "shared_element_morph");
+        let mut flown = 0.0;
+        for (frame, hero) in frames.iter().enumerate() {
+            assert!(hero.progress > flown, "frame {frame}: the flight stalls");
+            flown = hero.progress;
+            let what = format!("morph frame {frame}");
+            let ink = assert_hero_frame(hero, &|_| Some(detail_page()), &what);
+            assert_both_labels_ink(hero, ink, &what);
         }
-        let ink = assert_hero_frame(hero, &push_page(hero.progress), &what);
-        assert_both_labels_ink(hero, ink, &what);
+        assert!(flown > 0.95, "ten frames sweep the flight: {flown}");
+        frames
+    };
+
+    ctx.reset_interaction_state();
+
+    // 2. Screen push: reuses the rebuild morph frames from step 1 to verify
+    // pixel-identical flight inside the container.
+    {
+        let mut tree = hero_push(&mut ctx, hero_card_route(), hero_detail_route());
+        let frames = hero_frames(&mut ctx, &mut tree, "shared_element_push");
+        for (frame, (hero, morph)) in frames.iter().zip(&morph_frames).enumerate() {
+            let what = format!("push frame {frame}");
+            let ink = assert_hero_frame(hero, &push_page(hero.progress), &what);
+            assert_both_labels_ink(hero, ink, &what);
+            assert_eq!(
+                morph.progress, hero.progress,
+                "{what}: the push flies the rebuild's spring"
+            );
+            compare_renders(
+                &format!("animations/shared_element_push_{frame:02}_flight"),
+                &within_container(morph),
+                &within_container(hero),
+                HERO_W,
+                HERO_H,
+                Fuzz::EXACT,
+            )
+            .expect("the hero flies as it does across a rebuild");
+        }
+    }
+
+    ctx.reset_interaction_state();
+
+    // 3. Relayout hero reflows its paragraph line by line as the box widens.
+    {
+        let mut tree = hero_rebuild(
+            &mut ctx,
+            hero_relayout_card_route(),
+            hero_relayout_detail_route(),
+        );
+        let mut lines = [u32::MAX; 2];
+        for frame in 0..FRAME_COUNT {
+            tree.update_shared_transition(dt);
+            hero_layout(&mut ctx, &mut tree);
+            let hero = HeroFrame::render(&mut ctx, &tree);
+            capture(
+                &format!("animations/shared_element_relayout_{frame:02}"),
+                &hero.pixels,
+                HERO_W,
+                HERO_H,
+            )
+            .expect("capture");
+
+            let what = format!("relayout frame {frame}");
+            let inner = hero.sample().rect.width - 2.0 * HERO_RELAYOUT_PADDING;
+            for (lane, end) in [&hero.morph.from, &hero.morph.to].into_iter().enumerate() {
+                let (count, widest) = paragraph_lines(&end.fragment);
+                assert!(
+                    count <= lines[lane],
+                    "{what}: endpoint {lane} rewraps to more lines ({count}) as the box widens"
+                );
+                assert!(
+                    widest <= inner + 1.0,
+                    "{what}: endpoint {lane}'s {widest} px paragraph overflows the {inner} px box"
+                );
+                lines[lane] = count;
+            }
+            assert_eq!(
+                paragraph_lines(&hero.morph.from.fragment).0,
+                paragraph_lines(&hero.morph.to.fragment).0,
+                "{what}: the endpoints, alike inside, wrap alike"
+            );
+            assert_hero_frame(&hero, &|_| Some(detail_page()), &what);
+        }
+        assert_eq!(
+            lines,
+            [2, 2],
+            "the paragraph ends on the header's two lines"
+        );
+    }
+
+    ctx.reset_interaction_state();
+
+    // 4. An elevated hero casts one interpolated container shadow.
+    {
+        let mut tree = hero_rebuild(
+            &mut ctx,
+            hero_card_route_shadowed(),
+            hero_detail_route_shadowed(),
+        );
+        let frames = hero_frames(&mut ctx, &mut tree, "shared_element_shadow");
+        for (frame, hero) in frames.iter().enumerate() {
+            let what = format!("shadow frame {frame}");
+            let sample = hero.sample();
+            assert_eq!(sample.box_shadows.len(), 1, "{what}: one shadow");
+            let page = Quad::new()
+                .at(0.0, 0.0)
+                .size(HERO_W as f32, HERO_H as f32)
+                .color(shadowed_detail_page());
+            let mut container = Quad::new()
+                .at(sample.rect.x, sample.rect.y)
+                .size(sample.rect.width, sample.rect.height)
+                .color(sample.background)
+                .corner_radii(sample.corner_radii);
+            container.style.box_shadows = sample.box_shadows.clone();
+            let quads = [page, container];
+            let cast = ctx
+                .frame(HERO_CLEAR)
+                .quads(&quads)
+                .render()
+                .expect("render");
+            let outside = |pixels: &[u8]| {
+                let mut pixels = pixels.to_vec();
+                for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (
+                        (i as u32 % HERO_W) as f32 + 0.5,
+                        (i as u32 / HERO_W) as f32 + 0.5,
+                    );
+                    if rounded_rect_distance(sample.rect, sample.corner_radii, x, y) <= 1.0 {
+                        pixel.copy_from_slice(&[0, 0, 0, 255]);
+                    }
+                }
+                pixels
+            };
+            compare_renders(
+                &format!("animations/shared_element_shadow_{frame:02}_outside"),
+                &outside(&cast),
+                &outside(&hero.pixels),
+                HERO_W,
+                HERO_H,
+                Fuzz::EXACT,
+            )
+            .expect("outside the container, one quad casts the shadow");
+            assert_hero_frame(hero, &|_| None, &what);
+        }
+    }
+
+    ctx.reset_interaction_state();
+
+    // 5. Navigating back mid-flight turns the hero around where it is.
+    {
+        let mut tree = hero_rebuild(&mut ctx, hero_card_route(), hero_detail_route());
+        for _ in 0..3 {
+            tree.update_shared_transition(dt);
+        }
+        let before = HeroFrame::render(&mut ctx, &tree);
+        assert_hero_frame(&before, &|_| Some(detail_page()), "reversal: before");
+
+        tree.begin_shared_transition(HERO_SPRING);
+        tree.set_root(hero_card_route()).expect("set_root");
+        hero_layout(&mut ctx, &mut tree);
+        let turned = HeroFrame::render(&mut ctx, &tree);
+        capture(
+            "animations/shared_element_reversal_01",
+            &turned.pixels,
+            HERO_W,
+            HERO_H,
+        )
+        .expect("capture");
+        assert_eq!(
+            turned.sample().rect,
+            before.sample().rect,
+            "the reversed flight starts from the box where it was"
+        );
+        let reordered = Fuzz {
+            max_difference: 1,
+            max_pixels: 100,
+        };
+        compare_renders(
+            "animations/shared_element_reversal_01",
+            &within_container(&before),
+            &within_container(&turned),
+            HERO_W,
+            HERO_H,
+            reordered,
+        )
+        .expect("the reversal shows the flight as it was");
+        assert_hero_frame(&turned, &|_| Some(card_page()), "reversal frame 1");
+
+        let mut last = turned.sample();
+        for frame in 2..6 {
+            tree.update_shared_transition(dt);
+            let hero = HeroFrame::render(&mut ctx, &tree);
+            capture(
+                &format!("animations/shared_element_reversal_{frame:02}"),
+                &hero.pixels,
+                HERO_W,
+                HERO_H,
+            )
+            .expect("capture");
+            let what = format!("reversal frame {frame}");
+            assert_hero_frame(&hero, &|_| Some(card_page()), &what);
+            let sample = hero.sample();
+            let widths = sample.rect.width.total_cmp(&last.rect.width);
+            let heights = sample.rect.height.total_cmp(&last.rect.height);
+            let radii = sample.corner_radii[0].total_cmp(&last.corner_radii[0]);
+            if frame == 2 {
+                assert_eq!(
+                    (widths, heights, radii),
+                    (Ordering::Greater, Ordering::Greater, Ordering::Less),
+                    "{what}: the box coasts outward on the velocity it turned with"
+                );
+            } else {
+                assert_eq!(
+                    (widths, heights, radii),
+                    (Ordering::Less, Ordering::Less, Ordering::Greater),
+                    "{what}: the box shrinks and rounds toward the card"
+                );
+            }
+            last = sample;
+        }
+    }
+
+    ctx.reset_interaction_state();
+
+    // 6. Animated content inside a hero riding a screen push stays live.
+    {
+        let mut tree = hero_push(&mut ctx, hero_card_route_live(), hero_detail_route_live());
+        let frames = hero_frames(&mut ctx, &mut tree, "shared_element_live_push");
+        for (frame, hero) in frames.iter().enumerate() {
+            let what = format!("live push frame {frame}");
+            for (end, size) in [
+                (&hero.morph.from, [22.0, 6.0]),
+                (&hero.morph.to, [40.0, 10.0]),
+            ] {
+                let bar = end
+                    .fragment
+                    .quads
+                    .iter()
+                    .find(|quad| quad.size == size)
+                    .expect("the endpoint carries its bar");
+                let angle = TAU * (HERO_BAR_SPEED * (frame + 1) as f32 / FPS).fract();
+                assert!(
+                    (bar.style.rotation - angle).abs() < 1e-5,
+                    "{what}: the {size:?} bar is at {} rad, the clock at {angle}",
+                    bar.style.rotation
+                );
+            }
+            let ink = assert_hero_frame(hero, &push_page(hero.progress), &what);
+            assert_both_labels_ink(hero, ink, &what);
+        }
     }
 }
