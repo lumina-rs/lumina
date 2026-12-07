@@ -22,6 +22,17 @@ pub enum AccessibilityAction {
         /// New value
         value: String,
     },
+    /// Move the caret or selection of the specified editable view (byte offsets
+    /// into its text: `anchor` where the selection starts, `focus` where the
+    /// caret stands).
+    SetTextSelection {
+        /// Target view
+        view: ViewId,
+        /// Selection start (anchor) byte offset
+        anchor: usize,
+        /// Caret (focus) byte offset
+        focus: usize,
+    },
     /// Step the specified numeric control up by one of its own steps
     Increment(ViewId),
     /// Step the specified numeric control down by one of its own steps
@@ -38,6 +49,7 @@ impl AccessibilityAction {
             Self::Focus(view)
             | Self::Click(view)
             | Self::SetValue { view, .. }
+            | Self::SetTextSelection { view, .. }
             | Self::Increment(view)
             | Self::Decrement(view)
             | Self::Reveal(view) => *view,

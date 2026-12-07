@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::action::AccessibilityAction;
 use crate::a11y::publish::{PublishedTrees, ResendGate};
-use crate::a11y::text_runs::{StagedTextField, complete_text_fields, edit_text_of};
+use crate::a11y::text_runs::{
+    StagedTextField, complete_text_fields, edit_text_of, password_grapheme_boundaries,
+};
 use crate::a11y::tree::{AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node};
 use crate::api::ViewId;
 use crate::layout::ViewTree;
@@ -213,15 +215,24 @@ impl AccessibilityBridge {
             return;
         };
         let layouts = compositor.edit_text_layouts();
+        let mut run_offsets = None;
         self.adapter.update_if_active(|| {
             let StagedUpdate {
                 mut update,
                 fields,
                 scale_factor,
             } = staged;
-            complete_text_fields(&mut update.nodes, &fields, layouts, scale_factor);
+            run_offsets = Some(complete_text_fields(
+                &mut update.nodes,
+                &fields,
+                layouts,
+                scale_factor,
+            ));
             update
         });
+        if let Some(run_offsets) = run_offsets {
+            self.tree_builder.set_text_runs(run_offsets);
+        }
     }
 
     /// Drops the staged tree of a frame that failed to draw, so the next
@@ -269,10 +280,21 @@ fn build_tree_update(
         if node.attrs.role == crate::a11y::node::Role::TextField
             && let Some(edit_text) = edit_text_of(node.layer, node.view)
         {
+            let password_boundaries = node
+                .attrs
+                .password
+                .then(|| {
+                    node.attrs
+                        .value
+                        .as_deref()
+                        .map(password_grapheme_boundaries)
+                })
+                .flatten();
             fields.push(StagedTextField {
                 node: nodes.len(),
                 edit_text,
                 password: node.attrs.password,
+                password_boundaries,
             });
         }
         let children = node.children.iter().map(|child| NodeId(child.0)).collect();
@@ -1209,5 +1231,106 @@ mod tests {
         };
         accesskit::DeactivationHandler::deactivate_accessibility(&mut handler);
         assert!(!listening.load(Ordering::Relaxed));
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn staged_field_round_trips_set_text_selection_to_ime_handler() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::rc::Rc;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let real = "p\u{00E4}!";
+        let edit = crate::api::text_content::TextEditInfo {
+            caret: None,
+            selection: None,
+        };
+        let root = View::new().role(Role::Main).child(
+            View::new()
+                .key("pw")
+                .role(Role::TextField)
+                .a11y_value(real)
+                .ime_content(crate::api::ImeContentType::new(
+                    crate::api::ImeContentKind::Password,
+                ))
+                .on_ime({
+                    let seen = seen.clone();
+                    move |event| {
+                        seen.borrow_mut().push(event.clone());
+                        crate::api::EventResult::Consume
+                    }
+                })
+                .child(
+                    View::new()
+                        .key("pw-text")
+                        .text("\u{2022}\u{2022}\u{2022}")
+                        .text_edit_info(Some(edit)),
+                ),
+        );
+        let mut tree = make_view_tree(root, 400.0, 300.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let mut staged = build_tree_update(&mut builder, &tree, None);
+
+        let mut text_renderer = crate::text::TextRenderer::new();
+        let buffer = text_renderer.create_buffer_with_width(
+            "\u{2022}\u{2022}\u{2022}",
+            16.0,
+            20.0,
+            100_000.0,
+        );
+        let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+            &buffer,
+            [0.0, 0.0],
+            1.0 / text_renderer.scale_factor(),
+            Some((0, 0)),
+        );
+        let layouts = HashMap::from([(
+            crate::a11y::PublishedNodeId::for_key(None, "pw-text"),
+            layout,
+        )]);
+        let offsets = complete_text_fields(
+            &mut staged.update.nodes,
+            &staged.fields,
+            &layouts,
+            staged.scale_factor,
+        );
+        builder.set_text_runs(offsets);
+
+        let pw_node = node_id_for_key(None, "pw");
+        let run0 = NodeId(
+            crate::a11y::PublishedNodeId::for_text_run(crate::a11y::PublishedNodeId(pw_node.0), 0)
+                .0,
+        );
+        let request = ActionRequest {
+            action: accesskit::Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: pw_node,
+            data: Some(accesskit::ActionData::SetTextSelection(
+                accesskit::TextSelection {
+                    anchor: accesskit::TextPosition {
+                        node: run0,
+                        character_index: 1,
+                    },
+                    focus: accesskit::TextPosition {
+                        node: run0,
+                        character_index: 2,
+                    },
+                },
+            )),
+        };
+        let action = builder
+            .resolve_action(&tree, &request)
+            .expect("action resolves");
+        let mut state = crate::layout::InteractionContext::new();
+        assert!(tree.perform_accessibility_action(&mut state, action));
+        assert_eq!(
+            *seen.borrow(),
+            [crate::api::ImeEvent::SetSelection {
+                anchor: 1,
+                focus: 3,
+            }],
+            "character indices 1..2 on masked bullets map to 'ä' (bytes 1..3)"
+        );
     }
 }

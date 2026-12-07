@@ -148,6 +148,70 @@ fn a_field_that_publishes_itself_uneditable_refuses_a_new_value() {
     assert_eq!(*seen.borrow(), 0);
 }
 
+#[test]
+fn set_text_selection_reaches_an_editable_view_and_respects_editability() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let field = View::new()
+        .key("bio")
+        .accessibility(
+            crate::a11y::AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .editable(true)
+                .value("hello world"),
+        )
+        .on_ime({
+            let seen = seen.clone();
+            move |event| {
+                seen.borrow_mut().push(event.clone());
+                EventResult::Consume
+            }
+        });
+    let readonly = View::new()
+        .key("readonly")
+        .on_ime({
+            let seen = seen.clone();
+            move |event| {
+                seen.borrow_mut().push(event.clone());
+                EventResult::Consume
+            }
+        })
+        .accessibility(
+            crate::a11y::AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .editable(false),
+        );
+    let mut tree = laid_out(View::new().child(field).child(readonly));
+    let mut state = InteractionContext::new();
+
+    let bio = tree.find_view_by_key("bio").expect("bio");
+    assert!(tree.perform_accessibility_action(
+        &mut state,
+        AccessibilityAction::SetTextSelection {
+            view: bio,
+            anchor: 5,
+            focus: 1,
+        },
+    ));
+    assert_eq!(
+        *seen.borrow(),
+        [ImeEvent::SetSelection {
+            anchor: 5,
+            focus: 1,
+        }]
+    );
+
+    let readonly = tree.find_view_by_key("readonly").expect("readonly");
+    assert!(!tree.perform_accessibility_action(
+        &mut state,
+        AccessibilityAction::SetTextSelection {
+            view: readonly,
+            anchor: 0,
+            focus: 0,
+        },
+    ));
+    assert_eq!(seen.borrow().len(), 1);
+}
+
 /// A main tree with a `save` button, under an overlay layer `key` holding its
 /// own button of the same key — keys are scoped to their tree, so a layer can
 /// repeat one.

@@ -787,6 +787,16 @@ impl TextField {
             ImeEvent::ReplaceRange { range, text } => {
                 self.replace_range(*range, text);
             }
+            ImeEvent::SetSelection { anchor, focus } => {
+                let current = self.buffer.text();
+                let valid = *anchor <= current.len()
+                    && *focus <= current.len()
+                    && current.is_char_boundary(*anchor)
+                    && current.is_char_boundary(*focus);
+                if valid {
+                    self.set_selection(*anchor, *focus);
+                }
+            }
             ImeEvent::Disabled => {
                 self.ime.disable();
                 self.invalidate_cache();
@@ -1207,6 +1217,69 @@ mod tests {
 
         assert!(field.undo());
         assert_eq!(field.text(), "teh");
+    }
+
+    #[test]
+    fn test_ime_set_selection_moves_caret_and_selection() {
+        let mut field = TextField::new("hello 東京");
+        field.handle_ime(&ImeEvent::preedit("x", None));
+        assert!(field.is_composing());
+
+        // Forward selection across ASCII and multibyte text; cancels composition.
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 6,
+            focus: 9,
+        });
+        assert!(!field.is_composing());
+        assert_eq!(field.selection().anchor, 6);
+        assert_eq!(field.selection().active, 9);
+        assert_eq!(field.selected_text(), Some("東"));
+
+        // Backward selection keeps its direction.
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 5,
+            focus: 1,
+        });
+        assert_eq!(field.selection().anchor, 5);
+        assert_eq!(field.selection().active, 1);
+        assert_eq!(field.selected_text(), Some("ello"));
+
+        // Bare caret.
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 12,
+            focus: 12,
+        });
+        assert_eq!(field.cursor(), 12);
+        assert!(!field.has_selection());
+    }
+
+    #[test]
+    fn test_ime_set_selection_invalid_ignored() {
+        let mut field = TextField::new("東京");
+        field.set_cursor(3);
+
+        // Out of bounds.
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 0,
+            focus: 99,
+        });
+        assert_eq!(field.cursor(), 3);
+        assert!(!field.has_selection());
+
+        // Off a UTF-8 character boundary ("東" spans bytes 0..3).
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 0,
+            focus: 1,
+        });
+        assert_eq!(field.cursor(), 3);
+        assert!(!field.has_selection());
+
+        field.handle_ime(&ImeEvent::SetSelection {
+            anchor: 2,
+            focus: 6,
+        });
+        assert_eq!(field.cursor(), 3);
+        assert!(!field.has_selection());
     }
 
     #[test]

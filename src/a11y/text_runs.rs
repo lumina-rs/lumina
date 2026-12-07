@@ -6,12 +6,14 @@
 //! word or line to read at the caret, no cursor on a braille display.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use accesskit::{Node, NodeId, Role, TextDirection, TextPosition, TextSelection};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::a11y::publish::PublishedNodeId;
 use crate::a11y::text_layout::{EditTextLayout, EditTextRun};
-use crate::a11y::tree::layout_rect_to_accesskit;
+use crate::a11y::tree::{TextRunOffsets, layout_rect_to_accesskit};
 use crate::api::View;
 use crate::layout::Rect;
 
@@ -46,30 +48,56 @@ pub(crate) fn edit_text_of(layer: Option<&str>, field: &View) -> Option<Publishe
     holding(field).map(|view| PublishedNodeId::for_view(layer, view))
 }
 
+/// Byte offset of each grapheme boundary in `text`, ending with `text.len()`.
+///
+/// Used so a password field's published bullets map back to real-text byte
+/// offsets without keeping the password string itself in staged state.
+pub(crate) fn password_grapheme_boundaries(text: &str) -> Vec<usize> {
+    text.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+        .collect()
+}
+
 /// A field's text runs and its selection among them.
 pub(crate) struct TextModel {
     /// The run nodes, in reading order.
     pub runs: Vec<(NodeId, Node)>,
+    /// Byte-offset lookup for each published run node.
+    pub run_offsets: Vec<(NodeId, TextRunOffsets)>,
     /// The drawn selection, if the text shows one.
     pub selection: Option<TextSelection>,
 }
 
 /// Builds the run nodes of `field` from the text it drew. A password's runs
-/// read as bullets, one per character, as its value does.
+/// read as bullets, one per character, as its value does; when
+/// `password_boundaries` is provided (from the field's real value), each
+/// bullet maps back to the corresponding grapheme's byte range in the real
+/// text rather than the mask.
 pub(crate) fn text_model(
     field: PublishedNodeId,
     layout: &EditTextLayout,
     password: bool,
+    password_boundaries: Option<&[usize]>,
     scale_factor: f64,
 ) -> TextModel {
+    let field_node = NodeId(field.0);
     let mut runs: Vec<(NodeId, Node)> = Vec::new();
+    let mut run_offsets: Vec<(NodeId, TextRunOffsets)> = Vec::new();
     // Where each of the layout's runs went: its first node, and the published
     // index each of its characters starts at, its length last.
     let mut placed: Vec<(usize, Vec<usize>)> = Vec::with_capacity(layout.runs.len());
     let mut row_of_previous: Option<usize> = None;
+    let mut grapheme_cursor: usize = 0;
 
     for (run_index, run) in layout.runs.iter().enumerate() {
-        let (chars, starts) = published_chars(layout, run, password);
+        let (chars, starts) = published_chars(
+            layout,
+            run,
+            password,
+            password_boundaries,
+            &mut grapheme_cursor,
+        );
         let word_starts = match (password, run.bytes.start) {
             // A password reads as one word: its own spaces are not told.
             (true, 0) => vec![0],
@@ -133,6 +161,31 @@ pub(crate) fn text_model(
                 node.set_previous_on_line(*previous_id);
             }
             row_of_previous = Some(run.row);
+            let positions = if let Some(last) = chunk.last() {
+                chunk
+                    .iter()
+                    .map(|c| c.source_bytes.start)
+                    .chain(std::iter::once(last.source_bytes.end))
+                    .collect()
+            } else {
+                let empty_offset = if password && let Some(boundaries) = password_boundaries {
+                    boundaries
+                        .get(grapheme_cursor)
+                        .or_else(|| boundaries.last())
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    run.bytes.start
+                };
+                vec![empty_offset]
+            };
+            run_offsets.push((
+                id,
+                TextRunOffsets {
+                    field: field_node,
+                    positions,
+                },
+            ));
             runs.push((id, node));
         }
         placed.push((first_node, starts));
@@ -143,35 +196,49 @@ pub(crate) fn text_model(
         let focus = position(layout, &placed, &runs, focus)?;
         Some(TextSelection { anchor, focus })
     });
-    TextModel { runs, selection }
+    TextModel {
+        runs,
+        run_offsets,
+        selection,
+    }
 }
 
 /// Fills in what the frame drew for every staged text field: its runs become
 /// its first children and its selection is set. A field whose text was not
-/// drawn this frame keeps only its value.
+/// drawn this frame keeps only its value. Returns the reverse offset table for
+/// every published `TextRun` node.
 pub(crate) fn complete_text_fields(
     nodes: &mut Vec<(NodeId, Node)>,
     fields: &[StagedTextField],
     layouts: &HashMap<PublishedNodeId, EditTextLayout>,
     scale_factor: f64,
-) {
+) -> HashMap<NodeId, TextRunOffsets> {
     let mut run_nodes = Vec::new();
+    let mut all_offsets = HashMap::new();
     for field in fields {
         let (Some(layout), Some((id, node))) =
             (layouts.get(&field.edit_text), nodes.get_mut(field.node))
         else {
             continue;
         };
-        let model = text_model(PublishedNodeId(id.0), layout, field.password, scale_factor);
+        let model = text_model(
+            PublishedNodeId(id.0),
+            layout,
+            field.password,
+            field.password_boundaries.as_deref(),
+            scale_factor,
+        );
         let mut children: Vec<NodeId> = model.runs.iter().map(|(id, _)| *id).collect();
         children.extend_from_slice(node.children());
         node.set_children(children);
         if let Some(selection) = model.selection {
             node.set_text_selection(selection);
         }
+        all_offsets.extend(model.run_offsets);
         run_nodes.extend(model.runs);
     }
     nodes.extend(run_nodes);
+    all_offsets
 }
 
 /// A published text field whose runs wait for the frame to draw its text.
@@ -182,12 +249,17 @@ pub(crate) struct StagedTextField {
     pub edit_text: PublishedNodeId,
     /// Whether the field is a password.
     pub password: bool,
+    /// Grapheme-boundary byte offsets of a password field's real value, so
+    /// selection requests on its published bullets map back to real-text bytes.
+    pub password_boundaries: Option<Vec<usize>>,
 }
 
 /// A character as published: a whole character of the layout, a piece of one
 /// too long for AccessKit, or a password's bullet.
 struct PublishedChar<'a> {
     text: &'a str,
+    /// Byte range this published character covers in the field's real text.
+    source_bytes: Range<usize>,
     /// From the run's leading edge, in logical pixels.
     offset: f32,
     /// Along the run, in logical pixels.
@@ -200,6 +272,8 @@ fn published_chars<'a>(
     layout: &'a EditTextLayout,
     run: &EditTextRun,
     password: bool,
+    password_boundaries: Option<&[usize]>,
+    grapheme_cursor: &mut usize,
 ) -> (Vec<PublishedChar<'a>>, Vec<usize>) {
     let mut chars = Vec::with_capacity(run.chars.len());
     let mut starts = Vec::with_capacity(run.chars.len() + 1);
@@ -207,8 +281,25 @@ fn published_chars<'a>(
         starts.push(chars.len());
         let text = layout.text.get(ch.bytes.clone()).unwrap_or_default();
         if password {
+            let source_bytes = match password_boundaries {
+                Some(boundaries) => {
+                    let start = boundaries
+                        .get(*grapheme_cursor)
+                        .or_else(|| boundaries.last())
+                        .copied()
+                        .unwrap_or(0);
+                    let end = boundaries
+                        .get(*grapheme_cursor + 1)
+                        .copied()
+                        .unwrap_or(start);
+                    start..end
+                }
+                None => ch.bytes.clone(),
+            };
+            *grapheme_cursor += 1;
             chars.push(PublishedChar {
                 text: PASSWORD_CHAR,
+                source_bytes,
                 offset: ch.offset,
                 advance: ch.advance,
             });
@@ -222,8 +313,11 @@ fn published_chars<'a>(
         };
         let mut done = 0;
         for piece in pieces {
+            let piece_start = ch.bytes.start + done;
+            let piece_end = piece_start + piece.len();
             chars.push(PublishedChar {
                 text: piece,
+                source_bytes: piece_start..piece_end,
                 offset: ch.offset + done as f32 * per_byte,
                 advance: piece.len() as f32 * per_byte,
             });
@@ -328,6 +422,7 @@ mod tests {
             FIELD,
             &layout("hello world", UNBOUNDED, Some((5, 5))),
             false,
+            None,
             1.0,
         );
         assert_eq!(model.runs.len(), 1);
@@ -353,7 +448,7 @@ mod tests {
     #[test]
     fn bounds_and_positions_are_physical_pixels() {
         let layout = layout("hello", UNBOUNDED, None);
-        let model = text_model(FIELD, &layout, false, 2.0);
+        let model = text_model(FIELD, &layout, false, None, 2.0);
         let run = &model.runs[0].1;
         let bounds = run.bounds().expect("a run has bounds");
         assert_eq!(bounds.x0, f64::from(layout.runs[0].bounds.x) * 2.0);
@@ -369,7 +464,13 @@ mod tests {
     fn a_password_reads_as_bullets_in_one_word() {
         // The mask as drawn, echoing a space and then an `a`.
         let shown = "\u{2022}\u{2022} a";
-        let model = text_model(FIELD, &layout(shown, UNBOUNDED, Some((8, 8))), true, 1.0);
+        let model = text_model(
+            FIELD,
+            &layout(shown, UNBOUNDED, Some((8, 8))),
+            true,
+            None,
+            1.0,
+        );
         let run = &model.runs[0].1;
         assert_eq!(run.value(), Some("\u{2022}\u{2022}\u{2022}\u{2022}"));
         assert_eq!(run.character_lengths(), &[3, 3, 3, 3]);
@@ -382,7 +483,7 @@ mod tests {
         let text = "ab ".repeat(200);
         let mut layout = layout(&text, UNBOUNDED, None);
         assert_eq!(layout.runs.len(), 1, "one row");
-        let model = text_model(FIELD, &layout, false, 1.0);
+        let model = text_model(FIELD, &layout, false, None, 1.0);
         let lengths: Vec<usize> = model
             .runs
             .iter()
@@ -412,7 +513,7 @@ mod tests {
             (600, (2, 88)),
         ] {
             layout.selection = Some((byte, byte));
-            let model = text_model(FIELD, &layout, false, 1.0);
+            let model = text_model(FIELD, &layout, false, None, 1.0);
             assert_eq!(
                 caret(&model),
                 Some((ids[expected.0], expected.1)),
@@ -427,13 +528,13 @@ mod tests {
         let text = format!("{cluster}x");
         let mut layout = layout(&text, UNBOUNDED, None);
         assert_eq!(layout.runs[0].chars.len(), 2, "one cluster and an x");
-        let model = text_model(FIELD, &layout, false, 1.0);
+        let model = text_model(FIELD, &layout, false, None, 1.0);
         let run = &model.runs[0].1;
         assert_eq!(run.character_lengths(), &[255, 146, 1]);
         assert_eq!(run.value(), Some(text.as_str()));
         for (byte, index) in [(0, 0), (cluster.len(), 2), (text.len(), 3)] {
             layout.selection = Some((byte, byte));
-            let model = text_model(FIELD, &layout, false, 1.0);
+            let model = text_model(FIELD, &layout, false, None, 1.0);
             assert_eq!(caret(&model), Some((run_id(0), index)), "at {byte}");
         }
     }
@@ -444,6 +545,7 @@ mod tests {
             FIELD,
             &layout("one two three four five", 60.0, None),
             false,
+            None,
             1.0,
         );
         assert!(wrapped.runs.len() > 1);
@@ -453,6 +555,7 @@ mod tests {
             FIELD,
             &layout("abc \u{5E9}\u{5DC}\u{5D5}\u{5DD}", UNBOUNDED, None),
             false,
+            None,
             1.0,
         );
         assert_eq!(mixed.runs.len(), 2);
@@ -474,6 +577,7 @@ mod tests {
             node: 0,
             edit_text,
             password: false,
+            password_boundaries: None,
         }];
         let layouts = HashMap::from([(edit_text, layout("hi", UNBOUNDED, Some((2, 2))))]);
         complete_text_fields(&mut nodes, &staged, &layouts, 1.0);
@@ -500,6 +604,7 @@ mod tests {
             node: 0,
             edit_text: PublishedNodeId::for_key(None, "field-text"),
             password: false,
+            password_boundaries: None,
         }];
         complete_text_fields(&mut nodes, &staged, &HashMap::new(), 1.0);
         assert_eq!(nodes, vec![(NodeId(FIELD.0), field)]);
@@ -556,6 +661,7 @@ mod tests {
             node: 1,
             edit_text,
             password,
+            password_boundaries: None,
         }];
         let layouts = HashMap::from([(edit_text, layout(text, UNBOUNDED, Some((caret, caret))))]);
         complete_text_fields(&mut nodes, &staged, &layouts, 1.0);
@@ -792,5 +898,122 @@ mod tests {
             vec!["\u{1F468}"],
             "a char longer than the limit stays whole"
         );
+    }
+
+    #[test]
+    fn run_offsets_round_trip_every_published_caret_position() {
+        let long_row = "ab ".repeat(200);
+        let overlong = format!("e{}x", "\u{301}".repeat(200));
+        let cases: &[(&str, f32)] = &[
+            ("", UNBOUNDED),
+            ("hello world", UNBOUNDED),
+            ("ab\ncd ef", UNBOUNDED),
+            ("ab\n", UNBOUNDED),
+            ("ab\r\ncd", UNBOUNDED),
+            ("one two three four five", 60.0),
+            ("well-known-hyphenated-words", 60.0),
+            ("abc \u{5E9}\u{5DC}\u{5D5}\u{5DD}", UNBOUNDED),
+            (&long_row, UNBOUNDED),
+            (&overlong, UNBOUNDED),
+        ];
+
+        for &(text, width) in cases {
+            let mut l = layout(text, width, None);
+            let boundaries: Vec<usize> = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain(std::iter::once(text.len()))
+                .collect();
+            for &byte in &boundaries {
+                l.selection = Some((byte, byte));
+                let model = text_model(FIELD, &l, false, None, 1.0);
+                let offsets: HashMap<NodeId, TextRunOffsets> =
+                    model.run_offsets.into_iter().collect();
+                let sel = model.selection.expect("caret placed");
+                let run = offsets.get(&sel.focus.node).expect("published run mapped");
+                assert_eq!(run.field, NodeId(FIELD.0));
+                assert_eq!(
+                    run.positions.get(sel.focus.character_index).copied(),
+                    Some(byte),
+                    "text {text:?} width {width} byte {byte}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn accesskit_consumer_selection_resolves_back_to_source_bytes() {
+        let text = "ab\ncd \u{6771}\u{4EAC}";
+        let field_id = NodeId(FIELD.0);
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![field_id]);
+        let mut field = Node::new(Role::MultilineTextInput);
+        field.set_value(text);
+        let mut nodes = vec![(WINDOW_NODE_ID, window), (field_id, field)];
+        let edit_text = PublishedNodeId::for_key(None, "field-text");
+        let staged = [StagedTextField {
+            node: 1,
+            edit_text,
+            password: false,
+            password_boundaries: None,
+        }];
+        let layouts = HashMap::from([(edit_text, layout(text, UNBOUNDED, Some((0, 0))))]);
+        let offsets = complete_text_fields(&mut nodes, &staged, &layouts, 1.0);
+        let tree = accesskit_consumer::Tree::new(
+            TreeUpdate {
+                nodes,
+                tree: Some(Tree::new(WINDOW_NODE_ID)),
+                tree_id: TreeId::ROOT,
+                focus: field_id,
+            },
+            true,
+        );
+        let node = tree
+            .state()
+            .node_by_tree_local_id(field_id, TreeId::ROOT)
+            .expect("field");
+        // Select "b\ncd 東" (USV indices 1..7 → bytes 1..9).
+        let start = node
+            .text_position_from_global_usv_index(1)
+            .expect("start pos");
+        let end = node
+            .text_position_from_global_usv_index(7)
+            .expect("end pos");
+        let mut range = start.to_degenerate_range();
+        range.set_end(end);
+        let selection = range.to_text_selection();
+        let anchor_run = offsets.get(&selection.anchor.node).expect("anchor run");
+        let focus_run = offsets.get(&selection.focus.node).expect("focus run");
+        assert_eq!(anchor_run.positions[selection.anchor.character_index], 1);
+        assert_eq!(focus_run.positions[selection.focus.character_index], 9);
+        assert_eq!(&text[1..9], "b\ncd \u{6771}");
+    }
+
+    #[test]
+    fn a_password_selection_maps_bullets_back_to_real_text_bytes() {
+        // Real password: "pä!🚀" (bytes 0, 1, 3, 4, 8; 4 graphemes).
+        let real = "p\u{00E4}!\u{1F680}";
+        let boundaries = password_grapheme_boundaries(real);
+        assert_eq!(boundaries, vec![0, 1, 3, 4, 8]);
+
+        for shown in [
+            "\u{2022}\u{2022}\u{2022}\u{2022}",
+            "\u{2022}\u{00E4}\u{2022}\u{2022}",
+            real,
+        ] {
+            let model = text_model(
+                FIELD,
+                &layout(shown, UNBOUNDED, None),
+                true,
+                Some(&boundaries),
+                1.0,
+            );
+            assert_eq!(model.run_offsets.len(), 1);
+            assert_eq!(
+                model.run_offsets[0].1.positions,
+                vec![0, 1, 3, 4, 8],
+                "shown {shown:?}"
+            );
+        }
     }
 }

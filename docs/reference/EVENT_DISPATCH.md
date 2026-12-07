@@ -228,12 +228,12 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   longer present is dropped. The tree is re-sent after input, after any rebuild, and every frame a
   layer is open (a resolver builds its layers afresh, so no counter can say whether they changed).
 - **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click`,
-  Focus for a view `is_view_focusable` accepts, and SetValue for editable attributes. Screen
-  readers offer only advertised actions.
-- **Editability is derived, not declared.** An `on_ime` handler is the channel SetValue arrives on,
-  so registering one makes the view editable (`View::on_ime`); an `ime_content` declaration makes it
-  multiline or a password in the same way. A view that publishes itself uneditable refuses a new
-  value even with a handler: what the tree publishes governs.
+  Focus for a view `is_view_focusable` accepts, and SetValue and SetTextSelection for editable
+  attributes. Screen readers offer only advertised actions.
+- **Editability is derived, not declared.** An `on_ime` handler is the channel SetValue and
+  SetTextSelection arrive on, so registering one makes the view editable (`View::on_ime`); an
+  `ime_content` declaration makes it multiline or a password in the same way. A view that publishes
+  itself uneditable refuses both even with a handler: what the tree publishes governs.
 - **A password publishes bullets, never its text.** `ImeContentKind::Password` makes the node an
   `AkRole::PasswordInput` whose value is one bullet per character (`published_value`), so a reader
   can count the characters while the text, which the accessibility bus would carry to any process
@@ -252,7 +252,9 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   *indeterminate*.
 - **Performing** (`ViewTree::perform_accessibility_action`): Click activates like Space or Enter
   (`dispatch_click`, bubbling); Focus moves focus with the ring shown, only to a view that takes
-  focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report.
+  focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report;
+  SetTextSelection maps AccessKit `TextRun` positions back to real-text byte offsets (mapping a
+  password's bullets by grapheme index) and delivers `ImeEvent::SetSelection`.
 
 **Overlay layers are published beside the main tree** (`ViewTree::accessible_trees`). One window
 node is the published root; the main tree and each layer hang from it in paint order, each at its

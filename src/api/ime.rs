@@ -236,6 +236,20 @@ pub enum ImeEvent {
         text: String,
     },
 
+    /// Selection (or bare caret, when `anchor == focus`) moved by assistive
+    /// technology or a platform text service.
+    ///
+    /// Both offsets are byte offsets into the field's committed text. Events
+    /// with offsets out of bounds or off UTF-8 character boundaries must be
+    /// ignored, not clamped — a selection computed against stale text must not
+    /// corrupt or panic the buffer.
+    SetSelection {
+        /// Byte offset where the selection starts.
+        anchor: usize,
+        /// Byte offset where the caret stands (active end).
+        focus: usize,
+    },
+
     /// IME has been disabled.
     ///
     /// Any preedit text should be cleared and the application

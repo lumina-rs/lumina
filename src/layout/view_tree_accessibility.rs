@@ -76,6 +76,10 @@ impl ViewTree {
     ///   handler, as an [`ImeEvent::ReplaceRange`](crate::api::ImeEvent::ReplaceRange)
     ///   over the whole value its accessibility attributes report — the same
     ///   channel platform text edits use.
+    /// - **SetTextSelection** moves the caret or selection of an editable view
+    ///   through its IME handler, as an
+    ///   [`ImeEvent::SetSelection`](crate::api::ImeEvent::SetSelection) carrying
+    ///   byte offsets into the field's text.
     /// - **Increment** and **Decrement** press the arrow key the control
     ///   already answers ([`dispatch_key`](Self::dispatch_key)): a screen
     ///   reader's step is a keyboard user's step, so a control operable from
@@ -160,6 +164,20 @@ impl ViewTree {
                     range: (0, current),
                     text: value,
                 };
+                handled(on_ime(&event))
+            }
+            AccessibilityAction::SetTextSelection {
+                view,
+                anchor,
+                focus,
+            } => {
+                let Some(target) = self.view_at(view).filter(|v| v.a11y().editable) else {
+                    return false;
+                };
+                let Some(on_ime) = target.handlers().and_then(|h| h.on_ime.as_ref()) else {
+                    return false;
+                };
+                let event = crate::api::ImeEvent::SetSelection { anchor, focus };
                 handled(on_ime(&event))
             }
         }

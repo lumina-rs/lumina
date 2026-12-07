@@ -3,7 +3,7 @@
 //! This module provides functionality to generate AccessKit trees from
 //! Lumina's ViewTree for screen reader support.
 
-use accesskit::{ActionData, ActionRequest, Node, NodeId, Role as AkRole, TreeId};
+use accesskit::{ActionData, ActionRequest, Node, NodeId, Role as AkRole, TextPosition, TreeId};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -271,12 +271,24 @@ pub fn build_node(
         // Editable text fields should have actions
         if attrs.editable {
             node.add_action(accesskit::Action::SetValue);
+            node.add_action(accesskit::Action::SetTextSelection);
             // Also support focus for text editing
             node.add_action(accesskit::Action::Focus);
         }
     }
 
     node
+}
+
+/// Byte-offset table for one published AccessKit `TextRun` node, mapping
+/// each `character_index` (`0..=char_count`) back to the field's real text.
+#[derive(Debug, Clone)]
+pub(crate) struct TextRunOffsets {
+    /// The `TextField` node this run belongs to.
+    pub(crate) field: NodeId,
+    /// Byte offset before each published character, with the offset after the
+    /// last character at index `char_count`.
+    pub(crate) positions: Vec<usize>,
 }
 
 /// Generates AccessKit nodes from a Lumina View tree.
@@ -289,6 +301,9 @@ pub struct AccessibilityTreeBuilder {
     /// The layer and key each keyed node was built from, so an action request
     /// can be resolved against whatever trees are current when it arrives.
     node_keys: HashMap<NodeId, NodeKey>,
+    /// Reverse map from published `TextRun` nodes to byte offsets in their
+    /// owning field's text, updated when a tree update is sent to AccessKit.
+    text_runs: HashMap<NodeId, TextRunOffsets>,
     /// What the published window node is called — the window's own title.
     window_label: Option<String>,
 }
@@ -307,6 +322,7 @@ impl AccessibilityTreeBuilder {
         Self {
             node_map: HashMap::new(),
             node_keys: HashMap::new(),
+            text_runs: HashMap::new(),
             window_label: None,
         }
     }
@@ -356,6 +372,22 @@ impl AccessibilityTreeBuilder {
         &self.node_map
     }
 
+    /// Replaces the published text-run offset table with the runs sent in the
+    /// latest AccessKit update. Kept across [`clear`](Self::clear) so a
+    /// discarded frame never wipes the run map AccessKit still holds.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn set_text_runs(&mut self, runs: HashMap<NodeId, TextRunOffsets>) {
+        self.text_runs = runs;
+    }
+
+    fn resolve_text_position(&self, field: NodeId, position: TextPosition) -> Option<usize> {
+        let run = self.text_runs.get(&position.node)?;
+        if run.field != field {
+            return None;
+        }
+        run.positions.get(position.character_index).copied()
+    }
+
     /// Resolves an assistive technology's action request against `tree` and
     /// its overlay layers.
     ///
@@ -399,6 +431,18 @@ impl AccessibilityTreeBuilder {
                 Some(AccessibilityAction::SetValue {
                     view,
                     value: value.to_string(),
+                })
+            }
+            (
+                accesskit::Action::SetTextSelection,
+                Some(ActionData::SetTextSelection(selection)),
+            ) => {
+                let anchor = self.resolve_text_position(request.target_node, selection.anchor)?;
+                let focus = self.resolve_text_position(request.target_node, selection.focus)?;
+                Some(AccessibilityAction::SetTextSelection {
+                    view,
+                    anchor,
+                    focus,
                 })
             }
             (accesskit::Action::Increment, _) => Some(AccessibilityAction::Increment(view)),
@@ -794,8 +838,9 @@ mod tests {
 
         assert_eq!(node.role(), AkRole::TextInput);
         assert_eq!(node.label(), Some("Username"));
-        // Editable text field should have SetValue action
+        // Editable text field should advertise SetValue, SetTextSelection, and Focus
         assert!(node.supports_action(accesskit::Action::SetValue));
+        assert!(node.supports_action(accesskit::Action::SetTextSelection));
         assert!(node.supports_action(accesskit::Action::Focus));
     }
 
@@ -917,6 +962,107 @@ mod tests {
 
     /// A scrollbar's position is a number in a range, the same shape a slider
     /// reports — that is how a reader hears how far down a view is scrolled.
+    #[test]
+    fn set_text_selection_resolves_across_rebuilds_and_rejects_bad_targets() {
+        let root = || {
+            View::new()
+                .child(View::new().key("first").role(Role::TextField))
+                .child(View::new().key("second").role(Role::TextField))
+        };
+        let mut tree = laid_out(root());
+        let mut builder = builder_for(&tree);
+        let first = tree.find_view_by_key("first").expect("first");
+        let second = tree.find_view_by_key("second").expect("second");
+        let first_node = builder.node_id(first).expect("first node");
+        let second_node = builder.node_id(second).expect("second node");
+        let run0 = NodeId(PublishedNodeId::for_text_run(PublishedNodeId(first_node.0), 0).0);
+        let run1 = NodeId(PublishedNodeId::for_text_run(PublishedNodeId(first_node.0), 1).0);
+        let other_run = NodeId(PublishedNodeId::for_text_run(PublishedNodeId(second_node.0), 0).0);
+
+        builder.set_text_runs(HashMap::from([
+            (
+                run0,
+                TextRunOffsets {
+                    field: first_node,
+                    positions: vec![0, 1, 2, 3],
+                },
+            ),
+            (
+                run1,
+                TextRunOffsets {
+                    field: first_node,
+                    positions: vec![3, 4, 5],
+                },
+            ),
+            (
+                other_run,
+                TextRunOffsets {
+                    field: second_node,
+                    positions: vec![0, 1],
+                },
+            ),
+        ]));
+
+        // Rebuild replaces ViewIds; key lookup and text_runs survive.
+        tree.set_root(root()).expect("rebuild");
+        let new_first = tree.find_view_by_key("first").expect("first");
+        assert_ne!(first, new_first);
+
+        let mut req = ActionRequest {
+            action: accesskit::Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: first_node,
+            data: Some(ActionData::SetTextSelection(accesskit::TextSelection {
+                anchor: TextPosition {
+                    node: run1,
+                    character_index: 2,
+                },
+                focus: TextPosition {
+                    node: run0,
+                    character_index: 1,
+                },
+            })),
+        };
+        assert_eq!(
+            builder.resolve_action(&tree, &req),
+            Some(AccessibilityAction::SetTextSelection {
+                view: new_first,
+                anchor: 5,
+                focus: 1,
+            })
+        );
+
+        // A run belonging to another field is rejected.
+        req.data = Some(ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: TextPosition {
+                node: other_run,
+                character_index: 0,
+            },
+            focus: TextPosition {
+                node: run0,
+                character_index: 1,
+            },
+        }));
+        assert_eq!(builder.resolve_action(&tree, &req), None);
+
+        // Out-of-bounds character index is rejected.
+        req.data = Some(ActionData::SetTextSelection(accesskit::TextSelection {
+            anchor: TextPosition {
+                node: run0,
+                character_index: 99,
+            },
+            focus: TextPosition {
+                node: run0,
+                character_index: 0,
+            },
+        }));
+        assert_eq!(builder.resolve_action(&tree, &req), None);
+
+        // Missing data is rejected.
+        req.data = None;
+        assert_eq!(builder.resolve_action(&tree, &req), None);
+    }
+
     #[test]
     fn scrollbar_publishes_its_position_as_a_number() {
         let attrs = AccessibilityAttrs::new()
