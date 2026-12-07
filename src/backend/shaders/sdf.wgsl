@@ -1836,11 +1836,34 @@ fn compute_gradient_t(local_pos: vec2<f32>, size: vec2<f32>, angle: f32) -> f32 
     return clamp(gradient_compute_linear_t(local_pos, size, angle), 0.0, 1.0);
 }
 
-fn compute_conic_gradient_t(local_pos: vec2<f32>, start_angle: f32) -> f32 {
-    // atan2(x, -y) gives clockwise angle from top (12 o'clock) in [-PI, PI],
-    // measured in physical pixels so angles are true on screen for non-square boxes.
-    let angle = atan2(local_pos.x, -local_pos.y);
-    return fract((angle - start_angle) / TAU + 0.5);
+// Compute t in [0, 1) for a conic gradient measured in physical pixels.
+// Rotating `delta` into the start ray's frame keeps the 0/1 cut at perp == 0
+// without subtraction cancellation; exact ties on the ray resolve to t = 0 so
+// barycentric 1-ULP noise cannot flip diagonal seam pixels back and forth.
+fn gradient_compute_conic_t(
+    local_pos: vec2<f32>,
+    size: vec2<f32>,
+    center: vec2<f32>,
+    start_angle: f32,
+) -> f32 {
+    let delta = local_pos - (center - vec2<f32>(0.5)) * size;
+    let dir = vec2<f32>(cos(start_angle), sin(start_angle));
+    let along = dot(delta, dir);
+    let raw_perp = delta.y * dir.x - delta.x * dir.y;
+    let perp = select(raw_perp, 0.0, along > 0.0 && abs(raw_perp) < 1e-4);
+    let angle = atan2(perp, along);
+    return select(angle / TAU, angle / TAU + 1.0, angle < 0.0);
+}
+
+fn compute_conic_gradient_t(local_pos: vec2<f32>, size: vec2<f32>, start_angle: f32) -> f32 {
+    // Simple conic sweeps clockwise from 6 o'clock at angle 0, matching
+    // Style::promoted_simple_gradient.
+    return gradient_compute_conic_t(
+        local_pos,
+        size,
+        vec2<f32>(0.5, 0.5),
+        start_angle + 1.57079632679,
+    );
 }
 
 // Blend source over destination (standard Porter-Duff)
@@ -1922,19 +1945,6 @@ fn gradient_compute_radial_t(local_uv: vec2<f32>, center: vec2<f32>, radius: vec
     let normalized_uv = local_uv + vec2<f32>(0.5);
     let delta = (normalized_uv - center) / max(radius, vec2<f32>(0.001));
     return length(delta);
-}
-
-// Compute t for conic gradient around center in physical pixels so spokes keep
-// their true angle on non-square boxes; `center` is box-normalised in [0, 1].
-fn gradient_compute_conic_t(
-    local_pos: vec2<f32>,
-    size: vec2<f32>,
-    center: vec2<f32>,
-    start_angle: f32,
-) -> f32 {
-    let delta = local_pos - (center - vec2<f32>(0.5)) * size;
-    let angle = atan2(delta.y, delta.x) - start_angle;
-    return fract(angle / TAU);
 }
 
 // Apply tile mode to t value
@@ -2481,7 +2491,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
         var grad_t: f32;
         if mat.gradient_type > 0.5 {
-            grad_t = compute_conic_gradient_t(in.local_pos, mat.gradient_angle);
+            grad_t = compute_conic_gradient_t(in.local_pos, in.size, mat.gradient_angle);
         } else {
             grad_t = compute_gradient_t(in.local_pos, in.size, mat.gradient_angle);
         }

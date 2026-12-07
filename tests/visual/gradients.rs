@@ -238,7 +238,8 @@ fn core_gradients_and_tile_modes() {
         });
     }
 
-    // 9. A conic start angle turns where the sweep begins.
+    // 9. A conic start angle turns where the sweep begins, and exact ties on
+    // the reset ray resolve consistently to t = 0 (no 1-ULP seam flipping).
     {
         let gradient = Gradient::conic()
             .center(0.5, 0.5)
@@ -254,6 +255,22 @@ fn core_gradients_and_tile_modes() {
             let t = conic_t(&gradient, u, v, [300.0, 300.0]);
             (!at_a_seam(t, 1.0)).then(|| sample(&gradient, t))
         });
+
+        // Every pixel dead on the -135° diagonal (`x == y`, `100..198`) lies
+        // squarely on the start ray and must resolve consistently to stop 0.
+        let green = sample(&gradient, 0.0);
+        for k in 100..198u32 {
+            let got = frame.linear(k, k);
+            for c in 0..3 {
+                assert!(
+                    (got[c] - green[c]).abs() < 0.02,
+                    "conic_gauge seam pixel ({k}, {k}) must resolve consistently to stop 0 \
+                     along the -135° reset ray: channel {c} stores {:.4}, expected ~{:.4}",
+                    got[c],
+                    green[c]
+                );
+            }
+        }
     }
 
     // 10. A repeating linear gradient tiles its stops' run.
