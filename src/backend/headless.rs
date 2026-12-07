@@ -503,7 +503,7 @@ struct HdrDisplay {
 
 /// A [`HeadlessContext`]'s compositor and what it draws with, borrowed apart:
 /// see [`HeadlessContext::compositor_parts`].
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) struct CompositorParts<'a> {
     pub(crate) device: &'a wgpu::Device,
     pub(crate) queue: &'a wgpu::Queue,
@@ -753,7 +753,7 @@ impl HeadlessContext {
     /// The compositor with the device, queue and render target it draws
     /// with, borrowed apart, for code that records its own frames into the
     /// context.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compositor_parts(&mut self) -> CompositorParts<'_> {
         CompositorParts {
             device: &self.device,
