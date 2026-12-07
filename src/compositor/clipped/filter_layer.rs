@@ -351,6 +351,7 @@ impl Compositor {
                         BackdropCompositeTarget::Rtt {
                             view: &rtt_view,
                             transform: layer,
+                            clip_scissor: None,
                         },
                         scale,
                         &mut self.state.fidelity,

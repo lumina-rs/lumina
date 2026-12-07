@@ -504,6 +504,7 @@ fn clipped_backdrop_quad_paths() {
     crate::clipped_backdrop_overlay::check_overlay_panel(&mut harness);
     crate::clipped_backdrop_stencil::check_stencil_clip(&mut harness, &bare_frame);
     crate::clipped_backdrop_scroll::check_scroll_panel(&mut harness);
+    crate::clipped_backdrop_scroll::check_scroll_clipped_and_nested(&mut harness);
 }
 
 /// Every text-bearing clipped backdrop arm (main pass, overlay, and scroll

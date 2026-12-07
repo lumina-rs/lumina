@@ -22,99 +22,184 @@ use crate::engine::{DamageRegion, PhysicalDamage};
 use super::damage_plan::ClippedBackdropCache;
 
 impl Compositor {
-    /// Blits the cached textures of the scroll containers in `keys` into the
-    /// scene at their visible windows. Cache entries own their target via
-    /// Arc, so both fresh and cached containers have a live texture to blit
-    /// from; a key without a `ScrollContainerInfo` this frame is skipped.
+    /// Blits one cached scroll container's texture into `scene_view` at its
+    /// visible window. A key without a live target or `ScrollContainerInfo`
+    /// this frame is skipped.
     #[allow(clippy::too_many_arguments)]
-    fn blit_scroll_containers<'k>(
+    fn blit_scroll_container(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         scene_view: &wgpu::TextureView,
-        keys: impl Iterator<Item = &'k String>,
+        key: &str,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         scale: f32,
         width: u32,
         height: u32,
         scene_scissor: Option<PhysicalDamage>,
+    ) {
+        let Some(entry) = self.content_layer_cache.get(key) else {
+            return;
+        };
+        let Some(ref rtt) = entry.target else {
+            return;
+        };
+        let Some(resources) = self.resources.as_ref() else {
+            return;
+        };
+        // The blit destination is the container's visible window — bounds
+        // intersected with ancestor clips, carried on the ScrollContainerInfo
+        // (emitted every frame, including when the subtree was skipped). Group
+        // clip rects can't serve here: for cached containers they are the
+        // overscan-expanded coverage window, not the visible one.
+        let Some(info) = scroll_containers.iter().find(|sc| sc.key == key) else {
+            return;
+        };
+
+        let [cx, cy, cw, ch] = info.clip;
+        let px = cx * scale;
+        let py = cy * scale;
+        let pw = cw * scale;
+        let ph = ch * scale;
+
+        let scissor_rect = if let Some(dmg) = scene_scissor
+            && !dmg.is_full_viewport(width, height)
+        {
+            let dest_bounds =
+                DamageRegion::from_f32_bounds(px, py, px + pw, py + ph).clamp(width, height);
+            let Some(clipped) = dest_bounds.intersection(&dmg.0) else {
+                return;
+            };
+            Some(clipped.rect_array())
+        } else {
+            None
+        };
+
+        // The source window comes from the *entry's* recorded state —
+        // canonical offset and coverage — not this frame's geometry: on
+        // blit-served frames the current offset differs from the canonical
+        // one, and the moving source rect is exactly how scrolling is served
+        // without re-rendering. Freshly rendered frames have a zero delta and
+        // reproduce the plain texture-space crop.
+        let src = entry.blit_source_window(
+            info.offset,
+            [px, py, pw, ph],
+            (info.bounds[0], info.bounds[1]),
+            scale,
+        );
+
+        resources.blit_pipeline.encode_positioned(
+            encoder,
+            device,
+            &crate::backend::pipelines::BlitPositionedParams {
+                // The RTT rendered over a transparent clear, so its
+                // antialiased fringes hold premultiplied color; blitting them
+                // as straight alpha weights the fringe by alpha twice and
+                // darkens it against the scene. Un-premultiply in the blit so
+                // cached content composites exactly like a direct render.
+                source_premultiplied: true,
+                source: &rtt.view,
+                target: scene_view,
+                source_rect: [
+                    src[0] / rtt.width as f32,
+                    src[1] / rtt.height as f32,
+                    src[2] / rtt.width as f32,
+                    src[3] / rtt.height as f32,
+                ],
+                dest_rect: [px, py, pw, ph],
+                viewport_size: [width as f32, height as f32],
+                opacity: 1.0,
+                corner_radii: [0.0; 4],
+                clear: false,
+                scissor_rect,
+            },
+        );
+    }
+
+    /// Composites the scroll containers in `keys` into `scene_view` in order
+    /// (outer to inner): RTT-backed containers blit their cached texture, while
+    /// backdrop-bearing containers (`direct_scroll_keys`) render their own
+    /// z-bands directly into `scene_view` so their backdrops sample everything
+    /// already drawn behind them — main scene, outer containers, and earlier
+    /// strata inside the same container.
+    #[allow(clippy::too_many_arguments)]
+    fn render_or_blit_scroll_containers<'k>(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        scene_view: &wgpu::TextureView,
+        keys: impl Iterator<Item = &'k String>,
+        direct_scroll_keys: &std::collections::HashSet<String>,
+        group_ranges: &[ClippedGroupRange],
+        text_plan: &ClippedTextPlan,
+        phase_cuts: &PhaseCuts,
+        frame_bind_group: &wgpu::BindGroup,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
+        scale: f32,
+        width: u32,
+        height: u32,
+        time: f64,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        needs_stencil: bool,
+        scene_backdrop_cache: ClippedBackdropCache<'_>,
+        scene_scissor: Option<PhysicalDamage>,
+        text_scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
         for key in keys {
-            if let Some(entry) = self.content_layer_cache.get(key)
-                && let Some(ref rtt) = entry.target
-                && let Some(resources) = self.resources.as_ref()
-            {
-                // The blit destination is the container's visible window —
-                // bounds intersected with ancestor clips, carried on the
-                // ScrollContainerInfo (emitted every frame, including when
-                // the subtree was skipped). Group clip rects can't serve
-                // here: for cached containers they are the overscan-expanded
-                // coverage window, not the visible one.
-                let info = scroll_containers.iter().find(|sc| sc.key == *key);
-
-                if let Some(info) = info {
-                    let [cx, cy, cw, ch] = info.clip;
-                    let px = cx * scale;
-                    let py = cy * scale;
-                    let pw = cw * scale;
-                    let ph = ch * scale;
-
-                    let scissor_rect = if let Some(dmg) = scene_scissor
-                        && !dmg.is_full_viewport(width, height)
-                    {
-                        let dest_bounds = DamageRegion::from_f32_bounds(px, py, px + pw, py + ph)
-                            .clamp(width, height);
-                        let Some(clipped) = dest_bounds.intersection(&dmg.0) else {
-                            continue;
-                        };
-                        Some(clipped.rect_array())
-                    } else {
-                        None
-                    };
-
-                    // The source window comes from the *entry's* recorded
-                    // state — canonical offset and coverage — not this
-                    // frame's geometry: on blit-served frames the current
-                    // offset differs from the canonical one, and the moving
-                    // source rect is exactly how scrolling is served without
-                    // re-rendering. Freshly rendered frames have a zero
-                    // delta and reproduce the plain texture-space crop.
-                    let src = entry.blit_source_window(
-                        info.offset,
-                        [px, py, pw, ph],
-                        (info.bounds[0], info.bounds[1]),
-                        scale,
-                    );
-
-                    resources.blit_pipeline.encode_positioned(
+            if direct_scroll_keys.contains(key.as_str()) {
+                let container_text_bands = text_plan
+                    .scroll
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, bands)| bands.as_slice())
+                    .unwrap_or(&[]);
+                let num_container_bands = container_text_bands
+                    .len()
+                    .max(phase_cuts.scroll.get(key).map(|c| c.len() + 1).unwrap_or(1));
+                for band in 0..num_container_bands {
+                    let band_marker = band as u32;
+                    self.render_clipped_quad_groups(
                         encoder,
-                        device,
-                        &crate::backend::pipelines::BlitPositionedParams {
-                            // The RTT rendered over a transparent clear, so
-                            // its antialiased fringes hold premultiplied
-                            // color; blitting them as straight alpha weights
-                            // the fringe by alpha twice and darkens it
-                            // against the scene. Un-premultiply in the blit
-                            // so cached content composites exactly like a
-                            // direct render.
-                            source_premultiplied: true,
-                            source: &rtt.view,
-                            target: scene_view,
-                            source_rect: [
-                                src[0] / rtt.width as f32,
-                                src[1] / rtt.height as f32,
-                                src[2] / rtt.width as f32,
-                                src[3] / rtt.height as f32,
-                            ],
-                            dest_rect: [px, py, pw, ph],
-                            viewport_size: [width as f32, height as f32],
-                            opacity: 1.0,
-                            corner_radii: [0.0; 4],
-                            clear: false,
-                            scissor_rect,
+                        scene_view,
+                        group_ranges,
+                        wgpu::LoadOp::Load,
+                        frame_bind_group,
+                        width,
+                        height,
+                        scale,
+                        time,
+                        textures,
+                        needs_stencil,
+                        Some(scene_backdrop_cache),
+                        |gr| {
+                            gr.scroll_container_key.as_deref() == Some(key.as_str())
+                                && gr.z_band == band_marker
                         },
-                    );
+                    )?;
+                    if let Some(band_text) = container_text_bands.get(band) {
+                        self.draw_clipped_text_phase(
+                            device,
+                            encoder,
+                            scene_view,
+                            band_text,
+                            width,
+                            height,
+                            text_scissor_rect,
+                        )?;
+                    }
                 }
+            } else {
+                self.blit_scroll_container(
+                    encoder,
+                    device,
+                    scene_view,
+                    key,
+                    scroll_containers,
+                    scale,
+                    width,
+                    height,
+                    scene_scissor,
+                );
             }
         }
         Ok(())
@@ -786,6 +871,46 @@ impl Compositor {
             });
         }
 
+        // Scroll containers whose groups carry a backdrop blur bypass the
+        // scroll RTT and render directly into `scene_view` at their paint slot:
+        // a scroll container is not a CSS backdrop root, and baking the scene
+        // behind it into a cached RTT would smear as it scrolls or the scene
+        // changes. Because direct-to-scene skips the Phase 0c blit that clips
+        // overscanned content back to the viewport, intersect each group's clip
+        // rect and its quad instances' clip_rect with `ScrollContainerInfo::clip`
+        // before compact upload below.
+        let direct_scroll_keys: std::collections::HashSet<String> = group_ranges
+            .iter()
+            .filter(|gr| gr.has_backdrop())
+            .filter_map(|gr| gr.scroll_container_key.clone())
+            .collect();
+        if !direct_scroll_keys.is_empty() {
+            for gr in &mut group_ranges {
+                let Some(key) = gr.scroll_container_key.as_deref() else {
+                    continue;
+                };
+                if !direct_scroll_keys.contains(key) {
+                    continue;
+                }
+                let Some(sc) = scroll_containers.iter().find(|sc| sc.key == key) else {
+                    continue;
+                };
+                let clipped = super::intersect_logical_clip(gr.clip_rect, sc.clip);
+                gr.clip_rect = Some(clipped);
+                if !gr.has_alpha_mask && gr.filter.is_none() && gr.isolated_layer.is_none() {
+                    let phys_clip = crate::backend::buffers::physical_clip(Some(clipped), scale);
+                    for stratum in &gr.strata {
+                        let start = stratum.start as usize;
+                        let end = (start + stratum.count as usize)
+                            .min(self.state.scaled_quad_buffer.len());
+                        for inst in &mut self.state.scaled_quad_buffer[start..end] {
+                            inst.clip_rect = phys_clip;
+                        }
+                    }
+                }
+            }
+        }
+
         // Every layer of one sum must render in the same band. The bands are
         // drawn in separate passes over `group_ranges`, and the accumulation
         // buffer a sum blends into lives inside one such pass — layers split
@@ -985,9 +1110,14 @@ impl Compositor {
         let scroll_containers = fitted_scroll_infos.as_slice();
 
         // key → (texture origin in physical px, texture size in px).
+        // Backdrop-bearing containers (`direct_scroll_keys`) are omitted so
+        // their backdrop regions stay in window space and sample `scene_view`.
         let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
             let mut geometry = std::collections::HashMap::new();
             for sc in scroll_containers {
+                if direct_scroll_keys.contains(&sc.key) {
+                    continue;
+                }
                 // The texture covers the *coverage window*: the clip rect
                 // grown by the overscan margins on each side.
                 let [cx, cy, cw, ch] = sc.bounds;
@@ -1320,6 +1450,8 @@ impl Compositor {
             has_shared_phase,
             overlays,
             &phase_cuts,
+            &direct_scroll_keys,
+            unfitted_scroll_containers,
             &mut group_ranges,
         )?;
         #[cfg(not(feature = "text"))]
@@ -1390,6 +1522,9 @@ impl Compositor {
             [f32; 2],
         )> = Vec::new();
         for key in &scroll_keys {
+            if direct_scroll_keys.contains(key) {
+                continue;
+            }
             let has_fresh_quads = group_ranges
                 .iter()
                 .any(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()));
@@ -1497,6 +1632,7 @@ impl Compositor {
             &scroll_keys,
             scroll_containers,
             &scroll_rtt_targets,
+            &direct_scroll_keys,
             &screen_targets,
             num_screen_layers,
             has_shared_phase,
@@ -1551,7 +1687,10 @@ impl Compositor {
         // prevent `end_frame` from aging them out.
         if !draw_scene_passes {
             for gr in &group_ranges {
-                if gr.scroll_container_key.is_none()
+                if gr
+                    .scroll_container_key
+                    .as_deref()
+                    .is_none_or(|k| direct_scroll_keys.contains(k))
                     && gr.screen_layer.is_none()
                     && gr.isolated_layer.is_none()
                     && let Some(fl) = gr.filter.as_ref()
@@ -1730,6 +1869,25 @@ impl Compositor {
             }
         }
 
+        // Keep a non-validating cache entry for every direct-to-scene scroll
+        // container (target = None) so `valid_keys_for_frame`'s nesting rule
+        // prevents any cached ancestor from skipping it on the next frame, and
+        // drop any stale RTT texture if a backdrop just entered this container.
+        let mut dropped_direct_targets = false;
+        for key in &direct_scroll_keys {
+            let entry = self.content_layer_cache.get_or_create(key);
+            if entry.target.take().is_some() {
+                dropped_direct_targets = true;
+            }
+            entry.quiescent = false;
+            entry.rtt_items.clear();
+            #[cfg(feature = "text")]
+            {
+                entry.edit_text.clear();
+                self.state.edit_text_in_containers.remove(key.as_str());
+            }
+        }
+
         // A container served from its cached texture walked none of its text
         // this frame, so the edited text its render drew is filed again where
         // the blit puts it: click-to-position, the IME anchor and assistive
@@ -1762,16 +1920,16 @@ impl Compositor {
         // When a new Arc<ViewTreeTarget> is allocated at the same heap address
         // as a previously freed target, the cache returns a stale bind group
         // pointing to the old GPU texture, causing the blit to show old content.
-        if !scroll_rtt_targets.is_empty()
+        if (!scroll_rtt_targets.is_empty() || dropped_direct_targets)
             && let Some(resources) = self.resources.as_ref()
         {
             resources.blit_pipeline.clear_bind_group_cache();
         }
 
-        // Phase 0c: Blit each scroll container's texture into the scene in
-        // the z-band its view falls in — band 0 here, the rest inside the
+        // Phase 0c: Composite each scroll container into the scene in the
+        // z-band its view falls in — band 0 here, the rest inside the
         // upper-band loop below — so main content lifted above a container
-        // paints over its blit and content at or below its z stays beneath.
+        // paints over it and content at or below its z stays beneath.
         let container_band = |key: &str| -> u32 {
             scroll_containers
                 .iter()
@@ -1780,16 +1938,26 @@ impl Compositor {
                 .unwrap_or(0)
         };
         if draw_scene_passes {
-            self.blit_scroll_containers(
+            self.render_or_blit_scroll_containers(
                 encoder,
                 &device,
                 &scene_view,
                 scroll_keys.iter().filter(|key| container_band(key) == 0),
+                &direct_scroll_keys,
+                &group_ranges,
+                &text_plan,
+                &phase_cuts,
+                &frame_bind_group,
                 scroll_containers,
                 scale,
                 width,
                 height,
+                time,
+                textures,
+                needs_stencil,
+                scene_backdrop_cache,
                 scene_scissor,
+                text_scissor_rect,
             )?;
             self.draw_clipped_text_phase(
                 &device,
@@ -1827,18 +1995,28 @@ impl Compositor {
                             && gr.z_band == band_marker
                     },
                 )?;
-                self.blit_scroll_containers(
+                self.render_or_blit_scroll_containers(
                     encoder,
                     &device,
                     &scene_view,
                     scroll_keys
                         .iter()
                         .filter(|key| container_band(key) == band_marker),
+                    &direct_scroll_keys,
+                    &group_ranges,
+                    &text_plan,
+                    &phase_cuts,
+                    &frame_bind_group,
                     scroll_containers,
                     scale,
                     width,
                     height,
+                    time,
+                    textures,
+                    needs_stencil,
+                    scene_backdrop_cache,
                     scene_scissor,
+                    text_scissor_rect,
                 )?;
                 self.draw_clipped_text_phase(
                     &device,

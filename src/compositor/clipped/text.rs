@@ -34,6 +34,8 @@ impl Compositor {
         has_shared_phase: bool,
         overlays: OverlayPhases,
         phase_cuts: &PhaseCuts,
+        direct_scroll_keys: &std::collections::HashSet<String>,
+        scroll_containers: &[crate::layout::ScrollContainerInfo],
         group_ranges: &mut [ClippedGroupRange],
     ) -> Result<ClippedTextPlan, CompositorError> {
         // Overlay and screen-transition counts were computed from group
@@ -253,7 +255,17 @@ impl Compositor {
                     by_key.entry(key.clone()).or_default().push(t);
                 }
             }
-            for (key, items) in by_key {
+            for (key, mut items) in by_key {
+                // Direct-to-scene scroll containers skip the RTT blit whose
+                // destination clips overscanned content back to the viewport,
+                // so clip their glyphs to `ScrollContainerInfo::clip` here.
+                if direct_scroll_keys.contains(&key)
+                    && let Some(sc) = scroll_containers.iter().find(|sc| sc.key == key)
+                {
+                    for t in &mut items {
+                        t.clip_bounds = Some(super::intersect_logical_clip(t.clip_bounds, sc.clip));
+                    }
+                }
                 let cuts = phase_cuts
                     .scroll
                     .get(&key)

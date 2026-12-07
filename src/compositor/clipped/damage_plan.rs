@@ -110,6 +110,7 @@ impl Compositor {
         scroll_keys: &[String],
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         scroll_rtt_targets: &[(String, std::sync::Arc<ViewTreeTarget>, [f32; 2])],
+        direct_scroll_keys: &HashSet<String>,
         screen_targets: &[PlannedScreenTarget<'_>],
         num_screen_layers: usize,
         has_shared_phase: bool,
@@ -196,14 +197,22 @@ impl Compositor {
             .map(|(k, _, _)| k.as_str())
             .collect();
 
-        self.push_scroll_blit_items(
+        self.push_scroll_container_items(
             scroll_keys.iter().filter(|k| container_band(k) == 0),
+            shader_time_bits,
+            textures,
+            group_ranges,
+            text_plan,
+            phase_cuts,
+            needs_stencil,
+            placement_opt,
+            max_texture_dim,
             scroll_containers,
             &fresh_scroll_keys,
+            direct_scroll_keys,
             &scroll_in_place_damage,
-            scale,
-            (width, height),
-        );
+            &mut walk,
+        )?;
         self.push_band_text_items(&text_plan.bands[0][0], (width, height))?;
 
         // Main z-bands above 0.
@@ -224,16 +233,24 @@ impl Compositor {
                         && gr.z_band == band_marker
                 },
             )?;
-            self.push_scroll_blit_items(
+            self.push_scroll_container_items(
                 scroll_keys
                     .iter()
                     .filter(|k| container_band(k) == band_marker),
+                shader_time_bits,
+                textures,
+                group_ranges,
+                text_plan,
+                phase_cuts,
+                needs_stencil,
+                placement_opt,
+                max_texture_dim,
                 scroll_containers,
                 &fresh_scroll_keys,
+                direct_scroll_keys,
                 &scroll_in_place_damage,
-                scale,
-                (width, height),
-            );
+                &mut walk,
+            )?;
             self.push_band_text_items(band_text, (width, height))?;
         }
 
@@ -496,16 +513,60 @@ impl Compositor {
         Ok(in_place_damage)
     }
 
-    fn push_scroll_blit_items<'k>(
+    #[allow(clippy::too_many_arguments)]
+    fn push_scroll_container_items<'k>(
         &mut self,
         keys: impl Iterator<Item = &'k String>,
+        shader_time_bits: u32,
+        textures: Option<&TextureManager>,
+        group_ranges: &[ClippedGroupRange],
+        text_plan: &ClippedTextPlan,
+        phase_cuts: &PhaseCuts,
+        needs_stencil: bool,
+        placement: Option<SlotPlacement>,
+        max_texture_dim: u32,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         fresh_scroll_keys: &HashSet<&str>,
+        direct_scroll_keys: &HashSet<String>,
         scroll_in_place_damage: &HashMap<String, DamageRegion>,
-        scale: f32,
-        (width, height): (u32, u32),
-    ) {
+        walk: &mut PlanWalkState,
+    ) -> Result<(), CompositorError> {
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
+
         for key in keys {
+            if direct_scroll_keys.contains(key.as_str()) {
+                let container_text_bands = text_plan
+                    .scroll
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, bands)| bands.as_slice())
+                    .unwrap_or(&[]);
+                let num_container_bands = container_text_bands
+                    .len()
+                    .max(phase_cuts.scroll.get(key).map(|c| c.len() + 1).unwrap_or(1));
+                for band in 0..num_container_bands {
+                    let band_marker = band as u32;
+                    self.push_clipped_group_items(
+                        shader_time_bits,
+                        textures,
+                        group_ranges,
+                        needs_stencil,
+                        placement,
+                        max_texture_dim,
+                        walk,
+                        |gr| {
+                            gr.scroll_container_key.as_deref() == Some(key.as_str())
+                                && gr.z_band == band_marker
+                        },
+                    )?;
+                    if let Some(band_text) = container_text_bands.get(band) {
+                        self.push_band_text_items(band_text, (width, height))?;
+                    }
+                }
+                continue;
+            }
+
             let Some(info) = scroll_containers.iter().find(|sc| sc.key == *key) else {
                 continue;
             };
@@ -563,6 +624,7 @@ impl Compositor {
                 self.state.scene_damage.push_transient_damage(clipped);
             }
         }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

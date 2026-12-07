@@ -451,7 +451,9 @@ impl Compositor {
                         );
                     }
 
-                    if !stratum.backdrop_regions.is_empty() {
+                    if !stratum.backdrop_regions.is_empty()
+                        && let Some((cx, cy, cw, ch)) = content_scissor
+                    {
                         // A stratum with count=0 before the first backdrop quad
                         // must still clear the RTT so the composite doesn't land
                         // on stale pool pixels and the next stratum loads over it.
@@ -472,6 +474,7 @@ impl Compositor {
                             &rtt_view,
                             &window,
                             (tex_w, tex_h),
+                            Some([cx, cy, cw, ch]),
                             scale,
                             backdrop_cache,
                         )?;

@@ -534,9 +534,14 @@ pub(crate) enum BackdropCompositeTarget<'a> {
     /// Screen-space geometry and uniforms are re-expressed in the layer's
     /// pixels (see [`RttCoordinateTransform`]); the attachment must be
     /// `transform.target_dims` in size.
+    ///
+    /// `clip_scissor`, when present, further clips the composite in the RTT's
+    /// local pixels (matching the content scissor applied to an alpha-masked
+    /// group's quads).
     Rtt {
         view: &'a wgpu::TextureView,
         transform: RttCoordinateTransform,
+        clip_scissor: Option<[u32; 4]>,
     },
     /// Composite into a scroll container's RTT. The caller pre-translates
     /// backdrop regions into the RTT's own coordinate space (see the region
@@ -818,6 +823,10 @@ fn encode_one_region(
     let geometry =
         compute_composite_geometry(region, scale_factor, source_w_phys, source_h_phys, &placed);
     let (target_view, target_dims, mut geometry) = translate_for_target(target, geometry, &placed);
+
+    if geometry.scissor_rect[2] == 0 || geometry.scissor_rect[3] == 0 {
+        return Ok(());
+    }
 
     if matches!(target, BackdropCompositeTarget::Scene { .. })
         && let Some(dmg) = cache.as_deref().and_then(|c| c.scene_damage_scissor)
@@ -1146,11 +1155,17 @@ fn translate_for_target<'a>(
             };
             (view, *physical_dims, translated)
         }
-        BackdropCompositeTarget::Rtt { view, transform } => (
+        BackdropCompositeTarget::Rtt {
             view,
-            transform.target_dims,
-            transform.apply(geometry, placed),
-        ),
+            transform,
+            clip_scissor,
+        } => {
+            let mut translated = transform.apply(geometry, placed);
+            if let Some(clip) = clip_scissor {
+                translated.scissor_rect = intersect_scissor(translated.scissor_rect, *clip);
+            }
+            (view, transform.target_dims, translated)
+        }
         BackdropCompositeTarget::ScrollRtt {
             view,
             physical_dims,

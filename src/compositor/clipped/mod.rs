@@ -85,6 +85,22 @@ impl<'a> ClippedSurface<'a> {
     }
 }
 
+/// Intersects an optional logical-pixel clip rect with a required `[x, y, w, h]`
+/// clip rect. Disjoint rects clamp to zero width/height, which the SDF and text
+/// shaders discard unconditionally.
+pub(super) fn intersect_logical_clip(existing: Option<[f32; 4]>, clip: [f32; 4]) -> [f32; 4] {
+    match existing {
+        Some([ax, ay, aw, ah]) => {
+            let x0 = ax.max(clip[0]);
+            let y0 = ay.max(clip[1]);
+            let x1 = (ax + aw).min(clip[0] + clip[2]);
+            let y1 = (ay + ah).min(clip[1] + clip[3]);
+            [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+        }
+        None => clip,
+    }
+}
+
 /// Clamped physical scissor `(x, y, w, h)` when drawing into `ClippedSurface::Scene`
 /// on a partial-damage frame; `None` when drawing full-viewport or into an offscreen layer.
 pub(super) fn partial_scene_scissor(
@@ -272,6 +288,7 @@ impl Compositor {
         rtt_view: &wgpu::TextureView,
         window: &MaskWindow,
         tex_dims: (u32, u32),
+        clip_scissor: Option<[u32; 4]>,
         scale: f32,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
@@ -327,6 +344,7 @@ impl Compositor {
             BackdropCompositeTarget::Rtt {
                 view: rtt_view,
                 transform,
+                clip_scissor,
             },
             scale,
             &mut self.state.fidelity,

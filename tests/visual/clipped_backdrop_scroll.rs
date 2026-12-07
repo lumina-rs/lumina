@@ -1,28 +1,21 @@
 //! Backdrop blur inside scroll-container groups (`scroll_container_key`
-//! set). A scroll container renders into its own RTT, which the content
-//! layer cache can serve on later frames, and the RTT is blitted onto the
-//! scene at the container's position after the main tree.
+//! set). Backdrop-bearing scroll containers bypass the scroll RTT and render
+//! directly into the scene at their paint slot (clipped to their visible
+//! window), so glass inside a scroll container frosts everything behind it —
+//! the main scene, outer scroll containers, and earlier content inside the
+//! same container.
 
-use crate::clipped_backdrop::{H, PANEL, W, checkerboard, glass, group, render};
+use crate::clipped_backdrop::{H, PANEL, Rounded, W, checkerboard, glass, group, render};
 use crate::common::frame::Frame;
-use lumina::api::{Color, Quad};
+use lumina::api::{Color, Quad, Shape};
 use lumina::backend::materials::Material;
-use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
+use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup, ScrollContainerInfo};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, GlassVariant};
 
-/// A glass panel in a scroll container over a main-tree checkerboard should
-/// frost the checkerboard behind it, as the same panel does in a plain group:
+/// A glass panel in a scroll container over a main-tree checkerboard frosts
+/// the checkerboard behind it identically to the same panel in a plain group:
 /// in CSS a scroll container is no backdrop root.
-///
-/// It does not, and this check expects the mismatch until it does. A scroll
-/// container renders into its own RTT, and a backdrop inside it samples that
-/// RTT (`render_groups_to_layer_target`), which holds the container's own
-/// content drawn so far and never the scene behind the container; over an
-/// empty container the panel frosts transparent black, a flat grey. Sampling
-/// the scene as well makes the container's cached texture depend on what lies
-/// behind it, which the content-layer cache does not track, so the fix is a
-/// decision about that cache.
 pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
     let key = "scroll".to_string();
     let viewport = [0.0, 0.0, W as f32, H as f32];
@@ -52,25 +45,247 @@ pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
     scrolled.capture("clipped_backdrop_scroll/single_panel");
     let plain = render(harness, &[group(checkerboard()), group(vec![glass(PANEL)])]);
 
-    let result = compare_renders(
+    compare_renders(
         "clipped_backdrop_scroll/single_panel",
         &plain.pixels,
         &scrolled.pixels,
         W,
         H,
-        // The container's RTT holds the panel premultiplied at 8 bits and its
-        // blit puts it back, so a partly covered pixel on the panel's rim
-        // rounds once more: a level, on at most the rim's 970-odd pixels.
-        Fuzz {
-            max_difference: 1,
-            max_pixels: 1000,
-        },
-    );
-    assert!(
-        result.is_err(),
-        "a panel in a scroll container now frosts what lies behind the container — update this \
-         assertion to expect Ok"
-    );
+        Fuzz::EXACT,
+    )
+    .expect("glass in a scroll container must match a direct render byte-for-byte");
+}
+
+/// Viewport clipping, nested scroll containers (outer RTT-cached + inner
+/// backdrop-bearing), and a partially scrolled rounded alpha-masked glass card
+/// all match their plain-group reference renders.
+pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarness) {
+    // 1. Glass panel partially extending past `ScrollContainerInfo::clip` plus
+    // an overscanned quad outside the clip must be clipped to `clip`, matching
+    // a plain group clipped to the same rect.
+    {
+        let key = "clipped_scroll".to_string();
+        let clip = [100.0, 60.0, 140.0, 120.0];
+        let overscan_quad = Quad::new()
+            .at(20.0, 20.0)
+            .z(0.5)
+            .size(60.0, 60.0)
+            .color(Color::rgb(255, 0, 255));
+        // Panel spans [80..280, 80..220], extending outside `clip` on all four
+        // sides except top, where it starts inside.
+        let panel = glass(Rounded {
+            x: 80.0,
+            y: 80.0,
+            width: 200.0,
+            height: 140.0,
+            radius: 16.0,
+        });
+        let scrolled = harness
+            .render_clipped_groups_cached(
+                &[
+                    group(checkerboard()),
+                    ClippedQuadGroup {
+                        // Overscan-expanded clip (what ViewTree emits for a
+                        // cached container); the compositor must tighten it to
+                        // `ScrollContainerInfo::clip`.
+                        clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
+                        scroll_container_key: Some(key.clone()),
+                        quads: vec![overscan_quad.clone(), panel.clone()],
+                        ..Default::default()
+                    },
+                ],
+                wgpu::Color::BLACK,
+                1,
+                &[ScrollContainerInfo {
+                    key,
+                    bounds: clip,
+                    clip,
+                    offset: (0.0, 0.0),
+                    overscan: [100.0, 60.0, 160.0, 120.0],
+                    z: 0.0,
+                }],
+                true,
+            )
+            .expect("render clipped scroll");
+        let plain = render(
+            harness,
+            &[
+                group(checkerboard()),
+                ClippedQuadGroup {
+                    clip_rect: Some(clip),
+                    quads: vec![overscan_quad, panel],
+                    ..Default::default()
+                },
+            ],
+        );
+        compare_renders(
+            "clipped_backdrop_scroll/viewport_clip",
+            &plain.pixels,
+            &scrolled,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .expect("direct-to-scene scroll container must clip quads and glass to its viewport");
+    }
+
+    // 2. Nested scroll containers: outer RTT-cached container paints a bright
+    // bar, inner backdrop-bearing container sits over both the outer bar and
+    // the main checkerboard — inner glass must blur both.
+    {
+        let outer_key = "outer_scroll".to_string();
+        let inner_key = "inner_scroll".to_string();
+        let outer_bounds = [20.0, 20.0, 360.0, 260.0];
+        let inner_bounds = [80.0, 60.0, 240.0, 180.0];
+        let outer_bar = Quad::new()
+            .at(20.0, 120.0)
+            .z(0.5)
+            .size(360.0, 60.0)
+            .color(Color::rgb(255, 80, 20));
+        let inner_glass = glass(Rounded {
+            x: 110.0,
+            y: 80.0,
+            width: 180.0,
+            height: 140.0,
+            radius: 16.0,
+        });
+
+        let nested = harness
+            .render_clipped_groups_cached(
+                &[
+                    group(checkerboard()),
+                    ClippedQuadGroup {
+                        clip_rect: Some(outer_bounds),
+                        scroll_container_key: Some(outer_key.clone()),
+                        quads: vec![outer_bar.clone()],
+                        ..Default::default()
+                    },
+                    ClippedQuadGroup {
+                        clip_rect: Some(inner_bounds),
+                        scroll_container_key: Some(inner_key.clone()),
+                        quads: vec![inner_glass.clone()],
+                        ..Default::default()
+                    },
+                ],
+                wgpu::Color::BLACK,
+                1,
+                &[
+                    ScrollContainerInfo {
+                        key: outer_key,
+                        bounds: outer_bounds,
+                        clip: outer_bounds,
+                        offset: (0.0, 0.0),
+                        overscan: [0.0; 4],
+                        z: 0.0,
+                    },
+                    ScrollContainerInfo {
+                        key: inner_key,
+                        bounds: inner_bounds,
+                        clip: inner_bounds,
+                        offset: (0.0, 0.0),
+                        overscan: [0.0; 4],
+                        z: 0.5,
+                    },
+                ],
+                true,
+            )
+            .expect("render nested scroll");
+        let nested_frame = Frame::new(nested, W, H);
+        nested_frame.capture("clipped_backdrop_scroll/nested");
+
+        let plain = render(
+            harness,
+            &[
+                group(checkerboard()),
+                ClippedQuadGroup {
+                    clip_rect: Some(outer_bounds),
+                    quads: vec![outer_bar],
+                    ..Default::default()
+                },
+                ClippedQuadGroup {
+                    clip_rect: Some(inner_bounds),
+                    quads: vec![inner_glass],
+                    ..Default::default()
+                },
+            ],
+        );
+        compare_renders(
+            "clipped_backdrop_scroll/nested",
+            &plain.pixels,
+            &nested_frame.pixels,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .expect("inner scroll container glass must blur both outer scroll RTT and main scene");
+    }
+
+    // 3. Rounded alpha-masked glass card extending past `ScrollContainerInfo::clip`
+    // must clip both its content and its backdrop composite to `clip`.
+    {
+        let key = "masked_scroll".to_string();
+        let clip = [100.0, 70.0, 200.0, 100.0];
+        let mask_bounds = [120.0, 90.0, 160.0, 120.0];
+        let mask = AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: mask_bounds,
+            corner_radii: [20.0; 4],
+            feather: 0.0,
+        };
+        let card_glass = glass(Rounded {
+            x: mask_bounds[0],
+            y: mask_bounds[1],
+            width: mask_bounds[2],
+            height: mask_bounds[3],
+            radius: 20.0,
+        });
+        let scrolled = harness
+            .render_clipped_groups_cached(
+                &[
+                    group(checkerboard()),
+                    ClippedQuadGroup {
+                        clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
+                        alpha_mask: Some(mask.clone()),
+                        scroll_container_key: Some(key.clone()),
+                        quads: vec![card_glass.clone()],
+                        ..Default::default()
+                    },
+                ],
+                wgpu::Color::BLACK,
+                1,
+                &[ScrollContainerInfo {
+                    key,
+                    bounds: clip,
+                    clip,
+                    offset: (0.0, 0.0),
+                    overscan: [100.0, 70.0, 100.0, 130.0],
+                    z: 0.0,
+                }],
+                true,
+            )
+            .expect("render masked clipped scroll");
+        let plain = render(
+            harness,
+            &[
+                group(checkerboard()),
+                ClippedQuadGroup {
+                    clip_rect: Some(clip),
+                    alpha_mask: Some(mask),
+                    quads: vec![card_glass],
+                    ..Default::default()
+                },
+            ],
+        );
+        compare_renders(
+            "clipped_backdrop_scroll/alpha_mask_clip",
+            &plain.pixels,
+            &scrolled,
+            W,
+            H,
+            Fuzz::EXACT,
+        )
+        .expect("alpha-masked glass in a scroll container must clip to the scroll viewport");
+    }
 }
 
 /// Text inside a scroll container that also composites a backdrop panel.

@@ -1030,10 +1030,6 @@ fn alpha_mask_content_matches_uncached_render() {
 /// card inside a cached list must keep its blur. The blur must visibly
 /// change pixels, so the chip sits over striped in-container content — a
 /// flat background blurs to itself and proves nothing.
-///
-/// Blur inside a cached container is container-local: its source is the
-/// container's own RTT, not the window scene. The stripes are in-container
-/// content rendered before the card, so both paths blur the same pixels.
 #[test]
 #[ignore = "requires GPU backend"]
 fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
@@ -1528,4 +1524,131 @@ fn text_renders_inside_cached_container() {
         "text inside a cached scroll container must render \
          (main path: {main_path} bright px, cached path: {cached_path})"
     );
+}
+
+/// A backdrop-bearing scroll container never validates in `ContentLayerCache`,
+/// and its non-validating cache entry prevents any outer cached scroll
+/// container from skipping it on later frames — while an unrelated sibling
+/// scroll container without backdrops still caches normally.
+#[test]
+#[ignore = "requires GPU backend"]
+fn backdrop_scroll_container_bypasses_cache_and_blocks_ancestor_skip() {
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+
+    // Inner scroll container holds a glass card; outer wraps inner; sibling
+    // sits beside outer with plain content only.
+    let glass_card = View::new().key("glass").with_style(|s| {
+        s.width(80.0)
+            .height(40.0)
+            .background(Color::srgba(1.0, 1.0, 1.0, 0.15))
+            .backdrop(6.0)
+    });
+    let inner = View::new()
+        .key("inner")
+        .with_style(|s| {
+            s.width(100.0)
+                .height(60.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .child(glass_card);
+    let outer = View::new()
+        .key("outer")
+        .with_style(|s| {
+            s.width(120.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .child(View::new().with_style(|s| {
+            s.width(120.0)
+                .height(20.0)
+                .background(Color::rgb(220, 60, 40))
+        }))
+        .child(inner);
+    let sibling = View::new()
+        .key("sibling")
+        .with_style(|s| {
+            s.width(60.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .child(View::new().with_style(|s| {
+            s.width(60.0)
+                .height(100.0)
+                .background(Color::rgb(40, 120, 220))
+        }));
+    let root = View::new()
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0).row())
+        .child(outer)
+        .child(sibling);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    // Frame 1 (quiescent): render everything.
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            1,
+            &scene1.scroll_containers,
+            true,
+        )
+        .expect("frame 1");
+
+    // Validity for frame 2: `inner` has a backdrop so it never validates; the
+    // nesting rule therefore keeps `outer` invalid too so `inner` is walked
+    // again; `sibling` has no backdrop and caches normally.
+    let valid = harness
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree, 1.0, 1);
+    assert!(
+        !valid.contains("inner"),
+        "backdrop-bearing scroll container must not validate in ContentLayerCache"
+    );
+    assert!(
+        !valid.contains("outer"),
+        "ancestor of a backdrop-bearing scroll container must not skip its subtree"
+    );
+    assert!(
+        valid.contains("sibling"),
+        "unrelated scroll container without backdrops must still validate"
+    );
+
+    // Frame 2 using `valid`: `sibling` is skipped/served from RTT while
+    // `outer` and `inner` re-walk and render identically to frame 1.
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 1.0, &valid);
+    assert!(
+        scene2
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.as_deref() == Some("inner")),
+        "inner backdrop container must still be walked on frame 2"
+    );
+    assert!(
+        !scene2
+            .quad_groups
+            .iter()
+            .any(|g| g.scroll_container_key.as_deref() == Some("sibling")),
+        "sibling non-backdrop container must be served from cache on frame 2"
+    );
+    let frame2 = harness
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            1,
+            &scene2.scroll_containers,
+            true,
+        )
+        .expect("frame 2");
+    assert_eq!(frame2.len(), (W * H * 4) as usize);
 }
