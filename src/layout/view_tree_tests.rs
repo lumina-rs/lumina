@@ -1258,11 +1258,10 @@ fn view_tree_outline_only_view() {
     assert!(!quads[0].style.has_visible_border());
 }
 
-/// Every scene walk takes a view's per-edge borders out of the quads it
-/// emits, the outline clone's included, so converting those quads for the
-/// GPU finds no edges to draw a second time: one edge quad per visible edge.
+/// Per-edge borders ride on the view's own quad rather than spawning extra
+/// border rectangles: one main quad plus the outline clone across every walk.
 #[test]
-fn scene_walks_emit_each_per_edge_border_once() {
+fn scene_walks_keep_per_edge_borders_on_the_main_quad() {
     let root = View::new().style(
         Style::new()
             .width(100.0)
@@ -1286,12 +1285,16 @@ fn scene_walks_emit_each_per_edge_border_once() {
         ("animated", tree.generate_animated_quads(&state)),
         ("clipped", clipped),
     ] {
-        assert!(
-            quads.iter().all(|q| !q.style.has_edge_borders()),
-            "{walk}: a quad still carries edges the compositor would draw again"
+        assert_eq!(quads.len(), 2, "{walk}: main quad + outline clone only");
+        let main = quads
+            .iter()
+            .find(|q| !q.style.outline_only)
+            .expect("main quad");
+        assert_eq!(
+            main.style.border_left,
+            Some((2.0, Color::WHITE)),
+            "{walk}: left border stays on the main quad"
         );
-        let edges = quads.iter().filter(|q| q.style.background == Color::WHITE);
-        assert_eq!(edges.count(), 1, "{walk}: the left edge is drawn once");
     }
 }
 
@@ -14979,4 +14982,249 @@ fn a_see_through_fill_tints_the_paper_under_its_text() {
                 .child(label("on a scrim")),
         );
     assert_eq!(papers(root), [("on a scrim".to_string(), Some([0.5; 3]))]);
+}
+
+// =============================================================================
+// CSS Box-Model Borders
+// =============================================================================
+
+#[test]
+fn border_reserves_layout_space_for_children() {
+    let child = View::new()
+        .key("child")
+        .style(Style::new().width(80.0).height(40.0));
+    let boxed = View::new()
+        .key("box")
+        .style(
+            Style::new()
+                .border_top(2.0, Color::RED)
+                .border_right(3.0, Color::RED)
+                .border_bottom(4.0, Color::RED)
+                .border_left(5.0, Color::RED)
+                .padding(Space::Px(10.0)),
+        )
+        .child(child);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .align(crate::api::AlignItems::Start),
+        )
+        .child(boxed);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+
+    let box_id = tree.find_view_by_key("box").expect("box");
+    let child_id = tree.find_view_by_key("child").expect("child");
+    let bb = tree.get_bounds(box_id).expect("box bounds");
+    let cb = tree.get_bounds(child_id).expect("child bounds");
+
+    assert_eq!(tree.get_computed_border(box_id), Some([2.0, 3.0, 4.0, 5.0]));
+    // Auto-sized container grows by border + padding around the 80x40 child.
+    assert_eq!(bb.width, 5.0 + 10.0 + 80.0 + 10.0 + 3.0);
+    assert_eq!(bb.height, 2.0 + 10.0 + 40.0 + 10.0 + 4.0);
+    // Child sits inside border + padding.
+    assert_eq!(cb.x, bb.x + 5.0 + 10.0);
+    assert_eq!(cb.y, bb.y + 2.0 + 10.0);
+}
+
+#[test]
+fn box_sizing_border_box_vs_content_box_with_borders() {
+    let mk = |key: &'static str, sizing: crate::api::BoxSizing| {
+        View::new()
+            .key(key)
+            .style(
+                Style::new()
+                    .box_sizing(sizing)
+                    .width(100.0)
+                    .height(60.0)
+                    .padding(Space::Px(8.0))
+                    .border(4.0, Color::WHITE),
+            )
+            .child(
+                View::new()
+                    .key(format!("{key}-child"))
+                    .style(Style::new().width_percent(100.0).height_percent(100.0)),
+            )
+    };
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(400.0)
+                .height(300.0)
+                .align(crate::api::AlignItems::Start),
+        )
+        .child(mk("bb", crate::api::BoxSizing::BorderBox))
+        .child(mk("cb", crate::api::BoxSizing::ContentBox));
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+
+    let bb = tree
+        .get_bounds(tree.find_view_by_key("bb").unwrap())
+        .unwrap();
+    let bb_child = tree
+        .get_bounds(tree.find_view_by_key("bb-child").unwrap())
+        .unwrap();
+    assert_eq!((bb.width, bb.height), (100.0, 60.0));
+    assert_eq!((bb_child.width, bb_child.height), (76.0, 36.0));
+    assert_eq!((bb_child.x - bb.x, bb_child.y - bb.y), (12.0, 12.0));
+
+    let cb = tree
+        .get_bounds(tree.find_view_by_key("cb").unwrap())
+        .unwrap();
+    let cb_child = tree
+        .get_bounds(tree.find_view_by_key("cb-child").unwrap())
+        .unwrap();
+    assert_eq!((cb.width, cb.height), (124.0, 84.0));
+    assert_eq!((cb_child.width, cb_child.height), (100.0, 60.0));
+}
+
+#[test]
+fn negative_margin_child_overlaps_parent_bottom_border() {
+    let inactive = View::new()
+        .key("inactive")
+        .style(Style::new().width(60.0).height(28.0));
+    let active = View::new().key("active").style(
+        Style::new()
+            .width(60.0)
+            .height(29.0)
+            .margin_bottom(-1.0)
+            .border_top(1.0, Color::WHITE)
+            .border_left(1.0, Color::WHITE)
+            .border_right(1.0, Color::WHITE),
+    );
+    let bar = View::new()
+        .key("bar")
+        .style(
+            Style::new()
+                .row()
+                .align(crate::api::AlignItems::Stretch)
+                .border_bottom(1.0, Color::WHITE),
+        )
+        .child(active)
+        .child(inactive);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(100.0)
+                .align(crate::api::AlignItems::Start),
+        )
+        .child(bar);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 100.0).expect("layout");
+
+    let bar_b = tree
+        .get_bounds(tree.find_view_by_key("bar").unwrap())
+        .unwrap();
+    let active_b = tree
+        .get_bounds(tree.find_view_by_key("active").unwrap())
+        .unwrap();
+    let inactive_b = tree
+        .get_bounds(tree.find_view_by_key("inactive").unwrap())
+        .unwrap();
+
+    assert_eq!(bar_b.height, 29.0, "28px content + 1px bottom border");
+    assert_eq!(
+        inactive_b.y + inactive_b.height,
+        bar_b.y + bar_b.height - 1.0,
+        "inactive tab stops above the bar's bottom border"
+    );
+    assert_eq!(
+        active_b.y + active_b.height,
+        bar_b.y + bar_b.height,
+        "negative-margin active tab reaches through the bar's bottom border"
+    );
+}
+
+#[test]
+fn bordered_text_insets_include_border_and_padding() {
+    let view = View::new()
+        .key("label")
+        .text("hello")
+        .font_size(14.0)
+        .line_height(20.0)
+        .text_valign(crate::api::TextValign::Top)
+        .style(
+            Style::new()
+                .border_top(2.0, Color::WHITE)
+                .border_left(3.0, Color::WHITE)
+                .border_bottom(4.0, Color::WHITE)
+                .border_right(5.0, Color::WHITE)
+                .padding(Space::Px(6.0)),
+        );
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(100.0)
+                .align(crate::api::AlignItems::Start),
+        )
+        .child(view);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(300.0, 100.0, &mut measurer)
+        .expect("layout");
+
+    let id = tree.find_view_by_key("label").unwrap();
+    let bounds = tree.get_bounds(id).unwrap();
+    let texts = tree.generate_positioned_text(None);
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].x, bounds.x + 3.0 + 6.0);
+    assert_eq!(texts[0].y, bounds.y + 2.0 + 6.0);
+    // MockMeasurer measures "hello" at 14px as 5 * 14 * 0.6 = 42px wide, 20px tall.
+    assert_eq!(bounds.width, 42.0 + 3.0 + 5.0 + 12.0);
+    assert_eq!(bounds.height, 20.0 + 2.0 + 4.0 + 12.0);
+}
+
+#[test]
+fn overflow_hidden_clips_children_to_padding_box_inside_borders() {
+    let child = View::new().style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::BLUE),
+    );
+    let container = View::new()
+        .style(
+            Style::new()
+                .width(60.0)
+                .height(50.0)
+                .corner_radius(Radius::Px(10.0))
+                .border(3.0, Color::RED)
+                .overflow(Overflow::Hidden)
+                .background(Color::WHITE),
+        )
+        .child(child);
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .align(crate::api::AlignItems::Start),
+        )
+        .child(container);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).expect("layout");
+    let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+
+    let child_group = scene
+        .quad_groups
+        .iter()
+        .find(|g| g.quads.iter().any(|q| q.style.background == Color::BLUE))
+        .expect("child group");
+    assert_eq!(
+        child_group.clip_rect,
+        Some([3.0, 3.0, 54.0, 44.0]),
+        "overflow clip is inset by the 3px border"
+    );
+    let mask = child_group.alpha_mask.as_ref().expect("rounded alpha mask");
+    assert_eq!(mask.bounds, [3.0, 3.0, 54.0, 44.0]);
+    assert_eq!(mask.corner_radii, [7.0; 4]);
 }

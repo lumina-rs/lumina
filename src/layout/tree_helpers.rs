@@ -641,15 +641,21 @@ fn text_leaf_style(
 }
 
 /// The minimum height a view's text pins on it where its style leaves the
-/// minimum automatic: one line plus padding.
+/// minimum automatic: one line, plus padding and borders under `border-box`.
 fn text_min_height(view: &View, text_measurements: &HashMap<ViewId, TextRunSize>) -> Option<f32> {
     let line = line_height_floor(view, text_measurements)?;
     if !matches!(view.style.min_height, Dimension::Auto) {
         return None;
     }
-    let (cpt, _, cpb, _) = super::style_convert::callout_padding_offsets(&view.style);
-    let [pt, _, pb, _] = view.style.padding_px();
-    Some(line + pt + pb + cpt + cpb)
+    match view.style.box_sizing {
+        crate::api::BoxSizing::ContentBox => Some(line),
+        crate::api::BoxSizing::BorderBox => {
+            let (cpt, _, cpb, _) = super::style_convert::callout_padding_offsets(&view.style);
+            let [pt, _, pb, _] = view.style.padding_px();
+            let [bt, _, bb, _] = view.style.border_widths();
+            Some(line + pt + pb + cpt + cpb + bt + bb)
+        }
+    }
 }
 
 /// The one line a single-line or empty run holds its text box at. Wrapping
@@ -663,14 +669,19 @@ fn line_height_floor(view: &View, text_measurements: &HashMap<ViewId, TextRunSiz
 }
 
 /// Where a view's text lays out, as insets from the view's laid-out border
-/// box: its padding, or on a view with children the rectangle of its text
-/// leaf, which taffy lays out relative to the view.
+/// box: its border + padding, or on a view with children the rectangle of its
+/// text leaf, which taffy lays out relative to the view.
 pub(super) fn text_insets(
     view_layout: &taffy::Layout,
     leaf_layout: Option<&taffy::Layout>,
 ) -> taffy::Rect<f32> {
     match leaf_layout {
-        None => view_layout.padding,
+        None => taffy::Rect {
+            left: view_layout.padding.left + view_layout.border.left,
+            top: view_layout.padding.top + view_layout.border.top,
+            right: view_layout.padding.right + view_layout.border.right,
+            bottom: view_layout.padding.bottom + view_layout.border.bottom,
+        },
         Some(leaf) => taffy::Rect {
             left: leaf.location.x,
             top: leaf.location.y,

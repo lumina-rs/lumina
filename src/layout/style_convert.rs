@@ -5,7 +5,7 @@
 use taffy::prelude::*;
 
 use crate::api::{
-    AlignContent, AlignItems, DeferredShape, Dimension, Edge, FlexDirection, GridTrack,
+    AlignContent, AlignItems, BoxSizing, DeferredShape, Dimension, Edge, FlexDirection, GridTrack,
     JustifyContent, Overflow, Position, TrackBound,
 };
 
@@ -29,6 +29,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
 
     Style {
         display: convert_display(style.display),
+        box_sizing: convert_box_sizing(style.box_sizing),
         position: convert_position(style.position),
         inset: taffy::Rect {
             top: convert_inset(style.inset_top),
@@ -77,6 +78,15 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
                 left: LengthPercentage::length(left + pl),
             }
         },
+        border: {
+            let [top, right, bottom, left] = style.border_widths();
+            taffy::Rect {
+                top: LengthPercentage::length(top),
+                right: LengthPercentage::length(right),
+                bottom: LengthPercentage::length(bottom),
+                left: LengthPercentage::length(left),
+            }
+        },
         margin: taffy::Rect {
             top: LengthPercentageAuto::length(style.margin[0]),
             right: LengthPercentageAuto::length(style.margin[1]),
@@ -88,6 +98,14 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             taffy::Point { x: o, y: o }
         },
         ..Default::default()
+    }
+}
+
+/// Converts Lumina BoxSizing to Taffy BoxSizing.
+pub fn convert_box_sizing(box_sizing: BoxSizing) -> taffy::BoxSizing {
+    match box_sizing {
+        BoxSizing::BorderBox => taffy::BoxSizing::BorderBox,
+        BoxSizing::ContentBox => taffy::BoxSizing::ContentBox,
     }
 }
 
@@ -699,6 +717,26 @@ mod tests {
         assert_eq!(taffy_style.padding.right, LengthPercentage::length(4.0));
         // Bottom should include pointer height (4.0 + 8.0 = 12.0)
         assert_eq!(taffy_style.padding.bottom, LengthPercentage::length(12.0));
+    }
+
+    #[test]
+    fn borders_and_box_sizing_convert_to_taffy() {
+        let style = crate::api::Style::new()
+            .border_top(1.0, crate::api::Color::RED)
+            .border_right(2.0, crate::api::Color::TRANSPARENT)
+            .border_bottom(3.0, crate::api::Color::BLUE)
+            .border_left(-4.0, crate::api::Color::GREEN)
+            .box_sizing(BoxSizing::ContentBox);
+
+        let taffy_style = convert_style_to_taffy(&style, Overflow::Visible);
+        assert_eq!(taffy_style.box_sizing, taffy::BoxSizing::ContentBox);
+        assert_eq!(taffy_style.border.top, LengthPercentage::length(1.0));
+        assert_eq!(taffy_style.border.right, LengthPercentage::length(2.0));
+        assert_eq!(taffy_style.border.bottom, LengthPercentage::length(3.0));
+        assert_eq!(taffy_style.border.left, LengthPercentage::length(0.0));
+
+        let default_taffy = convert_style_to_taffy(&crate::api::Style::new(), Overflow::Visible);
+        assert_eq!(default_taffy.box_sizing, taffy::BoxSizing::BorderBox);
     }
 
     // ==================== Grid conversion tests ====================

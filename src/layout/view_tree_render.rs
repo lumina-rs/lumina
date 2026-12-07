@@ -944,10 +944,25 @@ pub(super) fn inject_interaction_effects(
         if !style.box_shadows.is_empty() {
             m = m.box_shadow(style.box_shadows.clone());
         }
-        if let Some((width, color)) = style.uniform_border()
+        if let Some((width, color)) = style.border_top
             && width > 0.0
         {
-            m = m.border(width, color);
+            m = m.border_top(width, color);
+        }
+        if let Some((width, color)) = style.border_right
+            && width > 0.0
+        {
+            m = m.border_right(width, color);
+        }
+        if let Some((width, color)) = style.border_bottom
+            && width > 0.0
+        {
+            m = m.border_bottom(width, color);
+        }
+        if let Some((width, color)) = style.border_left
+            && width > 0.0
+        {
+            m = m.border_left(width, color);
         }
         if style.skew_x != 0.0 {
             m = m.skew(style.skew_x, 0.0);
@@ -1309,7 +1324,7 @@ mod tests {
         let mat = style.inline_material.unwrap().build().unwrap();
 
         // Should have both the original border AND the ripple
-        assert_eq!(mat.border_width, 2.0);
+        assert_eq!(mat.border_widths, [2.0; 4]);
         assert_eq!(mat.ripple_count, 1);
     }
 

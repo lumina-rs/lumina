@@ -2930,6 +2930,19 @@ impl ViewTree {
         ])
     }
 
+    /// Gets the computed border widths `[top, right, bottom, left]` from
+    /// Taffy's layout for a view.
+    pub fn get_computed_border(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        let node_id = self.view_to_node.get(&view_id)?;
+        let layout = self.layout.get_layout(*node_id).ok()?;
+        Some([
+            layout.border.top,
+            layout.border.right,
+            layout.border.bottom,
+            layout.border.left,
+        ])
+    }
+
     /// Gets the computed margin from Taffy's layout for a view.
     pub fn get_computed_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
         let node_id = self.view_to_node.get(&view_id)?;

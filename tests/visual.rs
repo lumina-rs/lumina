@@ -198,6 +198,9 @@ mod border_coverage;
 #[path = "visual/border_gradient.rs"]
 mod border_gradient;
 
+#[path = "visual/css_borders.rs"]
+mod css_borders;
+
 #[path = "visual/shape_coverage.rs"]
 mod shape_coverage;
 

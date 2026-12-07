@@ -430,13 +430,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/backend/materials.rs`
 
 - **Value:** `64`
-- **Unit:** count (rows: 592-byte `QuadMaterial`s, and 48-byte `ShadowInstance`s)
+- **Unit:** count (rows: 656-byte `QuadMaterial`s, and 48-byte `ShadowInstance`s)
 - **Bounds:** the starting size of the material table and of the box-shadow table beside it
 - **Derived from:** any value works: `sync` reallocates either table at twice its rows before it
   uploads, in the same frame, and reports `Reallocated` so `sync_tables` rebuilds the SDF bind group
 - **Past it:** a 65th material or shadow reallocates once; nothing is dropped. A material lives
   while render calls draw it or while pinned, so the table holds one call's materials plus the
-  pinned ones. It grows to what one storage binding holds (226 thousand materials, 2.8 million
+  pinned ones. It grows to what one storage binding holds (204 thousand materials, 2.8 million
   shadows in 128 MiB); a new material past that gets `NO_ROW`, and its quad counts as
   `Dropped::TableFull`
 - **Tested by:** `animated_materials_keep_the_table_at_one_calls_rows`,

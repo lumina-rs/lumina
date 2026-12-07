@@ -88,6 +88,7 @@ pub use api::{
     AlignItems,
     BlendMode,
     BlurRamp,
+    BoxSizing,
     CALLOUT_POINTER_HEIGHT_MIN,
     CALLOUT_POINTER_WIDTH_MIN,
     CALLOUT_POSITION_MAX,

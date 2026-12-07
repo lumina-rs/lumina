@@ -351,11 +351,10 @@ fn presence_fade_flattens_behind_a_crowd_of_fades() {
     }
 }
 
-/// A card whose only border is its left edge — the edges disagree, so it is
-/// drawn as a rectangle of its own rather than the SDF annulus — inside a
-/// clipping root, the shape every app has. With `clips_inside`, the card
-/// clips a child of its own, away from the sampled pixels: a subtree holding
-/// two clips cannot flatten into one layer, so its fade premultiplies.
+/// A card whose only border is its left edge inside a clipping root, the shape
+/// every app has. With `clips_inside`, the card clips a child of its own, away
+/// from the sampled pixels: a subtree holding two clips cannot flatten into one
+/// layer, so its fade premultiplies.
 fn edge_border_scene(clips_inside: bool) -> ViewTree {
     let card = View::new().key("card").style(
         Style::new()
@@ -397,10 +396,8 @@ fn edge_border_scene(clips_inside: bool) -> ViewTree {
 /// A fading box's per-edge border fades with it on both routes: as one layer,
 /// and premultiplied when the box clips a child.
 ///
-/// In the layer, border and fill are one opaque surface, so the border pixel
-/// is `F·border + (1−F)·bg`. Premultiplied, the border draws over the faded
-/// fill: `F·border + (1−F)·(F·fill + (1−F)·bg)`. An edge drawn at full
-/// opacity over its faded copy reads as the border colour itself.
+/// Per-edge borders render in the card's own SDF pass, so border and fill are
+/// one opaque surface on both routes and the border pixel is `F·border + (1−F)·bg`.
 #[test]
 #[ignore = "requires GPU backend"]
 fn presence_fade_dims_a_per_edge_border_on_both_routes() {
@@ -447,12 +444,7 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
         let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
         for ch in 0..3 {
             let border = srgb_to_linear(border_px[ch]);
-            let beneath = if clips_inside {
-                FADE * srgb_to_linear(fill_px[ch]) + (1.0 - FADE) * bg_lin[ch]
-            } else {
-                bg_lin[ch]
-            };
-            let expected = FADE * border + (1.0 - FADE) * beneath;
+            let expected = FADE * border + (1.0 - FADE) * bg_lin[ch];
             let actual = srgb_to_linear(faded_px[ch]);
             assert!(
                 (actual - expected).abs() < 0.015,

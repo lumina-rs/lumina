@@ -716,8 +716,8 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .expect("the frame draws");
     assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 14);
 
-    // 120 borders of distinct widths: the material table's 110 rows hold the
-    // default and 109.
+    // 120 borders of distinct widths: the material table's 99 rows hold the
+    // default and 98.
     let bordered: Vec<Quad> = (0..120u32)
         .map(|i| {
             Quad::new()
@@ -733,7 +733,7 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .quads(&bordered)
         .render()
         .expect("the frame draws");
-    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 11);
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 22);
 
     // A gradient of 2100 stops, past the stop table's 2048: neither it nor
     // the material reading it has a row. A two-stop gradient beside it draws.

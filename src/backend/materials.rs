@@ -442,25 +442,32 @@ pub enum MaterialError {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct QuadMaterial {
-    // === Border (zero width = disabled) ===
+    // === Border (zero widths = disabled) ===
     // NOTE: Uses vec4 padding throughout to ensure identical layout between
     // Rust and WGSL. vec3<f32> has 16-byte alignment in WGSL but [f32; 3]
     // only has 4-byte alignment in Rust, causing size mismatches.
-    /// Border thickness in pixels. 0 = no border.
-    pub border_width: f32,
+    /// Per-edge border thicknesses `[top, right, bottom, left]` in logical
+    /// pixels. Zero on an edge = no border on that edge.
+    pub border_widths: [f32; 4],
     /// Gradient painted into the border annulus, as an index into
-    /// [`GradientBuffer`](crate::GradientBuffer). 0 = flat `border_color` only.
+    /// [`GradientBuffer`](crate::GradientBuffer). 0 = flat border colours only.
     ///
     /// The gradient spans the border box in the shape's local space and is
     /// clipped to the annulus (CSS `border-image` semantics), compositing
-    /// *over* `border_color` just as the fill gradient composites over the
-    /// background — an opaque gradient replaces the colour, a translucent one
-    /// tints it.
+    /// *over* the edge border colours just as the fill gradient composites
+    /// over the background — an opaque gradient replaces the colour, a
+    /// translucent one tints it.
     pub border_gradient_id: u32,
-    /// Padding for GPU alignment (vec4 to match WGSL).
-    pub _pad0: [f32; 2],
-    /// Border color [r, g, b, a].
-    pub border_color: [f32; 4],
+    /// Padding for GPU alignment (completes the 16-byte row).
+    pub _pad0: [u32; 3],
+    /// Top border color [r, g, b, a].
+    pub border_color_top: [f32; 4],
+    /// Right border color [r, g, b, a].
+    pub border_color_right: [f32; 4],
+    /// Bottom border color [r, g, b, a].
+    pub border_color_bottom: [f32; 4],
+    /// Left border color [r, g, b, a].
+    pub border_color_left: [f32; 4],
 
     // === Shadows (zero count = disabled) ===
     /// Index of this material's first [`ShadowInstance`] in the shadow buffer.
@@ -809,8 +816,9 @@ impl Default for QuadMaterial {
 /// + 16 (blur dispatch: algorithm/capture scale/flags/layer)
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
-/// + 16 (edge-band displacement) + 32 (colour-stage rim) = 592
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 592;
+/// + 16 (edge-band displacement) + 32 (colour-stage rim)
+/// + 64 (per-edge border widths + 4 edge colours) = 656
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 656;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -951,10 +959,13 @@ impl QuadMaterial {
     /// This is the material at index 0 in any MaterialCache. Quads with
     /// `material_id = 0` use this, meaning no material effects are applied.
     pub const DEFAULT: Self = Self {
-        border_width: 0.0,
+        border_widths: [0.0; 4],
         border_gradient_id: 0,
-        _pad0: [0.0; 2],
-        border_color: [0.0, 0.0, 0.0, 0.0],
+        _pad0: [0; 3],
+        border_color_top: [0.0, 0.0, 0.0, 0.0],
+        border_color_right: [0.0, 0.0, 0.0, 0.0],
+        border_color_bottom: [0.0, 0.0, 0.0, 0.0],
+        border_color_left: [0.0, 0.0, 0.0, 0.0],
         shadow_offset: 0,
         shadow_count: 0,
         _pad1: [0; 2],
@@ -1047,9 +1058,15 @@ impl QuadMaterial {
         backdrop_rim_fill_color: [0.0; 4],
     };
 
+    /// Returns true if any edge has a non-zero border width.
+    #[inline]
+    pub fn has_border(&self) -> bool {
+        self.border_widths.iter().any(|&w| w > 0.0)
+    }
+
     /// Returns true if this material has no effects (equivalent to DEFAULT).
     pub fn is_empty(&self) -> bool {
-        self.border_width == 0.0
+        !self.has_border()
             && self.shadow_count == 0
             && self.gradient_start[3] == 0.0
             && self.gradient_end[3] == 0.0
@@ -1072,10 +1089,19 @@ impl QuadMaterial {
         let mut hasher = crate::hash::FastHasher::default();
 
         // Hash all effect-relevant fields (skip padding)
-        self.border_width.to_bits().hash(&mut hasher);
+        for w in &self.border_widths {
+            w.to_bits().hash(&mut hasher);
+        }
         self.border_gradient_id.hash(&mut hasher);
-        for c in &self.border_color {
-            c.to_bits().hash(&mut hasher);
+        for edge in [
+            &self.border_color_top,
+            &self.border_color_right,
+            &self.border_color_bottom,
+            &self.border_color_left,
+        ] {
+            for c in edge {
+                c.to_bits().hash(&mut hasher);
+            }
         }
         // The shadow list is not part of the material: `MaterialCache` hashes
         // it beside the material, and the offset is where its shadow table
@@ -1254,15 +1280,62 @@ impl Material {
         }
     }
 
-    /// Sets the border width and color.
+    /// Sets a uniform border width and color on all four edges.
     ///
     /// # Arguments
     /// * `width` - Border thickness in pixels
     /// * `color` - Border color
     pub fn border(mut self, width: f32, color: Color) -> Self {
-        self.inner.border_width = width;
-        self.inner.border_color = color.into();
+        let c: [f32; 4] = color.into();
+        self.inner.border_widths = [width; 4];
+        self.inner.border_color_top = c;
+        self.inner.border_color_right = c;
+        self.inner.border_color_bottom = c;
+        self.inner.border_color_left = c;
         self
+    }
+
+    /// Sets the top edge border width and color.
+    pub fn border_top(mut self, width: f32, color: Color) -> Self {
+        self.inner.border_widths[0] = width;
+        self.inner.border_color_top = color.into();
+        self
+    }
+
+    /// Sets the right edge border width and color.
+    pub fn border_right(mut self, width: f32, color: Color) -> Self {
+        self.inner.border_widths[1] = width;
+        self.inner.border_color_right = color.into();
+        self
+    }
+
+    /// Sets the bottom edge border width and color.
+    pub fn border_bottom(mut self, width: f32, color: Color) -> Self {
+        self.inner.border_widths[2] = width;
+        self.inner.border_color_bottom = color.into();
+        self
+    }
+
+    /// Sets the left edge border width and color.
+    pub fn border_left(mut self, width: f32, color: Color) -> Self {
+        self.inner.border_widths[3] = width;
+        self.inner.border_color_left = color.into();
+        self
+    }
+
+    /// Returns the border widths `[top, right, bottom, left]` in logical
+    /// pixels (clamped non-negative).
+    #[inline]
+    pub fn border_widths(&self) -> [f32; 4] {
+        self.inner.border_widths.map(|w| w.max(0.0))
+    }
+
+    /// Multiplies every edge's border width by `factor`.
+    #[inline]
+    pub(crate) fn scale_borders(&mut self, factor: f32) {
+        for w in &mut self.inner.border_widths {
+            *w *= factor;
+        }
     }
 
     /// Paints the border annulus from a [`GradientBuffer`](crate::GradientBuffer)
@@ -2668,7 +2741,7 @@ mod tests {
                     "{label}"
                 );
                 assert_eq!(
-                    quad.border_width, 0.0,
+                    quad.border_widths, [0.0; 4],
                     "{label} draws its rim in the colour stage"
                 );
                 assert_eq!(
@@ -2689,9 +2762,12 @@ mod tests {
     fn test_material_builder_border() {
         let mat = Material::new().border(2.0, RED).build().unwrap();
 
-        assert_eq!(mat.border_width, 2.0);
+        assert_eq!(mat.border_widths, [2.0; 4]);
         let expected: [f32; 4] = RED.into();
-        assert_eq!(mat.border_color, expected);
+        assert_eq!(mat.border_color_top, expected);
+        assert_eq!(mat.border_color_right, expected);
+        assert_eq!(mat.border_color_bottom, expected);
+        assert_eq!(mat.border_color_left, expected);
         assert!(!mat.is_empty());
     }
 
@@ -2714,8 +2790,11 @@ mod tests {
                 .border(2.0, RED)
                 .shadow(10.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]);
         let unshadowed = Material::new().border(2.0, RED).build().expect("builds");
-        assert_eq!(shadowed.quad().border_width, unshadowed.border_width);
-        assert_eq!(shadowed.quad().border_color, unshadowed.border_color);
+        assert_eq!(shadowed.quad().border_widths, unshadowed.border_widths);
+        assert_eq!(
+            shadowed.quad().border_color_top,
+            unshadowed.border_color_top
+        );
         assert_eq!(shadowed.shadows().len(), 1);
     }
 
@@ -2808,7 +2887,7 @@ mod tests {
             .build()
             .unwrap();
 
-        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.border_widths, [1.0; 4]);
         assert_eq!(mat.backdrop_blur_enabled, 1);
         assert_eq!(mat.skew, [0.1, 0.0]);
         assert_eq!(mat.distortion, 0.05);
@@ -2883,7 +2962,7 @@ mod tests {
             "QuadMaterial size {size} is not 16-byte aligned"
         );
         // Field-by-field breakdown: QUAD_MATERIAL_WGSL_SIZE.
-        assert_eq!(size, 592, "QuadMaterial size changed unexpectedly");
+        assert_eq!(size, 656, "QuadMaterial size changed unexpectedly");
         // Also verify compile-time constant matches
         assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
     }
@@ -2899,160 +2978,163 @@ mod tests {
     fn test_quad_material_field_offsets() {
         use std::mem::offset_of;
 
-        // Row 0: border_width + border_gradient_id + _pad0 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, border_width), 0);
-        assert_eq!(offset_of!(QuadMaterial, border_gradient_id), 4);
-        assert_eq!(offset_of!(QuadMaterial, _pad0), 8);
+        // Row 0: border_widths [top, right, bottom, left] (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_widths), 0);
 
-        // Row 1: border_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, border_color), 16);
+        // Row 1: border_gradient_id + _pad0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_gradient_id), 16);
+        assert_eq!(offset_of!(QuadMaterial, _pad0), 20);
 
-        // Row 2: shadow range — shadow_offset + shadow_count + _pad1 (16 bytes).
-        // (Collapsed from the old 48-byte softness/color/offset block; every
-        // field below shifts down 32 bytes accordingly.)
-        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 32);
-        assert_eq!(offset_of!(QuadMaterial, shadow_count), 36);
-        assert_eq!(offset_of!(QuadMaterial, _pad1), 40);
+        // Rows 2-5: per-edge border colors (64 bytes)
+        assert_eq!(offset_of!(QuadMaterial, border_color_top), 32);
+        assert_eq!(offset_of!(QuadMaterial, border_color_right), 48);
+        assert_eq!(offset_of!(QuadMaterial, border_color_bottom), 64);
+        assert_eq!(offset_of!(QuadMaterial, border_color_left), 80);
 
-        // Row 3: caustic shadow mode + boosts + pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, shadow_mode), 48);
-        assert_eq!(offset_of!(QuadMaterial, shadow_saturation_boost), 52);
-        assert_eq!(offset_of!(QuadMaterial, shadow_brightness_boost), 56);
-        assert_eq!(offset_of!(QuadMaterial, _pad_shadow_mode), 60);
+        // Row 6: shadow range — shadow_offset + shadow_count + _pad1 (16 bytes).
+        assert_eq!(offset_of!(QuadMaterial, shadow_offset), 96);
+        assert_eq!(offset_of!(QuadMaterial, shadow_count), 100);
+        assert_eq!(offset_of!(QuadMaterial, _pad1), 104);
 
-        // Row 4: gradient_start (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_start), 64);
+        // Row 7: caustic shadow mode + boosts + pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, shadow_mode), 112);
+        assert_eq!(offset_of!(QuadMaterial, shadow_saturation_boost), 116);
+        assert_eq!(offset_of!(QuadMaterial, shadow_brightness_boost), 120);
+        assert_eq!(offset_of!(QuadMaterial, _pad_shadow_mode), 124);
 
-        // Row 5: gradient_end (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_end), 80);
+        // Row 8: gradient_start (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_start), 128);
 
-        // Row 6: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 96);
-        assert_eq!(offset_of!(QuadMaterial, gradient_id), 100);
-        assert_eq!(offset_of!(QuadMaterial, gradient_type), 104);
-        assert_eq!(offset_of!(QuadMaterial, _pad3), 108);
+        // Row 9: gradient_end (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_end), 144);
 
-        // Row 7: skew + distortion + _pad4 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, skew), 112);
-        assert_eq!(offset_of!(QuadMaterial, distortion), 120);
-        assert_eq!(offset_of!(QuadMaterial, _pad4), 124);
+        // Row 10: gradient_angle + gradient_id + gradient_type + _pad3 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, gradient_angle), 160);
+        assert_eq!(offset_of!(QuadMaterial, gradient_id), 164);
+        assert_eq!(offset_of!(QuadMaterial, gradient_type), 168);
+        assert_eq!(offset_of!(QuadMaterial, _pad3), 172);
 
-        // Row 8: texture_id + texture_is_template + image_fit + texture_is_render_target (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_id), 128);
-        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 132);
-        assert_eq!(offset_of!(QuadMaterial, image_fit), 136);
-        assert_eq!(offset_of!(QuadMaterial, texture_is_render_target), 140);
+        // Row 11: skew + distortion + _pad4 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, skew), 176);
+        assert_eq!(offset_of!(QuadMaterial, distortion), 184);
+        assert_eq!(offset_of!(QuadMaterial, _pad4), 188);
 
-        // Row 9: texture_blend + texture_scale + _pad6 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, texture_blend), 144);
-        assert_eq!(offset_of!(QuadMaterial, texture_scale), 148);
-        assert_eq!(offset_of!(QuadMaterial, _pad6), 156);
+        // Row 12: texture_id + texture_is_template + image_fit + texture_is_render_target (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_id), 192);
+        assert_eq!(offset_of!(QuadMaterial, texture_is_template), 196);
+        assert_eq!(offset_of!(QuadMaterial, image_fit), 200);
+        assert_eq!(offset_of!(QuadMaterial, texture_is_render_target), 204);
 
-        // Row 10: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 160);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 164);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 168);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 172);
+        // Row 13: texture_blend + texture_scale + _pad6 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, texture_blend), 208);
+        assert_eq!(offset_of!(QuadMaterial, texture_scale), 212);
+        assert_eq!(offset_of!(QuadMaterial, _pad6), 220);
 
-        // Row 11: backdrop_noise + _pad7 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 176);
-        assert_eq!(offset_of!(QuadMaterial, _pad7), 180);
+        // Row 14: backdrop_blur_enabled/radius/vibrancy/brightness (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_enabled), 224);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_blur_radius), 228);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_vibrancy), 232);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_brightness), 236);
 
-        // Row 12: backdrop_tint (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 192);
+        // Row 15: backdrop_noise + _pad7 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_noise), 240);
+        assert_eq!(offset_of!(QuadMaterial, _pad7), 244);
 
-        // Row 13: specular_intensity/power + light_position_x/y (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 208);
-        assert_eq!(offset_of!(QuadMaterial, specular_power), 212);
-        assert_eq!(offset_of!(QuadMaterial, light_position_x), 216);
-        assert_eq!(offset_of!(QuadMaterial, light_position_y), 220);
+        // Row 16: backdrop_tint (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_tint), 256);
 
-        // Row 14: surface_effect fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 224);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 228);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect), 232);
-        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 236);
+        // Row 17: specular_intensity/power + light_position_x/y (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, specular_intensity), 272);
+        assert_eq!(offset_of!(QuadMaterial, specular_power), 276);
+        assert_eq!(offset_of!(QuadMaterial, light_position_x), 280);
+        assert_eq!(offset_of!(QuadMaterial, light_position_y), 284);
 
-        // Row 15: bevel_intensity/spread + fresnel_intensity + pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, bevel_intensity), 240);
-        assert_eq!(offset_of!(QuadMaterial, bevel_spread), 244);
-        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 248);
-        assert_eq!(offset_of!(QuadMaterial, _pad_bevel_b), 252);
+        // Row 18: surface_effect fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_intensity), 288);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_chromatic), 292);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect), 296);
+        assert_eq!(offset_of!(QuadMaterial, surface_effect_speed), 300);
 
-        // Row 16: bevel_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, bevel_color), 256);
+        // Row 19: bevel_intensity/spread + fresnel_intensity + pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_intensity), 304);
+        assert_eq!(offset_of!(QuadMaterial, bevel_spread), 308);
+        assert_eq!(offset_of!(QuadMaterial, fresnel_intensity), 312);
+        assert_eq!(offset_of!(QuadMaterial, _pad_bevel_b), 316);
 
-        // Row 17: lighting_mode/strength + _pad_lighting (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 272);
-        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 276);
-        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 280);
+        // Row 20: bevel_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, bevel_color), 320);
 
-        // Row 18: corner_smoothing + _pad_corner (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 288);
-        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 292);
+        // Row 21: lighting_mode/strength + _pad_lighting (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, lighting_mode), 336);
+        assert_eq!(offset_of!(QuadMaterial, lighting_strength), 340);
+        assert_eq!(offset_of!(QuadMaterial, _pad_lighting), 344);
 
-        // Row 19: displacement fields (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 304);
-        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 308);
-        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 312);
-        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 316);
+        // Row 22: corner_smoothing + _pad_corner (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, corner_smoothing), 352);
+        assert_eq!(offset_of!(QuadMaterial, _pad_corner), 356);
 
-        // Row 20: glass fill color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 336);
+        // Row 23: displacement fields (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, displacement_shape), 368);
+        assert_eq!(offset_of!(QuadMaterial, displacement_strength), 372);
+        assert_eq!(offset_of!(QuadMaterial, displacement_ior), 376);
+        assert_eq!(offset_of!(QuadMaterial, displacement_edge_strength), 380);
 
-        // Row 21: backdrop effect strength (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_effect), 352);
+        // Row 25: glass fill color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_glass_fill_color), 400);
 
-        // Row 22: ripple_count + _pad (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_count), 368);
-        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 372);
+        // Row 26: backdrop effect strength (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_effect), 416);
 
-        // Row 23: ripple_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_color), 384);
+        // Row 27: ripple_count + _pad (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_count), 432);
+        assert_eq!(offset_of!(QuadMaterial, _pad_ripple_count), 436);
 
-        // Row 24: ripple_0 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_0), 400);
+        // Row 28: ripple_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_color), 448);
 
-        // Row 25: ripple_1 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_1), 416);
+        // Row 29: ripple_0 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_0), 464);
 
-        // Row 26: ripple_2 (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, ripple_2), 432);
+        // Row 30: ripple_1 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_1), 480);
 
-        // Row 27: reveal (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal), 448);
+        // Row 31: ripple_2 (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, ripple_2), 496);
 
-        // Row 28: reveal_color (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, reveal_color), 464);
+        // Row 32: reveal (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal), 512);
 
-        // Row 29: backdrop_algorithm + backdrop_capture_scale + flags + layer (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 480);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_capture_scale), 484);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 488);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 492);
+        // Row 33: reveal_color (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, reveal_color), 528);
 
-        // Row 30: backdrop_solid_fallback (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_solid_fallback), 496);
+        // Row 34: backdrop_algorithm + backdrop_capture_scale + flags + layer (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_algorithm), 544);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_capture_scale), 548);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_flags), 552);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_layer), 556);
 
-        // Row 31: adaptive vibrancy scalars (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, adaptive_sample_radius), 512);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_vibrancy_boost), 516);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_border_blend), 520);
-        assert_eq!(offset_of!(QuadMaterial, adaptive_temporal_blend), 524);
+        // Row 35: backdrop_solid_fallback (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_solid_fallback), 560);
 
-        // Row 32: adaptive_blend_mode + _pad_backdrop_ext (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 528);
-        assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 532);
+        // Row 36: adaptive vibrancy scalars (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, adaptive_sample_radius), 576);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_vibrancy_boost), 580);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_border_blend), 584);
+        assert_eq!(offset_of!(QuadMaterial, adaptive_temporal_blend), 588);
 
-        // Row 33: backdrop_ramp (16 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 544);
+        // Row 37: adaptive_blend_mode + _pad_backdrop_ext (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, adaptive_blend_mode), 592);
+        assert_eq!(offset_of!(QuadMaterial, _pad_backdrop_ext), 596);
 
-        // Rows 34-35: colour-stage rim (32 bytes)
-        assert_eq!(offset_of!(QuadMaterial, backdrop_rim), 560);
-        assert_eq!(offset_of!(QuadMaterial, backdrop_rim_fill_color), 576);
+        // Row 38: backdrop_ramp (16 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_ramp), 608);
 
-        // Final size check (37 rows × 16 bytes = 592 bytes)
-        assert_eq!(std::mem::size_of::<QuadMaterial>(), 592);
+        // Rows 39-40: colour-stage rim (32 bytes)
+        assert_eq!(offset_of!(QuadMaterial, backdrop_rim), 624);
+        assert_eq!(offset_of!(QuadMaterial, backdrop_rim_fill_color), 640);
+
+        // Final size check (41 rows × 16 bytes = 656 bytes)
+        assert_eq!(std::mem::size_of::<QuadMaterial>(), 656);
     }
 
     fn cache_on(
@@ -3154,16 +3236,18 @@ mod tests {
         );
     }
 
-    /// On a device whose buffers stop at 64 KiB the material table holds 110
-    /// rows of 592 bytes and the shadow table 1365 shadows; a material past
+    /// On a device whose buffers stop at 64 KiB the material table holds 99
+    /// rows of 656 bytes and the shadow table 1365 shadows; a material past
     /// either, or reading a gradient that had no row, gets no row.
     #[test]
     fn materials_past_what_the_device_binds_have_no_row() {
         let (ctx, mut cache) =
             cache_on(crate::HeadlessConfig::new(16, 16).max_buffer_size(64 * 1024));
-        let held: Vec<u32> = (0..109).map(|n| cache.intern(bordered(n))).collect();
+        let slots = (64 * 1024 / std::mem::size_of::<QuadMaterial>() - 1) as u32;
+        assert_eq!(slots, 98);
+        let held: Vec<u32> = (0..slots).map(|n| cache.intern(bordered(n))).collect();
         assert!(held.iter().all(|&id| id != crate::backend::NO_ROW));
-        assert_eq!(cache.intern(bordered(109)), crate::backend::NO_ROW);
+        assert_eq!(cache.intern(bordered(slots)), crate::backend::NO_ROW);
         assert_eq!(
             cache.intern(bordered(5)),
             held[5],
@@ -3201,7 +3285,7 @@ mod tests {
             "a unique row is not interned"
         );
         assert!(cache.update(id, bordered(7).build().expect("no shadows")));
-        assert_eq!(cache.get(id).map(|m| m.border_width), Some(1.07));
+        assert_eq!(cache.get(id).map(|m| m.border_widths[0]), Some(1.07));
         cache.end_render_call([]);
         assert!(cache.get(id).is_some(), "pinned");
         assert!(!cache.update(9999, QuadMaterial::DEFAULT));
@@ -3285,7 +3369,7 @@ mod tests {
         assert_eq!(mat.surface_effect_intensity, 0.08);
         assert_eq!(mat.bevel_intensity, 0.25);
         assert_eq!(mat.lighting_mode, LightingMode::Cursor as u32);
-        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.border_widths, [1.0; 4]);
     }
 
     #[test]
@@ -3450,7 +3534,7 @@ mod tests {
         assert_eq!(mat.corner_smoothing, 0.6);
         assert_eq!(mat.specular_intensity, 0.3);
         assert_eq!(mat.fresnel_intensity, 0.4);
-        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.border_widths, [1.0; 4]);
     }
 
     #[test]
@@ -3564,7 +3648,7 @@ mod tests {
         let mat = builder.box_shadow(Vec::new()).build().unwrap();
 
         // The QuadMaterial-backed effects coexist.
-        assert_eq!(mat.border_width, 1.0);
+        assert_eq!(mat.border_widths, [1.0; 4]);
         assert_eq!(mat.ripple_count, 1);
         assert_eq!(mat.reveal[2], 0.5);
     }
@@ -3626,7 +3710,7 @@ mod tests {
         assert_eq!(built.lighting_mode, LightingMode::Cursor as u32);
         assert!(built.specular_intensity > 0.0);
         // …and a thin light edge.
-        assert_eq!(built.border_width, 1.0);
+        assert_eq!(built.border_widths, [1.0; 4]);
     }
 
     #[test]

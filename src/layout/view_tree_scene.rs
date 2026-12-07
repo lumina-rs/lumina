@@ -1027,9 +1027,10 @@ fn generate_clipped_scene_recursive(
         .pos
         .child_camera(&effective_style, x, y, width, height, combined_scale);
 
-    // Opacity + corner radii
+    // Opacity, borders, outline, corner radii
     effective_style.opacity *= opacity_mult;
     scale_outline(&mut effective_style, combined_scale);
+    effective_style.scale_borders(combined_scale);
     effective_style.scale_corner_radii(combined_scale);
 
     // Rounded clips and alpha masks pair these radii with the scaled
@@ -1038,6 +1039,22 @@ fn generate_clipped_scene_recursive(
     // same box the quad fill is normalized against in `Quad::to_instance`.
     let clip_corner_radii =
         crate::math::normalize_corner_radii(effective_style.corner_radii_px(), width, height);
+
+    // CSS overflow clips children to the padding box (inside borders), with
+    // inner corner radii shrunk by the adjacent border widths.
+    let [bt, br, bb, bl] = effective_style.border_widths();
+    let padding_box = [
+        x + bl,
+        y + bt,
+        (width - bl - br).max(0.0),
+        (height - bt - bb).max(0.0),
+    ];
+    let padding_corner_radii = [
+        (clip_corner_radii[0] - bl.max(bt)).max(0.0),
+        (clip_corner_radii[1] - br.max(bt)).max(0.0),
+        (clip_corner_radii[2] - br.max(bb)).max(0.0),
+        (clip_corner_radii[3] - bl.max(bb)).max(0.0),
+    ];
 
     let effective_z = parent_z + effective_style.z_index;
 
@@ -1082,15 +1099,13 @@ fn generate_clipped_scene_recursive(
     // the style holds the fill as it draws and before the main quad takes it.
     let paper = super::paper::paper_over(&effective_style, paper_beneath);
 
-    let mut main_quad = Quad {
+    let main_quad = Quad {
         position: [x, y, effective_z],
         size: [width, height],
         style: effective_style,
         render_layer: Default::default(),
         camera,
     };
-    // Before the outline clone, which would otherwise carry the edges too.
-    let edge_quads = main_quad.take_edge_borders(accumulated_scale);
     // Emitted whether or not the element paints: an outline on an invisible
     // element is legal, as in CSS, and how hit areas get debugged.
     let outline_quad = main_quad.outline_clone();
@@ -1105,18 +1120,6 @@ fn generate_clipped_scene_recursive(
             main_quad,
             current_scroll_key.map(String::from),
         ));
-
-        for quad in edge_quads {
-            quads.push((
-                quad.position[2],
-                current_clip,
-                current_clip_shapes.to_vec(),
-                current_alpha_mask.cloned(),
-                effective_filter.cloned(),
-                quad,
-                current_scroll_key.map(String::from),
-            ));
-        }
     }
 
     if let Some(outline_quad) = outline_quad {
@@ -1337,7 +1340,7 @@ fn generate_clipped_scene_recursive(
             scroll_containers.push(ScrollContainerInfo {
                 key: key_str.clone(),
                 bounds: [x, y, width, height],
-                clip: intersect_clip_rects(current_clip, [x, y, width, height]),
+                clip: intersect_clip_rects(current_clip, padding_box),
                 offset: tree
                     .get_scroll_offset_interpolated(view.id(), alpha)
                     .unwrap_or((0.0, 0.0)),
@@ -1354,7 +1357,7 @@ fn generate_clipped_scene_recursive(
             // container loses its blit on exactly the frames that take
             // the direct walk.
             if cached_scroll_keys.contains(&key_str) {
-                let inner_clip = Some(intersect_clip_rects(current_clip, [x, y, width, height]));
+                let inner_clip = Some(intersect_clip_rects(current_clip, padding_box));
                 let inner_scale = accumulated_scale * view.style.subtree_scale;
                 let (inner_x, inner_y) = tree
                     .get_scroll_offset_interpolated(view.id(), alpha)
@@ -1416,8 +1419,7 @@ fn generate_clipped_scene_recursive(
     let child_clip = if let Some([l, t, r, b]) = cached_container_overscan_margins {
         Some([x - l, y - t, width + l + r, height + t + b])
     } else if !ctx.flat && view.style.overflow.clips() {
-        let view_bounds = [x, y, width, height];
-        Some(intersect_clip_rects(current_clip, view_bounds))
+        Some(intersect_clip_rects(current_clip, padding_box))
     } else {
         current_clip
     };
@@ -1457,12 +1459,12 @@ fn generate_clipped_scene_recursive(
         child_alpha_mask_owned.as_ref()
     } else if view.style.clip_shape.is_none()
         && view.style.overflow.clips()
-        && clip_corner_radii.iter().any(|&r| r > 0.0)
+        && padding_corner_radii.iter().any(|&r| r > 0.0)
     {
         child_alpha_mask_owned = Some(AlphaMaskRegion {
             shape: Shape::RoundedRect,
-            bounds: [x, y, width, height],
-            corner_radii: clip_corner_radii,
+            bounds: padding_box,
+            corner_radii: padding_corner_radii,
             feather: 0.0,
         });
         child_alpha_mask_owned.as_ref()

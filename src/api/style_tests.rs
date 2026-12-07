@@ -1502,9 +1502,34 @@ fn layout_hash_corner_radii_does_not_change_hash() {
 
 #[test]
 fn layout_hash_border_color_does_not_change_hash() {
-    let base = Style::new();
-    let modified = Style::new().border(1.0, crate::api::Color::RED);
+    let base = Style::new().border(1.0, crate::api::Color::RED);
+    let modified = Style::new().border(1.0, crate::api::Color::BLUE);
     assert_eq!(base.layout_hash(), modified.layout_hash());
+}
+
+#[test]
+fn layout_hash_border_width_changes_hash() {
+    let none = Style::new();
+    let uniform = Style::new().border(1.0, crate::api::Color::RED);
+    let thicker = Style::new().border(2.0, crate::api::Color::RED);
+    let left_only = Style::new().border_left(2.0, crate::api::Color::RED);
+    assert_ne!(none.layout_hash(), uniform.layout_hash());
+    assert_ne!(uniform.layout_hash(), thicker.layout_hash());
+    assert_ne!(none.layout_hash(), left_only.layout_hash());
+}
+
+#[test]
+fn layout_hash_box_sizing_changes_hash() {
+    let border_box = Style::new().box_sizing(crate::api::BoxSizing::BorderBox);
+    let content_box = Style::new().box_sizing(crate::api::BoxSizing::ContentBox);
+    assert_ne!(border_box.layout_hash(), content_box.layout_hash());
+}
+
+#[test]
+fn layout_hash_inline_material_border_width_changes_hash() {
+    let a = Style::new().with_material(crate::Material::new().border(1.0, crate::api::Color::RED));
+    let b = Style::new().with_material(crate::Material::new().border(2.0, crate::api::Color::RED));
+    assert_ne!(a.layout_hash(), b.layout_hash());
 }
 
 #[test]

@@ -352,6 +352,21 @@ pub enum Position {
     Absolute,
 }
 
+/// How an element's declared `width` and `height` are measured (CSS `box-sizing`).
+///
+/// Defaults to [`BorderBox`](Self::BorderBox), matching Taffy and modern CSS
+/// resets: explicit dimensions include padding and borders, so a 40×40 button
+/// with a 1 px border stays 40×40 while its content box shrinks to 38×38.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxSizing {
+    /// Declared `width` and `height` include padding and border (default).
+    #[default]
+    BorderBox,
+    /// Declared `width` and `height` size the content box alone; padding and
+    /// border are added outside it.
+    ContentBox,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

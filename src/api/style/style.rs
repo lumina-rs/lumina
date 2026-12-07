@@ -7,8 +7,8 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignContent, AlignItems, Dimension, Display, FlexDirection, ImageFit, JustifyContent,
-    Overflow, Position, TextureId,
+    AlignContent, AlignItems, BoxSizing, Dimension, Display, FlexDirection, ImageFit,
+    JustifyContent, Overflow, Position, TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
@@ -42,6 +42,9 @@ pub struct Style {
     pub max_width: Dimension,
     /// Maximum height.
     pub max_height: Dimension,
+    /// How `width` and `height` are measured relative to padding and border
+    /// (CSS `box-sizing`). Defaults to [`BoxSizing::BorderBox`].
+    pub box_sizing: BoxSizing,
     /// Layout algorithm for children: flexbox (default) or CSS Grid.
     ///
     /// Grid container builders ([`grid_columns`](Self::grid_columns) and
@@ -202,14 +205,10 @@ pub struct Style {
     /// Gradient painted into the border annulus (CSS `border-image`).
     ///
     /// Spans the border box in the shape's local space and is clipped to the
-    /// border band, compositing over the border colour — an opaque gradient
-    /// replaces it, a translucent one tints it. Registered with the
-    /// `GradientBuffer` at quad conversion, like
+    /// border band, compositing over the edge border colours — an opaque
+    /// gradient replaces them, a translucent one tints them. Registered with
+    /// the `GradientBuffer` at quad conversion, like
     /// [`inline_gradient`](Self::inline_gradient).
-    ///
-    /// Requires a uniform border: with mismatched per-edge widths the border
-    /// is drawn as four flat rectangles and there is no annulus to clip to,
-    /// so the gradient is ignored.
     pub border_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
     /// CSS `box-shadow` list: stacked outer and inset shadows, in paint order.
     /// Empty = no shadow.
@@ -603,6 +602,7 @@ impl Style {
             min_height: Dimension::Auto,
             max_width: Dimension::Auto,
             max_height: Dimension::Auto,
+            box_sizing: BoxSizing::BorderBox,
             display: Display::Flex,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
@@ -782,6 +782,14 @@ impl Style {
     #[inline]
     pub const fn height_percent(mut self, percent: f32) -> Self {
         self.height = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets how `width` and `height` are measured relative to padding and
+    /// borders (CSS `box-sizing`). Defaults to [`BoxSizing::BorderBox`].
+    #[inline]
+    pub const fn box_sizing(mut self, box_sizing: BoxSizing) -> Self {
+        self.box_sizing = box_sizing;
         self
     }
 
@@ -1541,6 +1549,51 @@ impl Style {
         self
     }
 
+    /// Returns the layout border widths `[top, right, bottom, left]` in logical
+    /// pixels (clamped non-negative).
+    ///
+    /// Follows the same precedence as quad lowering: if an
+    /// [`inline_material`](Self::inline_material) is attached, its border
+    /// widths govern both layout and paint; otherwise the per-edge style
+    /// fields do. A border with a transparent colour (such as
+    /// `border_gradient` or a placeholder `border(1.0, Color::TRANSPARENT)`)
+    /// still reserves its width in layout, matching CSS.
+    #[inline]
+    pub fn border_widths(&self) -> [f32; 4] {
+        if let Some(ref mat) = self.inline_material {
+            return mat.border_widths();
+        }
+        [
+            self.border_top.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_right.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_bottom.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_left.map_or(0.0, |(w, _)| w.max(0.0)),
+        ]
+    }
+
+    /// Multiplies every declared border width by `factor`, matching a
+    /// paint-time scale transform (`subtree_scale` / `RenderTransform`).
+    #[inline]
+    pub(crate) fn scale_borders(&mut self, factor: f32) {
+        if (factor - 1.0).abs() < 1e-6 {
+            return;
+        }
+        for (w, _) in [
+            &mut self.border_top,
+            &mut self.border_right,
+            &mut self.border_bottom,
+            &mut self.border_left,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *w *= factor;
+        }
+        if let Some(ref mut mat) = self.inline_material {
+            mat.scale_borders(factor);
+        }
+    }
+
     /// Returns true if any edge has a visible border.
     #[inline]
     pub fn has_visible_border(&self) -> bool {
@@ -1576,7 +1629,7 @@ impl Style {
     }
 
     /// Returns the uniform border `(width, color)` if all four edges are
-    /// identical, for use with the efficient SDF rendering path.
+    /// identical.
     #[inline]
     pub fn uniform_border(&self) -> Option<(f32, Color)> {
         let t = self.border_top?;
@@ -1588,13 +1641,6 @@ impl Style {
         } else {
             None
         }
-    }
-
-    /// Whether the border is drawn as per-edge rectangles rather than the SDF
-    /// annulus: some edge is visible and the edges are not all the same.
-    #[inline]
-    pub fn has_edge_borders(&self) -> bool {
-        self.uniform_border().is_none() && self.has_visible_border()
     }
 
     #[inline]
@@ -3324,12 +3370,16 @@ impl Style {
         self.grid_column.layout_hash(&mut hasher);
         self.grid_row.layout_hash(&mut hasher);
 
-        // Spacing
+        // Spacing & box model
+        discriminant(&self.box_sizing).hash(&mut hasher);
         for &m in &self.margin {
             m.to_bits().hash(&mut hasher);
         }
         for p in self.padding_px() {
             p.to_bits().hash(&mut hasher);
+        }
+        for b in self.border_widths() {
+            b.to_bits().hash(&mut hasher);
         }
 
         // Position + insets

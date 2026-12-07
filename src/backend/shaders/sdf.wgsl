@@ -23,11 +23,15 @@ struct VertexInput {
 // - vec2<f32> has 8-byte alignment in WGSL but [f32; 2] has 4-byte in Rust
 // Using only f32 and vec4 ensures identical memory layout in both languages.
 struct QuadMaterial {
-    // Border (zero width = disabled)
-    border_width: f32,
-    border_gradient_id: u32,  // 0 = flat border_color, >0 = index into `gradients`
-    _pad0b: f32, _pad0c: f32,
-    border_color: vec4<f32>,
+    // Border (zero widths = disabled)
+    // border_widths = [top, right, bottom, left] in logical px.
+    border_widths: vec4<f32>,
+    border_gradient_id: u32,  // 0 = flat edge colours, >0 = index into `gradients`
+    _pad0a: u32, _pad0b: u32, _pad0c: u32,
+    border_color_top: vec4<f32>,
+    border_color_right: vec4<f32>,
+    border_color_bottom: vec4<f32>,
+    border_color_left: vec4<f32>,
 
     // Shadows (zero count = disabled): [shadow_offset, shadow_offset+count)
     // is this material's slice of the `shadows` storage buffer (binding 4).
@@ -1631,6 +1635,196 @@ fn shape_coverage(probe: ShapeProbe, inset: f32) -> f32 {
     return covered / f32(COVERAGE_CELL_COUNT);
 }
 
+// Signed distance to one unbounded rounded-corner region with possibly
+// elliptical inner radii (rx, ry), following CSS Backgrounds & Borders §5.3:
+// if either inner radius is zero, the inner corner is sharp.
+fn sd_elliptical_corner(
+    p_inner: vec2<f32>,
+    inner_half: vec2<f32>,
+    corner_sign: vec2<f32>,
+    rx: f32,
+    ry: f32,
+) -> f32 {
+    let e = corner_sign * p_inner - inner_half;
+    if rx <= 0.0 || ry <= 0.0 {
+        return min(max(e.x, e.y), 0.0) + length(max(e, vec2<f32>(0.0)));
+    }
+    let q = e + vec2<f32>(rx, ry);
+    if q.x <= 0.0 || q.y <= 0.0 {
+        return max(e.x, e.y);
+    }
+    if abs(rx - ry) < 1e-4 {
+        return length(q) - rx;
+    }
+    // Gradient-normalized implicit ellipse SDF: exact zero level set and unit
+    // gradient on the boundary; clamping against max(e.x, e.y) removes
+    // deep-interior underestimate near the ellipse center.
+    let inv_r = vec2<f32>(1.0 / rx, 1.0 / ry);
+    let qr = q * inv_r;
+    let k0 = length(qr);
+    let k1 = length(qr * inv_r);
+    let d_ell = select(-min(rx, ry), k0 * (k0 - 1.0) / k1, k1 > 1e-6);
+    return max(max(e.x, e.y), d_ell);
+}
+
+// Signed distance to the inner padding box inside per-edge border widths
+// `bw = [top, right, bottom, left]` on a rounded rectangle.
+fn sd_inner_border_box(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    bw: vec4<f32>,
+    corner_smoothing: f32,
+) -> f32 {
+    let inner_center = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
+    let inner_half = vec2<f32>(
+        half_size.x - (bw.w + bw.y) * 0.5,
+        half_size.y - (bw.x + bw.z) * 0.5,
+    );
+    let p_in = p - inner_center;
+
+    let rx_tl = max(radii.x - bw.w, 0.0);
+    let ry_tl = max(radii.x - bw.x, 0.0);
+    let rx_tr = max(radii.y - bw.y, 0.0);
+    let ry_tr = max(radii.y - bw.x, 0.0);
+    let rx_br = max(radii.z - bw.y, 0.0);
+    let ry_br = max(radii.z - bw.z, 0.0);
+    let rx_bl = max(radii.w - bw.w, 0.0);
+    let ry_bl = max(radii.w - bw.z, 0.0);
+
+    let max_in_r = max(max(rx_tl, rx_tr), max(rx_br, rx_bl));
+    if corner_smoothing > 0.001
+        && max_in_r <= min(inner_half.x, inner_half.y)
+        && abs(rx_tl - ry_tl) < 1e-4
+        && abs(rx_tr - ry_tr) < 1e-4
+        && abs(rx_br - ry_br) < 1e-4
+        && abs(rx_bl - ry_bl) < 1e-4
+    {
+        return sd_rounded_box_smooth(
+            p_in,
+            inner_half,
+            vec4<f32>(rx_tl, rx_tr, rx_br, rx_bl),
+            corner_smoothing,
+        );
+    }
+
+    let d_tl = sd_elliptical_corner(p_in, inner_half, vec2<f32>(-1.0, -1.0), rx_tl, ry_tl);
+    let d_tr = sd_elliptical_corner(p_in, inner_half, vec2<f32>(1.0, -1.0), rx_tr, ry_tr);
+    let d_br = sd_elliptical_corner(p_in, inner_half, vec2<f32>(1.0, 1.0), rx_br, ry_br);
+    let d_bl = sd_elliptical_corner(p_in, inner_half, vec2<f32>(-1.0, 1.0), rx_bl, ry_bl);
+    return max(max(d_tl, d_tr), max(d_br, d_bl));
+}
+
+// Fraction of this pixel covered by the padding box inside per-edge borders.
+fn inner_border_coverage(probe: ShapeProbe, bw: vec4<f32>, inner_px: f32) -> f32 {
+    if (bw.w + bw.y) >= 2.0 * probe.half_size.x || (bw.x + bw.z) >= 2.0 * probe.half_size.y {
+        return 0.0;
+    }
+    let d0 = sd_inner_border_box(
+        probe.p, probe.half_size, probe.radii, bw, probe.corner_smoothing
+    );
+    if !coverage_needs_grid(d0, inner_px) {
+        return coverage_single(d0, inner_px);
+    }
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let off = coverage_cell_offset(i);
+        let sp = probe.p + off.x * probe.px_dx + off.y * probe.px_dy;
+        let d = sd_inner_border_box(
+            sp, probe.half_size, probe.radii, bw, probe.corner_smoothing
+        );
+        covered = covered + coverage_cell_area(d, inner_px);
+    }
+    return covered / f32(COVERAGE_CELL_COUNT);
+}
+
+// Edge colour at `p` inside a per-edge border annulus (CSS Backgrounds &
+// Borders §5.5): adjacent edges join along the line from the outer corner to
+// the inner padding-box corner, antialiased over `px`.
+fn per_edge_border_color(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    bw: vec4<f32>,
+    ct: vec4<f32>,
+    cr: vec4<f32>,
+    cb: vec4<f32>,
+    cl: vec4<f32>,
+    px: f32,
+) -> vec4<f32> {
+    let d_t = p.y + half_size.y;
+    let d_r = half_size.x - p.x;
+    let d_b = half_size.y - p.y;
+    let d_l = p.x + half_size.x;
+
+    var w_v: f32 = 0.0;
+    var d_v: f32 = 0.0;
+    var c_v: vec4<f32> = vec4<f32>(0.0);
+    if bw.x > 0.0 && bw.z > 0.0 {
+        let seam_y = (d_t * bw.z - d_b * bw.x) / (bw.x + bw.z);
+        let mix_b = clamp(0.5 + seam_y / px, 0.0, 1.0);
+        let ct_pm = vec4<f32>(ct.rgb * ct.a, ct.a);
+        let cb_pm = vec4<f32>(cb.rgb * cb.a, cb.a);
+        let mv = mix(ct_pm, cb_pm, mix_b);
+        c_v = vec4<f32>(mv.rgb / max(mv.a, 1e-6), mv.a);
+        if seam_y <= 0.0 {
+            w_v = bw.x;
+            d_v = d_t;
+        } else {
+            w_v = bw.z;
+            d_v = d_b;
+        }
+    } else if bw.x > 0.0 {
+        w_v = bw.x;
+        d_v = d_t;
+        c_v = ct;
+    } else if bw.z > 0.0 {
+        w_v = bw.z;
+        d_v = d_b;
+        c_v = cb;
+    }
+
+    var w_h: f32 = 0.0;
+    var d_h: f32 = 0.0;
+    var c_h: vec4<f32> = vec4<f32>(0.0);
+    if bw.w > 0.0 && bw.y > 0.0 {
+        let seam_x = (d_l * bw.y - d_r * bw.w) / (bw.w + bw.y);
+        let mix_r = clamp(0.5 + seam_x / px, 0.0, 1.0);
+        let cl_pm = vec4<f32>(cl.rgb * cl.a, cl.a);
+        let cr_pm = vec4<f32>(cr.rgb * cr.a, cr.a);
+        let mh = mix(cl_pm, cr_pm, mix_r);
+        c_h = vec4<f32>(mh.rgb / max(mh.a, 1e-6), mh.a);
+        if seam_x <= 0.0 {
+            w_h = bw.w;
+            d_h = d_l;
+        } else {
+            w_h = bw.y;
+            d_h = d_r;
+        }
+    } else if bw.w > 0.0 {
+        w_h = bw.w;
+        d_h = d_l;
+        c_h = cl;
+    } else if bw.y > 0.0 {
+        w_h = bw.y;
+        d_h = d_r;
+        c_h = cr;
+    }
+
+    if w_v <= 0.0 {
+        return c_h;
+    }
+    if w_h <= 0.0 {
+        return c_v;
+    }
+
+    let miter_dist = (w_h * d_v - w_v * d_h) / length(vec2<f32>(w_h, w_v));
+    let mix_h = clamp(0.5 + miter_dist / px, 0.0, 1.0);
+    let cv_pm = vec4<f32>(c_v.rgb * c_v.a, c_v.a);
+    let ch_pm = vec4<f32>(c_h.rgb * c_h.a, c_h.a);
+    let mixed = mix(cv_pm, ch_pm, mix_h);
+    return vec4<f32>(mixed.rgb / max(mixed.a, 1e-6), mixed.a);
+}
+
 // ============================================================================
 // Gradient Utilities
 // ============================================================================
@@ -2231,7 +2425,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // these axes land at the right sub-pixel positions.
     let px_dx = dpdx(skewed_pos);
     let px_dy = dpdy(skewed_pos);
-    let aa_iso = coverage_footprint(dpdx(dist), dpdy(dist), px_dx, px_dy);
+    let spans = pixel_spans(px_dx, px_dy);
+    let aa_iso = clamp(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5 * spans.x, spans.y);
 
     let probe = ShapeProbe(
         skewed_pos,
@@ -2308,8 +2503,9 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // snapper bug. `border_width` is logical; the shape SDF, like every
     // instance length, is in device pixels, so the width stays in device
     // pixels once converted.
-    let dev_bw = mat.border_width * frame.scale;
-    let bw = select(dev_bw, round(dev_bw), dev_bw >= 1.0);
+    let dev_bw = max(mat.border_widths, vec4<f32>(0.0)) * frame.scale;
+    let bw = select(dev_bw, round(dev_bw), dev_bw >= vec4<f32>(1.0));
+    let uniform_bw = (bw.x == bw.y) && (bw.y == bw.z) && (bw.z == bw.w);
 
     // The shape's coverage is a conserved partition: the border annulus takes
     // `shape_alpha - fill_cov` and the fill takes `fill_cov`, so the two never
@@ -2322,7 +2518,15 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // and evaluating the probe's derivatives in uniform control flow is what
     // keeps them valid for the lanes that survive.
     let shape_alpha = shape_coverage(probe, 0.0);
-    let fill_cov = shape_coverage(probe, bw);
+    var fill_cov: f32;
+    if uniform_bw {
+        fill_cov = shape_coverage(probe, bw.x);
+    } else if in.shape_type == SHAPE_ROUNDED_RECT {
+        fill_cov = min(inner_border_coverage(probe, bw, spans.y), shape_alpha);
+    } else {
+        let max_bw = max(max(bw.x, bw.y), max(bw.z, bw.w));
+        fill_cov = shape_coverage(probe, max_bw);
+    }
 
     // =====================================================================
     // Interior Fill Elision
@@ -2501,7 +2705,24 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // the annulus by that same coverage (CSS border-image), compositing over
     // border_color exactly as the fill gradient composites over the background.
     let border_alpha = shape_alpha - fill_cov;
-    var border_paint = mat.border_color;
+    var border_paint = mat.border_color_top;
+    if border_alpha > 0.0 {
+        let uniform_color = all(mat.border_color_top == mat.border_color_right)
+            && all(mat.border_color_right == mat.border_color_bottom)
+            && all(mat.border_color_bottom == mat.border_color_left);
+        if !uniform_color {
+            border_paint = per_edge_border_color(
+                skewed_pos,
+                half_size,
+                bw,
+                mat.border_color_top,
+                mat.border_color_right,
+                mat.border_color_bottom,
+                mat.border_color_left,
+                spans.y,
+            );
+        }
+    }
     if mat.border_gradient_id > 0u {
         let border_grad = gradients[mat.border_gradient_id];
         border_paint = blend_over(
@@ -2519,18 +2740,30 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     result = blend_over(result, final_color);
 
     // -------------------------------------------------------------------------
-    // 4b. Inset box-shadows: painted over the fill, clipped to inside the shape.
+    // 4b. Inset box-shadows: cast from the padding edge (inside borders) and
+    //     clipped to the padding box (`fill_cov`), per CSS §6.2.
     //
     // The shadow shows wherever the (spread-shrunk, offset, blurred) inner
-    // silhouette does NOT cover — i.e. (1 - inner_coverage) masked to inside the
-    // shape. First-listed paints on top, so the range is walked in reverse.
+    // silhouette does NOT cover — i.e. (1 - inner_coverage) masked by
+    // `fill_cov`. First-listed paints on top, so the range is walked in reverse.
     // -------------------------------------------------------------------------
+    let pad_center = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
+    let pad_half = max(
+        vec2<f32>(half_size.x - (bw.w + bw.y) * 0.5, half_size.y - (bw.x + bw.z) * 0.5),
+        vec2<f32>(0.0),
+    );
+    let pad_radii = vec4<f32>(
+        max(radii.x - max(bw.w, bw.x), 0.0),
+        max(radii.y - max(bw.y, bw.x), 0.0),
+        max(radii.z - max(bw.y, bw.z), 0.0),
+        max(radii.w - max(bw.w, bw.z), 0.0),
+    );
     for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
         let s = device_shadow(shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)], frame.scale);
         if (s.inset == 0u) {
             continue;
         }
-        var shadow_pos = in.local_pos - vec2<f32>(s.offset_x, s.offset_y);
+        var shadow_pos = in.local_pos - pad_center - vec2<f32>(s.offset_x, s.offset_y);
         if (mat.skew_x != 0.0 || mat.skew_y != 0.0) {
             shadow_pos = vec2<f32>(
                 shadow_pos.x - mat.skew_x * shadow_pos.y,
@@ -2538,18 +2771,18 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             );
         }
         // Inset spread shrinks the silhouette before blurring.
-        let hs = max(half_size - vec2<f32>(s.spread), vec2<f32>(0.0));
+        let hs = max(pad_half - vec2<f32>(s.spread), vec2<f32>(0.0));
         var inner_cov: f32;
         if (in.shape_type == SHAPE_ROUNDED_RECT) {
-            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, -s.spread));
+            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(pad_radii, -s.spread));
         } else {
             let sd = calculate_shape_sdf(
-                shadow_pos, hs, max(radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
+                shadow_pos, hs, max(pad_radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
                 in.shape_type, in.polygon_id, in.vertex_count, mat.corner_smoothing
             );
             inner_cov = gaussian_coverage(sd, s.sigma);
         }
-        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * shape_alpha);
+        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * fill_cov);
         result = blend_over(result, src);
     }
 
