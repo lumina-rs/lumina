@@ -598,6 +598,12 @@ impl Quad {
             if self.style.advanced_gradient_id > 0 {
                 // Advanced gradient from gradient buffer
                 mat = mat.advanced_gradient(self.style.advanced_gradient_id);
+            } else if self.style.gradient_conic {
+                mat = mat.conic_gradient(
+                    self.style.gradient_start,
+                    self.style.gradient_end,
+                    self.style.gradient_angle.to_degrees(),
+                );
             } else {
                 // Simple 2-color gradient
                 mat = mat.gradient(

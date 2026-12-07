@@ -319,7 +319,9 @@ fn border_gradients_paint_and_compose_on_rings() {
         );
 
         let fill = linear_rgb(background);
-        let ring_colour = |u: f32, v: f32| gradient_over(&gradient, fill, conic_t(&gradient, u, v));
+        let ring_size = [ring.width, ring.height];
+        let ring_colour =
+            |u: f32, v: f32| gradient_over(&gradient, fill, conic_t(&gradient, u, v, ring_size));
         frame.assert_stores(ROUNDING, "a conic border gradient over a fill", |x, y| {
             ring.predict(x, y, fill, ring_colour)
         });
@@ -404,7 +406,11 @@ fn border_gradients_paint_and_compose_on_rings() {
             let on_ring = [20, 99].contains(&y) || [20, 179].contains(&x);
             Some(if on_ring {
                 let (u, v) = ring.uv(x, y);
-                gradient_over(&gradient, [0.0; 3], conic_t(&gradient, u, v))
+                gradient_over(
+                    &gradient,
+                    [0.0; 3],
+                    conic_t(&gradient, u, v, [ring.width, ring.height]),
+                )
             } else {
                 [0.0; 3]
             })
@@ -426,7 +432,11 @@ fn border_gradients_paint_and_compose_on_rings() {
 
         frame.assert_stores(ROUNDING, "a hexagon's border gradient", |x, y| {
             ring.predict(x, y, [0.0; 3], |u, v| {
-                gradient_over(&gradient, [0.0; 3], conic_t(&gradient, u, v))
+                gradient_over(
+                    &gradient,
+                    [0.0; 3],
+                    conic_t(&gradient, u, v, [ring.width, ring.height]),
+                )
             })
         });
     }

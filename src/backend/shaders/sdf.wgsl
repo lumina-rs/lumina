@@ -1829,20 +1829,17 @@ fn per_edge_border_color(
 // Gradient Utilities
 // ============================================================================
 
-// Compute gradient interpolation factor based on angle
-fn compute_gradient_t(local_uv: vec2<f32>, angle: f32) -> f32 {
-    // angle=0 is left-to-right, angle=PI/2 is top-to-bottom
-    let direction = vec2<f32>(cos(angle), sin(angle));
-    // Map local_uv from [-0.5, 0.5] to [0, 1] range
-    let normalized_uv = local_uv + vec2<f32>(0.5);
-    return clamp(dot(normalized_uv, direction), 0.0, 1.0);
+// Compute linear gradient interpolation factor using the CSS gradient line
+// measured in physical pixels: passes through the box center at t = 0.5 and
+// spans from the starting corner (t = 0) to the opposite corner (t = 1).
+fn compute_gradient_t(local_pos: vec2<f32>, size: vec2<f32>, angle: f32) -> f32 {
+    return clamp(gradient_compute_linear_t(local_pos, size, angle), 0.0, 1.0);
 }
 
-fn compute_conic_gradient_t(local_uv: vec2<f32>, start_angle: f32) -> f32 {
-    // atan2(x, -y) gives clockwise angle from top (12 o'clock) in [-PI, PI]
-    let angle = atan2(local_uv.x, -local_uv.y);
-    // Offset by start_angle, normalize to [0, 1]
-    let TAU = 6.283185307;
+fn compute_conic_gradient_t(local_pos: vec2<f32>, start_angle: f32) -> f32 {
+    // atan2(x, -y) gives clockwise angle from top (12 o'clock) in [-PI, PI],
+    // measured in physical pixels so angles are true on screen for non-square boxes.
+    let angle = atan2(local_pos.x, -local_pos.y);
     return fract((angle - start_angle) / TAU + 0.5);
 }
 
@@ -1911,11 +1908,13 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(srgb_high, srgb_low, c <= cutoff);
 }
 
-// Compute t for linear gradient based on angle
-fn gradient_compute_linear_t(local_uv: vec2<f32>, angle: f32) -> f32 {
+// CSS gradient line in physical pixels: direction (cos, sin) through the box
+// center (t = 0.5) with length |W*cos| + |H*sin| so opposite corners sit at
+// t = 0 and t = 1 at every angle.
+fn gradient_compute_linear_t(local_pos: vec2<f32>, size: vec2<f32>, angle: f32) -> f32 {
     let direction = vec2<f32>(cos(angle), sin(angle));
-    let normalized_uv = local_uv + vec2<f32>(0.5);
-    return dot(normalized_uv, direction);
+    let line_len = max(abs(size.x * direction.x) + abs(size.y * direction.y), 0.0001);
+    return dot(local_pos, direction) / line_len + 0.5;
 }
 
 // Compute t for radial gradient from center
@@ -1925,19 +1924,17 @@ fn gradient_compute_radial_t(local_uv: vec2<f32>, center: vec2<f32>, radius: vec
     return length(delta);
 }
 
-// Compute t for conic gradient around center
-fn gradient_compute_conic_t(local_uv: vec2<f32>, center: vec2<f32>, start_angle: f32) -> f32 {
-    let normalized_uv = local_uv + vec2<f32>(0.5);
-    let delta = normalized_uv - center;
-
-    var angle = atan2(delta.y, delta.x) - start_angle;
-    angle = angle / TAU;
-
-    if angle < 0.0 {
-        angle = angle + 1.0;
-    }
-
-    return angle;
+// Compute t for conic gradient around center in physical pixels so spokes keep
+// their true angle on non-square boxes; `center` is box-normalised in [0, 1].
+fn gradient_compute_conic_t(
+    local_pos: vec2<f32>,
+    size: vec2<f32>,
+    center: vec2<f32>,
+    start_angle: f32,
+) -> f32 {
+    let delta = local_pos - (center - vec2<f32>(0.5)) * size;
+    let angle = atan2(delta.y, delta.x) - start_angle;
+    return fract(angle / TAU);
 }
 
 // Apply tile mode to t value
@@ -2045,16 +2042,16 @@ fn gradient_evaluate(grad: GradientRecord, local_pos: vec2<f32>, size: vec2<f32>
         let period_px = grad.params0.y;
         if period_px > 0.0 {
             // Pixel-period tiling: the stops span `period_px` logical px
-            // along the axis instead of the box's projection, so the
-            // pattern keeps its size on any box. local_pos/size are in
-            // physical px, so logical lengths scale by frame.scale.
+            // along the gradient line measured from its starting corner
+            // (-line_len/2), so the pattern keeps its size on any box and
+            // starts at 0 for every angle (including 180°/270°).
             let dir = vec2<f32>(cos(angle), sin(angle));
-            let corner_pos = local_pos + size * 0.5;
-            let t_px = dot(corner_pos, dir);
+            let line_len = abs(size.x * dir.x) + abs(size.y * dir.y);
+            let t_px = dot(local_pos, dir) + line_len * 0.5;
             let phase_px = grad.params0.z;
             t = (t_px - phase_px * frame.scale) / (period_px * frame.scale);
         } else {
-            t = gradient_compute_linear_t(local_uv, angle);
+            t = gradient_compute_linear_t(local_pos, size, angle);
         }
     } else if grad.gradient_type == GRADIENT_RADIAL {
         let center = grad.params0.xy;
@@ -2063,7 +2060,7 @@ fn gradient_evaluate(grad: GradientRecord, local_pos: vec2<f32>, size: vec2<f32>
     } else { // GRADIENT_CONIC
         let center = grad.params0.xy;
         let start_angle = grad.params0.z;
-        t = gradient_compute_conic_t(local_uv, center, start_angle);
+        t = gradient_compute_conic_t(local_pos, size, center, start_angle);
     }
 
     return gradient_sample(grad, t);
@@ -2482,12 +2479,11 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
         fill_color = blend_over(fill_color, gradient_color);
     } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
-        let local_uv = in.local_pos / in.size;
         var grad_t: f32;
         if mat.gradient_type > 0.5 {
-            grad_t = compute_conic_gradient_t(local_uv, mat.gradient_angle);
+            grad_t = compute_conic_gradient_t(in.local_pos, mat.gradient_angle);
         } else {
-            grad_t = compute_gradient_t(local_uv, mat.gradient_angle);
+            grad_t = compute_gradient_t(in.local_pos, in.size, mat.gradient_angle);
         }
         let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
         fill_color = blend_over(fill_color, gradient_color);

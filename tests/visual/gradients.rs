@@ -12,7 +12,7 @@
 use crate::common::GradientTestHarness;
 use crate::common::area::CLEAR_OF_EDGE;
 use crate::common::frame::{Frame, over};
-use crate::common::gradient::{conic_t, radial_t, sample};
+use crate::common::gradient::{conic_t, linear_t, radial_t, sample};
 use crate::common::rounded_rect::RoundedRect;
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
@@ -107,7 +107,8 @@ fn core_gradients_and_tile_modes() {
         });
     }
 
-    // 2. At 45° the ramp runs down and to the right.
+    // 2. At 45° the ramp runs along CSS's screen-space gradient line across
+    // the non-square 300 × 200 card, corner to corner.
     {
         let gradient = Gradient::linear(45.0)
             .stop(Color::srgb(1.0, 0.6, 0.2), 0.0)
@@ -116,52 +117,8 @@ fn core_gradients_and_tile_modes() {
         let frame = draw(&mut harness, &[(STANDARD, &gradient)]);
         frame.capture("gradients/linear_diagonal");
 
-        let card = STANDARD;
-        let inside = |x: u32, y: u32| card.distance(x, y) < -CLEAR_OF_EDGE;
-        // Red and green fall from the first stop to the last, blue rises.
-        let falls = [true, true, false];
-        let steps: [(u32, u32); 2] = [(1, 0), (0, 1)];
-        for (x, y) in frame.coordinates() {
-            for (dx, dy) in steps {
-                let (nx, ny) = (x + dx, y + dy);
-                if !inside(x, y) || !inside(nx, ny) {
-                    continue;
-                }
-                let (here, next) = (frame.at(x, y), frame.at(nx, ny));
-                for (c, falls) in falls.iter().enumerate() {
-                    let (from, to) = if *falls {
-                        (here[c], next[c])
-                    } else {
-                        (next[c], here[c])
-                    };
-                    assert!(
-                        to <= from,
-                        "a 45° gradient moves every channel one way: channel {c} goes from \
-                         {here:?} at ({x}, {y}) to {next:?} at ({nx}, {ny})"
-                    );
-                }
-            }
-        }
-
-        // Seven pixels in from each corner's arc, within a tenth of the ramp of
-        // its stop.
-        let [first, last] = [0.0, 1.0].map(|t| sample(&gradient, t));
-        let near = |x: u32, y: u32, stop: [f32; 4], other: [f32; 4], which: &str| {
-            let got = frame.linear(x, y);
-            for c in 0..3 {
-                let reach = (got[c] - stop[c]).abs() / (other[c] - stop[c]).abs();
-                assert!(
-                    reach < 0.1,
-                    "the {which} corner of a 45° gradient holds that stop's colour: \
-                     ({x}, {y}) stores {got:?}, {reach:.2} of the way to the other stop"
-                );
-            }
-        };
-        near(61, 61, first, last, "top-left");
-        near(338, 238, last, first, "bottom-right");
-
-        assert_paints(&frame, &[STANDARD], "outside a 45° gradient", |_, _, _| {
-            None
+        assert_paints(&frame, &[STANDARD], "a 45° gradient", |_, u, v| {
+            Some(sample(&gradient, linear_t(&gradient, u, v, [300.0, 200.0])))
         });
     }
 
@@ -277,7 +234,7 @@ fn core_gradients_and_tile_modes() {
         frame.capture("gradients/conic_color_wheel");
 
         assert_paints(&frame, &[WHEEL], "a conic colour wheel", |_, u, v| {
-            Some(sample(&gradient, conic_t(&gradient, u, v)))
+            Some(sample(&gradient, conic_t(&gradient, u, v, [300.0, 300.0])))
         });
     }
 
@@ -294,7 +251,7 @@ fn core_gradients_and_tile_modes() {
         frame.capture("gradients/conic_gauge");
 
         assert_paints(&frame, &[WHEEL], "a conic gauge", |_, u, v| {
-            let t = conic_t(&gradient, u, v);
+            let t = conic_t(&gradient, u, v, [300.0, 300.0]);
             (!at_a_seam(t, 1.0)).then(|| sample(&gradient, t))
         });
     }
@@ -343,55 +300,183 @@ fn at_a_seam(t: f32, period: f32) -> bool {
     (cycles - cycles.round()).abs() < 1e-3
 }
 
-/// A linear gradient runs from the corner its angle points away from to the
-/// corner it points toward: through the box's centre at the stops' midpoint,
-/// with `t` the projection on its direction, scaled so the two corners land on
-/// 0 and 1 (CSS's gradient line). Drawn on square boxes, where that is also
-/// the box-normalised diagonal, so the contract holds however the angle is
-/// finally measured on boxes that are not square.
-///
-/// Fails today: `gradient_compute_linear_t` (sdf.wgsl) projects the
-/// box-normalised position measured from the top-left corner without
-/// rescaling, so a 45° gradient reaches its last stop 71% of the way along
-/// and any angle past 90° clamps most of the box to its first stop (180°,
-/// documented right to left, paints the first stop everywhere).
+/// A linear gradient runs along CSS's screen-space gradient line through the
+/// box's centre at `t = 0.5`, scaled so opposite corners land on `0` and `1`
+/// at every angle — on square boxes, on non-square boxes, and identically
+/// through the simple 2-colour `Style::gradient` path. Conic gradients also
+/// measure angles in screen space and wrap start angles past ±180°.
 #[test]
-#[should_panic(expected = "run corner to corner across their box")]
 #[ignore = "requires GPU backend"]
 fn linear_gradients_run_corner_to_corner_at_every_angle() {
-    const SIDE: f32 = 64.0;
-    const PITCH: f32 = 72.0;
-    let angles = [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
-    let cards: Vec<RoundedRect> = (0..angles.len())
-        .map(|i| {
-            let (column, row) = ((i % 4) as f32, (i / 4) as f32);
-            RoundedRect::uniform([8.0 + column * PITCH, 8.0 + row * PITCH, SIDE, SIDE], 0.0)
-        })
-        .collect();
-    let gradients: Vec<GradientDefinition> = angles
-        .iter()
-        .map(|&angle| {
-            Gradient::linear(angle)
-                .stop(Color::rgb(255, 0, 0), 0.0)
-                .stop(Color::rgb(0, 0, 255), 1.0)
-                .build()
-        })
-        .collect();
-    let scene: Vec<(RoundedRect, &GradientDefinition)> =
-        cards.iter().copied().zip(&gradients).collect();
-    let frame = draw(&mut harness(296, 152), &scene);
-    frame.capture("gradients/linear_angles");
+    use lumina::api::{Quad, Style};
 
-    assert_paints(
-        &frame,
-        &cards,
-        "linear gradients at every angle run corner to corner across their box",
-        |i, u, v| {
-            let (sin, cos) = angles[i].to_radians().sin_cos();
-            let t = ((u - 0.5) * cos + (v - 0.5) * sin) / (cos.abs() + sin.abs()) + 0.5;
-            Some(sample(&gradients[i], t))
-        },
-    );
+    // 1. Square boxes at all eight 45° compass bearings.
+    {
+        const SIDE: f32 = 64.0;
+        const PITCH: f32 = 72.0;
+        let angles = [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+        let cards: Vec<RoundedRect> = (0..angles.len())
+            .map(|i| {
+                let (column, row) = ((i % 4) as f32, (i / 4) as f32);
+                RoundedRect::uniform([8.0 + column * PITCH, 8.0 + row * PITCH, SIDE, SIDE], 0.0)
+            })
+            .collect();
+        let gradients: Vec<GradientDefinition> = angles
+            .iter()
+            .map(|&angle| {
+                Gradient::linear(angle)
+                    .stop(Color::rgb(255, 0, 0), 0.0)
+                    .stop(Color::rgb(0, 0, 255), 1.0)
+                    .build()
+            })
+            .collect();
+        let scene: Vec<(RoundedRect, &GradientDefinition)> =
+            cards.iter().copied().zip(&gradients).collect();
+        let frame = draw(&mut harness(296, 152), &scene);
+        frame.capture("gradients/linear_angles");
+
+        assert_paints(
+            &frame,
+            &cards,
+            "linear gradients at every angle run corner to corner across their box",
+            |i, u, v| {
+                Some(sample(
+                    &gradients[i],
+                    linear_t(&gradients[i], u, v, [SIDE, SIDE]),
+                ))
+            },
+        );
+    }
+
+    // 2. Non-square 80 × 36 boxes across all eight angles, verifying true
+    // screen-space orientation on both the multi-stop and simple 2-colour paths.
+    {
+        const BOX_W: f32 = 80.0;
+        const BOX_H: f32 = 36.0;
+        let angles = [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+        let cards: Vec<RoundedRect> = (0..angles.len())
+            .map(|i| {
+                let (column, row) = ((i % 4) as f32, (i / 4) as f32);
+                RoundedRect::uniform([8.0 + column * 88.0, 8.0 + row * 44.0, BOX_W, BOX_H], 0.0)
+            })
+            .collect();
+        let gradients: Vec<GradientDefinition> = angles
+            .iter()
+            .map(|&angle| {
+                Gradient::linear(angle)
+                    .stop(Color::rgb(255, 0, 0), 0.0)
+                    .stop(Color::rgb(0, 0, 255), 1.0)
+                    .build()
+            })
+            .collect();
+        let mut h = harness(360, 100);
+        let scene: Vec<(RoundedRect, &GradientDefinition)> =
+            cards.iter().copied().zip(&gradients).collect();
+        let multi = draw(&mut h, &scene);
+        assert_paints(
+            &multi,
+            &cards,
+            "non-square multi-stop linear gradients follow CSS's screen-space gradient line",
+            |i, u, v| {
+                Some(sample(
+                    &gradients[i],
+                    linear_t(&gradients[i], u, v, [BOX_W, BOX_H]),
+                ))
+            },
+        );
+
+        // Simple 2-colour Style::gradient path must match the multi-stop path.
+        let simple_quads: Vec<QuadInstance> = cards
+            .iter()
+            .zip(&angles)
+            .map(|(card, &angle)| {
+                let [x, y, w, h_px] = card.rect;
+                Quad::new()
+                    .at(x, y)
+                    .size(w, h_px)
+                    .with_style(
+                        Style::new()
+                            .gradient(Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
+                            .gradient_angle_degrees(angle),
+                    )
+                    .to_instance(h.context.compositor_mut())
+            })
+            .collect();
+        h.context
+            .render(&simple_quads, wgpu::Color::WHITE)
+            .expect("simple linear frame renders");
+        let simple = Frame::new(h.context.read_pixels().expect("read pixels"), 360, 100);
+        assert_paints(
+            &simple,
+            &cards,
+            "simple 2-colour linear gradients match CSS's screen-space gradient line",
+            |i, u, v| {
+                Some(sample(
+                    &gradients[i],
+                    linear_t(&gradients[i], u, v, [BOX_W, BOX_H]),
+                ))
+            },
+        );
+    }
+
+    // 3. Conic gradients on a non-square 240 × 100 box use screen-space angles
+    // and wrap start angles past ±180° (270° and -270°), on both the
+    // multi-stop and simple 2-colour conic paths.
+    {
+        const CARD: RoundedRect = RoundedRect::uniform([20.0, 20.0, 240.0, 100.0], 0.0);
+        let mut h = harness(280, 140);
+        for start_deg in [270.0f32, -270.0] {
+            let gradient = Gradient::conic()
+                .center(0.5, 0.5)
+                .start_angle(start_deg)
+                .stop(Color::rgb(255, 0, 0), 0.0)
+                .stop(Color::rgb(0, 255, 0), 0.5)
+                .stop(Color::rgb(0, 0, 255), 1.0)
+                .build();
+            let frame = draw(&mut h, &[(CARD, &gradient)]);
+            assert_paints(
+                &frame,
+                &[CARD],
+                "non-square conic gradient uses screen-space angles and wraps start_angle",
+                |_, u, v| {
+                    let t = conic_t(&gradient, u, v, [240.0, 100.0]);
+                    (!at_a_seam(t, 1.0)).then(|| sample(&gradient, t))
+                },
+            );
+        }
+
+        // Simple 2-colour conic path (starts at 6 o'clock when angle = 0)
+        // matches its promoted multi-stop equivalent on a non-square box.
+        let promoted = Gradient::conic()
+            .center(0.5, 0.5)
+            .start_angle(90.0 + 30.0)
+            .stop(Color::rgb(255, 0, 0), 0.0)
+            .stop(Color::rgb(0, 0, 255), 1.0)
+            .build();
+        let [x, y, w, h_px] = CARD.rect;
+        let simple_quad = Quad::new()
+            .at(x, y)
+            .size(w, h_px)
+            .with_style(
+                Style::new()
+                    .conic_gradient(Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
+                    .gradient_angle_degrees(30.0),
+            )
+            .to_instance(h.context.compositor_mut());
+        h.context
+            .render(&[simple_quad], wgpu::Color::WHITE)
+            .expect("simple conic frame renders");
+        let simple = Frame::new(h.context.read_pixels().expect("read pixels"), 280, 140);
+        assert_paints(
+            &simple,
+            &[CARD],
+            "simple 2-colour conic gradient uses screen-space angles",
+            |_, u, v| {
+                let t = conic_t(&promoted, u, v, [240.0, 100.0]);
+                (!at_a_seam(t, 1.0)).then(|| sample(&promoted, t))
+            },
+        );
+    }
 }
 
 // =============================================================================
@@ -862,5 +947,50 @@ fn pixel_period_tiling() {
         let pixels = harness.context.read_pixels().expect("read pixels");
 
         assert_pinstripe_bands(&pixels, W, 60, 16, 128, 8, true);
+    }
+
+    // 5. `period_px` at 180° (right to left) starts at the right edge instead
+    // of clamping the whole box to the first stop.
+    {
+        harness.context.compositor_mut().set_scale_factor(1.0);
+        let gradient = Gradient::linear(180.0)
+            .stop(Color::srgb(0.0, 0.0, 0.0), 0.0)
+            .stop(Color::srgb(1.0, 1.0, 1.0), 1.0)
+            .period_px(16.0)
+            .build();
+        let grad_id = harness.add_gradient(gradient);
+        let mat_id = harness.add_material(grad_id);
+
+        let quads = [QuadInstance::new()
+            .at(20.0, 20.0)
+            .size(64.0, 40.0)
+            .material(mat_id)];
+
+        harness
+            .context
+            .render(&quads, STRIPE_TEST_CLEAR)
+            .expect("frame renders");
+        let pixels = harness.context.read_pixels().expect("read pixels");
+
+        let lum_at = |x_local: u32| {
+            let px = pixel_at(&pixels, 20 + x_local, 40, W).expect("pixel in bounds");
+            pixel_luminance(px)
+        };
+        // Near the right edge (within the first 16 px from x_local=64): ramps black→white leftward.
+        let near_right = lum_at(61);
+        let mid_ramp = lum_at(55);
+        assert!(
+            near_right < mid_ramp && mid_ramp < 0.9,
+            "180° period_px ramp must brighten leftward from the right edge: \
+             near_right={near_right:.3}, mid_ramp={mid_ramp:.3}"
+        );
+        // Past one 16 px period from the right edge (x_local < 48): clamped to white.
+        for x_local in 2..46 {
+            let lum = lum_at(x_local);
+            assert!(
+                lum > 0.95,
+                "180° period_px column {x_local} past one period should hold white, got {lum:.3}"
+            );
+        }
     }
 }

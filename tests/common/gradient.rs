@@ -8,6 +8,21 @@
 
 use lumina::backend::gradients::{ColorSpace, GradientDefinition, GradientTile, GradientType};
 
+/// The `t` a linear gradient puts at `(u, v)` on a box of `size` `[width, height]`:
+/// CSS's screen-space gradient line through the box centre (`t = 0.5`) along
+/// `(cos(angle), sin(angle))`, scaled by `|W·cos| + |H·sin|` so the starting
+/// and ending corners land at `0` and `1`.
+pub fn linear_t(gradient: &GradientDefinition, u: f32, v: f32, size: [f32; 2]) -> f32 {
+    assert_eq!(gradient.gradient_type, GradientType::Linear);
+    let angle = gradient.params0[0];
+    let (sin, cos) = angle.sin_cos();
+    let [w, h] = size;
+    let dx = (u - 0.5) * w;
+    let dy = (v - 0.5) * h;
+    let line_len = (w * cos).abs() + (h * sin).abs();
+    (dx * cos + dy * sin) / line_len.max(0.0001) + 0.5
+}
+
 /// The `t` a radial gradient puts at `(u, v)`: the distance from its centre in
 /// units of its radii, so `t = 1` is the ellipse the radii describe.
 pub fn radial_t(gradient: &GradientDefinition, u: f32, v: f32) -> f32 {
@@ -16,16 +31,15 @@ pub fn radial_t(gradient: &GradientDefinition, u: f32, v: f32) -> f32 {
     ((u - cx) / rx).hypot((v - cy) / ry)
 }
 
-/// The `t` a conic gradient puts at `(u, v)`: the angle clockwise from its
-/// start angle (measured from 3 o'clock, y pointing down) as a fraction of a
-/// turn, in `[0, 1)`. The angle is taken in box-normalised space, where the
-/// centre is given, so on a box that is not square it is not the angle on
-/// screen.
-pub fn conic_t(gradient: &GradientDefinition, u: f32, v: f32) -> f32 {
+/// The `t` a conic gradient puts at `(u, v)` on a box of `size` `[width, height]`:
+/// the angle clockwise on screen from its start angle (measured from 3 o'clock,
+/// y pointing down) as a fraction of a turn, in `[0, 1)`.
+pub fn conic_t(gradient: &GradientDefinition, u: f32, v: f32, size: [f32; 2]) -> f32 {
     assert_eq!(gradient.gradient_type, GradientType::Conic);
     let [cx, cy, start, _] = gradient.params0;
+    let [w, h] = size;
     let tau = std::f32::consts::TAU;
-    ((v - cy).atan2(u - cx) - start).rem_euclid(tau) / tau
+    (((v - cy) * h).atan2((u - cx) * w) - start).rem_euclid(tau) / tau
 }
 
 /// The colour `gradient` paints at `t`, after its tile mode: straight alpha
