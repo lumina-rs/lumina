@@ -118,6 +118,8 @@ impl InterpolatedOffset {
 pub(super) struct CachedTextMeasurement {
     /// The text content that was measured.
     pub text: String,
+    /// Styled spans that were measured (empty for uniform plain text).
+    pub spans: Vec<crate::api::StyledSpan>,
     /// Font size used for measurement.
     pub font_size: f32,
     /// Line height used for measurement.
@@ -128,6 +130,10 @@ pub(super) struct CachedTextMeasurement {
     pub font_weight: Option<u16>,
     /// Font family used for measurement.
     pub font_family: Option<String>,
+    /// Font style used for measurement.
+    pub font_style: Option<crate::api::FontStyle>,
+    /// OpenType font features used for measurement.
+    pub font_features: Option<crate::api::FontFeatures>,
     /// The measured result: (width, height).
     pub size: (f32, f32),
     /// The run's size at zero width (its longest word), measured for
@@ -146,21 +152,28 @@ pub(super) struct TextRunSize {
 
 impl CachedTextMeasurement {
     /// Returns true if the cached measurement inputs match the given parameters.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn matches(
         &self,
         text: &str,
+        spans: &[crate::api::StyledSpan],
         font_size: f32,
         line_height: f32,
         letter_spacing: f32,
         font_weight: Option<u16>,
         font_family: Option<&str>,
+        font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
     ) -> bool {
         self.text == text
+            && self.spans == spans
             && (self.font_size - font_size).abs() < f32::EPSILON
             && (self.line_height - line_height).abs() < f32::EPSILON
             && (self.letter_spacing - letter_spacing).abs() < f32::EPSILON
             && self.font_weight == font_weight
             && self.font_family.as_deref() == font_family
+            && self.font_style == font_style
+            && self.font_features.as_ref() == font_features
     }
 }
 
@@ -1709,22 +1722,13 @@ impl ViewTree {
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
         if let Some(root) = self.root_node {
-            self.layout.compute_with_measure(
+            self.layout.compute_with_text_measurer(
                 root,
                 Size {
                     width: AvailableSpace::Definite(width),
                     height: AvailableSpace::Definite(height),
                 },
-                |text, font_size, line_height, max_width, font_weight, font_family| {
-                    text_measurer.measure_text(
-                        text,
-                        font_size,
-                        line_height,
-                        max_width,
-                        font_weight,
-                        font_family,
-                    )
-                },
+                text_measurer,
             )?;
         }
         self.refresh_wrapped_text_measurements(text_measurer);

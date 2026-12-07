@@ -50,6 +50,7 @@ use crate::text::TextStyle;
 pub struct TextBuilder<'c> {
     compositor: &'c mut Compositor,
     content: String,
+    spans: Vec<crate::api::StyledSpan>,
     position: [f32; 2],
     z_index: f32,
     font_size: f32,
@@ -77,6 +78,7 @@ impl<'c> TextBuilder<'c> {
         Self {
             compositor,
             content,
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 0.0,
             font_size: 16.0,
@@ -573,6 +575,14 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets per-range styled spans over UTF-8 byte ranges of the text.
+    #[inline]
+    #[must_use]
+    pub fn spans(mut self, spans: impl IntoIterator<Item = crate::api::StyledSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
+        self
+    }
+
     /// Sets the render layer for this text.
     ///
     /// Controls when this text is rendered relative to other content:
@@ -606,6 +616,7 @@ impl<'c> TextBuilder<'c> {
         }
         self.compositor.state.queued_text.push(QueuedText {
             content: self.content,
+            spans: self.spans,
             position: self.position,
             z_index: self.z_index,
             font_size: self.font_size,

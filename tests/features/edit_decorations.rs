@@ -32,6 +32,7 @@ fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
     PositionedText {
         view_id: dummy_view_id(),
         text: text.to_string(),
+        spans: Vec::new(),
         x: 20.0,
         y: 30.0,
         z_index: 1.0,

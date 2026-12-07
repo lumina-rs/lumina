@@ -760,6 +760,10 @@ pub struct PositionedText {
     pub view_id: ViewId,
     /// The text string to render
     pub text: String,
+    /// Per-range style overrides over UTF-8 byte ranges of [`text`](Self::text).
+    ///
+    /// Empty for uniform plain text.
+    pub spans: Vec<crate::api::StyledSpan>,
     /// X position in logical pixels
     pub x: f32,
     /// Y position in logical pixels
@@ -1314,6 +1318,7 @@ mod tests {
         let text = PositionedText {
             view_id: ViewId(1),
             text: "Hello".to_string(),
+            spans: Vec::new(),
             x: 10.0,
             y: 20.0,
             z_index: 0.0,

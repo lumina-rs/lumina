@@ -48,6 +48,7 @@ fn isolation_text_only_no_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
+            spans: Vec::new(),
             x: 50.0,
             y: 50.0,
             z_index: 10.0,
@@ -80,6 +81,7 @@ fn isolation_text_only_no_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
+            spans: Vec::new(),
             x: 150.0,
             y: 120.0,
             z_index: 100.0,
@@ -112,6 +114,7 @@ fn isolation_text_only_no_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
+            spans: Vec::new(),
             x: 250.0,
             y: 200.0,
             z_index: 300.0,
@@ -187,6 +190,7 @@ fn isolation_text_with_one_quad() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
+            spans: Vec::new(),
             x: 50.0,
             y: 50.0,
             z_index: 10.0,
@@ -219,6 +223,7 @@ fn isolation_text_with_one_quad() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
+            spans: Vec::new(),
             x: 150.0,
             y: 120.0,
             z_index: 100.0,
@@ -251,6 +256,7 @@ fn isolation_text_with_one_quad() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
+            spans: Vec::new(),
             x: 250.0,
             y: 200.0,
             z_index: 300.0,
@@ -335,6 +341,7 @@ fn isolation_text_with_three_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 1".to_string(),
+            spans: Vec::new(),
             x: 50.0,
             y: 50.0,
             z_index: 10.0,
@@ -367,6 +374,7 @@ fn isolation_text_with_three_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 2".to_string(),
+            spans: Vec::new(),
             x: 150.0,
             y: 120.0,
             z_index: 100.0,
@@ -399,6 +407,7 @@ fn isolation_text_with_three_quads() {
         PositionedText {
             view_id: dummy_view_id(),
             text: "Layer 3".to_string(),
+            spans: Vec::new(),
             x: 250.0,
             y: 200.0,
             z_index: 300.0,

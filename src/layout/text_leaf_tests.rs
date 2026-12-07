@@ -366,3 +366,75 @@ fn patching_a_child_keeps_its_parents_text_leaf() {
     assert_eq!(bounds(&tree, label_id).width, TEXT_WIDTH + 40.0);
     assert_eq!(bounds(&tree, child_id).x, TEXT_WIDTH);
 }
+
+#[test]
+fn hash_view_visual_changes_when_spans_change() {
+    use crate::api::{Color, StyledSpan};
+    use std::hash::Hasher;
+
+    let hash_of = |view: &View| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        hash_view_visual(view, &mut h);
+        h.finish()
+    };
+
+    let plain = View::new().key("rich").text("Hello world");
+    let red = View::new()
+        .key("rich")
+        .text("Hello world")
+        .text_spans([StyledSpan::color(0..5, Color::srgb(1.0, 0.0, 0.0))]);
+    let blue = View::new()
+        .key("rich")
+        .text("Hello world")
+        .text_spans([StyledSpan::color(0..5, Color::srgb(0.0, 0.0, 1.0))]);
+
+    assert_ne!(
+        hash_of(&plain),
+        hash_of(&red),
+        "adding styled spans must change visual hash"
+    );
+    assert_ne!(
+        hash_of(&red),
+        hash_of(&blue),
+        "changing span color must change visual hash"
+    );
+}
+
+#[test]
+fn rich_text_view_propagates_scaled_and_faded_spans() {
+    use crate::api::{Color, RichText, SpanStyle, TextSpan};
+
+    let rich = RichText::new().text("Base ").push(
+        TextSpan::new("Accent").style(
+            SpanStyle::new()
+                .font_size(24.0)
+                .letter_spacing(2.0)
+                .color(Color::srgba(1.0, 0.0, 0.0, 1.0))
+                .background(Color::srgba(0.0, 1.0, 0.0, 0.8))
+                .underline_color(Color::srgba(0.0, 0.0, 1.0, 0.6))
+                .strikethrough_color(Color::srgba(1.0, 1.0, 0.0, 0.4)),
+        ),
+    );
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(100.0).subtree_opacity(0.5))
+        .child(
+            View::new()
+                .rich_text(rich)
+                .font_size(16.0)
+                .line_height(20.0),
+        );
+    let tree = laid_out(root, 400.0, 100.0);
+    let positioned = tree.generate_positioned_text(None);
+    assert_eq!(positioned.len(), 1);
+    assert_eq!(positioned[0].text, "Base Accent");
+    assert_eq!(positioned[0].spans.len(), 1);
+    let span = &positioned[0].spans[0];
+    assert_eq!(span.range, 5..11);
+    assert_eq!(span.style.font_size, Some(24.0));
+    assert_eq!(span.style.letter_spacing, Some(2.0));
+    assert!((span.style.color.unwrap().a - 0.5).abs() < 1e-4);
+    assert!((span.style.background.unwrap().a - 0.4).abs() < 1e-4);
+    assert!((span.style.underline_color.unwrap().a - 0.3).abs() < 1e-4);
+    assert!((span.style.strikethrough_color.unwrap().a - 0.2).abs() < 1e-4);
+}

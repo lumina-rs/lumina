@@ -40,21 +40,23 @@ pub(crate) fn accumulate_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
-    let text_renderer = resources
-        .text_renderer
-        .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let glyph_atlas = resources
-        .glyph_atlas
-        .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-    let scale_factor = text_renderer.scale_factor();
-    let font_gen = text_renderer.font_generation();
+    let (scale_factor, font_gen, hinting, dilation) = {
+        let text_renderer = resources
+            .text_renderer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        (
+            text_renderer.scale_factor(),
+            text_renderer.font_generation(),
+            text_renderer.glyph_hinting(),
+            text_renderer.glyph_dilation(),
+        )
+    };
     let paper = text.blend_paper(state.text_blend_space);
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
+        spans: &text.spans,
         x_phase: snapped.x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
@@ -67,30 +69,40 @@ pub(crate) fn accumulate_text_instances(
         letter_spacing: text.letter_spacing,
         overflow: text.overflow,
         scale_factor,
-        hinting: text_renderer.glyph_hinting(),
-        dilation: text_renderer.glyph_dilation(),
+        hinting,
+        dilation,
         style: text.style.as_ref(),
     });
 
     let z = text.z_index;
+    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = snapped.position;
+    let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
+    let per_glyph_assumed_paper =
+        text.paper.is_none() && !state.text_blend_space.is_linear() && !resolved.is_empty();
     // A styled text's glyphs name the row of its appearance; plain glyphs
     // carry their own colour and paper.
-    let style_row = match (text.style.is_some(), resources.glyph_styles.as_mut()) {
-        (true, Some(table)) => {
-            let has_scale = (scale - 1.0).abs() >= 0.001;
-            let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
-            table.intern(glyph_style(
-                text,
-                state.text_blend_space,
-                enlarged,
-                crate::text::GlyphDilation::Undilated,
-            ))
-        }
-        _ => 0,
+    let style_rows = if text.style.is_some() {
+        let has_scale = (scale - 1.0).abs() >= 0.001;
+        let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
+        intern_span_glyph_styles(
+            resources,
+            text,
+            &resolved,
+            state.text_blend_space,
+            enlarged,
+            crate::text::GlyphDilation::Undilated,
+        )
+    } else {
+        vec![0]
     };
+
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
 
     if let Some((cached_instances, base_pos)) =
         cached_run(state, glyph_atlas, content_hash, font_gen)
@@ -102,8 +114,10 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: if has_delta { Some(delta) } else { None },
             z_index: z,
+            clip_rect,
             paper,
-            style: style_row,
+            per_glyph_assumed_paper,
+            style_rows: &style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -130,14 +144,29 @@ pub(crate) fn accumulate_text_instances(
         "text cache miss"
     );
 
+    let text_renderer = resources
+        .text_renderer
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let glyph_atlas = resources
+        .glyph_atlas
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
+
     let buffer = create_text_buffer(text_renderer, text);
 
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
-        let instances =
-            text_renderer.prepare_buffer_styled(&buffer, glyph_atlas, queue, origin, style);
+        let instances = text_renderer.prepare_buffer_rich_styled(
+            &buffer,
+            glyph_atlas,
+            queue,
+            origin,
+            style,
+            &resolved,
+        );
 
         if text_renderer.skipped_glyphs() == skipped_before {
             state.text_instance_cache.insert(
@@ -153,8 +182,10 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
+            clip_rect,
             paper,
-            style: style_row,
+            per_glyph_assumed_paper,
+            style_rows: &style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -162,13 +193,14 @@ pub(crate) fn accumulate_text_instances(
         };
         append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
     } else {
-        let instances = text_renderer.prepare_buffer_spaced(
+        let instances = text_renderer.prepare_buffer_rich_spaced(
             &buffer,
             glyph_atlas,
             queue,
             origin,
             text.color.into(),
             text.letter_spacing,
+            &resolved,
         );
 
         if text_renderer.skipped_glyphs() == skipped_before {
@@ -185,8 +217,10 @@ pub(crate) fn accumulate_text_instances(
         let params = TextTransformParams {
             delta: None,
             z_index: z,
+            clip_rect,
             paper,
-            style: style_row,
+            per_glyph_assumed_paper,
+            style_rows: &style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -224,6 +258,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
+        spans: &text.spans,
         x_phase: snapped.x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
@@ -242,9 +277,11 @@ pub(crate) fn accumulate_vibrant_text_instances(
     });
 
     let z = text.z_index;
+    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
     let origin = snapped.position;
+    let no_styles = [0u32];
 
     if let Some((cached_instances, base_pos)) =
         cached_run(state, glyph_atlas, content_hash, font_gen)
@@ -258,8 +295,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
             let params = TextTransformParams {
                 delta: if has_delta { Some(delta) } else { None },
                 z_index: z,
+                clip_rect,
                 paper: [0.0; 4],
-                style: 0,
+                per_glyph_assumed_paper: false,
+                style_rows: &no_styles,
                 text_scale: ts,
                 has_text_scale: has_ts,
                 origin,
@@ -273,17 +312,19 @@ pub(crate) fn accumulate_vibrant_text_instances(
 
     // Cache miss
 
+    let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
     let buffer = create_text_buffer(text_renderer, text);
 
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
-    let instances = text_renderer.prepare_buffer_spaced(
+    let instances = text_renderer.prepare_buffer_rich_spaced(
         &buffer,
         glyph_atlas,
         queue,
         origin,
         text.color.into(),
         text.letter_spacing,
+        &resolved,
     );
 
     if text_renderer.skipped_glyphs() == skipped_before {
@@ -300,8 +341,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let params = TextTransformParams {
         delta: None,
         z_index: z,
+        clip_rect,
         paper: [0.0; 4],
-        style: 0,
+        per_glyph_assumed_paper: false,
+        style_rows: &no_styles,
         text_scale: ts,
         has_text_scale: has_ts,
         origin,
@@ -422,7 +465,7 @@ fn cached_run(
 
 /// Transform parameters applied to cached text instances.
 #[cfg(feature = "text")]
-struct TextTransformParams {
+struct TextTransformParams<'a> {
     delta: Option<[f32; 2]>,
     z_index: f32,
     /// The text's paper, as [`QueuedText::blend_paper`] gives it. Stamped
@@ -430,9 +473,13 @@ struct TextTransformParams {
     /// All zero for vibrant text, which takes its colours from the backdrop
     /// it samples and reads no paper.
     paper: [f32; 4],
-    /// The row of the frame's glyph style table holding the text's
-    /// appearance, for the styled instances, which carry none of their own.
-    style: u32,
+    /// When true, each glyph computes its own assumed paper from its linear
+    /// ink color (used for multi-color rich text on non-solid backgrounds).
+    per_glyph_assumed_paper: bool,
+    /// Frame glyph-style table rows indexed by each styled glyph's palette
+    /// slot (`0` = base style, `k >= 1` = span palette entry `k - 1`).
+    style_rows: &'a [u32],
+    clip_rect: [f32; 4],
     text_scale: f32,
     has_text_scale: bool,
     origin: [f32; 2],
@@ -445,7 +492,7 @@ struct TextTransformParams {
 fn append_plain_instances(
     buffer: &mut Vec<crate::backend::buffers::TextInstance>,
     instances: &[crate::backend::buffers::TextInstance],
-    params: &TextTransformParams,
+    params: &TextTransformParams<'_>,
 ) {
     let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
     buffer.extend(instances.iter().map(|inst| {
@@ -461,7 +508,19 @@ fn append_plain_instances(
             i = i.scaled(params.compositor_scale);
         }
         i.z_index[0] = params.z_index;
-        i.paper = params.paper;
+        i.clip_rect = params.clip_rect;
+        i.paper = if params.per_glyph_assumed_paper {
+            let assumed =
+                crate::math::text_blend::assumed_paper([i.color[0], i.color[1], i.color[2]]);
+            [
+                assumed.paper[0],
+                assumed.paper[1],
+                assumed.paper[2],
+                assumed.strength,
+            ]
+        } else {
+            params.paper
+        };
         i
     }));
 }
@@ -472,9 +531,10 @@ fn append_plain_instances(
 fn append_styled_instances(
     buffer: &mut Vec<crate::backend::buffers::StyledTextInstance>,
     instances: &[crate::backend::buffers::StyledTextInstance],
-    params: &TextTransformParams,
+    params: &TextTransformParams<'_>,
 ) {
     let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
+    let base_style = params.style_rows.first().copied().unwrap_or(0);
     buffer.extend(instances.iter().map(|inst| {
         let mut i = *inst;
         if let Some(d) = params.delta {
@@ -488,7 +548,12 @@ fn append_styled_instances(
             i = i.scaled(params.compositor_scale);
         }
         i.z_index[0] = params.z_index;
-        i.style = params.style;
+        i.clip_rect = params.clip_rect;
+        i.style = params
+            .style_rows
+            .get(i.style as usize)
+            .copied()
+            .unwrap_or(base_style);
         i
     }));
 }
@@ -543,6 +608,51 @@ pub(crate) fn intern_glyph_style(
         .map_or(0, |table| table.intern(style))
 }
 
+/// Interns one [`GlyphStyle`](crate::backend::GlyphStyle) row per palette slot
+/// (`0` = base text style, `k >= 1` = `resolved.palette[k - 1]`), reusing slot
+/// `0` for spans that inherit both fill color and font size.
+#[cfg(feature = "text")]
+pub(crate) fn intern_span_glyph_styles(
+    resources: &mut CompositorResources,
+    text: &QueuedText,
+    resolved: &crate::text::spans::ResolvedSpans,
+    text_blend: crate::backend::BlendSpace,
+    enlarged: f32,
+    dilation: crate::text::GlyphDilation,
+) -> Vec<u32> {
+    let base = glyph_style(text, text_blend, enlarged, dilation);
+    let base_row = intern_glyph_style(resources, base);
+    if resolved.is_empty() {
+        return vec![base_row];
+    }
+    let mut rows = Vec::with_capacity(resolved.palette.len() + 1);
+    rows.push(base_row);
+    for span in &resolved.palette {
+        if span.color.is_none() && span.font_size.is_none() {
+            rows.push(base_row);
+            continue;
+        }
+        let mut row = base;
+        if let Some(color) = span.color {
+            row.fill = color.into();
+            if text.paper.is_none() && !text_blend.is_linear() {
+                let assumed = crate::math::text_blend::assumed_paper([color.r, color.g, color.b]);
+                row.paper = [
+                    assumed.paper[0],
+                    assumed.paper[1],
+                    assumed.paper[2],
+                    assumed.strength,
+                ];
+            }
+        }
+        let span_size = span.font_size.unwrap_or(text.font_size);
+        let [r, g, b, _] = row.fill;
+        row.dilation = dilation.px(span_size * enlarged, [r, g, b]);
+        rows.push(intern_glyph_style(resources, row));
+    }
+    rows
+}
+
 /// Maps a [`TextOverflow`](crate::api::TextOverflow) to the matching cosmic-text
 /// buffer-creation call. This is the single source of truth for the overflow →
 /// wrap/ellipsize/single-line decision; every render path routes through it so
@@ -564,6 +674,7 @@ pub(crate) fn intern_glyph_style(
 pub(crate) fn create_buffer_for_overflow(
     text_renderer: &mut crate::text::TextRenderer,
     content: &str,
+    spans: &[crate::api::StyledSpan],
     font_size: f32,
     line_height: f32,
     max_width: Option<f32>,
@@ -581,44 +692,33 @@ pub(crate) fn create_buffer_for_overflow(
         crate::api::TextOverflow::Clip => false,
     };
 
-    if needs_ellipsize {
-        text_renderer.create_buffer_ellipsized(
-            content,
-            font_size,
-            line_height,
-            max_width.unwrap_or(f32::MAX),
-            font_family,
-            font_weight,
-            font_style,
-            overflow,
-            font_features,
-        )
-    } else if let Some(max_width) = max_width
-        && matches!(overflow, crate::api::TextOverflow::Wrap { .. })
-    {
+    let ellipsize = if needs_ellipsize {
+        crate::text::Ellipsize::for_overflow(overflow)
+    } else {
+        crate::text::Ellipsize::NONE
+    };
+    let width = if needs_ellipsize {
+        Some(max_width.unwrap_or(f32::MAX))
+    } else if matches!(overflow, crate::api::TextOverflow::Wrap { .. }) {
         // Only Wrap honors the width as a wrap boundary. Clip stays single-line;
         // its horizontal overflow is clipped at render time, not wrapped.
-        text_renderer.create_buffer_with_width_family_weight_style(
-            content,
-            font_size,
-            line_height,
-            max_width,
-            font_family,
-            font_weight,
-            font_style,
-            font_features,
-        )
+        max_width
     } else {
-        text_renderer.create_buffer_family_weight_style(
-            content,
-            font_size,
-            line_height,
-            font_family,
-            font_weight,
-            font_style,
-            font_features,
-        )
-    }
+        None
+    };
+
+    text_renderer.create_buffer_for_run(
+        content,
+        spans,
+        font_size,
+        line_height,
+        width,
+        font_family,
+        font_weight,
+        font_style,
+        ellipsize,
+        font_features,
+    )
 }
 
 /// Shapes a queued text for the SDF pipeline at its fixed layout size.
@@ -641,9 +741,21 @@ pub(crate) fn create_sdf_text_buffer(
     // lane's do.
     let base_size = 24.0;
     let layout_scale = base_size / font_size;
+    let scaled_spans: Vec<crate::api::StyledSpan> = if text.spans.is_empty() {
+        Vec::new()
+    } else {
+        text.spans
+            .iter()
+            .map(|span| crate::api::StyledSpan {
+                range: span.range.clone(),
+                style: span.style.scaled_and_faded(layout_scale, 1.0),
+            })
+            .collect()
+    };
     create_buffer_for_overflow(
         text_renderer,
         &text.content,
+        &scaled_spans,
         base_size,
         text.line_height * layout_scale,
         text.max_width.map(|w| w * layout_scale),
@@ -718,7 +830,10 @@ pub(crate) fn sdf_text_instances(
     let origin = text.position;
     let has_scale = (scale - 1.0).abs() >= 0.001;
     let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
-    let style = intern_glyph_style(resources, glyph_style(text, text_blend, enlarged, dilation));
+    let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
+    let style_rows =
+        intern_span_glyph_styles(resources, text, &resolved, text_blend, enlarged, dilation);
+    let base_style = style_rows.first().copied().unwrap_or(0);
     Ok(instances
         .into_iter()
         .map(|mut i| {
@@ -729,7 +844,10 @@ pub(crate) fn sdf_text_instances(
                 i = i.scaled(scale);
             }
             i.clip_rect = phys_clip;
-            i.style = style;
+            i.style = style_rows
+                .get(i.style as usize)
+                .copied()
+                .unwrap_or(base_style);
             i
         })
         .collect())
@@ -774,6 +892,7 @@ pub(crate) fn create_text_buffer(
     create_buffer_for_overflow(
         text_renderer,
         &text.content,
+        &text.spans,
         text.font_size,
         text.line_height,
         text.max_width,
@@ -785,100 +904,270 @@ pub(crate) fn create_text_buffer(
     )
 }
 
-/// Generates caret and selection quads for text items with [`TextEditInfo`].
-///
-/// Called before `SortedRenderData::from_items()` so the decoration quads
-/// participate in z-sorting alongside regular quads and text. The cosmic-text
-/// buffer is created to compute cursor/selection positions; the text instance
-/// cache ensures this doesn't result in double shaping during `accumulate_text_instances`.
-///
-/// Also populates `state.text_hit_caches` with grapheme boundary positions
-/// for click-to-position support.
-///
-/// Returns `QuadInstance`s with:
-/// - Selection quads at `z_index - 0.001` (render behind text)
-/// - Caret quad at `z_index + 0.001` (render in front of text)
+/// Decoration quads derived from shaped text runs: span backgrounds that paint
+/// behind glyphs, and underlines, strikethroughs, selections, and carets that
+/// paint at or above glyphs.
 #[cfg(feature = "text")]
-pub(crate) fn generate_edit_decoration_quads(
+#[derive(Default)]
+pub(crate) struct TextDecorationQuads {
+    /// Span background highlight quads (behind text glyphs).
+    pub under_text: Vec<QuadInstance>,
+    /// Underlines, strikethroughs, selection highlights, and caret quads.
+    pub over_text: Vec<QuadInstance>,
+}
+
+/// Generates text decoration quads (span backgrounds, underlines,
+/// strikethroughs) and edit decoration quads (caret, selection) for queued
+/// text items, populating `state.text_hit_caches` and `edit_text_layouts` for
+/// edited items.
+///
+/// `scale` converts each text item's logical `clip_bounds` into physical
+/// pixels for [`QuadInstance::clip_rect`]. When `record_edit_state` is false
+/// (offscreen RTT passes), hit caches and IME anchors are left untouched.
+#[cfg(feature = "text")]
+pub(crate) fn generate_text_decoration_quads(
     state: &mut CompositorState,
     resources: &mut CompositorResources,
     text_items: &[QueuedText],
-) -> Vec<QuadInstance> {
+    scale: f32,
+    record_edit_state: bool,
+) -> TextDecorationQuads {
     let text_renderer = match resources.text_renderer.as_mut() {
         Some(tr) => tr,
-        None => return Vec::new(),
+        None => return TextDecorationQuads::default(),
     };
 
-    // The records of the edited text a frame shows start empty each frame.
-    state.text_hit_caches.clear();
-    state.edit_text_in_containers.clear();
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    state.edit_text_layouts.clear();
-    state.ime_caret_rect = None;
+    if record_edit_state {
+        // The records of the edited text a frame shows start empty each frame.
+        state.text_hit_caches.clear();
+        state.edit_text_in_containers.clear();
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        state.edit_text_layouts.clear();
+        state.ime_caret_rect = None;
+    }
 
-    let mut quads = Vec::new();
+    let mut out = TextDecorationQuads::default();
+    let inv_scale = 1.0 / text_renderer.scale_factor();
 
     for text in text_items {
-        let edit_info = match &text.edit_info {
-            Some(info) => info,
-            None => continue,
-        };
+        let has_edit = text.edit_info.is_some();
+        let has_span_decos = crate::api::text_content::spans_have_decorations(&text.spans);
+        if !has_edit && !has_span_decos {
+            continue;
+        }
 
         let buffer = create_text_buffer(text_renderer, text);
+        let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+        let ts = text.text_scale;
+        let has_ts = (ts - 1.0).abs() >= 0.001;
+        let place_quad = |x: f32, y: f32, w: f32, h: f32, z: f32, color: crate::api::Color| {
+            let (qx, qy, qw, qh) = if has_ts {
+                (
+                    text.position[0] + x * ts,
+                    text.position[1] + y * ts,
+                    w * ts,
+                    h * ts,
+                )
+            } else {
+                (text.position[0] + x, text.position[1] + y, w, h)
+            };
+            let mut quad = QuadInstance::at_size(qx, qy, qw, qh).z(z).color(color);
+            quad.clip_rect = phys_clip;
+            quad
+        };
+
+        if has_span_decos {
+            let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
+            let base_color: [f32; 4] = text.color.into();
+
+            for run in buffer.layout_runs() {
+                // Span backgrounds (contiguous runs of equal background color)
+                let mut i = 0;
+                while i < run.glyphs.len() {
+                    let meta = run.glyphs[i].metadata;
+                    let Some(bg) = resolved.background_for(meta) else {
+                        i += 1;
+                        continue;
+                    };
+                    let mut x_min = run.glyphs[i].x;
+                    let mut x_max = run.glyphs[i].x + run.glyphs[i].w;
+                    let mut j = i + 1;
+                    while j < run.glyphs.len()
+                        && resolved.background_for(run.glyphs[j].metadata) == Some(bg)
+                    {
+                        x_min = x_min.min(run.glyphs[j].x);
+                        x_max = x_max.max(run.glyphs[j].x + run.glyphs[j].w);
+                        j += 1;
+                    }
+                    let w = (x_max - x_min) * inv_scale;
+                    if w > 0.0 {
+                        out.under_text.push(place_quad(
+                            x_min * inv_scale,
+                            run.line_top * inv_scale,
+                            w,
+                            run.line_height * inv_scale,
+                            text.z_index - 0.001,
+                            bg,
+                        ));
+                    }
+                    i = j;
+                }
+
+                // Underlines and strikethroughs from cosmic-text DecorationSpan,
+                // sub-chunked by glyph metadata so adjacent differently-colored
+                // spans keep their own exact linear color.
+                for deco_span in run.decorations {
+                    let Some(slice) = run.glyphs.get(deco_span.glyph_range.clone()) else {
+                        continue;
+                    };
+                    if slice.is_empty() {
+                        continue;
+                    }
+                    let deco = &deco_span.data;
+                    let td = &deco.text_decoration;
+                    let has_underline = !matches!(td.underline, cosmic_text::UnderlineStyle::None);
+                    let has_strike = td.strikethrough;
+                    if !has_underline && !has_strike {
+                        continue;
+                    }
+                    let font_size_logical = deco_span.font_size * inv_scale;
+                    let baseline_y = run.line_y * inv_scale;
+
+                    // Verify each metadata chunk actually enables the decoration:
+                    // cosmic-text 0.19 can merge two non-adjacent DecorationSpans
+                    // with identical decoration metrics across un-decorated glyphs.
+                    for chunk in slice.chunk_by(|a, b| a.metadata == b.metadata) {
+                        let meta = chunk[0].metadata;
+                        let span_style = resolved.style_for(meta);
+                        let chunk_underline =
+                            has_underline && span_style.is_some_and(|s| s.underline);
+                        let chunk_strike =
+                            has_strike && span_style.is_some_and(|s| s.strikethrough);
+                        if !chunk_underline && !chunk_strike {
+                            continue;
+                        }
+                        let mut x_min = f32::INFINITY;
+                        let mut x_max = f32::NEG_INFINITY;
+                        for g in chunk {
+                            x_min = x_min.min(g.x);
+                            x_max = x_max.max(g.x + g.w);
+                        }
+                        let w = (x_max - x_min) * inv_scale;
+                        if w <= 0.0 {
+                            continue;
+                        }
+                        let x = x_min * inv_scale;
+
+                        if chunk_underline {
+                            let color = crate::api::Color::from_linear_array(
+                                resolved.underline_color_for(meta, base_color),
+                            );
+                            let thickness =
+                                (deco.underline_metrics.thickness * font_size_logical).max(1.0);
+                            let offset = if deco.underline_metrics.offset.abs() > 1e-4 {
+                                deco.underline_metrics.offset * font_size_logical
+                            } else {
+                                -0.12 * font_size_logical
+                            };
+                            let y = baseline_y - offset;
+                            out.over_text.push(place_quad(
+                                x,
+                                y,
+                                w,
+                                thickness,
+                                text.z_index + 0.0002,
+                                color,
+                            ));
+                        }
+
+                        if chunk_strike {
+                            let color = crate::api::Color::from_linear_array(
+                                resolved.strikethrough_color_for(meta, base_color),
+                            );
+                            let thickness =
+                                (deco.strikethrough_metrics.thickness * font_size_logical).max(1.0);
+                            let offset = if deco.strikethrough_metrics.offset.abs() > 1e-4 {
+                                deco.strikethrough_metrics.offset * font_size_logical
+                            } else {
+                                0.3 * font_size_logical
+                            };
+                            let y = baseline_y - offset;
+                            out.over_text.push(place_quad(
+                                x,
+                                y,
+                                w,
+                                thickness,
+                                text.z_index + 0.0002,
+                                color,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some(ref edit_info) = text.edit_info else {
+            continue;
+        };
+
         let cursor = edit_info.caret.as_ref().and_then(|caret| {
             text_renderer
                 .get_cursor_pos(&buffer, caret.byte_offset)
                 .map(|position| (caret, position))
         });
 
-        // Use the view's own key if set (widgets assign a stable key for hit-test
-        // lookups), otherwise fall back to scroll container key or position-based.
-        let hit_key = text
-            .view_key
-            .clone()
-            .or_else(|| text.scroll_container_key.clone())
-            .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
-        let record = EditTextRecord {
-            hit_key,
-            hit: TextHitCache {
-                text_origin: text.position,
-                rows: hit_rows(&buffer, 1.0 / text_renderer.scale_factor()),
-                line_height: text.line_height,
-            },
-            // The IME anchor is recorded even when the blink animation has
-            // the caret at alpha 0: it must not vanish on blink-off frames.
-            caret: cursor.map(|(caret, (cx, cy, ch))| {
-                crate::layout::Rect::new(
-                    text.position[0] + cx,
-                    text.position[1] + cy,
-                    caret.width,
-                    ch,
-                )
-            }),
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            layout: text.edit_text_id.map(|id| {
-                let selection = match (&edit_info.selection, &edit_info.caret) {
-                    (Some(sel), _) => Some((sel.anchor, sel.active)),
-                    (None, Some(caret)) => Some((caret.byte_offset, caret.byte_offset)),
-                    (None, None) => None,
-                };
-                let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
-                    &buffer,
-                    text.position,
-                    1.0 / text_renderer.scale_factor(),
-                    selection,
-                );
-                (id, layout)
-            }),
-        };
-        if let Some(container) = &text.scroll_container_key {
-            state
-                .edit_text_in_containers
-                .entry(container.clone())
-                .or_default()
-                .push(record.clone());
+        if record_edit_state {
+            // Use the view's own key if set (widgets assign a stable key for hit-test
+            // lookups), otherwise fall back to scroll container key or position-based.
+            let hit_key = text
+                .view_key
+                .clone()
+                .or_else(|| text.scroll_container_key.clone())
+                .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
+            let hit_rows = hit_rows_with_bounds(&buffer, inv_scale);
+            let record = EditTextRecord {
+                hit_key,
+                hit: TextHitCache {
+                    text_origin: text.position,
+                    rows: hit_rows.rows,
+                    row_bounds: hit_rows.row_bounds,
+                    line_height: text.line_height,
+                },
+                // The IME anchor is recorded even when the blink animation has
+                // the caret at alpha 0: it must not vanish on blink-off frames.
+                caret: cursor.map(|(caret, (cx, cy, ch))| {
+                    crate::layout::Rect::new(
+                        text.position[0] + cx,
+                        text.position[1] + cy,
+                        caret.width,
+                        ch,
+                    )
+                }),
+                #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+                layout: text.edit_text_id.map(|id| {
+                    let selection = match (&edit_info.selection, &edit_info.caret) {
+                        (Some(sel), _) => Some((sel.anchor, sel.active)),
+                        (None, Some(caret)) => Some((caret.byte_offset, caret.byte_offset)),
+                        (None, None) => None,
+                    };
+                    let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+                        &buffer,
+                        text.position,
+                        inv_scale,
+                        selection,
+                    );
+                    (id, layout)
+                }),
+            };
+            if let Some(container) = &text.scroll_container_key {
+                state
+                    .edit_text_in_containers
+                    .entry(container.clone())
+                    .or_default()
+                    .push(record.clone());
+            }
+            record.file(state);
         }
-        record.file(state);
 
         // Selection quads (above text as semi-transparent overlay, below caret)
         if let Some(ref sel) = edit_info.selection {
@@ -887,11 +1176,14 @@ pub(crate) fn generate_edit_decoration_quads(
             if start != end {
                 let rects = text_renderer.get_selection_rects(&buffer, start, end);
                 for (sx, sy, sw, sh) in rects {
-                    quads.push(
-                        QuadInstance::at_size(text.position[0] + sx, text.position[1] + sy, sw, sh)
-                            .z(text.z_index + 0.0005)
-                            .color(sel.color),
-                    );
+                    out.over_text.push(place_quad(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        text.z_index + 0.0005,
+                        sel.color,
+                    ));
                 }
             }
         }
@@ -900,21 +1192,21 @@ pub(crate) fn generate_edit_decoration_quads(
         if let Some((caret, (cx, cy, ch))) = cursor
             && caret.color.a > 0.0
         {
-            quads.push(
-                QuadInstance::at_size(
-                    text.position[0] + cx - caret.width / 2.0,
-                    text.position[1] + cy - caret.height_padding,
+            out.over_text.push(
+                place_quad(
+                    cx - caret.width / 2.0,
+                    cy - caret.height_padding,
                     caret.width,
                     ch + 2.0 * caret.height_padding,
+                    text.z_index + 0.001,
+                    caret.color,
                 )
-                .z(text.z_index + 0.001)
-                .color(caret.color)
                 .corner_radius(caret.corner_radius),
             );
         }
     }
 
-    quads
+    out
 }
 
 /// Readies a z-sorted frame's text for drawing: accumulates every text
@@ -1027,7 +1319,13 @@ fn truncate_for_log(s: &str) -> &str {
 /// start offset at x = 0. Byte offsets count each line ending as one byte, as
 /// `TextRenderer::get_cursor_pos` does.
 #[cfg(feature = "text")]
-fn hit_rows(buffer: &cosmic_text::Buffer, inv_scale: f32) -> Vec<Vec<(f32, usize)>> {
+struct HitRowsWithBounds {
+    rows: Vec<Vec<(f32, usize)>>,
+    row_bounds: Vec<(f32, f32)>,
+}
+
+#[cfg(feature = "text")]
+fn hit_rows_with_bounds(buffer: &cosmic_text::Buffer, inv_scale: f32) -> HitRowsWithBounds {
     let mut next_line_start = 0usize;
     let line_starts: Vec<usize> = buffer
         .lines
@@ -1038,29 +1336,33 @@ fn hit_rows(buffer: &cosmic_text::Buffer, inv_scale: f32) -> Vec<Vec<(f32, usize
             start
         })
         .collect();
-    buffer
-        .layout_runs()
-        .map(|run| {
-            let line_start = line_starts.get(run.line_i).copied().unwrap_or(0);
-            let mut row: Vec<(f32, usize)> = run
-                .glyphs
-                .iter()
-                .map(|glyph| (glyph.x * inv_scale, line_start + glyph.start))
-                .collect();
-            row.push(match run.glyphs.last() {
-                Some(last) => ((last.x + last.w) * inv_scale, line_start + last.end),
-                None => (0.0, line_start),
-            });
-            row.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-            row.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
-            row
-        })
-        .collect()
+    let mut rows = Vec::new();
+    let mut bounds = Vec::new();
+    for run in buffer.layout_runs() {
+        let line_start = line_starts.get(run.line_i).copied().unwrap_or(0);
+        let mut row: Vec<(f32, usize)> = run
+            .glyphs
+            .iter()
+            .map(|glyph| (glyph.x * inv_scale, line_start + glyph.start))
+            .collect();
+        row.push(match run.glyphs.last() {
+            Some(last) => ((last.x + last.w) * inv_scale, line_start + last.end),
+            None => (0.0, line_start),
+        });
+        row.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        row.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+        rows.push(row);
+        bounds.push((run.line_top * inv_scale, run.line_height * inv_scale));
+    }
+    HitRowsWithBounds {
+        rows,
+        row_bounds: bounds,
+    }
 }
 
 #[cfg(all(test, feature = "text"))]
 mod hit_rows_tests {
-    use super::hit_rows;
+    use super::hit_rows_with_bounds;
     use crate::compositor::state::TextHitCache;
     use crate::text::TextRenderer;
 
@@ -1069,9 +1371,11 @@ mod hit_rows_tests {
 
     fn cache_for(renderer: &mut TextRenderer, text: &str, width: f32) -> TextHitCache {
         let buffer = renderer.create_buffer_with_width(text, FONT_SIZE, LINE_HEIGHT, width);
+        let hit_rows = hit_rows_with_bounds(&buffer, 1.0 / renderer.scale_factor());
         TextHitCache {
             text_origin: [0.0, 0.0],
-            rows: hit_rows(&buffer, 1.0 / renderer.scale_factor()),
+            rows: hit_rows.rows,
+            row_bounds: hit_rows.row_bounds,
             line_height: LINE_HEIGHT,
         }
     }
@@ -1120,9 +1424,11 @@ mod hit_rows_tests {
         let mut renderer = TextRenderer::new();
         let text = "wrap this sentence\nover a few rows\n\nand an empty line";
         let buffer = renderer.create_buffer_with_width(text, FONT_SIZE, LINE_HEIGHT, 70.0);
+        let hit_rows = hit_rows_with_bounds(&buffer, 1.0 / renderer.scale_factor());
         let cache = TextHitCache {
             text_origin: [0.0, 0.0],
-            rows: hit_rows(&buffer, 1.0 / renderer.scale_factor()),
+            rows: hit_rows.rows,
+            row_bounds: hit_rows.row_bounds,
             line_height: LINE_HEIGHT,
         };
         for byte in (0..=text.len()).filter(|&b| text.is_char_boundary(b)) {

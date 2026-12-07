@@ -348,6 +348,7 @@ pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
     let text = PositionedText {
         view_id: View::new().id(),
         text: "Panel".to_string(),
+        spans: Vec::new(),
         x: 268.0,
         y: 222.0,
         z_index: 1.5,

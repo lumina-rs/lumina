@@ -201,6 +201,7 @@ pub use api::{
     StrokePattern,
     Style,
     StyleOverride,
+    StyledSpan,
     SvgImageSource,
     TextAlign,
     TextBody,

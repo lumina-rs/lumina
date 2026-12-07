@@ -135,6 +135,7 @@ impl Compositor {
                     .map(|[x, y, w, h]| [x - offset_x, y - offset_y, w, h]);
                 QueuedText {
                     content: p.text.clone(),
+                    spans: p.spans.clone(),
                     position: [p.x - offset_x, p.y - offset_y],
                     z_index: p.z_index,
                     font_size: p.font_size,
@@ -168,14 +169,30 @@ impl Compositor {
             })
             .collect();
 
-        // Build sorted render data
+        // Build sorted render data (including span backgrounds, underlines,
+        // strikethroughs, selections, and carets for transformed trees).
         #[cfg(feature = "text")]
         let render_data = {
+            let scale = self.state.scale_factor;
+            let decos = if let Some(resources) = self.resources.as_mut() {
+                crate::compositor::render::text_helpers::generate_text_decoration_quads(
+                    &mut self.state,
+                    resources,
+                    &queued_text,
+                    scale,
+                    false,
+                )
+            } else {
+                crate::compositor::render::text_helpers::TextDecorationQuads::default()
+            };
+            let mut all_quads = quad_instances;
+            all_quads.extend(decos.under_text);
+            all_quads.extend(decos.over_text);
             let sdf_ready = self
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
-            SortedRenderData::from_items(&quad_instances, queued_text, sdf_ready)
+            SortedRenderData::from_items(&all_quads, queued_text, sdf_ready)
         };
         #[cfg(not(feature = "text"))]
         let render_data = {
@@ -406,20 +423,25 @@ impl Compositor {
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
+            let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
+            let per_glyph_assumed_paper =
+                text.paper.is_none() && !text_blend.is_linear() && !resolved.is_empty();
 
-            let instances = text_renderer.prepare_buffer_spaced(
+            let instances = text_renderer.prepare_buffer_rich_spaced(
                 &buffer,
                 glyph_atlas,
                 queue,
                 text.position,
                 text.color.into(),
                 text.letter_spacing,
+                &resolved,
             );
 
             // Apply subtree scale to glyph quads
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
             let origin = text.position;
+            let default_paper = text.blend_paper(text_blend);
             // Set z_index on instances (normalized to [0,1] range to avoid GPU clipping)
             text_instances.extend(instances.into_iter().map(|mut i| {
                 if has_ts {
@@ -427,7 +449,19 @@ impl Compositor {
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.paper = text.blend_paper(text_blend);
+                i.paper = if per_glyph_assumed_paper {
+                    let assumed = crate::math::text_blend::assumed_paper([
+                        i.color[0], i.color[1], i.color[2],
+                    ]);
+                    [
+                        assumed.paper[0],
+                        assumed.paper[1],
+                        assumed.paper[2],
+                        assumed.strength,
+                    ]
+                } else {
+                    default_paper
+                };
                 i
             }));
         }
@@ -474,36 +508,44 @@ impl Compositor {
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
-            let instances = text_renderer.prepare_buffer_styled(
+            let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
+            let instances = text_renderer.prepare_buffer_rich_styled(
                 &buffer,
                 glyph_atlas,
                 queue,
                 text.position,
                 style,
+                &resolved,
             );
 
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
             let origin = text.position;
             let enlarged = if has_ts { ts } else { 1.0 } * scale;
-            let style = self.resources.as_mut().map_or(0, |resources| {
-                crate::compositor::render::text_helpers::intern_glyph_style(
-                    resources,
-                    crate::compositor::render::text_helpers::glyph_style(
+            let style_rows = self.resources.as_mut().map_or_else(
+                || vec![0],
+                |resources| {
+                    crate::compositor::render::text_helpers::intern_span_glyph_styles(
+                        resources,
                         text,
+                        &resolved,
                         text_blend,
                         enlarged,
                         crate::text::GlyphDilation::Undilated,
-                    ),
-                )
-            });
+                    )
+                },
+            );
+            let base_style = style_rows.first().copied().unwrap_or(0);
             glyphs.extend(instances.into_iter().map(|mut i| {
                 if has_ts {
                     i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.style = style;
+                i.style = style_rows
+                    .get(i.style as usize)
+                    .copied()
+                    .unwrap_or(base_style);
                 i
             }));
         }

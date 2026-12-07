@@ -790,6 +790,7 @@ fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> Positione
     PositionedText {
         view_id: ViewId(0),
         text: text.to_string(),
+        spans: Vec::new(),
         x,
         y,
         z_index: 1.0,
@@ -954,6 +955,7 @@ fn filter_text_cache_and_styled_text() {
         }),
         view_id: ViewId(0),
         text: "Glow".to_string(),
+        spans: Vec::new(),
         x: 24.0,
         y: 16.0,
         z_index: 1.0,

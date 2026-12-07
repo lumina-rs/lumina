@@ -1561,6 +1561,7 @@ fn positioned_text(
     PositionedText {
         view_id: ViewId(0),
         text: content.to_string(),
+        spans: Vec::new(),
         x,
         y,
         z_index: 0.0,

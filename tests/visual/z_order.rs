@@ -132,6 +132,7 @@ fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::Position
     lumina::layout::PositionedText {
         view_id: View::new().id(),
         text: "XOXO".to_string(),
+        spans: Vec::new(),
         x: 20.0,
         y: 30.0,
         z_index: z,

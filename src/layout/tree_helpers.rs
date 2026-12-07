@@ -84,11 +84,14 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             let (key, entry) = stale.remove_entry(key)?;
             let hit = entry.matches(
                 &tc.text,
+                &tc.spans,
                 tc.font_size,
                 tc.line_height,
                 tc.letter_spacing,
                 font_weight,
                 tc.font_family.as_deref(),
+                tc.style,
+                tc.font_features.as_ref(),
             );
             // A run that has started wrapping since it was cached still
             // needs its longest word; the intrinsic size is reused.
@@ -111,14 +114,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             size
         });
         let size = cached.unwrap_or_else(|| {
-            let (w, h) = measurer.measure_text(
-                &tc.text,
-                tc.font_size,
-                tc.line_height,
-                None,
-                font_weight,
-                tc.font_family.as_deref(),
-            );
+            let (w, h) = measure_tc(tc, measurer, None, font_weight);
             let size = TextRunSize {
                 intrinsic: (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
                 min_content: wraps.then(|| measure_min_content(tc, measurer, font_weight)),
@@ -128,11 +124,14 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                     key.clone(),
                     CachedTextMeasurement {
                         text: tc.text.clone(),
+                        spans: tc.spans.clone(),
                         font_size: tc.font_size,
                         line_height: tc.line_height,
                         letter_spacing: tc.letter_spacing,
                         font_weight,
                         font_family: tc.font_family.clone(),
+                        font_style: tc.style,
+                        font_features: tc.font_features.clone(),
                         size: size.intrinsic,
                         min_content: size.min_content,
                     },
@@ -147,6 +146,39 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     }
 }
 
+/// Measures `tc` at `max_width`, routing rich/italic/feature runs through
+/// [`TextMeasurer::measure_rich_text`] and uniform plain runs through
+/// [`TextMeasurer::measure_text`].
+fn measure_tc<M: TextMeasurer>(
+    tc: &crate::api::text_content::TextContent,
+    measurer: &mut M,
+    max_width: Option<f32>,
+    font_weight: Option<u16>,
+) -> (f32, f32) {
+    if tc.spans.is_empty() && tc.style.is_none() && tc.font_features.is_none() {
+        measurer.measure_text(
+            &tc.text,
+            tc.font_size,
+            tc.line_height,
+            max_width,
+            font_weight,
+            tc.font_family.as_deref(),
+        )
+    } else {
+        measurer.measure_rich_text(
+            &tc.text,
+            &tc.spans,
+            tc.font_size,
+            tc.line_height,
+            max_width,
+            font_weight,
+            tc.font_family.as_deref(),
+            tc.style,
+            tc.font_features.as_ref(),
+        )
+    }
+}
+
 /// A wrapping run's size at zero width: its longest word, the narrowest a
 /// flex or grid parent may squeeze it. Measured once with the intrinsic size
 /// so taffy's min-content probes are answered from the pre-pass.
@@ -155,14 +187,7 @@ fn measure_min_content<M: TextMeasurer>(
     measurer: &mut M,
     font_weight: Option<u16>,
 ) -> (f32, f32) {
-    let (w, h) = measurer.measure_text(
-        &tc.text,
-        tc.font_size,
-        tc.line_height,
-        Some(0.0),
-        font_weight,
-        tc.font_family.as_deref(),
-    );
+    let (w, h) = measure_tc(tc, measurer, Some(0.0), font_weight);
     (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h)
 }
 
@@ -195,14 +220,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
             && let Some(width) =
                 super::view_tree_text::breaking_width(tc, intrinsic_width, content_width)
         {
-            let (w, h) = measurer.measure_text(
-                &tc.text,
-                tc.font_size,
-                tc.line_height,
-                Some(width),
-                tc.weight.map(|w| w.to_value()),
-                tc.font_family.as_deref(),
-            );
+            let (w, h) = measure_tc(tc, measurer, Some(width), tc.weight.map(|w| w.to_value()));
             let h = super::taffy_layout::cap_lines(h, tc.line_height, tc.overflow.max_lines());
             // The widest line never reads wider than the box it wrapped in;
             // the shaping slack is not a drawn width.
@@ -570,6 +588,7 @@ fn text_node_context(
     let measured = text_measurements.get(&view.id());
     Some(NodeContext::Text {
         text: tc.text.clone(),
+        spans: tc.spans.clone(),
         font_size: tc.font_size,
         line_height: tc.line_height,
         wrap: !truncates(tc.overflow),
@@ -578,6 +597,8 @@ fn text_node_context(
         min_content: measured.and_then(|m| m.min_content),
         font_weight: tc.weight.map(|w| w.to_value()),
         font_family: tc.font_family.clone(),
+        font_style: tc.style,
+        font_features: tc.font_features.clone(),
     })
 }
 
@@ -702,6 +723,7 @@ fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
     view.style.visual_hash().hash(hasher);
     if let Some(ref tc) = view.text_content {
         tc.text.hash(hasher);
+        crate::api::text_content::hash_styled_spans(&tc.spans, hasher);
         tc.font_size.to_bits().hash(hasher);
         tc.line_height.to_bits().hash(hasher);
         std::mem::discriminant(&tc.overflow).hash(hasher);

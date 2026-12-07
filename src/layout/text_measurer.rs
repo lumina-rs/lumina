@@ -60,6 +60,34 @@ pub trait TextMeasurer {
         font_family: Option<&str>,
     ) -> (f32, f32);
 
+    /// Measures text with optional styled spans, font style, and OpenType
+    /// features.
+    ///
+    /// Defaults to [`measure_text`](Self::measure_text) so mock or minimal
+    /// measurers continue to work without implementing rich text shaping.
+    #[allow(clippy::too_many_arguments)]
+    fn measure_rich_text(
+        &mut self,
+        text: &str,
+        _spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+        _font_style: Option<crate::api::FontStyle>,
+        _font_features: Option<&crate::api::FontFeatures>,
+    ) -> (f32, f32) {
+        self.measure_text(
+            text,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+        )
+    }
+
     /// Identifies the fonts this measurer measures with. It must change
     /// whenever they change (a font is loaded): layout caches every text
     /// run's size, and a different value tells it those sizes were measured
@@ -95,6 +123,31 @@ impl<M: TextMeasurer + ?Sized> TextMeasurer for &mut M {
         )
     }
 
+    fn measure_rich_text(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+        font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
+    ) -> (f32, f32) {
+        (**self).measure_rich_text(
+            text,
+            spans,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+            font_style,
+            font_features,
+        )
+    }
+
     fn font_generation(&self) -> u64 {
         (**self).font_generation()
     }
@@ -120,6 +173,31 @@ impl<M: TextMeasurer + ?Sized> TextMeasurer for Box<M> {
             max_width,
             font_weight,
             font_family,
+        )
+    }
+
+    fn measure_rich_text(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+        font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
+    ) -> (f32, f32) {
+        (**self).measure_rich_text(
+            text,
+            spans,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+            font_style,
+            font_features,
         )
     }
 

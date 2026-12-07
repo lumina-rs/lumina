@@ -19,6 +19,8 @@ pub enum NodeContext {
     Text {
         /// The text content to measure.
         text: String,
+        /// Per-range style overrides over `text` (empty for plain text).
+        spans: Vec<crate::api::StyledSpan>,
         /// Font size in logical pixels.
         font_size: f32,
         /// Line height in logical pixels.
@@ -37,6 +39,10 @@ pub enum NodeContext {
         font_weight: Option<u16>,
         /// Font family name, or `None` for system default.
         font_family: Option<String>,
+        /// Font style, or `None` for normal.
+        font_style: Option<crate::api::FontStyle>,
+        /// OpenType font features, or `None` for font defaults.
+        font_features: Option<crate::api::FontFeatures>,
     },
 }
 
@@ -160,29 +166,22 @@ impl Layout {
         Ok(())
     }
 
-    /// Computes layout with a custom measure function for text nodes.
+    /// Computes layout using a [`TextMeasurer`](super::TextMeasurer) for text nodes.
     ///
-    /// The measure function is called for nodes with [`NodeContext`] to determine
-    /// their size based on the available space. This enables text wrapping.
-    ///
-    /// # Arguments
-    ///
-    /// * `root` - The root node of the layout tree
-    /// * `available_space` - The available space for layout
-    /// * `measure` - Function that measures text given available width
+    /// Text nodes carrying [`StyledSpan`](crate::api::StyledSpan) overrides,
+    /// font style, or OpenType features are measured via
+    /// [`TextMeasurer::measure_rich_text`](super::TextMeasurer::measure_rich_text);
+    /// uniform plain text delegates to [`TextMeasurer::measure_text`](super::TextMeasurer::measure_text).
     ///
     /// # Errors
     ///
     /// Returns [`LayoutError::ComputationFailed`] if layout computation failed.
-    pub fn compute_with_measure<F>(
+    pub fn compute_with_text_measurer<M: super::TextMeasurer>(
         &mut self,
         root: NodeId,
         available_space: Size<AvailableSpace>,
-        mut measure: F,
-    ) -> Result<(), LayoutError>
-    where
-        F: FnMut(&str, f32, f32, Option<f32>, Option<u16>, Option<&str>) -> (f32, f32),
-    {
+        measurer: &mut M,
+    ) -> Result<(), LayoutError> {
         self.taffy.compute_layout_with_measure(
             root,
             available_space,
@@ -198,6 +197,7 @@ impl Layout {
                     |known_dimensions, available_space| {
                         let Some(NodeContext::Text {
                             text,
+                            spans,
                             font_size,
                             line_height,
                             wrap,
@@ -206,6 +206,8 @@ impl Layout {
                             min_content,
                             font_weight,
                             font_family,
+                            font_style,
+                            font_features,
                         }) = node_context
                         else {
                             // No context or non-text node - return zero size
@@ -231,6 +233,25 @@ impl Layout {
 
                         let fw = *font_weight;
                         let ff = font_family.as_deref();
+                        let fs = *font_style;
+                        let feats = font_features.as_ref();
+                        let mut do_measure = |w_opt| {
+                            if spans.is_empty() && fs.is_none() && feats.is_none() {
+                                measurer.measure_text(text, *font_size, *line_height, w_opt, fw, ff)
+                            } else {
+                                measurer.measure_rich_text(
+                                    text,
+                                    spans,
+                                    *font_size,
+                                    *line_height,
+                                    w_opt,
+                                    fw,
+                                    ff,
+                                    fs,
+                                    feats,
+                                )
+                            }
+                        };
 
                         // A run only re-measures where it truly wraps: a
                         // width it fits on one line is answered by the
@@ -240,10 +261,10 @@ impl Layout {
                         let (w, h) = match max_width {
                             None => *intrinsic,
                             Some(w) if w + 0.5 >= intrinsic.0 => *intrinsic,
-                            Some(w) if w <= 0.0 => *min_content.get_or_insert_with(|| {
-                                measure(text, *font_size, *line_height, Some(0.0), fw, ff)
-                            }),
-                            Some(w) => measure(text, *font_size, *line_height, Some(w), fw, ff),
+                            Some(w) if w <= 0.0 => {
+                                *min_content.get_or_insert_with(|| do_measure(Some(0.0)))
+                            }
+                            Some(w) => do_measure(Some(w)),
                         };
                         let width = known_dimensions.width.unwrap_or(w);
                         let height = known_dimensions

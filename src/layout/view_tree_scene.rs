@@ -1265,9 +1265,22 @@ fn generate_clipped_scene_recursive(
             resolved_color.a * opacity_mult,
         ];
 
+        let spans = if tc.spans.is_empty() {
+            Vec::new()
+        } else {
+            tc.spans
+                .iter()
+                .map(|span| crate::api::StyledSpan {
+                    range: span.range.clone(),
+                    style: span.style.scaled_and_faded(scale, opacity_mult),
+                })
+                .collect()
+        };
+
         text_items.push(PositionedText {
             view_id: view.id(),
             text: tc.text.clone(),
+            spans,
             x: final_text_x,
             y: final_text_y,
             z_index: effective_z,

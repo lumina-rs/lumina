@@ -941,10 +941,10 @@ impl Compositor {
             }
         }
 
-        // Generate edit decoration quads (caret, selection) from queued text.
-        // These must render AFTER text (so the caret appears on top), so they
-        // are appended to scaled_quad_buffer but tracked separately from
-        // group_ranges. They'll be drawn in a dedicated pass after the text phase.
+        // Generate text decoration quads (span backgrounds under text;
+        // underlines, strikethroughs, selections, and carets over text).
+        let under_quad_start: u32;
+        let under_quad_count: u32;
         let edit_quad_start: u32;
         let edit_quad_count: u32;
         #[cfg(feature = "text")]
@@ -954,36 +954,50 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                crate::compositor::render::text_helpers::generate_edit_decoration_quads(
-                    &mut self.state,
-                    resources,
-                    &text_items,
-                );
+            let decos = crate::compositor::render::text_helpers::generate_text_decoration_quads(
+                &mut self.state,
+                resources,
+                &text_items,
+                scale,
+                true,
+            );
             self.state.queued_text = text_items;
-            // Update max_z to include edit decoration z-values so normalization
-            // keeps them within [0, 1] NDC range. Edit quads use text.z + epsilon
-            // which may exceed the max_z computed from converted_groups alone.
-            let max_z = edit_quads
+            // Update max_z to include decoration z-values so normalization
+            // keeps them within [0, 1] NDC range.
+            let max_z = decos
+                .under_text
                 .iter()
+                .chain(decos.over_text.iter())
                 .map(|q| q.position[2])
                 .fold(max_z, f32::max);
             self.state.current_max_z = Some(max_z);
 
-            edit_quad_start = self.state.scaled_quad_buffer.len() as u32;
-            for q in &edit_quads {
-                let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
-                scaled.position[2] = if max_z > 0.0 {
-                    (q.position[2] / max_z) * 0.999 + 0.0005
-                } else {
-                    0.5
+            let push_decos =
+                |quads: &[crate::backend::buffers::QuadInstance],
+                 buf: &mut Vec<crate::backend::buffers::QuadInstance>| {
+                    let start = buf.len() as u32;
+                    for q in quads {
+                        let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
+                        scaled.position[2] = if max_z > 0.0 {
+                            (q.position[2] / max_z).clamp(0.0, 1.0) * 0.999 + 0.0005
+                        } else {
+                            0.5
+                        };
+                        buf.push(scaled);
+                    }
+                    let count = buf.len() as u32 - start;
+                    (start, count)
                 };
-                self.state.scaled_quad_buffer.push(scaled);
-            }
-            edit_quad_count = self.state.scaled_quad_buffer.len() as u32 - edit_quad_start;
+
+            (under_quad_start, under_quad_count) =
+                push_decos(&decos.under_text, &mut self.state.scaled_quad_buffer);
+            (edit_quad_start, edit_quad_count) =
+                push_decos(&decos.over_text, &mut self.state.scaled_quad_buffer);
         }
         #[cfg(not(feature = "text"))]
         {
+            under_quad_start = 0;
+            under_quad_count = 0;
             edit_quad_start = 0;
             edit_quad_count = 0;
         }
@@ -1627,6 +1641,8 @@ impl Compositor {
             &text_plan,
             &phase_cuts,
             needs_stencil,
+            under_quad_start,
+            under_quad_count,
             edit_quad_start,
             edit_quad_count,
             &scroll_keys,
@@ -1959,6 +1975,55 @@ impl Compositor {
                 scene_scissor,
                 text_scissor_rect,
             )?;
+            // Span background highlights draw behind text glyphs.
+            if under_quad_count > 0 {
+                let under_scissor = text_scissor_rect.and_then(|[x, y, sw, sh]| {
+                    crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height)
+                });
+                if text_scissor_rect.is_none() || under_scissor.is_some() {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Span Background Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &scene_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+
+                    if let Some((cx, cy, cw, ch)) = under_scissor {
+                        render_pass.set_scissor_rect(cx, cy, cw, ch);
+                    }
+                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    render_pass.set_bind_group(2, &frame_bind_group, &[]);
+                    render_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut render_pass,
+                        &resources.background_buffer,
+                        &self.state.scaled_quad_buffer,
+                        under_quad_start,
+                        under_quad_count,
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                }
+            }
             self.draw_clipped_text_phase(
                 &device,
                 encoder,

@@ -75,6 +75,9 @@ mod edge_cases;
 #[path = "visual/text.rs"]
 mod text;
 
+#[path = "visual/styled_spans.rs"]
+mod styled_spans;
+
 #[path = "visual/text_outline.rs"]
 mod text_outline;
 

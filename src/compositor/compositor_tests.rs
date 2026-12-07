@@ -505,6 +505,7 @@ fn compositor_queue_positioned_text() {
         PositionedText {
             view_id: view1.id(),
             text: "Hello World".to_string(),
+            spans: Vec::new(),
             x: 10.0,
             y: 20.0,
             z_index: 0.0,
@@ -537,6 +538,7 @@ fn compositor_queue_positioned_text() {
         PositionedText {
             view_id: view2.id(),
             text: "Second line".to_string(),
+            spans: Vec::new(),
             x: 10.0,
             y: 50.0,
             z_index: 0.0,
@@ -629,6 +631,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
     let positioned_text = vec![PositionedText {
         view_id: view.id(),
         text: "New".to_string(),
+        spans: Vec::new(),
         x: 100.0,
         y: 100.0,
         z_index: 0.0,
@@ -698,6 +701,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
     let positioned_text = vec![PositionedText {
         view_id: view.id(),
         text: "Hello World".to_string(),
+        spans: Vec::new(),
         x: 10.0,
         y: 20.0,
         z_index: 1.0,
@@ -759,6 +763,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
     let positioned_text = vec![PositionedText {
         view_id: view.id(),
         text: "Plain text".to_string(),
+        spans: Vec::new(),
         x: 10.0,
         y: 20.0,
         z_index: 0.0,
@@ -821,6 +826,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
     let positioned_text = vec![PositionedText {
         view_id: view.id(),
         text: "Test".to_string(),
+        spans: Vec::new(),
         x: 10.0,
         y: 20.0,
         z_index: 0.0,

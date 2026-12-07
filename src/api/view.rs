@@ -11,8 +11,8 @@ use crate::api::ime::ImeEvent;
 use crate::api::scroll_timeline::{ScrollKeyframes, ScrollTimeline};
 use crate::api::style::StyleOverride;
 use crate::api::text_content::{
-    FontFeatures, FontStyle, FontWeight, TextAlign, TextContent, TextOutline, TextOverflow,
-    TextShadow, TextValign, VibrantTextConfig,
+    FontFeatures, FontStyle, FontWeight, RichText, StyledSpan, TextAlign, TextContent, TextOutline,
+    TextOverflow, TextShadow, TextValign, VibrantTextConfig,
 };
 use crate::api::transition::{StateTransitions, Transition};
 use crate::api::{
@@ -1612,6 +1612,33 @@ impl View {
     #[inline]
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text_content = Some(TextContent::new(text));
+        self
+    }
+
+    /// Sets rich text content composed of styled spans on this View.
+    ///
+    /// Flattens `rich` into [`TextContent::text`] and [`TextContent::spans`],
+    /// preserving any text metrics, alignment, overflow, or edit state already
+    /// set on the View.
+    #[inline]
+    pub fn rich_text(mut self, rich: RichText) -> Self {
+        let (text, spans) = rich.into_text_and_spans();
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.text = text;
+        tc.spans = spans;
+        self
+    }
+
+    /// Sets per-range style overrides over UTF-8 byte ranges of this View's
+    /// text.
+    ///
+    /// Use this for syntax highlighting, mentions, search highlights, or inline
+    /// rich formatting in both static labels and editable text fields (alongside
+    /// [`text_edit_info`](Self::text_edit_info)).
+    #[inline]
+    pub fn text_spans(mut self, spans: impl IntoIterator<Item = StyledSpan>) -> Self {
+        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        tc.spans = spans.into_iter().collect();
         self
     }
 

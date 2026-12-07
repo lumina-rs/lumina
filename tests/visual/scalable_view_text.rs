@@ -28,6 +28,7 @@ fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> Positione
     PositionedText {
         view_id: View::new().id(),
         text: TEXT.to_string(),
+        spans: Vec::new(),
         x: 24.0,
         y: 40.0,
         z_index: 1.0,

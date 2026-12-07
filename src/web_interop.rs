@@ -278,6 +278,7 @@ mod tests {
         PositionedText {
             view_id: ViewId(0),
             text: text.to_string(),
+            spans: Vec::new(),
             x,
             y,
             z_index: 0.0,

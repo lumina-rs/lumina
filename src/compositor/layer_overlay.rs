@@ -222,6 +222,7 @@ mod tests {
         fn text(render_layer: RenderLayer) -> QueuedText {
             QueuedText {
                 content: "label".to_string(),
+                spans: Vec::new(),
                 position: [0.0, 0.0],
                 z_index: 0.0,
                 font_size: 16.0,

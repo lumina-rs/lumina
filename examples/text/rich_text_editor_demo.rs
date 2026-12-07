@@ -65,8 +65,8 @@ use lumina::text::{
 // are automatically available via lumina::api::platform_keys
 use lumina::api::events::Modifiers;
 use lumina::{
-    Clipboard, Color, Quad, Radius, RichText, Space, SpanStyle, TextOverflow, TextSpan, TextTier,
-    View,
+    Clipboard, Color, Quad, Radius, RichText, Space, SpanStyle, StyledSpan, TextOverflow, TextSpan,
+    TextTier, View,
 };
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -99,9 +99,110 @@ struct TextArea {
 enum TextSample {
     Plain(&'static str),
     Rich(RichText),
+    Code(&'static str),
     FilePath(&'static str),
     /// Scrollable text that demonstrates clipping
     Scrollable(&'static str),
+}
+
+/// Lightweight live Rust syntax highlighter producing [`StyledSpan`] ranges
+/// for the Code sample so editing preserves highlighting under the caret.
+fn highlight_rust_code(source: &str) -> Vec<StyledSpan> {
+    let keyword_color = Color::srgba(0.8, 0.5, 0.9, 1.0);
+    let func_color = Color::srgba(0.4, 0.75, 1.0, 1.0);
+    let string_color = Color::srgba(0.55, 0.9, 0.6, 1.0);
+    let comment_color = Color::srgba(0.55, 0.6, 0.68, 1.0);
+    let number_color = Color::srgba(1.0, 0.72, 0.42, 1.0);
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut spans = Vec::new();
+
+    while i < len {
+        // Line comment
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            spans.push(StyledSpan::new(
+                start..i,
+                SpanStyle::new().color(comment_color).italic(),
+            ));
+            continue;
+        }
+        // Double-quoted string literal
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                let ch = bytes[i];
+                i += 1;
+                if ch == b'"' {
+                    break;
+                }
+            }
+            spans.push(StyledSpan::color(start..i, string_color));
+            continue;
+        }
+        // Number literal
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+            {
+                i += 1;
+            }
+            spans.push(StyledSpan::color(start..i, number_color));
+            continue;
+        }
+        // Identifier / keyword / macro
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &source[start..i];
+            if i < len && bytes[i] == b'!' {
+                i += 1;
+                spans.push(StyledSpan::color(start..i, func_color));
+            } else if matches!(
+                ident,
+                "fn" | "let"
+                    | "mut"
+                    | "pub"
+                    | "struct"
+                    | "enum"
+                    | "impl"
+                    | "if"
+                    | "else"
+                    | "for"
+                    | "in"
+                    | "while"
+                    | "match"
+                    | "return"
+                    | "use"
+                    | "const"
+                    | "true"
+                    | "false"
+            ) {
+                spans.push(StyledSpan::new(
+                    start..i,
+                    SpanStyle::new().color(keyword_color).bold(),
+                ));
+            } else if i < len && bytes[i] == b'(' {
+                spans.push(StyledSpan::color(start..i, func_color));
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    spans
 }
 
 fn get_samples() -> Vec<(&'static str, TextSample)> {
@@ -145,19 +246,8 @@ fn get_samples() -> Vec<(&'static str, TextSample)> {
         ),
         (
             "Code Sample - Syntax-highlighted code",
-            TextSample::Rich(
-                RichText::new()
-                    .colored("fn ", Color::srgba(0.8, 0.5, 0.8, 1.0))
-                    .colored("main", Color::srgba(0.4, 0.7, 1.0, 1.0))
-                    .text("() {\n    ")
-                    .colored("let ", Color::srgba(0.8, 0.5, 0.8, 1.0))
-                    .text("message = ")
-                    .colored("\"Hello, World!\"", Color::srgba(0.6, 0.9, 0.6, 1.0))
-                    .text(";\n    ")
-                    .colored("println!", Color::srgba(0.4, 0.7, 1.0, 1.0))
-                    .text("(")
-                    .colored("\"{message}\"", Color::srgba(0.6, 0.9, 0.6, 1.0))
-                    .text(");\n}"),
+            TextSample::Code(
+                "fn main() {\n    // Edit this code to see live syntax highlighting\n    let message = \"Hello, World!\";\n    let count = 42;\n    println!(\"{message} ({count})\");\n}",
             ),
         ),
         (
@@ -195,6 +285,9 @@ struct EditorState {
     sample_index: usize,
     /// The plain text content for hit-testing
     plain_text: String,
+    /// Styled spans over `plain_text` for Rich samples (empty for plain samples;
+    /// Code samples re-highlight dynamically from `plain_text`).
+    static_spans: Vec<StyledSpan>,
     /// Current selection (anchor and active cursor position)
     selection: TextSelection,
     /// Whether we're currently dragging to select
@@ -224,16 +317,18 @@ struct EditorState {
 impl EditorState {
     fn new() -> Self {
         let samples = get_samples();
-        let plain_text = match &samples[0].1 {
-            TextSample::Plain(s) => s.to_string(),
-            TextSample::Rich(r) => r.plain_text(),
-            TextSample::FilePath(s) => s.to_string(),
-            TextSample::Scrollable(s) => s.to_string(),
+        let (plain_text, static_spans) = match &samples[0].1 {
+            TextSample::Plain(s)
+            | TextSample::Code(s)
+            | TextSample::FilePath(s)
+            | TextSample::Scrollable(s) => (s.to_string(), Vec::new()),
+            TextSample::Rich(r) => r.to_text_and_spans(),
         };
 
         Self {
             sample_index: 0,
             plain_text,
+            static_spans,
             selection: TextSelection::cursor(0),
             is_dragging: false,
             click_count: 0,
@@ -248,6 +343,16 @@ impl EditorState {
         }
     }
 
+    fn current_spans(&self) -> Vec<StyledSpan> {
+        match self.current_sample() {
+            TextSample::Rich(_) => self.static_spans.clone(),
+            TextSample::Code(_) => highlight_rust_code(&self.plain_text),
+            TextSample::Plain(_) | TextSample::FilePath(_) | TextSample::Scrollable(_) => {
+                Vec::new()
+            }
+        }
+    }
+
     fn current_sample(&self) -> TextSample {
         get_samples()[self.sample_index].1.clone()
     }
@@ -259,12 +364,15 @@ impl EditorState {
     fn next_sample(&mut self) {
         let samples = get_samples();
         self.sample_index = (self.sample_index + 1) % samples.len();
-        self.plain_text = match &samples[self.sample_index].1 {
-            TextSample::Plain(s) => s.to_string(),
-            TextSample::Rich(r) => r.plain_text(),
-            TextSample::FilePath(s) => s.to_string(),
-            TextSample::Scrollable(s) => s.to_string(),
+        let (plain_text, static_spans) = match &samples[self.sample_index].1 {
+            TextSample::Plain(s)
+            | TextSample::Code(s)
+            | TextSample::FilePath(s)
+            | TextSample::Scrollable(s) => (s.to_string(), Vec::new()),
+            TextSample::Rich(r) => r.to_text_and_spans(),
         };
+        self.plain_text = plain_text;
+        self.static_spans = static_spans;
         self.selection = TextSelection::cursor(0);
         self.scroll_offset = 0.0; // Reset scroll on sample change
         self.undo.clear(); // Clear undo history on sample change
@@ -946,13 +1054,15 @@ impl RichTextEditorApp {
             .expect("compositor should have text support");
 
         match self.state.current_sample() {
-            TextSample::Plain(_) | TextSample::Rich(_) => {
-                // Create buffer for the text - MUST match the displayed text's max_width
-                let buffer = text_renderer.create_buffer_with_width(
+            TextSample::Plain(_) | TextSample::Rich(_) | TextSample::Code(_) => {
+                let spans = self.state.current_spans();
+                // Create buffer for the text - MUST match the displayed text's max_width & spans
+                let buffer = text_renderer.create_buffer_with_spans(
                     &self.state.plain_text,
+                    &spans,
                     16.0,
                     24.0,
-                    TEXT_AREA_WIDTH,
+                    Some(TEXT_AREA_WIDTH),
                 );
 
                 // Get selection rectangles
@@ -973,10 +1083,11 @@ impl RichTextEditorApp {
                     all_quads.push(cursor_quad);
                 }
 
-                // Queue the text
+                // Queue the text with its styled spans
                 renderer
                     .compositor_mut()
                     .text(&self.state.plain_text)
+                    .spans(spans)
                     .at(area.x, area.y)
                     .size(16.0)
                     .line_height(24.0)
@@ -1180,38 +1291,30 @@ impl RichTextEditorApp {
             .text_renderer_mut()
             .expect("text renderer");
 
-        // Get or calculate preferred_x using convenience method
+        let spans = self.state.current_spans();
+        let buffer = text_renderer.create_buffer_with_spans(
+            &self.state.plain_text,
+            &spans,
+            16.0,
+            24.0,
+            Some(max_width),
+        );
+        // Get or calculate preferred_x
         let preferred_x = self.state.preferred_x.unwrap_or_else(|| {
             text_renderer
-                .cursor_pos_in_text(
-                    &self.state.plain_text,
-                    16.0,
-                    24.0,
-                    max_width,
-                    self.state.selection.active,
-                )
+                .get_cursor_pos(&buffer, self.state.selection.active)
                 .map(|(x, _, _)| x)
                 .unwrap_or(0.0)
         });
 
-        // Calculate new position using convenience methods
+        // Calculate new position
         let new_index = match direction {
-            CursorMove::Up => text_renderer.cursor_up_in_text(
-                &self.state.plain_text,
-                16.0,
-                24.0,
-                max_width,
-                self.state.selection.active,
-                preferred_x,
-            ),
-            CursorMove::Down => text_renderer.cursor_down_in_text(
-                &self.state.plain_text,
-                16.0,
-                24.0,
-                max_width,
-                self.state.selection.active,
-                preferred_x,
-            ),
+            CursorMove::Up => {
+                text_renderer.cursor_up(&buffer, self.state.selection.active, preferred_x)
+            }
+            CursorMove::Down => {
+                text_renderer.cursor_down(&buffer, self.state.selection.active, preferred_x)
+            }
             _ => return,
         };
 
@@ -1256,8 +1359,14 @@ impl RichTextEditorApp {
             TEXT_AREA_WIDTH
         };
 
-        let buffer =
-            text_renderer.create_buffer_with_width(&self.state.plain_text, 16.0, 24.0, max_width);
+        let spans = self.state.current_spans();
+        let buffer = text_renderer.create_buffer_with_spans(
+            &self.state.plain_text,
+            &spans,
+            16.0,
+            24.0,
+            Some(max_width),
+        );
         text_renderer.hit_test(&buffer, local_x, local_y)
     }
 }

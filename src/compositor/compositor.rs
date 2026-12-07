@@ -2882,23 +2882,31 @@ impl Compositor {
         #[cfg(feature = "text")]
         let render_data = {
             let all_text = std::mem::take(&mut self.state.queued_text);
+            let scale = self.state.scale_factor;
             let resources = self
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let edit_quads =
-                crate::compositor::render::text_helpers::generate_edit_decoration_quads(
-                    &mut self.state,
-                    resources,
-                    &all_text,
-                );
+            let decos = crate::compositor::render::text_helpers::generate_text_decoration_quads(
+                &mut self.state,
+                resources,
+                &all_text,
+                scale,
+                true,
+            );
             let merged_quads;
-            let all_quads: &[QuadInstance] = if edit_quads.is_empty() {
-                quads
-            } else {
-                merged_quads = quads.iter().copied().chain(edit_quads).collect::<Vec<_>>();
-                &merged_quads
-            };
+            let all_quads: &[QuadInstance] =
+                if decos.under_text.is_empty() && decos.over_text.is_empty() {
+                    quads
+                } else {
+                    merged_quads = quads
+                        .iter()
+                        .copied()
+                        .chain(decos.under_text)
+                        .chain(decos.over_text)
+                        .collect::<Vec<_>>();
+                    &merged_quads
+                };
             let sdf_ready = self
                 .resources
                 .as_ref()
@@ -3800,6 +3808,16 @@ impl Compositor {
         TextBuilder::new(self, content.to_string())
     }
 
+    /// Starts building a queued rich text run from a [`RichText`](crate::RichText).
+    ///
+    /// Flattens the rich text's spans into byte-range [`StyledSpan`](crate::StyledSpan)s
+    /// on the returned [`TextBuilder`]. Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn rich_text(&mut self, rich: &crate::api::RichText) -> TextBuilder<'_> {
+        let (text, spans) = rich.to_text_and_spans();
+        TextBuilder::new(self, text).spans(spans)
+    }
+
     /// Clears all queued text.
     ///
     /// This is called automatically after `render()`, but can be called
@@ -3898,6 +3916,7 @@ impl Compositor {
 
             self.state.queued_text.push(QueuedText {
                 content: item.text,
+                spans: item.spans,
                 position: [item.x, item.y],
                 z_index: item.z_index,
                 font_size: item.font_size,

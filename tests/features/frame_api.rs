@@ -31,6 +31,7 @@ fn positioned_text_construction() {
     let text = PositionedText {
         view_id: dummy_view_id(),
         text: "Hello".to_string(),
+        spans: Vec::new(),
         x: 10.0,
         y: 20.0,
         z_index: 0.0,
@@ -73,6 +74,7 @@ fn positioned_text_with_offset() {
     let text = PositionedText {
         view_id: dummy_view_id(),
         text: "Test".to_string(),
+        spans: Vec::new(),
         x: 100.0,
         y: 50.0,
         z_index: 0.0,

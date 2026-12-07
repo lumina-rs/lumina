@@ -739,6 +739,10 @@ use crate::compositor::resources::{DEFAULT_SOLID_REGION_CAPACITY, InstanceBuffer
 pub struct QueuedText {
     /// The text content to render.
     pub content: String,
+    /// Per-range style overrides over UTF-8 byte ranges of [`content`](Self::content).
+    ///
+    /// Empty for uniform plain text.
+    pub spans: Vec<crate::api::StyledSpan>,
     /// Position [x, y] in logical pixels.
     pub position: [f32; 2],
     /// Z-index for depth ordering (cumulative from view hierarchy).
@@ -940,7 +944,11 @@ pub struct TextHitCache {
     /// (logical px, relative to the text origin) paired with byte offsets,
     /// sorted by x. An empty line's row holds its start offset at x = 0.
     pub rows: Vec<Vec<(f32, usize)>>,
-    /// Row height in logical pixels; every row is one line tall.
+    /// Per-row vertical bounds `(top, height)` in logical pixels relative to
+    /// `text_origin`. When empty, [`hit_test`](Self::hit_test) falls back to
+    /// uniform [`line_height`](Self::line_height) steps.
+    pub row_bounds: Vec<(f32, f32)>,
+    /// Fallback row height in logical pixels when [`row_bounds`](Self::row_bounds) is empty.
     pub line_height: f32,
 }
 
@@ -954,7 +962,19 @@ impl TextHitCache {
     pub fn hit_test(&self, window_x: f32, window_y: f32) -> Option<usize> {
         let last_row = self.rows.len().checked_sub(1)?;
         let rel_y = window_y - self.text_origin[1];
-        let row = if self.line_height > 0.0 {
+        let row = if self.row_bounds.len() == self.rows.len() {
+            let mut chosen = 0;
+            for (idx, &(top, height)) in self.row_bounds.iter().enumerate() {
+                if rel_y < top {
+                    break;
+                }
+                chosen = idx;
+                if rel_y < top + height {
+                    break;
+                }
+            }
+            chosen
+        } else if self.line_height > 0.0 {
             (rel_y / self.line_height).floor().max(0.0) as usize
         } else {
             0
@@ -1080,6 +1100,7 @@ mod text_hit_cache_tests {
                 (40.0, 4),
                 (50.0, 5),
             ]],
+            row_bounds: Vec::new(),
             line_height: 20.0,
         }
     }
@@ -1099,6 +1120,7 @@ mod text_hit_cache_tests {
                     (60.0, 8),
                 ],
             ],
+            row_bounds: Vec::new(),
             line_height: 18.0,
         }
     }
@@ -1112,6 +1134,7 @@ mod text_hit_cache_tests {
                 vec![(0.0, 0), (10.0, 1), (20.0, 2), (25.0, 3)],
                 vec![(0.0, 3), (10.0, 4), (20.0, 5)],
             ],
+            row_bounds: Vec::new(),
             line_height: 20.0,
         }
     }
@@ -1182,6 +1205,7 @@ mod text_hit_cache_tests {
         let cache = TextHitCache {
             text_origin: [0.0, 0.0],
             rows: vec![],
+            row_bounds: Vec::new(),
             line_height: 20.0,
         };
         assert_eq!(cache.hit_test(10.0, 10.0), None);
@@ -1198,6 +1222,7 @@ mod text_hit_cache_tests {
                 vec![(0.0, 6)],
                 vec![(0.0, 7), (10.0, 12)],
             ],
+            row_bounds: Vec::new(),
             line_height: 20.0,
         };
         assert_eq!(cache.hit_test(5.0, 25.0), Some(6));
@@ -1239,10 +1264,31 @@ mod text_hit_cache_tests {
         let cache = TextHitCache {
             text_origin: [0.0, 0.0],
             rows: vec![vec![(0.0, 0), (10.0, 2), (20.0, 3)]],
+            row_bounds: Vec::new(),
             line_height: 20.0,
         };
         assert_eq!(cache.caret_position(1), Some((0, 0.0)));
         assert_eq!(cache.caret_position(99), Some((0, 20.0)));
+    }
+
+    #[test]
+    fn hit_test_uses_mixed_height_row_bounds() {
+        // Row 0 is 36px tall (0..36), Row 1 is 16px tall (36..52).
+        let cache = TextHitCache {
+            text_origin: [10.0, 20.0],
+            rows: vec![
+                vec![(0.0, 0), (20.0, 1), (40.0, 2)],
+                vec![(0.0, 3), (10.0, 4), (20.0, 5)],
+            ],
+            row_bounds: vec![(0.0, 36.0), (36.0, 16.0)],
+            line_height: 16.0,
+        };
+        // y = 48 => local_y = 28, which falls in row 0 (0..36), NOT row 1!
+        assert_eq!(cache.hit_test(30.0, 48.0), Some(1));
+        // y = 60 => local_y = 40, which falls in row 1 (36..52).
+        assert_eq!(cache.hit_test(20.0, 60.0), Some(4));
+        // Below all rows clamps to last row.
+        assert_eq!(cache.hit_test(30.0, 120.0), Some(5));
     }
 }
 
@@ -2121,6 +2167,7 @@ mod tests {
         ];
         let text = vec![QueuedText {
             content: "hello".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 30.0,
             font_size: 16.0,
@@ -2177,6 +2224,7 @@ mod tests {
         };
         let text = |vibrant| QueuedText {
             content: "vibrant".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 0.0,
             font_size: 16.0,
@@ -2316,6 +2364,7 @@ mod tests {
     fn lane_text(z_index: f32) -> QueuedText {
         QueuedText {
             content: "lane".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index,
             font_size: 16.0,
@@ -2432,6 +2481,7 @@ mod tests {
         ];
         let text = vec![QueuedText {
             content: "hello".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 30.0,
             font_size: 16.0,
@@ -2489,6 +2539,7 @@ mod tests {
         }];
         let text = vec![QueuedText {
             content: "hello".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 30.0,
             font_size: 16.0,
@@ -2765,6 +2816,7 @@ mod tests {
     fn render_item_render_layer_text() {
         let text = QueuedText {
             content: "test".to_string(),
+            spans: Vec::new(),
             position: [0.0, 0.0],
             z_index: 100.0,
             font_size: 16.0,

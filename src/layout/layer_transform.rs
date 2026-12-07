@@ -188,8 +188,20 @@ impl LayerTransform {
 
         // Text routed into a layer fades with the layer's composite (see
         // `apply_group`); premultiplying it too would fade it twice.
-        if text.filter_layer.is_none() {
+        let span_opacity = if text.filter_layer.is_none() {
             text.color[3] *= self.opacity;
+            self.opacity
+        } else {
+            1.0
+        };
+        let span_scale = if has_scale { self.scale[1] } else { 1.0 };
+        if !text.spans.is_empty()
+            && ((span_scale - 1.0).abs() > f32::EPSILON
+                || (span_opacity - 1.0).abs() > f32::EPSILON)
+        {
+            for span in &mut text.spans {
+                span.style = span.style.scaled_and_faded(span_scale, span_opacity);
+            }
         }
         text.z_index += self.z_offset;
 
@@ -466,6 +478,7 @@ mod tests {
         PositionedText {
             view_id: crate::api::ViewId(1),
             text: "hi".into(),
+            spans: Vec::new(),
             x: 4.0,
             y: 6.0,
             z_index: 3.0,

@@ -105,6 +105,8 @@ impl Compositor {
         text_plan: &ClippedTextPlan,
         phase_cuts: &PhaseCuts,
         needs_stencil: bool,
+        under_quad_start: u32,
+        under_quad_count: u32,
         edit_quad_start: u32,
         edit_quad_count: u32,
         scroll_keys: &[String],
@@ -251,6 +253,30 @@ impl Compositor {
                 &scroll_in_place_damage,
                 &mut walk,
             )?;
+            if band_marker == 0 && under_quad_count > 0 {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let item_ctx = ItemHashContext {
+                    resources,
+                    textures,
+                    has_custom_texture_bind_group: false,
+                    viewport: (width, height),
+                    scale_factor: scale,
+                    debug_mode: self.state.debug_mode,
+                    cursor_xy_bits: None,
+                    shader_time_bits,
+                    frame_number: self.frame_number,
+                };
+                let start = under_quad_start as usize;
+                let end =
+                    (start + under_quad_count as usize).min(self.state.scaled_quad_buffer.len());
+                for inst in &self.state.scaled_quad_buffer[start..end] {
+                    let item = quad_painted_item(inst, &item_ctx, None);
+                    self.state.scene_damage.push_item(item);
+                }
+            }
             self.push_band_text_items(band_text, (width, height))?;
         }
 

@@ -74,6 +74,8 @@ struct BufferCacheKey {
     ellipsize: Ellipsize,
     /// Hash of OpenType font features (0 = no features).
     font_features_hash: u64,
+    /// Hash of styled spans (0 = uniform plain text).
+    spans_hash: u64,
 }
 
 /// How a run truncates, as the buffer cache keys it: which end takes the
@@ -94,7 +96,7 @@ enum EllipsizeMode {
 }
 
 impl Ellipsize {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         mode: EllipsizeMode::None,
         lines: 1,
     };
@@ -141,6 +143,7 @@ impl BufferCacheKey {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         )
     }
 
@@ -154,6 +157,7 @@ impl BufferCacheKey {
         font_style: Option<crate::api::FontStyle>,
         ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
+        spans: &[crate::api::StyledSpan],
     ) -> Self {
         // Use a fast hash for the content
         let mut hasher = crate::hash::FastHasher::default();
@@ -176,6 +180,14 @@ impl BufferCacheKey {
             _ => 0,
         };
 
+        let spans_hash = if spans.is_empty() {
+            0
+        } else {
+            let mut sh = crate::hash::FastHasher::default();
+            crate::api::text_content::hash_styled_spans(spans, &mut sh);
+            sh.finish()
+        };
+
         Self {
             content_hash: hasher.finish(),
             font_size_bits: font_size.to_bits(),
@@ -192,6 +204,7 @@ impl BufferCacheKey {
                 .unwrap_or(0),
             ellipsize,
             font_features_hash,
+            spans_hash,
         }
     }
 }
@@ -355,6 +368,7 @@ pub struct BufferCacheStats {
 /// A run to shape: the inputs that pick a cache entry, minus width.
 struct RunSpec<'a> {
     text: &'a str,
+    spans: &'a [crate::api::StyledSpan],
     font_size: f32,
     line_height: f32,
     font_family: Option<&'a str>,
@@ -376,6 +390,7 @@ impl RunSpec<'_> {
             self.font_style,
             self.ellipsize,
             self.font_features,
+            self.spans,
         )
     }
 }
@@ -1090,8 +1105,38 @@ impl TextRenderer {
         ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> Buffer {
+        self.create_buffer_for_run(
+            text,
+            &[],
+            font_size,
+            line_height,
+            max_width,
+            font_family,
+            font_weight,
+            font_style,
+            ellipsize,
+            font_features,
+        )
+    }
+
+    /// Cached shaped buffer for a run (plain or styled spans), laid out at
+    /// `max_width` (logical pixels; `None` = unbounded).
+    pub(crate) fn create_buffer_for_run(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_family: Option<&str>,
+        font_weight: Option<u16>,
+        font_style: Option<crate::api::FontStyle>,
+        ellipsize: Ellipsize,
+        font_features: Option<&crate::api::FontFeatures>,
+    ) -> Buffer {
         let run = RunSpec {
             text,
+            spans,
             font_size,
             line_height,
             font_family,
@@ -1178,7 +1223,74 @@ impl TextRenderer {
             attrs = attrs.font_features(features);
         }
 
-        buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
+        let resolved = super::spans::resolve_spans(run.text, run.spans);
+        if resolved.is_empty() {
+            buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
+        } else {
+            let segments: Vec<(&str, Attrs<'_>)> = resolved
+                .segments
+                .iter()
+                .map(|seg| {
+                    let slice = &run.text[seg.range.clone()];
+                    let Some(span_style) = resolved.style_for(seg.style_index) else {
+                        return (slice, attrs.clone());
+                    };
+                    let mut span_attrs = attrs.clone().metadata(seg.style_index);
+                    if let Some(ref fam) = span_style.font_family {
+                        span_attrs = if self.known_families.contains(fam.as_str()) {
+                            span_attrs.family(Family::Name(fam.as_str()))
+                        } else {
+                            span_attrs.family(Family::SansSerif)
+                        };
+                    }
+                    if let Some(w) = span_style.weight {
+                        span_attrs = span_attrs.weight(Weight(w.to_value()));
+                    }
+                    if let Some(st) = span_style.style {
+                        span_attrs = span_attrs.style(match st {
+                            crate::api::FontStyle::Normal => Style::Normal,
+                            crate::api::FontStyle::Italic => Style::Italic,
+                            crate::api::FontStyle::Oblique => Style::Oblique,
+                        });
+                    }
+                    let effective_size = span_style.font_size.unwrap_or(run.font_size);
+                    if let Some(span_size) = span_style.font_size {
+                        let span_lh = if run.font_size > 0.0 {
+                            run.line_height * (span_size / run.font_size)
+                        } else {
+                            span_size * 1.25
+                        };
+                        span_attrs = span_attrs.metrics(shaping_metrics(
+                            span_size,
+                            span_lh,
+                            self.scale_factor,
+                        ));
+                    }
+                    if let Some(ls) = span_style.letter_spacing
+                        && effective_size > 0.0
+                    {
+                        span_attrs = span_attrs.letter_spacing(ls / effective_size);
+                    }
+                    if span_style.font_features.is_some() || span_style.font_family.is_some() {
+                        let eff_fam = self.effective_family(
+                            span_style.font_family.as_deref().or(run.font_family),
+                        );
+                        let feats = span_style.font_features.as_ref().or(run.font_features);
+                        if let Some(resolved_feats) = self.resolve_font_features(eff_fam, feats) {
+                            span_attrs = span_attrs.font_features(resolved_feats);
+                        }
+                    }
+                    if span_style.underline {
+                        span_attrs = span_attrs.underline(cosmic_text::UnderlineStyle::Single);
+                    }
+                    if span_style.strikethrough {
+                        span_attrs = span_attrs.strikethrough();
+                    }
+                    (slice, span_attrs)
+                })
+                .collect();
+            buffer.set_rich_text(segments, &attrs, Shaping::Advanced, None);
+        }
 
         if !run.ellipsize.is_none() {
             use cosmic_text::EllipsizeHeightLimit::Lines;
@@ -1552,6 +1664,30 @@ impl TextRenderer {
         buffer
     }
 
+    /// Creates a cached text buffer shaped with byte-range [`StyledSpan`](crate::api::StyledSpan)
+    /// overrides and optional wrap width (all dimensions in logical pixels).
+    pub fn create_buffer_with_spans(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> Buffer {
+        self.create_buffer_for_run(
+            text,
+            spans,
+            font_size,
+            line_height,
+            max_width,
+            None,
+            None,
+            None,
+            Ellipsize::NONE,
+            None,
+        )
+    }
+
     /// Creates a text buffer with specified width for wrapping.
     ///
     /// All dimensions are in **logical pixels**.
@@ -1730,10 +1866,34 @@ impl TextRenderer {
         color: [f32; 4],
         letter_spacing: f32,
     ) -> Vec<TextInstance> {
+        self.prepare_buffer_rich_spaced(
+            buffer,
+            atlas,
+            queue,
+            position,
+            color,
+            letter_spacing,
+            &super::spans::ResolvedSpans::default(),
+        )
+    }
+
+    /// Prepares plain raster glyph instances, resolving per-glyph span colors
+    /// from `resolved` via each glyph's `metadata` slot.
+    pub(crate) fn prepare_buffer_rich_spaced(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        color: [f32; 4],
+        letter_spacing: f32,
+        resolved: &super::spans::ResolvedSpans,
+    ) -> Vec<TextInstance> {
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
         let origin = snap_origin(position, scale).position;
+        let has_spans = !resolved.is_empty();
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
@@ -1746,12 +1906,22 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let Some(quad) = self.raster_quad(atlas, queue, placement, color) else {
+                let glyph_color = if has_spans {
+                    resolved.color_for(glyph.metadata, color)
+                } else {
+                    color
+                };
+                let Some(quad) = self.raster_quad(atlas, queue, placement, glyph_color) else {
                     continue;
                 };
                 let quad = quad.scaled(inv_scale);
 
-                instances.push(TextInstance::new(quad.position, quad.size, quad.uv, color));
+                instances.push(TextInstance::new(
+                    quad.position,
+                    quad.size,
+                    quad.uv,
+                    glyph_color,
+                ));
             }
         }
 
@@ -1913,6 +2083,28 @@ impl TextRenderer {
         position: [f32; 2],
         style: TextStyle,
     ) -> Vec<StyledTextInstance> {
+        self.prepare_buffer_rich_styled(
+            buffer,
+            atlas,
+            queue,
+            position,
+            style,
+            &super::spans::ResolvedSpans::default(),
+        )
+    }
+
+    /// Prepares styled raster glyph instances, resolving per-glyph dilation ink
+    /// from `resolved` and tagging each instance's `style` field with its
+    /// `glyph.metadata` palette slot (`0` = base, `k >= 1` = `palette[k - 1]`).
+    pub(crate) fn prepare_buffer_rich_styled(
+        &mut self,
+        buffer: &Buffer,
+        atlas: &mut GlyphAtlas,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+        resolved: &super::spans::ResolvedSpans,
+    ) -> Vec<StyledTextInstance> {
         let mut instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
@@ -1921,6 +2113,7 @@ impl TextRenderer {
         let (scale_x, scale_y) = transform.scale;
         let letter_spacing = style.letter_spacing;
         let origin = snap_origin(position, scale).position;
+        let has_spans = !resolved.is_empty();
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
@@ -1933,7 +2126,12 @@ impl TextRenderer {
                     scale,
                     self.glyph_hinting,
                 );
-                let Some(quad) = self.raster_quad(atlas, queue, placement, style.fill) else {
+                let glyph_color = if has_spans {
+                    resolved.color_for(glyph.metadata, style.fill)
+                } else {
+                    style.fill
+                };
+                let Some(quad) = self.raster_quad(atlas, queue, placement, glyph_color) else {
                     continue;
                 };
                 let quad = quad.scaled(inv_scale);
@@ -1990,6 +2188,7 @@ impl TextRenderer {
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;
+                instance.style = if has_spans { glyph.metadata as u32 } else { 0 };
                 instances.push(instance);
             }
         }
@@ -2772,15 +2971,41 @@ impl TextMeasurer for TextRenderer {
         font_weight: Option<u16>,
         font_family: Option<&str>,
     ) -> (f32, f32) {
+        self.measure_rich_text(
+            text,
+            &[],
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+            None,
+            None,
+        )
+    }
+
+    fn measure_rich_text(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+        font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
+    ) -> (f32, f32) {
         let run = RunSpec {
             text,
+            spans,
             font_size,
             line_height,
             font_family,
             font_weight,
-            font_style: None,
+            font_style,
             ellipsize: Ellipsize::NONE,
-            font_features: None,
+            font_features,
         };
         let scale = self.scale_factor;
         let key = run.key(scale);
@@ -2873,8 +3098,6 @@ impl TextRenderer {
         // SDF parameters for anti-aliasing
         let sdf_size = sdf_generator.glyph_size() as f32;
         let sdf_range = sdf_generator.range();
-        // Multiply by 2.0 because SDF range covers [-range, +range] (total span 2*range)
-        let screen_px_range = (target_size / sdf_size) * sdf_range * 2.0;
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
@@ -2884,6 +3107,11 @@ impl TextRenderer {
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
 
+                // Per-glyph target size honors per-span font_size overrides
+                // while remaining equal to `target_size` for uniform text.
+                let glyph_size = glyph.font_size * inv_scale * size_scale;
+                let screen_px_range = (glyph_size / sdf_size) * sdf_range * 2.0;
+
                 // Calculate glyph position using plane_bounds.
                 //
                 // plane_bounds is in em units (0-1 = 1em) relative to the typographic origin:
@@ -2891,24 +3119,26 @@ impl TextRenderer {
                 // - bottom/top: vertical offset from baseline (Y-up in font coords)
                 //
                 // For Y-down screen coordinates, we flip the Y:
-                //   glyph_y = baseline_y - plane_bounds.top * target_size
+                //   glyph_y = baseline_y - plane_bounds.top * glyph_size
 
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
                 let pen_x = pen_x + glyph_index as f32 * letter_spacing;
 
-                // Position using plane_bounds (em units * target_size = pixels)
+                // Position using plane_bounds (em units * glyph_size = pixels)
                 let pb = &metrics.plane_bounds;
-                let glyph_x = position[0] + pen_x + pb.left * target_size;
-                let glyph_y = position[1] + baseline_y - pb.top * target_size;
-                let glyph_w = pb.width() * target_size;
-                let glyph_h = pb.height() * target_size;
+                let glyph_x = position[0] + pen_x + pb.left * glyph_size;
+                let glyph_y = position[1] + baseline_y - pb.top * glyph_size;
+                let glyph_w = pb.width() * glyph_size;
+                let glyph_h = pb.height() * glyph_size;
 
-                instances.push(SdfTextInstance::new(
+                let mut instance = SdfTextInstance::new(
                     [glyph_x, glyph_y],
                     [glyph_w, glyph_h],
                     uv,
                     screen_px_range,
-                ));
+                );
+                instance.style = glyph.metadata as u32;
+                instances.push(instance);
             }
         }
 
@@ -2955,11 +3185,7 @@ impl TextRenderer {
 
         let sdf_size = sdf_generator.glyph_size() as f32;
         let sdf_range = sdf_generator.range();
-        // The field's whole span, 2 * range, in target pixels at the size the
-        // style's scale draws the glyph; a stretch draws it at the mean of its
-        // two scales, so an edge still ramps over about a pixel.
-        let drawn_size = target_size * (scale_x * scale_y).abs().sqrt();
-        let screen_px_range = (drawn_size / sdf_size) * sdf_range * 2.0;
+        let scale_mean = (scale_x * scale_y).abs().sqrt();
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
@@ -2969,18 +3195,22 @@ impl TextRenderer {
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
 
+                let glyph_size = glyph.font_size * inv_scale * size_scale;
+                let drawn_size = glyph_size * scale_mean;
+                let screen_px_range = (drawn_size / sdf_size) * sdf_range * 2.0;
+
                 // Calculate glyph position using plane_bounds.
                 // See prepare_buffer_sdf for detailed explanation.
 
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
                 let pen_x = pen_x + glyph_index as f32 * style.letter_spacing;
 
-                // Position using plane_bounds (em units * target_size = pixels)
+                // Position using plane_bounds (em units * glyph_size = pixels)
                 let pb = &metrics.plane_bounds;
-                let base_x = pen_x + pb.left * target_size;
-                let base_y = baseline_y - pb.top * target_size;
-                let base_w = pb.width() * target_size;
-                let base_h = pb.height() * target_size;
+                let base_x = pen_x + pb.left * glyph_size;
+                let base_y = baseline_y - pb.top * glyph_size;
+                let base_w = pb.width() * glyph_size;
+                let base_h = pb.height() * glyph_size;
 
                 // Apply transform scale
                 let glyph_x = position[0] + base_x * scale_x;
@@ -3016,7 +3246,7 @@ impl TextRenderer {
                 // glyph's left edge on the baseline, which lies the plane
                 // bounds' top below the glyph's.
                 let origin = match transform.origin {
-                    None => [pad_x, pb.top * target_size * scale_y + pad_y],
+                    None => [pad_x, pb.top * glyph_size * scale_y + pad_y],
                     Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                 };
 
@@ -3030,6 +3260,7 @@ impl TextRenderer {
                 );
                 // Set the original glyph UV bounds for sampling bounds checking
                 instance.glyph_uv_bounds = uv;
+                instance.style = glyph.metadata as u32;
                 instances.push(instance);
             }
         }
@@ -4598,6 +4829,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         let key_b = BufferCacheKey::with_family(
             "Hello",
@@ -4609,6 +4841,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_ne!(key_a, key_b);
     }
@@ -4626,6 +4859,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_eq!(key_new, key_with_none);
     }
@@ -4642,6 +4876,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         let key_bold = BufferCacheKey::with_family(
             "Hello",
@@ -4653,6 +4888,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_ne!(key_normal, key_bold);
     }
@@ -4670,6 +4906,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         let key_italic = BufferCacheKey::with_family(
             "Hello",
@@ -4681,6 +4918,7 @@ mod tests {
             Some(FontStyle::Italic),
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_ne!(key_normal, key_italic);
     }
@@ -4698,6 +4936,7 @@ mod tests {
             Some(FontStyle::Italic),
             Ellipsize::NONE,
             None,
+            &[],
         );
         let key_oblique = BufferCacheKey::with_family(
             "Hello",
@@ -4709,6 +4948,7 @@ mod tests {
             Some(FontStyle::Oblique),
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_ne!(key_italic, key_oblique);
     }
@@ -4726,6 +4966,7 @@ mod tests {
             None,
             Ellipsize::NONE,
             None,
+            &[],
         );
         let key_normal = BufferCacheKey::with_family(
             "Hello",
@@ -4737,6 +4978,7 @@ mod tests {
             Some(FontStyle::Normal),
             Ellipsize::NONE,
             None,
+            &[],
         );
         assert_eq!(key_none, key_normal);
     }
@@ -5343,6 +5585,120 @@ mod tests {
         assert!(
             db.query(&query_bold).is_some(),
             "SansSerif Bold should resolve to a real font after init"
+        );
+    }
+
+    #[test]
+    fn measure_rich_text_respects_span_font_size_and_weight() {
+        use crate::api::{SpanStyle, StyledSpan};
+        use crate::layout::TextMeasurer;
+
+        let mut renderer = TextRenderer::new();
+        let text = "Hello World";
+        let (plain_w, plain_h) = renderer.measure_text(text, 16.0, 20.0, None, None, None);
+        let (empty_w, empty_h) =
+            renderer.measure_rich_text(text, &[], 16.0, 20.0, None, None, None, None, None);
+        assert!(
+            (plain_w - empty_w).abs() < 0.01 && (plain_h - empty_h).abs() < 0.01,
+            "empty spans should match plain measure: ({plain_w}, {plain_h}) vs ({empty_w}, {empty_h})"
+        );
+
+        let large_spans = vec![StyledSpan::new(6..11, SpanStyle::new().font_size(32.0))];
+        let (large_w, large_h) = renderer.measure_rich_text(
+            text,
+            &large_spans,
+            16.0,
+            20.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            large_w > plain_w + 5.0,
+            "32px span should measure wider than 16px plain text: {large_w} vs {plain_w}"
+        );
+        assert!(
+            large_h > plain_h + 4.0,
+            "32px span should measure taller than 16px plain text: {large_h} vs {plain_h}"
+        );
+    }
+
+    #[test]
+    fn styled_span_buffer_edit_geometry_and_hit_test() {
+        use crate::api::{Color, FontWeight, SpanStyle, StyledSpan};
+
+        let mut renderer = TextRenderer::new();
+        let text = "Hello Big\nSmall";
+        let spans = vec![
+            StyledSpan::new(
+                6..9,
+                SpanStyle::new()
+                    .font_size(32.0)
+                    .weight(FontWeight::Bold)
+                    .color(Color::srgb(1.0, 0.2, 0.2)),
+            ),
+            StyledSpan::new(10..15, SpanStyle::new().underline().strikethrough()),
+        ];
+
+        let buffer = renderer.create_buffer_with_spans(text, &spans, 16.0, 20.0, Some(300.0));
+
+        let mut prev_x = -1.0f32;
+        for byte_offset in [0, 3, 6, 9] {
+            let (x, _y, h) = renderer
+                .get_cursor_pos(&buffer, byte_offset)
+                .expect("cursor pos on line 0");
+            assert!(
+                x > prev_x,
+                "cursor x should increase monotonically across styled spans: {x} <= {prev_x} at {byte_offset}"
+            );
+            assert!(h > 0.0, "cursor height should be positive");
+            prev_x = x;
+        }
+
+        let sel_rects = renderer.get_selection_rects(&buffer, 3, 12);
+        assert!(
+            sel_rects.len() >= 2,
+            "multi-line selection across styled spans should span both rows, got {sel_rects:?}"
+        );
+
+        let (x6, y6, h6) = renderer.get_cursor_pos(&buffer, 6).expect("pos 6");
+        let hit = renderer.hit_test(&buffer, x6 + 1.0, y6 + h6 * 0.5);
+        assert!(hit.is_some(), "hit_test should succeed on styled span line");
+
+        let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+            &buffer,
+            [0.0, 0.0],
+            1.0 / renderer.scale_factor(),
+            Some((3, 12)),
+        );
+        assert_eq!(layout.runs.len(), 2, "two lines should produce two runs");
+        assert!(
+            layout.runs[0].bounds.height > layout.runs[1].bounds.height,
+            "line with 32px span should be taller than 16px line: {} vs {}",
+            layout.runs[0].bounds.height,
+            layout.runs[1].bounds.height
+        );
+    }
+
+    #[test]
+    fn buffer_cache_distinguishes_different_spans() {
+        use crate::api::{Color, SpanStyle, StyledSpan};
+        use crate::layout::TextMeasurer;
+
+        let mut renderer = TextRenderer::new();
+        let text = "Cache Key";
+        let spans_a = vec![StyledSpan::color(0..5, Color::srgb(1.0, 0.0, 0.0))];
+        let spans_b = vec![StyledSpan::new(0..5, SpanStyle::new().font_size(30.0))];
+
+        let (wa, ha) =
+            renderer.measure_rich_text(text, &spans_a, 16.0, 20.0, None, None, None, None, None);
+        let (wb, hb) =
+            renderer.measure_rich_text(text, &spans_b, 16.0, 20.0, None, None, None, None, None);
+        assert!(
+            wb > wa && hb > ha,
+            "different spans on the same text must not collide in buffer cache: ({wa},{ha}) vs ({wb},{hb})"
         );
     }
 }

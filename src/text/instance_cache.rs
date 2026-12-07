@@ -286,6 +286,7 @@ impl TextInstanceCache {
 /// different rasters, so [`x_phase`](Self::x_phase) is part of the key.
 pub(crate) struct ContentHashParams<'a> {
     pub content: &'a str,
+    pub spans: &'a [crate::api::StyledSpan],
     /// Quarter-pixel phase of the snapped origin (`SnappedOrigin::x_phase`).
     pub x_phase: u8,
     pub font_size: f32,
@@ -312,6 +313,7 @@ pub(crate) struct ContentHashParams<'a> {
 pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     let ContentHashParams {
         content,
+        spans,
         x_phase,
         font_size,
         line_height,
@@ -331,6 +333,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     let mut hasher = crate::hash::FastHasher::default();
 
     content.hash(&mut hasher);
+    crate::api::text_content::hash_styled_spans(spans, &mut hasher);
     x_phase.hash(&mut hasher);
     font_size.to_bits().hash(&mut hasher);
     line_height.to_bits().hash(&mut hasher);
@@ -418,6 +421,7 @@ mod tests {
     fn base_params() -> ContentHashParams<'static> {
         ContentHashParams {
             content: "Hello",
+            spans: &[],
             x_phase: 0,
             font_size: 16.0,
             line_height: 24.0,
@@ -854,5 +858,43 @@ mod tests {
             CachedInstances::Plain(_) => panic!("Expected styled instances"),
             CachedInstances::Styled(insts) => assert_eq!(insts.len(), 1),
         }
+    }
+
+    #[test]
+    fn content_hash_differs_when_spans_change() {
+        use crate::api::{Color, FontWeight, SpanStyle, StyledSpan};
+
+        let make_hash = |spans: &[StyledSpan]| {
+            compute_content_hash(&ContentHashParams {
+                content: "Hello world",
+                spans,
+                x_phase: 0,
+                font_size: 16.0,
+                line_height: 20.0,
+                max_width: None,
+                color: [1.0, 1.0, 1.0, 1.0],
+                font_family: None,
+                font_weight: None,
+                font_style: None,
+                font_features: None,
+                letter_spacing: 0.0,
+                overflow: TextOverflow::Clip,
+                scale_factor: 1.0,
+                hinting: crate::text::GlyphHinting::default(),
+                dilation: crate::text::GlyphDilation::Undilated,
+                style: None,
+            })
+        };
+
+        let plain = make_hash(&[]);
+        let red = make_hash(&[StyledSpan::color(0..5, Color::srgb(1.0, 0.0, 0.0))]);
+        let blue = make_hash(&[StyledSpan::color(0..5, Color::srgb(0.0, 0.0, 1.0))]);
+        let bold = make_hash(&[StyledSpan::new(
+            0..5,
+            SpanStyle::new().weight(FontWeight::Bold),
+        )]);
+        assert_ne!(plain, red, "spans must change content hash");
+        assert_ne!(red, blue, "span color change must change content hash");
+        assert_ne!(red, bold, "span weight change must change content hash");
     }
 }

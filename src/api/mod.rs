@@ -111,8 +111,8 @@ pub use style::{
 };
 pub use text_content::{
     CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
-    SpanStyle, TextAlign, TextBody, TextContent, TextEditInfo, TextMetricOverrides, TextOutline,
-    TextOverflow, TextShadow, TextSpan, TextValign, VibrantTextConfig,
+    SpanStyle, StyledSpan, TextAlign, TextBody, TextContent, TextEditInfo, TextMetricOverrides,
+    TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, VibrantTextConfig,
 };
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};

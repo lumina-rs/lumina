@@ -16,6 +16,9 @@
 //!     .text_centered();
 //! ```
 
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+
 use crate::api::Color;
 use crate::api::design::{DesignTokens, TextTier};
 
@@ -403,6 +406,8 @@ pub struct SpanStyle {
     pub font_size: Option<f32>,
     /// Override text color.
     pub color: Option<Color>,
+    /// Optional background highlight color drawn behind the span's glyphs.
+    pub background: Option<Color>,
     /// Override font weight (bold, light, etc.).
     pub weight: Option<FontWeight>,
     /// Override font style (italic, oblique).
@@ -415,8 +420,12 @@ pub struct SpanStyle {
     pub font_features: Option<FontFeatures>,
     /// Underline decoration.
     pub underline: bool,
+    /// Optional underline color override (`None` inherits the span's text color).
+    pub underline_color: Option<Color>,
     /// Strikethrough decoration.
     pub strikethrough: bool,
+    /// Optional strikethrough color override (`None` inherits the span's text color).
+    pub strikethrough_color: Option<Color>,
 }
 
 impl SpanStyle {
@@ -436,6 +445,13 @@ impl SpanStyle {
     #[inline]
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Sets a background highlight color drawn behind the span's glyphs.
+    #[inline]
+    pub fn background(mut self, color: Color) -> Self {
+        self.background = Some(color);
         self
     }
 
@@ -493,6 +509,14 @@ impl SpanStyle {
         self
     }
 
+    /// Enables underline decoration with an explicit color.
+    #[inline]
+    pub fn underline_color(mut self, color: Color) -> Self {
+        self.underline = true;
+        self.underline_color = Some(color);
+        self
+    }
+
     /// Enables strikethrough decoration.
     #[inline]
     pub fn strikethrough(mut self) -> Self {
@@ -500,18 +524,205 @@ impl SpanStyle {
         self
     }
 
+    /// Enables strikethrough decoration with an explicit color.
+    #[inline]
+    pub fn strikethrough_color(mut self, color: Color) -> Self {
+        self.strikethrough = true;
+        self.strikethrough_color = Some(color);
+        self
+    }
+
     /// Returns true if any style property is set.
     pub fn has_overrides(&self) -> bool {
         self.font_size.is_some()
             || self.color.is_some()
+            || self.background.is_some()
             || self.weight.is_some()
             || self.style.is_some()
             || self.font_family.is_some()
             || self.letter_spacing.is_some()
             || self.font_features.is_some()
             || self.underline
+            || self.underline_color.is_some()
             || self.strikethrough
+            || self.strikethrough_color.is_some()
     }
+
+    /// Returns true if this span requests any quad-based decoration
+    /// (background highlight, underline, or strikethrough).
+    pub fn has_decorations(&self) -> bool {
+        self.background.is_some() || self.underline || self.strikethrough
+    }
+
+    /// Overlays `other` on top of `self`: any set field in `other` replaces
+    /// the corresponding field in `self`, and decoration flags OR together.
+    #[cfg(feature = "text")]
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        if other.font_size.is_some() {
+            self.font_size = other.font_size;
+        }
+        if other.color.is_some() {
+            self.color = other.color;
+        }
+        if other.background.is_some() {
+            self.background = other.background;
+        }
+        if other.weight.is_some() {
+            self.weight = other.weight;
+        }
+        if other.style.is_some() {
+            self.style = other.style;
+        }
+        if other.font_family.is_some() {
+            self.font_family = other.font_family.clone();
+        }
+        if other.letter_spacing.is_some() {
+            self.letter_spacing = other.letter_spacing;
+        }
+        if other.font_features.is_some() {
+            self.font_features = other.font_features.clone();
+        }
+        if other.underline {
+            self.underline = true;
+        }
+        if other.underline_color.is_some() {
+            self.underline_color = other.underline_color;
+        }
+        if other.strikethrough {
+            self.strikethrough = true;
+        }
+        if other.strikethrough_color.is_some() {
+            self.strikethrough_color = other.strikethrough_color;
+        }
+    }
+
+    /// Hashes all style fields deterministically (using float bit patterns).
+    pub(crate) fn hash_into(&self, hasher: &mut impl Hasher) {
+        self.font_size.map(f32::to_bits).hash(hasher);
+        hash_opt_color(self.color, hasher);
+        hash_opt_color(self.background, hasher);
+        self.weight.map(FontWeight::to_value).hash(hasher);
+        self.style.map(|s| s as u8).hash(hasher);
+        self.font_family.hash(hasher);
+        self.letter_spacing.map(f32::to_bits).hash(hasher);
+        self.font_features.hash(hasher);
+        self.underline.hash(hasher);
+        hash_opt_color(self.underline_color, hasher);
+        self.strikethrough.hash(hasher);
+        hash_opt_color(self.strikethrough_color, hasher);
+    }
+
+    /// Returns a copy scaled for a view tree's display/transform `scale` and
+    /// multiplied by `opacity_mult`.
+    pub(crate) fn scaled_and_faded(&self, scale: f32, opacity_mult: f32) -> Self {
+        let mut out = self.clone();
+        if (scale - 1.0).abs() > f32::EPSILON {
+            if let Some(ref mut sz) = out.font_size {
+                *sz *= scale;
+            }
+            if let Some(ref mut ls) = out.letter_spacing {
+                *ls *= scale;
+            }
+        }
+        if (opacity_mult - 1.0).abs() > f32::EPSILON {
+            if let Some(ref mut c) = out.color {
+                c.a *= opacity_mult;
+            }
+            if let Some(ref mut c) = out.background {
+                c.a *= opacity_mult;
+            }
+            if let Some(ref mut c) = out.underline_color {
+                c.a *= opacity_mult;
+            }
+            if let Some(ref mut c) = out.strikethrough_color {
+                c.a *= opacity_mult;
+            }
+        }
+        out
+    }
+}
+
+/// A style override applied to a UTF-8 byte range of a text string.
+///
+/// Endpoints outside `0..text.len()` are clamped, non-character-boundary
+/// offsets snap outward to valid UTF-8 boundaries, and empty or reversed
+/// ranges are ignored without panicking. When multiple spans overlap, later
+/// spans override earlier ones field by field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyledSpan {
+    /// UTF-8 byte range into the parent text string (`start..end`).
+    pub range: Range<usize>,
+    /// Style overrides applied to this range.
+    pub style: SpanStyle,
+}
+
+impl StyledSpan {
+    /// Creates a styled span over `range` with `style`.
+    pub fn new(range: Range<usize>, style: SpanStyle) -> Self {
+        Self { range, style }
+    }
+
+    /// Creates a colored span over `range`.
+    pub fn color(range: Range<usize>, color: Color) -> Self {
+        Self::new(range, SpanStyle::new().color(color))
+    }
+
+    /// Creates a bold span over `range`.
+    pub fn bold(range: Range<usize>) -> Self {
+        Self::new(range, SpanStyle::new().bold())
+    }
+
+    /// Creates an italic span over `range`.
+    pub fn italic(range: Range<usize>) -> Self {
+        Self::new(range, SpanStyle::new().italic())
+    }
+
+    /// Creates an underlined span over `range`.
+    pub fn underline(range: Range<usize>) -> Self {
+        Self::new(range, SpanStyle::new().underline())
+    }
+
+    /// Creates a strikethrough span over `range`.
+    pub fn strikethrough(range: Range<usize>) -> Self {
+        Self::new(range, SpanStyle::new().strikethrough())
+    }
+
+    /// Creates a background-highlighted span over `range`.
+    pub fn background(range: Range<usize>, color: Color) -> Self {
+        Self::new(range, SpanStyle::new().background(color))
+    }
+
+    /// Hashes this span deterministically.
+    pub(crate) fn hash_into(&self, hasher: &mut impl Hasher) {
+        self.range.start.hash(hasher);
+        self.range.end.hash(hasher);
+        self.style.hash_into(hasher);
+    }
+}
+
+fn hash_opt_color(color: Option<Color>, hasher: &mut impl Hasher) {
+    color.is_some().hash(hasher);
+    if let Some(c) = color {
+        c.r.to_bits().hash(hasher);
+        c.g.to_bits().hash(hasher);
+        c.b.to_bits().hash(hasher);
+        c.a.to_bits().hash(hasher);
+    }
+}
+
+/// Hashes a slice of [`StyledSpan`] deterministically.
+pub(crate) fn hash_styled_spans(spans: &[StyledSpan], hasher: &mut impl Hasher) {
+    spans.len().hash(hasher);
+    for span in spans {
+        span.hash_into(hasher);
+    }
+}
+
+/// Returns true if any span requests a quad-based decoration (background,
+/// underline, or strikethrough).
+#[cfg(feature = "text")]
+pub(crate) fn spans_have_decorations(spans: &[StyledSpan]) -> bool {
+    spans.iter().any(|s| s.style.has_decorations())
 }
 
 /// A span of text with optional style overrides.
@@ -619,6 +830,35 @@ impl RichText {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
 
+    /// Flattens this rich text into its concatenated plain text and
+    /// byte-range [`StyledSpan`] list.
+    pub fn into_text_and_spans(self) -> (String, Vec<StyledSpan>) {
+        let total_len: usize = self.spans.iter().map(|s| s.text.len()).sum();
+        let mut text = String::with_capacity(total_len);
+        let mut styled = Vec::new();
+        for span in self.spans {
+            let start = text.len();
+            text.push_str(&span.text);
+            let end = text.len();
+            if start < end
+                && let Some(style) = span.span_style
+                && style.has_overrides()
+            {
+                styled.push(StyledSpan {
+                    range: start..end,
+                    style,
+                });
+            }
+        }
+        (text, styled)
+    }
+
+    /// Clones this rich text into its concatenated plain text and
+    /// byte-range [`StyledSpan`] list.
+    pub fn to_text_and_spans(&self) -> (String, Vec<StyledSpan>) {
+        self.clone().into_text_and_spans()
+    }
+
     /// Convert the rich text to HTML markup.
     ///
     /// This generates HTML that can be placed on the clipboard for pasting
@@ -660,6 +900,14 @@ impl RichText {
                     let g = (color.g * 255.0) as u8;
                     let b = (color.b * 255.0) as u8;
                     inline_styles.push(format!("color: rgb({r}, {g}, {b})"));
+                }
+
+                // Background color
+                if let Some(bg) = style.background {
+                    let r = (bg.r * 255.0) as u8;
+                    let g = (bg.g * 255.0) as u8;
+                    let b = (bg.b * 255.0) as u8;
+                    inline_styles.push(format!("background-color: rgb({r}, {g}, {b})"));
                 }
 
                 // Font family
@@ -919,6 +1167,11 @@ impl TextOverflow {
 pub struct TextContent {
     /// The text string to display.
     pub text: String,
+    /// Per-range style overrides applied to byte ranges of [`text`](Self::text).
+    ///
+    /// Empty for uniform plain text (zero heap allocation). Overlapping spans
+    /// merge in order so later spans override earlier ones per field.
+    pub spans: Vec<StyledSpan>,
     /// The role of the text in the type ramp. Size, line height, weight and
     /// letter spacing come from this tier, except where
     /// [`overrides`](Self::overrides) sets them.
@@ -1062,6 +1315,7 @@ impl Default for TextContent {
         let body = DesignTokens::default().text(TextTier::Body);
         Self {
             text: String::new(),
+            spans: Vec::new(),
             tier: TextTier::Body,
             overrides: TextMetricOverrides::default(),
             font_size: body.size,
@@ -1103,6 +1357,24 @@ impl TextContent {
             text: text.into(),
             ..Default::default()
         }
+    }
+
+    /// Creates text content from a [`RichText`], flattening its spans into
+    /// [`text`](Self::text) and [`spans`](Self::spans).
+    pub fn from_rich(rich: RichText) -> Self {
+        let (text, spans) = rich.into_text_and_spans();
+        Self {
+            text,
+            spans,
+            ..Default::default()
+        }
+    }
+
+    /// Sets per-range style overrides over byte ranges of [`text`](Self::text).
+    #[inline]
+    pub fn spans(mut self, spans: impl IntoIterator<Item = StyledSpan>) -> Self {
+        self.spans = spans.into_iter().collect();
+        self
     }
 
     /// Whether this text is measured and rendered at all.

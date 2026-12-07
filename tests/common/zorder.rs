@@ -195,6 +195,7 @@ pub fn label(
     PositionedText {
         view_id: View::new().id(),
         text: text.to_string(),
+        spans: Vec::new(),
         x,
         y,
         z_index: z,

@@ -1182,6 +1182,7 @@ fn vibrant_text_renders_inside_cached_container() {
     let text = PositionedText {
         view_id: View::new().id(),
         text: "VIBRANT".to_string(),
+        spans: Vec::new(),
         x: 10.0,
         y: 30.0,
         z_index: 1.0,
@@ -1415,6 +1416,7 @@ fn text_renders_inside_cached_container() {
     let make_text = |scroll_key: Option<String>| PositionedText {
         view_id: View::new().id(),
         text: "HELLO PANELS".to_string(),
+        spans: Vec::new(),
         x: 165.0,
         y: 55.0,
         z_index: 1.0,

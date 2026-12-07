@@ -105,6 +105,7 @@ impl Lane {
         PositionedText {
             view_id: View::new().id(),
             text: specimen.text.to_string(),
+            spans: Vec::new(),
             x,
             y,
             z_index: 1.0,
