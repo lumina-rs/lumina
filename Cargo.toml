@@ -147,7 +147,9 @@ web-sys = { version = "0.3.83", features = [
     "HtmlElement",
     # For text input (IME bridge, key re-dispatch, caret placement)
     "HtmlInputElement",
+    "HtmlTextAreaElement",
     "CompositionEvent",
+    "CompositionEventInit",
     "KeyboardEventInit",
     "EventTarget",
     # For pointer re-dispatch from the accessibility elements to the canvas
@@ -160,6 +162,7 @@ web-sys = { version = "0.3.83", features = [
     "WheelEventInit",
     "DomRect",
     "InputEvent",
+    "InputEventInit",
     "DataTransfer",
     # For keyboard-occlusion tracking
     "VisualViewport",

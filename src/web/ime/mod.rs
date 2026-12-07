@@ -1,10 +1,12 @@
 //! Web text-input driver: bridges browser input to Lumina's event system.
 //!
-//! Canvas elements cannot receive text input. This driver creates an invisible
-//! `<input>` element next to the canvas that captures what the browser's own
-//! text-input machinery produces — IME composition on desktop, the soft
-//! keyboard's entire text stream on phones — and converts it into
-//! [`ImeEvent`]s and [`KeyEvent`]s that flow through the normal dispatch path.
+//! Canvas elements cannot receive text input. This driver creates invisible
+//! `<input>` (single-line and password) and `<textarea>` (multiline) siblings
+//! next to the canvas that capture what the browser's own text-input machinery
+//! produces — IME composition on desktop, the soft keyboard's entire text
+//! stream on phones — and converts it into [`ImeEvent`]s and [`KeyEvent`]s
+//! that flow through the normal dispatch path. Using `<textarea>` for multiline
+//! fields preserves line breaks in the surrounding-text mirror and selection.
 //!
 //! The driver is owned by [`Renderer`](crate::backend::Renderer) on wasm and
 //! driven from `dispatch_event`; applications never construct it directly.
@@ -42,8 +44,13 @@
 //! focused; restoring focus synchronously, inside the same dispatch, means
 //! the browser never sees the input lose it.
 
+mod control;
 mod keys;
 
+use control::{
+    ControlKind, TextControl, apply_content_attributes, apply_mode_attributes, control_kind_for,
+    style_control,
+};
 pub(crate) use keys::{is_clipboard_combo, redispatch_to_canvas};
 
 use std::cell::RefCell;
@@ -56,7 +63,7 @@ use wasm_bindgen::prelude::Closure;
 use web_time::Instant;
 
 use crate::api::events::{KeyEvent, Modifiers};
-use crate::api::ime::{ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeSurroundingText};
+use crate::api::ime::{ImeContentType, ImeEvent, ImeSurroundingText};
 use crate::api::ime_driver::{
     TextEditOp, TextInputEvent, byte_to_utf16_index, diff_replacement, forwarded_key_from_web_name,
 };
@@ -122,7 +129,9 @@ struct SharedState {
     caret_rect: Option<Rect>,
     /// Last content type applied, to skip redundant attribute writes.
     content_type: Option<ImeContentType>,
-    /// The surrounding-text window currently mirrored into the input's
+    /// Which hidden control is currently active.
+    active: ControlKind,
+    /// The surrounding-text window currently mirrored into the active control's
     /// value; the baseline that unprevented browser edits are diffed against.
     mirror: Option<MirrorState>,
     /// Text-delivery mode, fixed at construction.
@@ -152,8 +161,10 @@ impl SharedState {
 
 /// Web text-input driver. See the [module docs](self) for the design.
 pub struct WebIme {
-    /// The hidden input element that receives browser text input.
-    input: web_sys::HtmlInputElement,
+    /// Hidden `<input>` for single-line and password fields.
+    input: TextControl,
+    /// Hidden `<textarea>` for multiline fields (preserves `\n` in its value).
+    textarea: TextControl,
     /// The canvas winit renders to; keyboard events are re-dispatched here
     /// and caret rects are resolved against its bounding rect.
     canvas: web_sys::HtmlCanvasElement,
@@ -166,44 +177,62 @@ pub struct WebIme {
 impl WebIme {
     /// Creates the driver for the given canvas.
     ///
-    /// Inserts an invisible `<input>` as a sibling of the canvas and attaches
-    /// composition and keyboard listeners. The input only receives events
-    /// while [`enable`](Self::enable) has focused it.
+    /// Inserts invisible `<input>` and `<textarea>` siblings of the canvas and
+    /// attaches composition and keyboard listeners. Only the active control
+    /// receives events while [`enable`](Self::enable) has focused it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the document is unavailable or the input element
+    /// Returns an error if the document is unavailable or the input elements
     /// cannot be created and inserted.
     pub fn new(canvas: &web_sys::HtmlCanvasElement) -> WebImeResult<Self> {
+        let window = web_sys::window().ok_or_else(|| WebImeError("no window".into()))?;
+        let mode = detect_mode(&window);
+        tracing::info!(?mode, "web text-input driver initialized");
+        Self::with_mode(canvas, mode)
+    }
+
+    fn with_mode(canvas: &web_sys::HtmlCanvasElement, mode: WebInputMode) -> WebImeResult<Self> {
         let window = web_sys::window().ok_or_else(|| WebImeError("no window".into()))?;
         let document = window
             .document()
             .ok_or_else(|| WebImeError("no document".into()))?;
 
-        let mode = detect_mode(&window);
-        tracing::info!(?mode, "web text-input driver initialized");
-
-        let input = document
-            .create_element("input")
-            .map_err(WebImeError::from)?
-            .dyn_into::<web_sys::HtmlInputElement>()
-            .map_err(|_| WebImeError("created element is not an <input>".into()))?;
-
-        style_input(&input)?;
-        apply_mode_attributes(&input, mode)?;
-
-        // Sibling of the canvas so it has a real layout box: browsers place
-        // the IME candidate window at the focused input's caret, so the input
-        // must be a rendered (if invisible) element we can move to the caret.
-        if let Some(parent) = canvas.parent_element() {
-            parent.append_child(&input).map_err(WebImeError::from)?;
-        } else {
+        let input = TextControl::Input(
             document
+                .create_element("input")
+                .map_err(WebImeError::from)?
+                .dyn_into::<web_sys::HtmlInputElement>()
+                .map_err(|_| WebImeError("created element is not an <input>".into()))?,
+        );
+        let textarea = TextControl::TextArea(
+            document
+                .create_element("textarea")
+                .map_err(WebImeError::from)?
+                .dyn_into::<web_sys::HtmlTextAreaElement>()
+                .map_err(|_| WebImeError("created element is not a <textarea>".into()))?,
+        );
+
+        for control in [&input, &textarea] {
+            style_control(control)?;
+            apply_mode_attributes(control, mode)?;
+        }
+        textarea.set_inactive(true);
+
+        // Siblings of the canvas so they have real layout boxes: browsers place
+        // the IME candidate window at the focused element's caret, so it must
+        // be a rendered (if invisible) element we can move to the caret.
+        let host: web_sys::Element = match canvas.parent_element() {
+            Some(parent) => parent,
+            None => document
                 .body()
                 .ok_or_else(|| WebImeError("no <body> element".into()))?
-                .append_child(&input)
-                .map_err(WebImeError::from)?;
-        }
+                .into(),
+        };
+        host.append_child(input.element())
+            .map_err(WebImeError::from)?;
+        host.append_child(textarea.element())
+            .map_err(WebImeError::from)?;
 
         let state = Rc::new(RefCell::new(SharedState {
             queue: VecDeque::new(),
@@ -214,24 +243,40 @@ impl WebIme {
             composition_ended_at: None,
             caret_rect: None,
             content_type: None,
+            active: ControlKind::Input,
             mirror: None,
             mode,
         }));
 
         let mut listeners = Vec::new();
-        attach_composition_listeners(&input, &state, &mut listeners)?;
-        attach_keyboard_listeners(&input, canvas, &state, &mut listeners)?;
-        attach_before_input_listener(&input, &state, &mut listeners)?;
-        if mode == WebInputMode::Mobile {
-            attach_mirror_diff_listener(&input, &state, &mut listeners)?;
+        for control in [&input, &textarea] {
+            attach_composition_listeners(control, &state, &mut listeners)?;
+            attach_keyboard_listeners(control, canvas, &state, &mut listeners)?;
+            attach_before_input_listener(control, &state, &mut listeners)?;
+            if mode == WebInputMode::Mobile {
+                attach_mirror_diff_listener(control, &state, &mut listeners)?;
+            }
         }
 
         Ok(WebIme {
             input,
+            textarea,
             canvas: canvas.clone(),
             state,
             _listeners: listeners,
         })
+    }
+
+    fn control_for(&self, kind: ControlKind) -> &TextControl {
+        match kind {
+            ControlKind::Input => &self.input,
+            ControlKind::TextArea => &self.textarea,
+        }
+    }
+
+    fn active_control(&self) -> &TextControl {
+        let kind = self.state.borrow().active;
+        self.control_for(kind)
     }
 
     /// Creates the driver by looking the canvas up by element id.
@@ -288,16 +333,16 @@ impl WebIme {
             state.enabled = true;
             state.push(TextInputEvent::Ime(ImeEvent::Enabled));
         }
-        let _ = self.input.focus();
+        let _ = self.active_control().element().focus();
         self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
     }
 
-    /// Keeps DOM focus on the input while text input is enabled, and
+    /// Keeps DOM focus on the active control while text input is enabled, and
     /// summons the soft keyboard owed since [`enable`](Self::enable) once a
     /// call is inside a user activation.
     ///
     /// Focus taken by the canvas (winit focuses it on every `pointerdown`)
-    /// is taken back. Re-focusing the input is what asks the browser for the
+    /// is taken back. Re-focusing the control is what asks the browser for the
     /// keyboard; a `focus()` on the element that already has focus is a
     /// no-op, so an owed keyboard is paid with a blur first. Nothing else
     /// observes the blur: the driver's listeners hear composition, keys and
@@ -306,24 +351,25 @@ impl WebIme {
         if !self.state.borrow().enabled {
             return;
         }
-        let active = user_activation_is_active();
-        let document = self.input.owner_document();
+        let active_gesture = user_activation_is_active();
+        let control = self.active_control().element();
+        let document = control.owner_document();
         let holds_focus = document
             .and_then(|document| document.active_element())
-            .is_some_and(|element| element == *self.input.as_ref());
+            .is_some_and(|element| element == *control.as_ref());
         let mut state = self.state.borrow_mut();
         if !holds_focus {
-            let _ = self.input.focus();
-            state.keyboard_owed = state.keyboard_owed || !active;
-            if active {
+            let _ = control.focus();
+            state.keyboard_owed = state.keyboard_owed || !active_gesture;
+            if active_gesture {
                 state.keyboard_owed = false;
             }
             return;
         }
-        if state.keyboard_owed && active {
+        if state.keyboard_owed && active_gesture {
             state.keyboard_owed = false;
-            let _ = self.input.blur();
-            let _ = self.input.focus();
+            let _ = control.blur();
+            let _ = control.focus();
         }
     }
 
@@ -359,7 +405,8 @@ impl WebIme {
         }
         self.state.borrow_mut().mirror = None;
         self.input.set_value("");
-        let _ = self.input.blur();
+        self.textarea.set_value("");
+        let _ = self.active_control().element().blur();
         // Winit's keyboard listeners live on the canvas; without DOM focus
         // there, plain typing would go dead after leaving a text field.
         let _ = self.canvas.focus();
@@ -370,7 +417,8 @@ impl WebIme {
         self.state.borrow().enabled
     }
 
-    /// Applies the focused field's content type to the hidden input.
+    /// Applies the focused field's content type to the active hidden control,
+    /// switching between `<input>` and `<textarea>` when multiline changes.
     ///
     /// Maps [`ImeContentType`] to `type=`/`inputmode=`/`enterkeyhint=` and
     /// the assistive-typing attributes for the driver's mode. Redundant
@@ -378,7 +426,8 @@ impl WebIme {
     /// attribute changes on the next focus, which is why the renderer
     /// applies content type before the enable edge.
     pub fn set_content_type(&self, content: ImeContentType) {
-        {
+        let next_kind = control_kind_for(content);
+        let (prev_kind, was_enabled) = {
             let mut state = self.state.borrow_mut();
             if state.content_type == Some(content) {
                 return;
@@ -387,11 +436,31 @@ impl WebIme {
             // A different field is being configured; its text arrives with
             // the next surrounding-text sync.
             state.mirror = None;
+            let prev = state.active;
+            if prev != next_kind {
+                state.active = next_kind;
+                state.caret_rect = None;
+                state.composing = false;
+            }
+            (prev, state.enabled)
+        };
+
+        let active = self.control_for(next_kind);
+        if prev_kind != next_kind {
+            let previous = self.control_for(prev_kind);
+            previous.set_value("");
+            previous.set_inactive(true);
+            active.set_inactive(false);
         }
-        apply_content_attributes(&self.input, self.mode(), content);
+        apply_content_attributes(active, self.mode(), content);
+        if prev_kind != next_kind && was_enabled {
+            let _ = active.element().focus();
+            self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
+        }
     }
 
-    /// Mirrors the focused field's text and selection into the hidden input.
+    /// Mirrors the focused field's text and selection into the active hidden
+    /// control.
     ///
     /// This gives the browser's assistive typing real context: autocorrect
     /// can see (and rewrite) committed words, autocapitalize can see
@@ -399,7 +468,7 @@ impl WebIme {
     /// [`ImeEvent::ReplaceRange`] via value diffing.
     ///
     /// Skipped mid-composition — the window would contain the preedit, and
-    /// rewriting the input's value would abort the composition.
+    /// rewriting the control's value would abort the composition.
     pub fn sync_surrounding_text(&self, surrounding: &ImeSurroundingText) {
         {
             let mut state = self.state.borrow_mut();
@@ -417,19 +486,21 @@ impl WebIme {
             state.mirror = Some(mirror);
         }
 
-        if self.input.value() != surrounding.text {
-            self.input.set_value(&surrounding.text);
+        let control = self.active_control();
+        if control.value() != surrounding.text {
+            control.set_value(&surrounding.text);
         }
         // setSelectionRange speaks UTF-16 code units, window-relative.
         let rel_start = surrounding.selection.0.saturating_sub(surrounding.offset);
         let rel_end = surrounding.selection.1.saturating_sub(surrounding.offset);
         let start = byte_to_utf16_index(&surrounding.text, rel_start) as u32;
         let end = byte_to_utf16_index(&surrounding.text, rel_end) as u32;
-        let _ = self.input.set_selection_range(start, end);
+        control.set_selection_range(start, end);
     }
 
-    /// Moves the hidden input to the caret so the browser places the IME
-    /// candidate window (and its scroll-into-view target) at the text caret.
+    /// Moves the active hidden control to the caret so the browser places the
+    /// IME candidate window (and its scroll-into-view target) at the text
+    /// caret.
     ///
     /// `rect` is the caret rectangle in logical pixels relative to the canvas
     /// — CSS pixels are logical pixels, so no scale factor is applied here.
@@ -446,8 +517,8 @@ impl WebIme {
         let mut y = canvas_rect.top() + f64::from(rect.y);
         let height = f64::from(rect.height.max(1.0));
 
-        // Keep the input inside the visual viewport: browsers scroll the
-        // focused element into view when the keyboard opens, and an input
+        // Keep the control inside the visual viewport: browsers scroll the
+        // focused element into view when the keyboard opens, and an element
         // parked under the keyboard would make them scroll the page away
         // from the caret instead of toward it.
         if let Some(viewport) = web_sys::window().and_then(|w| w.visual_viewport()) {
@@ -456,7 +527,7 @@ impl WebIme {
             y = y.clamp(vy, (vy + viewport.height() - height).max(vy));
         }
 
-        let style = self.input.style();
+        let style = self.active_control().element().style();
         let _ = style.set_property("left", &format!("{x}px"));
         let _ = style.set_property("top", &format!("{y}px"));
         let _ = style.set_property("height", &format!("{height}px"));
@@ -465,7 +536,8 @@ impl WebIme {
 
 impl Drop for WebIme {
     fn drop(&mut self) {
-        self.input.remove();
+        self.input.element().remove();
+        self.textarea.element().remove();
     }
 }
 
@@ -491,130 +563,6 @@ pub(crate) fn types_on_soft_keyboard(window: &web_sys::Window) -> bool {
     coarse && window.navigator().max_touch_points() > 0
 }
 
-/// Styles the input to be invisible but focusable, with a real layout box.
-fn style_input(input: &web_sys::HtmlInputElement) -> WebImeResult<()> {
-    let style = input.style();
-    for (prop, value) in [
-        // Fixed positioning: the caret rect resolves against the canvas
-        // bounding rect into viewport coordinates.
-        ("position", "fixed"),
-        ("left", "0px"),
-        ("top", "0px"),
-        ("width", "1px"),
-        ("height", "1px"),
-        ("opacity", "0"),
-        ("pointer-events", "none"),
-        ("border", "none"),
-        ("outline", "none"),
-        ("padding", "0"),
-        ("margin", "0"),
-        ("background", "transparent"),
-        ("color", "transparent"),
-        // iOS Safari zooms the page toward inputs with font-size < 16px.
-        ("font-size", "16px"),
-    ] {
-        style.set_property(prop, value).map_err(WebImeError::from)?;
-    }
-    Ok(())
-}
-
-/// Applies the attribute set for the driver's mode.
-///
-/// Desktop bridges hardware-keyboard IME composition only, so assistive
-/// features must not rewrite what the user types. Mobile relies on them;
-/// content-type-specific attributes are applied per focused field.
-fn apply_mode_attributes(
-    input: &web_sys::HtmlInputElement,
-    mode: WebInputMode,
-) -> WebImeResult<()> {
-    let attrs: &[(&str, &str)] = match mode {
-        WebInputMode::Desktop => &[
-            ("autocomplete", "off"),
-            ("autocorrect", "off"),
-            ("autocapitalize", "off"),
-            ("spellcheck", "false"),
-        ],
-        WebInputMode::Mobile => &[
-            ("autocomplete", "off"),
-            ("autocorrect", "on"),
-            ("autocapitalize", "sentences"),
-            ("spellcheck", "true"),
-        ],
-    };
-    for (name, value) in attrs {
-        input
-            .set_attribute(name, value)
-            .map_err(WebImeError::from)?;
-    }
-    Ok(())
-}
-
-/// Applies content-type-specific attributes to the hidden input.
-///
-/// `type=` stays `"text"` for everything except passwords — keyboard
-/// selection comes from `inputmode=`, because non-text `type`s (email,
-/// number) disable the selection APIs the mirror needs. Assistive typing is
-/// only ever enabled in mobile mode, and only for free-form text; machine
-/// formats (email, URIs, numbers) and passwords must not be "corrected".
-fn apply_content_attributes(
-    input: &web_sys::HtmlInputElement,
-    mode: WebInputMode,
-    content: ImeContentType,
-) {
-    let is_password = content.kind == ImeContentKind::Password;
-    let (input_type, inputmode) = match content.kind {
-        ImeContentKind::Text => ("text", "text"),
-        ImeContentKind::Password => ("password", "text"),
-        ImeContentKind::Number => ("text", "decimal"),
-        ImeContentKind::Phone => ("text", "tel"),
-        ImeContentKind::Email => ("text", "email"),
-        ImeContentKind::Uri => ("text", "url"),
-    };
-
-    let assistive = mode == WebInputMode::Mobile && content.kind == ImeContentKind::Text;
-    let (autocorrect, autocapitalize, spellcheck) = if assistive {
-        ("on", "sentences", "true")
-    } else {
-        ("off", "off", "false")
-    };
-
-    // "new-password" suppresses password-manager autofill popups, which
-    // have no sensible anchor on an invisible input.
-    let autocomplete = if is_password { "new-password" } else { "off" };
-
-    let enterkeyhint = match content.action {
-        ImeAction::None => {
-            if content.multiline {
-                "enter"
-            } else {
-                ""
-            }
-        }
-        ImeAction::Done => "done",
-        ImeAction::Go => "go",
-        ImeAction::Next => "next",
-        ImeAction::Previous => "previous",
-        ImeAction::Search => "search",
-        ImeAction::Send => "send",
-    };
-
-    input.set_type(input_type);
-    for (name, value) in [
-        ("inputmode", inputmode),
-        ("autocorrect", autocorrect),
-        ("autocapitalize", autocapitalize),
-        ("spellcheck", spellcheck),
-        ("autocomplete", autocomplete),
-    ] {
-        let _ = input.set_attribute(name, value);
-    }
-    if enterkeyhint.is_empty() {
-        let _ = input.remove_attribute("enterkeyhint");
-    } else {
-        let _ = input.set_attribute("enterkeyhint", enterkeyhint);
-    }
-}
-
 /// Attaches a listener to `target`, retaining its closure in `listeners`.
 fn add_listener(
     target: &web_sys::EventTarget,
@@ -638,45 +586,56 @@ fn add_listener(
 /// [`WebIme::enable`]/[`WebIme::disable`] from focus state, mirroring what
 /// winit's platform backends do on native targets.
 fn attach_composition_listeners(
-    input: &web_sys::HtmlInputElement,
+    control: &TextControl,
     state: &Rc<RefCell<SharedState>>,
     listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
 ) -> WebImeResult<()> {
+    let kind = control.kind();
+    let target: &web_sys::EventTarget = control.element();
     {
         let state = Rc::clone(state);
-        add_listener(input, "compositionstart", listeners, move |_event| {
-            state.borrow_mut().composing = true;
+        add_listener(target, "compositionstart", listeners, move |_event| {
+            let mut state = state.borrow_mut();
+            if state.active != kind {
+                return;
+            }
+            state.composing = true;
         })?;
     }
 
     {
         let state = Rc::clone(state);
-        add_listener(input, "compositionupdate", listeners, move |event| {
+        add_listener(target, "compositionupdate", listeners, move |event| {
             let text = event
                 .dyn_ref::<web_sys::CompositionEvent>()
                 .and_then(|e| e.data())
                 .unwrap_or_default();
             // Browsers do not expose the caret position within the preedit;
             // None means "at the end".
-            state
-                .borrow_mut()
-                .push(TextInputEvent::Ime(ImeEvent::Preedit {
-                    text,
-                    cursor: None,
-                }));
+            let mut state = state.borrow_mut();
+            if state.active != kind {
+                return;
+            }
+            state.push(TextInputEvent::Ime(ImeEvent::Preedit {
+                text,
+                cursor: None,
+            }));
         })?;
     }
 
     {
         let state = Rc::clone(state);
-        let input = input.clone();
-        add_listener(&input.clone(), "compositionend", listeners, move |event| {
+        let control = control.clone();
+        add_listener(target, "compositionend", listeners, move |event| {
             let text = event
                 .dyn_ref::<web_sys::CompositionEvent>()
                 .and_then(|e| e.data())
                 .unwrap_or_default();
-            {
+            let mode = {
                 let mut state = state.borrow_mut();
+                if state.active != kind {
+                    return;
+                }
                 state.composing = false;
                 state.composition_ended_at = Some(Instant::now());
                 if !text.is_empty() {
@@ -687,15 +646,15 @@ fn attach_composition_listeners(
                     text: String::new(),
                     cursor: None,
                 }));
-            }
-            let mode = state.borrow().mode;
+                state.mode
+            };
             match mode {
                 WebInputMode::Desktop => {
-                    // Desktop keeps the input empty: committed text lives in
-                    // the widget, and plain keys never reach the input's
+                    // Desktop keeps the control empty: committed text lives in
+                    // the widget, and plain keys never reach the control's
                     // value at all (their keydowns are prevented and
                     // re-dispatched to winit).
-                    input.set_value("");
+                    control.set_value("");
                 }
                 WebInputMode::Mobile => {
                     // The browser just wrote the composed text into the
@@ -704,7 +663,7 @@ fn attach_composition_listeners(
                     // with the next platform output.
                     let mut state = state.borrow_mut();
                     if let Some(mirror) = &mut state.mirror {
-                        mirror.text = input.value();
+                        mirror.text = control.value();
                     }
                 }
             }
@@ -714,9 +673,9 @@ fn attach_composition_listeners(
     Ok(())
 }
 
-/// Wires keyboard handling on the hidden input.
+/// Wires keyboard handling on a hidden control.
 ///
-/// While the input holds focus, winit's canvas listeners hear nothing. The
+/// While the control holds focus, winit's canvas listeners hear nothing. The
 /// two modes recover differently:
 ///
 /// - **Desktop:** every non-composition key event is cloned and re-dispatched
@@ -725,25 +684,32 @@ fn attach_composition_listeners(
 ///   Keys that are part of IME composition stay with the browser.
 /// - **Mobile:** soft keyboards deliver text through `beforeinput`, but
 ///   navigation and editing keys either never produce a `beforeinput`
-///   (arrows, Enter — an `<input>` has no line breaks) or only sometimes do
-///   (Backspace on an empty field). Those are forwarded as [`KeyEvent`]s
-///   directly; printable keys are left to `beforeinput` to avoid double
-///   delivery.
+///   (arrows, Enter on `<input>`) or only sometimes do (Backspace on an empty
+///   field). Those are forwarded as [`KeyEvent`]s directly; printable keys are
+///   left to `beforeinput` to avoid double delivery.
 fn attach_keyboard_listeners(
-    input: &web_sys::HtmlInputElement,
+    control: &TextControl,
     canvas: &web_sys::HtmlCanvasElement,
     state: &Rc<RefCell<SharedState>>,
     listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
 ) -> WebImeResult<()> {
+    let kind = control.kind();
+    let target: &web_sys::EventTarget = control.element();
     for event_type in ["keydown", "keyup"] {
         let state = Rc::clone(state);
         let canvas = canvas.clone();
-        let input = input.clone();
-        add_listener(&input.clone(), event_type, listeners, move |event| {
+        let control = control.clone();
+        add_listener(target, event_type, listeners, move |event| {
             let Some(key_event) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
                 return;
             };
-            let mode = state.borrow().mode;
+            let mode = {
+                let state = state.borrow();
+                if state.active != kind {
+                    return;
+                }
+                state.mode
+            };
             if keys::is_composition_key(key_event) {
                 return;
             }
@@ -752,7 +718,7 @@ fn attach_keyboard_listeners(
                     handle_desktop_key(key_event, &state, &canvas);
                 }
                 WebInputMode::Mobile => {
-                    handle_mobile_key(key_event, &state, &input);
+                    handle_mobile_key(key_event, &state, &control);
                 }
             }
         })?;
@@ -766,17 +732,20 @@ fn attach_keyboard_listeners(
 /// Most operations are prevented in `beforeinput` and never reach here. What
 /// does arrive is the browser rewriting text on its own authority —
 /// autocorrect and spelling replacements (`insertReplacementText`), which
-/// aren't reliably cancelable and carry no target ranges on `<input>`
-/// elements. The edit is recovered by diffing the value against the mirror
-/// and forwarded as [`ImeEvent::ReplaceRange`] in full-field byte offsets.
+/// aren't reliably cancelable and carry no target ranges on `<input>` or
+/// `<textarea>` elements. The edit is recovered by diffing the value against
+/// the mirror and forwarded as [`ImeEvent::ReplaceRange`] in full-field byte
+/// offsets.
 fn attach_mirror_diff_listener(
-    input: &web_sys::HtmlInputElement,
+    control: &TextControl,
     state: &Rc<RefCell<SharedState>>,
     listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
 ) -> WebImeResult<()> {
+    let kind = control.kind();
+    let target: &web_sys::EventTarget = control.element();
     let state = Rc::clone(state);
-    let input = input.clone();
-    add_listener(&input.clone(), "input", listeners, move |event| {
+    let control = control.clone();
+    add_listener(target, "input", listeners, move |event| {
         let Some(input_event) = event.dyn_ref::<web_sys::InputEvent>() else {
             return;
         };
@@ -785,8 +754,11 @@ fn attach_mirror_diff_listener(
         if input_event.is_composing() || input_event.input_type().contains("omposition") {
             return;
         }
-        let new_value = input.value();
         let mut state = state.borrow_mut();
+        if state.active != kind {
+            return;
+        }
+        let new_value = control.value();
         let Some(mirror) = &mut state.mirror else {
             // No baseline synced yet — nothing to diff against. The next
             // surrounding-text sync re-establishes the value.
@@ -841,7 +813,7 @@ fn handle_desktop_key(
 fn handle_mobile_key(
     key_event: &web_sys::KeyboardEvent,
     state: &Rc<RefCell<SharedState>>,
-    input: &web_sys::HtmlInputElement,
+    control: &TextControl,
 ) {
     if key_event.type_() != "keydown" {
         return;
@@ -849,12 +821,12 @@ fn handle_mobile_key(
     let Some(key) = forwarded_key_from_web_name(&key_event.key()) else {
         return;
     };
-    if matches!(key, Key::Backspace | Key::Delete) && !input.value().is_empty() {
+    if matches!(key, Key::Backspace | Key::Delete) && !control.value().is_empty() {
         return;
     }
-    // Keep the browser's defaults out of the hidden input: Enter must not
-    // submit, Tab must not move DOM focus, arrows must not fight the
-    // driver-managed selection.
+    // Keep the browser's defaults out of the hidden control: Enter must not
+    // submit or insert directly, Tab must not move DOM focus, arrows must not
+    // fight the driver-managed selection.
     key_event.prevent_default();
 
     let modifiers = Modifiers {
@@ -871,7 +843,7 @@ fn handle_mobile_key(
 /// Wires `beforeinput`: the browser's edit stream.
 ///
 /// Mapped operations are prevented (the widget is the source of truth, not
-/// the hidden input's value) and translated through
+/// the hidden control's value) and translated through
 /// [`TextEditOp`]. Composition input types are left to the composition
 /// listeners; unmapped types are ignored.
 ///
@@ -881,12 +853,14 @@ fn handle_mobile_key(
 /// here: paste's insertion and cut's deletion (the clipboard write itself
 /// happened during the browser's `cut`/`copy` action).
 fn attach_before_input_listener(
-    input: &web_sys::HtmlInputElement,
+    control: &TextControl,
     state: &Rc<RefCell<SharedState>>,
     listeners: &mut Vec<Closure<dyn FnMut(web_sys::Event)>>,
 ) -> WebImeResult<()> {
+    let kind = control.kind();
+    let target: &web_sys::EventTarget = control.element();
     let state = Rc::clone(state);
-    add_listener(input, "beforeinput", listeners, move |event| {
+    add_listener(target, "beforeinput", listeners, move |event| {
         let Some(input_event) = event.dyn_ref::<web_sys::InputEvent>() else {
             return;
         };
@@ -894,10 +868,16 @@ fn attach_before_input_listener(
             return;
         }
         let input_type = input_event.input_type();
-        if state.borrow().mode == WebInputMode::Desktop
-            && !matches!(input_type.as_str(), "insertFromPaste" | "deleteByCut")
         {
-            return;
+            let state = state.borrow();
+            if state.active != kind {
+                return;
+            }
+            if state.mode == WebInputMode::Desktop
+                && !matches!(input_type.as_str(), "insertFromPaste" | "deleteByCut")
+            {
+                return;
+            }
         }
         let data = input_event.data();
         // Paste on iOS delivers its payload via dataTransfer, not data.
@@ -934,59 +914,4 @@ fn user_activation_is_active() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_test::*;
-
-    wasm_bindgen_test_configure!(run_in_browser);
-
-    fn canvas() -> web_sys::HtmlCanvasElement {
-        let document = web_sys::window().unwrap().document().unwrap();
-        let canvas: web_sys::HtmlCanvasElement = document
-            .create_element("canvas")
-            .unwrap()
-            .dyn_into()
-            .unwrap();
-        document.body().unwrap().append_child(&canvas).unwrap();
-        canvas
-    }
-
-    /// A test runs outside any user activation, as a press does on Android:
-    /// enabling takes DOM focus and owes the keyboard; settling outside an
-    /// activation neither pays it nor disturbs focus, and takes focus back
-    /// from the canvas when winit has taken it. Disabling forgets the debt.
-    #[wasm_bindgen_test]
-    fn a_keyboard_owed_outside_an_activation_waits_for_one() {
-        let canvas = canvas();
-        canvas.set_attribute("tabindex", "-1").unwrap();
-        let ime = WebIme::new(&canvas).unwrap();
-        assert!(!user_activation_is_active());
-        ime.enable();
-        assert!(ime.owes_keyboard());
-        let document = web_sys::window().unwrap().document().unwrap();
-        let input = document.active_element().unwrap();
-        assert_eq!(input.tag_name(), "INPUT");
-
-        ime.settle_focus();
-        assert!(ime.owes_keyboard(), "no activation, still owed");
-        assert_eq!(document.active_element().unwrap(), input, "focus kept");
-
-        canvas.focus().unwrap();
-        assert_eq!(document.active_element().unwrap(), *canvas.as_ref());
-        ime.settle_focus();
-        assert_eq!(
-            document.active_element().unwrap(),
-            input,
-            "focus taken back"
-        );
-        assert!(ime.owes_keyboard());
-
-        ime.disable();
-        assert!(!ime.owes_keyboard());
-        ime.summon_keyboard();
-        assert!(!ime.owes_keyboard(), "nothing to summon for while disabled");
-        drop(ime);
-        canvas.remove();
-    }
-}
+mod tests;
