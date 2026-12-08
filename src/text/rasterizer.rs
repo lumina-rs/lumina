@@ -85,8 +85,43 @@ impl GlyphRasterizer {
         .offset(between_pixels)
         .transform(slant)
         .render(&mut scaler, glyph.glyph_id);
-        if emoji.is_some() {
-            return emoji;
+        if let Some(emoji) = emoji
+            && emoji.placement.width > 0
+            && emoji.placement.height > 0
+        {
+            return Some(emoji);
+        }
+
+        // Swash has no COLRv1 support (and Google Fonts serves Noto Color Emoji
+        // as pure COLRv1 with zero v0 layers). Check the SFNT table directory
+        // first so fonts without a COLR table pay ~zero cost.
+        #[cfg(feature = "color-fonts")]
+        if face.table(swash::Tag::from_be_bytes(*b"COLR")).is_some()
+            && let Some(colr_glyph) = font_system
+                .db()
+                .with_face_data(glyph.font_id, |data, face_index| {
+                    super::colr::rasterize_colr_glyph(
+                        data,
+                        face_index,
+                        glyph.glyph_id,
+                        f32::from_bits(glyph.font_size_bits),
+                        glyph.flags.contains(CacheKeyFlags::FAKE_ITALIC),
+                        [0, 0, 0, 255],
+                    )
+                })
+                .flatten()
+        {
+            return Some(SwashImage {
+                source: Source::ColorOutline(0),
+                content: Content::Color,
+                placement: swash::zeno::Placement {
+                    left: colr_glyph.left,
+                    top: colr_glyph.top,
+                    width: colr_glyph.width,
+                    height: colr_glyph.height,
+                },
+                data: colr_glyph.data,
+            });
         }
 
         self.outline.clear();
@@ -124,6 +159,53 @@ impl GlyphRasterizer {
             placement,
             data,
         })
+    }
+
+    /// Whether `glyph_id` in `font_id` has a color representation (COLRv0,
+    /// CBDT/sbix bitmap, or COLRv1 when `color-fonts` is enabled) so the SDF
+    /// lane can route it to the color atlas instead of generating a monochrome
+    /// outline SDF.
+    #[cfg(feature = "text-sdf")]
+    pub(super) fn is_color_glyph(
+        &mut self,
+        font_system: &mut FontSystem,
+        font_id: cosmic_text::fontdb::ID,
+        font_weight: cosmic_text::fontdb::Weight,
+        glyph_id: u16,
+    ) -> bool {
+        let Some(font) = font_system.get_font(font_id, font_weight) else {
+            return false;
+        };
+        let face = font.as_swash();
+        let mut scaler = self.context.builder(face).size(32.0).hint(false).build();
+        if scaler.has_color_outlines()
+            && Render::new(&[Source::ColorOutline(0)])
+                .render(&mut scaler, glyph_id)
+                .is_some_and(|img| img.placement.width > 0 && img.placement.height > 0)
+        {
+            return true;
+        }
+        if scaler.has_color_bitmaps()
+            && Render::new(&[Source::ColorBitmap(StrikeWith::BestFit)])
+                .render(&mut scaler, glyph_id)
+                .is_some_and(|img| img.placement.width > 0 && img.placement.height > 0)
+        {
+            return true;
+        }
+        #[cfg(feature = "color-fonts")]
+        if face.table(swash::Tag::from_be_bytes(*b"COLR")).is_some()
+            && font_system
+                .db()
+                .with_face_data(font_id, |data, face_index| {
+                    ttf_parser::Face::parse(data, face_index)
+                        .ok()
+                        .is_some_and(|f| f.is_color_glyph(ttf_parser::GlyphId(glyph_id)))
+                })
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        false
     }
 }
 

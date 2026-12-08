@@ -103,9 +103,10 @@ pub(crate) fn accumulate_text_instances(
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
+    let color_atlas = resources.color_glyph_atlas.as_mut();
 
-    if let Some((cached_instances, base_pos)) =
-        cached_run(state, glyph_atlas, content_hash, font_gen)
+    if let Some((cached_instances, cached_color, base_pos)) =
+        cached_run(state, glyph_atlas, color_atlas, content_hash, font_gen)
     {
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
@@ -132,6 +133,9 @@ pub(crate) fn accumulate_text_instances(
                 append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
             }
         }
+        if !cached_color.is_empty() {
+            append_plain_instances(&mut state.scaled_color_text_buffer, &cached_color, &params);
+        }
 
         return Ok(());
     }
@@ -152,6 +156,7 @@ pub(crate) fn accumulate_text_instances(
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
+    let color_atlas = resources.color_glyph_atlas.as_mut();
 
     let buffer = create_text_buffer(text_renderer, text);
 
@@ -159,9 +164,11 @@ pub(crate) fn accumulate_text_instances(
     let degraded_before = text_renderer.degraded_glyphs();
     if let Some(mut style) = text.style {
         style.letter_spacing = text.letter_spacing;
-        let instances = text_renderer.prepare_buffer_rich_styled(
+        let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+        let prepared = text_renderer.prepare_buffer_rich_styled(
             &buffer,
             glyph_atlas,
+            color_atlas,
             queue,
             origin,
             style,
@@ -171,9 +178,11 @@ pub(crate) fn accumulate_text_instances(
         if text_renderer.skipped_glyphs() == skipped_before {
             state.text_instance_cache.insert(
                 content_hash,
-                CachedInstances::Styled(instances.clone()),
+                CachedInstances::Styled(prepared.styled.clone()),
+                prepared.color.clone(),
                 origin,
                 glyph_atlas.generation(),
+                color_gen,
                 font_gen,
                 text_renderer.degraded_glyphs() - degraded_before,
             );
@@ -191,11 +200,24 @@ pub(crate) fn accumulate_text_instances(
             origin,
             compositor_scale: scale,
         };
-        append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
+        append_styled_instances(
+            &mut state.scaled_styled_text_buffer,
+            &prepared.styled,
+            &params,
+        );
+        if !prepared.color.is_empty() {
+            append_plain_instances(
+                &mut state.scaled_color_text_buffer,
+                &prepared.color,
+                &params,
+            );
+        }
     } else {
-        let instances = text_renderer.prepare_buffer_rich_spaced(
+        let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+        let prepared = text_renderer.prepare_buffer_rich_spaced(
             &buffer,
             glyph_atlas,
+            color_atlas,
             queue,
             origin,
             text.color.into(),
@@ -206,9 +228,11 @@ pub(crate) fn accumulate_text_instances(
         if text_renderer.skipped_glyphs() == skipped_before {
             state.text_instance_cache.insert(
                 content_hash,
-                CachedInstances::Plain(instances.clone()),
+                CachedInstances::Plain(prepared.mask.clone()),
+                prepared.color.clone(),
                 origin,
                 glyph_atlas.generation(),
+                color_gen,
                 font_gen,
                 text_renderer.degraded_glyphs() - degraded_before,
             );
@@ -226,7 +250,14 @@ pub(crate) fn accumulate_text_instances(
             origin,
             compositor_scale: scale,
         };
-        append_plain_instances(&mut state.scaled_text_buffer, &instances, &params);
+        append_plain_instances(&mut state.scaled_text_buffer, &prepared.mask, &params);
+        if !prepared.color.is_empty() {
+            append_plain_instances(
+                &mut state.scaled_color_text_buffer,
+                &prepared.color,
+                &params,
+            );
+        }
     }
 
     Ok(())
@@ -252,6 +283,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
+    let mut color_atlas = resources.color_glyph_atlas.as_mut();
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
@@ -283,9 +315,13 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let origin = snapped.position;
     let no_styles = [0u32];
 
-    if let Some((cached_instances, base_pos)) =
-        cached_run(state, glyph_atlas, content_hash, font_gen)
-    {
+    if let Some((cached_instances, cached_color, base_pos)) = cached_run(
+        state,
+        glyph_atlas,
+        color_atlas.as_deref_mut(),
+        content_hash,
+        font_gen,
+    ) {
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
         let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
@@ -305,6 +341,9 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 compositor_scale: scale,
             };
             append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
+            if !cached_color.is_empty() {
+                append_plain_instances(&mut state.scaled_color_text_buffer, &cached_color, &params);
+            }
         }
 
         return Ok(());
@@ -317,9 +356,11 @@ pub(crate) fn accumulate_vibrant_text_instances(
 
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
-    let instances = text_renderer.prepare_buffer_rich_spaced(
+    let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+    let prepared = text_renderer.prepare_buffer_rich_spaced(
         &buffer,
         glyph_atlas,
+        color_atlas,
         queue,
         origin,
         text.color.into(),
@@ -330,9 +371,11 @@ pub(crate) fn accumulate_vibrant_text_instances(
     if text_renderer.skipped_glyphs() == skipped_before {
         state.text_instance_cache.insert(
             content_hash,
-            CachedInstances::Plain(instances.clone()),
+            CachedInstances::Plain(prepared.mask.clone()),
+            prepared.color.clone(),
             origin,
             glyph_atlas.generation(),
+            color_gen,
             font_gen,
             text_renderer.degraded_glyphs() - degraded_before,
         );
@@ -350,7 +393,18 @@ pub(crate) fn accumulate_vibrant_text_instances(
         origin,
         compositor_scale: scale,
     };
-    append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
+    append_plain_instances(
+        &mut state.scaled_vibrant_text_buffer,
+        &prepared.mask,
+        &params,
+    );
+    if !prepared.color.is_empty() {
+        append_plain_instances(
+            &mut state.scaled_color_text_buffer,
+            &prepared.color,
+            &params,
+        );
+    }
 
     Ok(())
 }
@@ -374,11 +428,16 @@ fn upload_text_instances(
         .scaled_text_buffer
         .iter_mut()
         .chain(state.scaled_vibrant_text_buffer.iter_mut())
+        .chain(state.scaled_color_text_buffer.iter_mut())
     {
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
     }
     for inst in &mut state.scaled_styled_text_buffer {
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+    }
+
+    if !state.scaled_color_text_buffer.is_empty() {
+        resources.ensure_color_text_pipeline(device, queue);
     }
 
     resources.sync_glyph_styles(device, queue)?;
@@ -397,6 +456,11 @@ fn upload_text_instances(
         device,
         queue,
         &state.scaled_vibrant_text_buffer,
+    )? + upload_glyphs(
+        resources.color_text_instance_buffer.as_mut(),
+        device,
+        queue,
+        &state.scaled_color_text_buffer,
     )?;
 
     #[cfg(feature = "text-sdf")]
@@ -447,15 +511,32 @@ fn upload_glyphs<T: bytemuck::Pod>(
 fn cached_run(
     state: &mut CompositorState,
     glyph_atlas: &mut crate::text::GlyphAtlas,
+    color_atlas: Option<&mut crate::text::ColorGlyphAtlas>,
     content_hash: u64,
     font_generation: u64,
-) -> Option<(CachedInstances, [f32; 2])> {
-    let run =
-        state
-            .text_instance_cache
-            .get(content_hash, glyph_atlas.generation(), font_generation)?;
+) -> Option<(
+    CachedInstances,
+    Vec<crate::backend::buffers::TextInstance>,
+    [f32; 2],
+)> {
+    let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+    let run = state.text_instance_cache.get(
+        content_hash,
+        glyph_atlas.generation(),
+        color_gen,
+        font_generation,
+    )?;
     glyph_atlas.keep(run.rows);
-    let hit = (run.instances.clone(), run.base_position);
+    if let Some(ca) = color_atlas
+        && !run.color_instances.is_empty()
+    {
+        ca.keep(run.color_rows);
+    }
+    let hit = (
+        run.instances.clone(),
+        run.color_instances.to_vec(),
+        run.base_position,
+    );
     let stretched = run.degraded_glyphs;
     state
         .fidelity
@@ -772,13 +853,19 @@ pub(crate) fn create_sdf_text_buffer(
 /// with its subtree zoom, display scale and physical clip rect applied. Every
 /// path that draws through the SDF lane builds them here and sets their z.
 #[cfg(feature = "text-sdf")]
+pub(crate) struct ScaledSdfText {
+    pub sdf: Vec<crate::backend::buffers::SdfTextInstance>,
+    pub color: Vec<crate::backend::buffers::TextInstance>,
+}
+
+#[cfg(feature = "text-sdf")]
 pub(crate) fn sdf_text_instances(
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
     text: &QueuedText,
     scale: f32,
     text_blend: crate::backend::BlendSpace,
-) -> Result<Vec<crate::backend::buffers::SdfTextInstance>, CompositorError> {
+) -> Result<ScaledSdfText, CompositorError> {
     let text_renderer = resources
         .text_renderer
         .as_mut()
@@ -787,6 +874,7 @@ pub(crate) fn sdf_text_instances(
         .sdf_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
+    let color_atlas = resources.color_glyph_atlas.as_mut();
     let sdf_generator = resources
         .sdf_generator
         .as_ref()
@@ -794,16 +882,20 @@ pub(crate) fn sdf_text_instances(
 
     let font_size = crate::text::size::drawable_size(text.font_size);
     if font_size == 0.0 {
-        return Ok(Vec::new());
+        return Ok(ScaledSdfText {
+            sdf: Vec::new(),
+            color: Vec::new(),
+        });
     }
     let dilation = text_renderer.glyph_dilation();
     let buffer = create_sdf_text_buffer(text_renderer, text, font_size);
-    let instances = match text.style {
+    let prepared = match text.style {
         Some(mut style) => {
             style.letter_spacing = text.letter_spacing;
-            text_renderer.prepare_buffer_sdf_styled(
+            text_renderer.prepare_buffer_sdf_styled_with_color(
                 &buffer,
                 sdf_atlas,
+                color_atlas,
                 sdf_generator,
                 queue,
                 text.position,
@@ -811,14 +903,16 @@ pub(crate) fn sdf_text_instances(
                 font_size,
             )
         }
-        None => text_renderer.prepare_buffer_sdf(
+        None => text_renderer.prepare_buffer_sdf_with_color(
             &buffer,
             sdf_atlas,
+            color_atlas,
             sdf_generator,
             queue,
             text.position,
             font_size,
             text.letter_spacing,
+            text.color.a,
         ),
     };
 
@@ -834,7 +928,8 @@ pub(crate) fn sdf_text_instances(
     let style_rows =
         intern_span_glyph_styles(resources, text, &resolved, text_blend, enlarged, dilation);
     let base_style = style_rows.first().copied().unwrap_or(0);
-    Ok(instances
+    let sdf = prepared
+        .sdf
         .into_iter()
         .map(|mut i| {
             if has_ts {
@@ -850,14 +945,30 @@ pub(crate) fn sdf_text_instances(
                 .unwrap_or(base_style);
             i
         })
-        .collect())
+        .collect();
+    let color = prepared
+        .color
+        .into_iter()
+        .map(|mut i| {
+            if has_ts {
+                i = super::text::scale_plain_glyph(&i, ts, origin);
+            }
+            if has_scale {
+                i = i.scaled(scale);
+            }
+            i.clip_rect = phys_clip;
+            i
+        })
+        .collect();
+    Ok(ScaledSdfText { sdf, color })
 }
 
 /// Accumulates SDF (scalable) text instances into the state buffer.
 ///
 /// The scalable lane's counterpart to [`accumulate_text_instances`]: the
 /// text's [`sdf_text_instances`] land in `scaled_sdf_text_buffer` at its
-/// z-index, ready for the single per-frame upload.
+/// z-index, ready for the single per-frame upload. Color glyphs bypass SDF and
+/// land in `scaled_color_text_buffer` at the same z-index.
 ///
 /// The text instance cache is deliberately raster-only: scalable text's
 /// primary use is per-frame size animation, where a content-keyed cache
@@ -872,10 +983,13 @@ pub(crate) fn accumulate_sdf_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
-    let instances = sdf_text_instances(resources, queue, text, scale, state.text_blend_space)?;
+    let prepared = sdf_text_instances(resources, queue, text, scale, state.text_blend_space)?;
     state
         .scaled_sdf_text_buffer
-        .extend(instances.into_iter().map(|i| i.z(text.z_index)));
+        .extend(prepared.sdf.into_iter().map(|i| i.z(text.z_index)));
+    state
+        .scaled_color_text_buffer
+        .extend(prepared.color.into_iter().map(|i| i.z(text.z_index)));
     Ok(())
 }
 
@@ -1228,6 +1342,7 @@ pub(crate) fn prepare_batch_text(
     state.scaled_text_buffer.clear();
     state.scaled_styled_text_buffer.clear();
     state.scaled_vibrant_text_buffer.clear();
+    state.scaled_color_text_buffer.clear();
     #[cfg(feature = "text-sdf")]
     state.scaled_sdf_text_buffer.clear();
     state.text_instance_cache.advance_frame();
@@ -1242,33 +1357,39 @@ pub(crate) fn prepare_batch_text(
                 texts,
             } => {
                 let start = state.scaled_sdf_text_buffer.len() as u32;
+                let color_start = state.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_sdf_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
                     sdf: filled(start, state.scaled_sdf_text_buffer.len()),
+                    color: filled(color_start, state.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }
             RenderBatch::Text { texts, .. } => {
                 let plain_start = state.scaled_text_buffer.len() as u32;
                 let styled_start = state.scaled_styled_text_buffer.len() as u32;
+                let color_start = state.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
                     plain: filled(plain_start, state.scaled_text_buffer.len()),
                     styled: filled(styled_start, state.scaled_styled_text_buffer.len()),
+                    color: filled(color_start, state.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }
             RenderBatch::VibrantText { texts, .. } => {
                 let start = state.scaled_vibrant_text_buffer.len() as u32;
+                let color_start = state.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_vibrant_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
                     vibrant: filled(start, state.scaled_vibrant_text_buffer.len()),
+                    color: filled(color_start, state.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }

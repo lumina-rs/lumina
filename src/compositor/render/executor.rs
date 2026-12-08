@@ -800,6 +800,46 @@ impl Compositor {
                         }
                         is_first = false;
                     }
+                    if let Some((start, count)) = batch_ref.color_text_range
+                        && count > 0
+                    {
+                        if is_feedback_target {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            #[cfg(feature = "gpu-profiler")]
+                            let ts = self.gpu_timestamps.as_ref();
+                            feedback::render_color_text_instance_range_to_feedback_target(
+                                resources,
+                                device,
+                                encoder,
+                                target,
+                                super::InstanceRange { start, count },
+                                super::Viewport {
+                                    width,
+                                    height,
+                                    scale,
+                                },
+                                #[cfg(feature = "gpu-profiler")]
+                                ts,
+                            )?;
+                        } else {
+                            self.render_color_text_instance_range(
+                                device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                ctx.clear_color,
+                                is_first,
+                                width,
+                                height,
+                                scissor_rect,
+                            )?;
+                        }
+                        is_first = false;
+                    }
                     *text_range_idx += 1;
                 }
                 #[cfg(feature = "text")]
@@ -853,6 +893,46 @@ impl Compositor {
                             }
                             is_first = false;
                         }
+                    }
+                    if let Some((start, count)) = batch_ref.color_text_range
+                        && count > 0
+                    {
+                        if is_feedback_target {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            #[cfg(feature = "gpu-profiler")]
+                            let ts = self.gpu_timestamps.as_ref();
+                            feedback::render_color_text_instance_range_to_feedback_target(
+                                resources,
+                                device,
+                                encoder,
+                                target,
+                                super::InstanceRange { start, count },
+                                super::Viewport {
+                                    width,
+                                    height,
+                                    scale,
+                                },
+                                #[cfg(feature = "gpu-profiler")]
+                                ts,
+                            )?;
+                        } else {
+                            self.render_color_text_instance_range(
+                                device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                ctx.clear_color,
+                                is_first,
+                                width,
+                                height,
+                                scissor_rect,
+                            )?;
+                        }
+                        is_first = false;
                     }
                     *vibrant_range_idx += 1;
                 }

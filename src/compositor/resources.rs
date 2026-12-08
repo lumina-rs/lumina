@@ -473,17 +473,17 @@ impl AlphaMaskTargets {
 use crate::backend::gradients::GradientBuffer;
 use crate::backend::materials::MaterialCache;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, ColorMatrixPipeline, DropShadowPipeline, DualFilterPipeline,
-    FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline, MipPyramidPipeline,
-    Pipeline, PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline,
-    StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixPipeline, ColorTextPipeline, DropShadowPipeline,
+    DualFilterPipeline, FeedbackPipeline, KawasePipeline, MaskedBlitPipeline, MaterialPipeline,
+    MipPyramidPipeline, Pipeline, PremultCompositePipeline, SdfMaskWritePipeline, SdfPipeline,
+    SdfStencilPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::polygon_buffer::PolygonBuffer;
 use crate::backend::render_targets::{DepthStencilBuffer, RenderTargetManager};
 use crate::compositor::region_blur_pool::RegionBlurPool;
 
 #[cfg(feature = "text")]
-use crate::text::{GlyphAtlas, TextRenderer};
+use crate::text::{ColorGlyphAtlas, GlyphAtlas, TextRenderer};
 
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
@@ -1263,6 +1263,10 @@ pub struct CompositorResources {
     /// Text rendering pipeline
     pub text_pipeline: Option<TextPipeline>,
 
+    /// RGBA color glyph rendering pipeline (lazily created on first color glyph
+    /// or when prewarmed via `Pipeline::ColorText`)
+    pub color_text_pipeline: Option<ColorTextPipeline>,
+
     /// Styled text pipeline (outlines and shadows)
     pub styled_text_pipeline: Option<StyledTextPipeline>,
 
@@ -1345,9 +1349,18 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub glyph_atlas: Option<GlyphAtlas>,
 
+    /// RGBA color glyph atlas (emoji, COLR, CBDT/sbix); allocates its GPU
+    /// texture lazily on first color glyph insert.
+    #[cfg(feature = "text")]
+    pub color_glyph_atlas: Option<ColorGlyphAtlas>,
+
     /// Instance buffer for text rendering (high-level text API)
     #[cfg(feature = "text")]
     pub text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for RGBA color glyph rendering.
+    #[cfg(feature = "text")]
+    pub color_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
 
     /// Instance buffer for styled text rendering (shadow/outline effects).
     #[cfg(feature = "text")]
@@ -1534,6 +1547,19 @@ impl CompositorResources {
         Ok(())
     }
 
+    /// The color glyph pipeline, created on first color glyph or when
+    /// prewarmed via [`Pipeline::ColorText`](crate::backend::pipelines::Pipeline::ColorText).
+    #[cfg(feature = "text")]
+    pub fn ensure_color_text_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> &ColorTextPipeline {
+        let format = self.sdf_pipeline.surface_format();
+        self.color_text_pipeline
+            .get_or_insert_with(|| ColorTextPipeline::new(device, queue, format))
+    }
+
     /// The vibrant text pipeline, created on first use.
     ///
     /// Vibrant text is a per-text style, not a renderer mode, so nothing
@@ -1621,6 +1647,7 @@ impl CompositorResources {
         #[cfg(feature = "text")]
         for buffer in [
             self.text_instance_buffer.as_mut(),
+            self.color_text_instance_buffer.as_mut(),
             self.vibrant_text_instance_buffer.as_mut(),
             self.extra_text_instance_buffer.as_mut(),
             self.rtt_text_instance_buffer.as_mut(),
@@ -1662,6 +1689,7 @@ impl CompositorResources {
             Pipeline::DualFilter => self.dual_filter_pipeline.is_some(),
             Pipeline::Material => self.material_pipeline.is_some(),
             Pipeline::Text => self.text_pipeline.is_some(),
+            Pipeline::ColorText => self.color_text_pipeline.is_some(),
             Pipeline::StyledText => self.styled_text_pipeline.is_some(),
             Pipeline::VibrantText => self.vibrant_text_pipeline.is_some(),
             Pipeline::Feedback => self.feedback_pipeline.is_some(),

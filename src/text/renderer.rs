@@ -520,6 +520,7 @@ impl TextSelection {
 use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
 use crate::layout::TextMeasurer;
 
+use super::color_atlas::{srgb_premul_to_linear_premul_srgb, straight_srgb_to_linear_premul_srgb};
 use super::raster_placement::{RasterPlacement, RasterQuad, on_pixel_grid};
 use super::rasterizer::GlyphRasterizer;
 #[cfg(feature = "text-sdf")]
@@ -527,7 +528,8 @@ use super::size::drawable_size;
 use super::size::shaping_metrics;
 use super::snap::snap_origin;
 use super::{
-    AtlasGlyph, GlyphAtlas, GlyphDilation, GlyphHinting, GlyphKey, TextStyle, TextTransform,
+    AtlasGlyph, ColorGlyphAtlas, GlyphAtlas, GlyphDilation, GlyphHinting, GlyphKey, TextStyle,
+    TextTransform,
 };
 
 #[cfg(feature = "text-sdf")]
@@ -535,6 +537,47 @@ use super::{SdfAtlas, SdfCacheKey, SdfGenerator, SdfGlyphLocation, SdfGlyphMetri
 
 #[cfg(feature = "text-sdf")]
 use crate::backend::buffers::SdfTextInstance;
+
+/// Result of preparing a plain raster text run: monochrome mask glyphs and
+/// RGBA color glyphs separated into their respective lanes.
+pub(crate) struct PreparedPlainText {
+    pub mask: Vec<TextInstance>,
+    pub color: Vec<TextInstance>,
+}
+
+/// Result of preparing a styled raster text run: styled mask glyphs (outline /
+/// shadow) and unstyled RGBA color glyphs (carrying only transform and alpha).
+pub(crate) struct PreparedStyledText {
+    pub styled: Vec<StyledTextInstance>,
+    pub color: Vec<TextInstance>,
+}
+
+/// Result of preparing a scalable (SDF) text run: MSDF mask glyphs and
+/// rasterized RGBA color glyphs.
+#[cfg(feature = "text-sdf")]
+pub(crate) struct PreparedSdfText {
+    pub sdf: Vec<SdfTextInstance>,
+    pub color: Vec<TextInstance>,
+}
+
+/// A color glyph resolved at a target device size for the scalable lane.
+#[cfg(feature = "text-sdf")]
+struct SizedColorGlyph {
+    glyph: AtlasGlyph,
+    stretch: f32,
+}
+
+/// Which atlas a resolved glyph was placed into.
+enum ResolvedGlyph {
+    Mask(AtlasGlyph),
+    Color(AtlasGlyph),
+}
+
+/// A rasterized glyph quad tagged with its destination lane.
+enum RoutedQuad {
+    Mask(RasterQuad),
+    Color(RasterQuad),
+}
 
 /// `glyphs`, one instance each, repeated a layer at a time in the order a run
 /// in `style` paints them.
@@ -1394,6 +1437,25 @@ impl TextRenderer {
         Some(placement.quad(glyph))
     }
 
+    /// Resolves a raster glyph into either the monochrome mask atlas or the
+    /// RGBA color atlas, returning the device-pixel quad and its lane.
+    fn raster_quad_routed(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        color_atlas: Option<&mut ColorGlyphAtlas>,
+        queue: &wgpu::Queue,
+        placement: RasterPlacement,
+        ink: [f32; 4],
+    ) -> Option<RoutedQuad> {
+        let key = self.glyph_key(placement.raster, ink);
+        let resolved = self.resolve_glyph(atlas, color_atlas, queue, key)?;
+        self.degraded_glyphs += usize::from(placement.is_stretched());
+        match resolved {
+            ResolvedGlyph::Mask(glyph) => Some(RoutedQuad::Mask(placement.quad(glyph))),
+            ResolvedGlyph::Color(glyph) => Some(RoutedQuad::Color(placement.quad(glyph))),
+        }
+    }
+
     /// Creates a new text buffer for rendering.
     ///
     /// Font size and line height are in **logical pixels**. They will be
@@ -1829,10 +1891,33 @@ impl TextRenderer {
         queue: &wgpu::Queue,
         key: GlyphKey,
     ) -> Option<AtlasGlyph> {
-        if let Some(glyph) = atlas.get(&key) {
-            return Some(glyph);
+        match self.resolve_glyph(atlas, None, queue, key)? {
+            ResolvedGlyph::Mask(glyph) | ResolvedGlyph::Color(glyph) => Some(glyph),
         }
-        if atlas.refuses(&key) {
+    }
+
+    /// Resolves `key` into either the mask atlas or (when `color_atlas` is
+    /// provided and the glyph produces color pixels) the RGBA color atlas.
+    fn resolve_glyph(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        queue: &wgpu::Queue,
+        key: GlyphKey,
+    ) -> Option<ResolvedGlyph> {
+        if let Some(glyph) = atlas.get(&key) {
+            return Some(ResolvedGlyph::Mask(glyph));
+        }
+        if let Some(ca) = color_atlas.as_deref_mut()
+            && let Some(glyph) = ca.get(&key.glyph)
+        {
+            return Some(ResolvedGlyph::Color(glyph));
+        }
+        if atlas.refuses(&key)
+            || color_atlas
+                .as_deref_mut()
+                .is_some_and(|ca| ca.refuses(&key.glyph))
+        {
             self.skipped_glyphs += 1;
             return None;
         }
@@ -1841,9 +1926,27 @@ impl TextRenderer {
         if placement.width == 0 || placement.height == 0 {
             return None;
         }
+        if image.content == cosmic_text::SwashContent::Color
+            && let Some(ca) = color_atlas
+        {
+            self.glyphs_rasterized += 1;
+            let pixels = match image.source {
+                swash::scale::Source::ColorOutline(_) => {
+                    srgb_premul_to_linear_premul_srgb(&image.data)
+                }
+                _ => straight_srgb_to_linear_premul_srgb(&image.data),
+            };
+            return match ca.insert(queue, key.glyph, placement, &pixels) {
+                Ok(glyph) => Some(ResolvedGlyph::Color(glyph)),
+                Err(_) => {
+                    self.skipped_glyphs += 1;
+                    None
+                }
+            };
+        }
         self.glyphs_rasterized += 1;
         match atlas.insert(queue, key, placement, &coverage(image)) {
-            Ok(glyph) => Some(glyph),
+            Ok(glyph) => Some(ResolvedGlyph::Mask(glyph)),
             Err(_) => {
                 self.skipped_glyphs += 1;
                 None
@@ -1869,27 +1972,32 @@ impl TextRenderer {
         self.prepare_buffer_rich_spaced(
             buffer,
             atlas,
+            None,
             queue,
             position,
             color,
             letter_spacing,
             &super::spans::ResolvedSpans::default(),
         )
+        .mask
     }
 
     /// Prepares plain raster glyph instances, resolving per-glyph span colors
-    /// from `resolved` via each glyph's `metadata` slot.
+    /// from `resolved` via each glyph's `metadata` slot and routing RGBA color
+    /// glyphs into `color_atlas` when provided.
     pub(crate) fn prepare_buffer_rich_spaced(
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
         letter_spacing: f32,
         resolved: &super::spans::ResolvedSpans,
-    ) -> Vec<TextInstance> {
-        let mut instances = Vec::new();
+    ) -> PreparedPlainText {
+        let mut mask = Vec::new();
+        let mut color_instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
         let origin = snap_origin(position, scale).position;
@@ -1911,21 +2019,42 @@ impl TextRenderer {
                 } else {
                     color
                 };
-                let Some(quad) = self.raster_quad(atlas, queue, placement, glyph_color) else {
+                let Some(routed) = self.raster_quad_routed(
+                    atlas,
+                    color_atlas.as_deref_mut(),
+                    queue,
+                    placement,
+                    glyph_color,
+                ) else {
                     continue;
                 };
-                let quad = quad.scaled(inv_scale);
-
-                instances.push(TextInstance::new(
-                    quad.position,
-                    quad.size,
-                    quad.uv,
-                    glyph_color,
-                ));
+                match routed {
+                    RoutedQuad::Mask(quad) => {
+                        let quad = quad.scaled(inv_scale);
+                        mask.push(TextInstance::new(
+                            quad.position,
+                            quad.size,
+                            quad.uv,
+                            glyph_color,
+                        ));
+                    }
+                    RoutedQuad::Color(quad) => {
+                        let quad = quad.scaled(inv_scale);
+                        color_instances.push(TextInstance::new(
+                            quad.position,
+                            quad.size,
+                            quad.uv,
+                            [1.0, 1.0, 1.0, glyph_color[3]],
+                        ));
+                    }
+                }
             }
         }
 
-        instances
+        PreparedPlainText {
+            mask,
+            color: color_instances,
+        }
     }
 
     /// Prepares text for rendering with affine transforms.
@@ -2086,26 +2215,32 @@ impl TextRenderer {
         self.prepare_buffer_rich_styled(
             buffer,
             atlas,
+            None,
             queue,
             position,
             style,
             &super::spans::ResolvedSpans::default(),
         )
+        .styled
     }
 
     /// Prepares styled raster glyph instances, resolving per-glyph dilation ink
     /// from `resolved` and tagging each instance's `style` field with its
     /// `glyph.metadata` palette slot (`0` = base, `k >= 1` = `palette[k - 1]`).
+    /// Color glyphs bypass outline/shadow effects and emit into `color` with
+    /// the run's transform and fill alpha.
     pub(crate) fn prepare_buffer_rich_styled(
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
         queue: &wgpu::Queue,
         position: [f32; 2],
         style: TextStyle,
         resolved: &super::spans::ResolvedSpans,
-    ) -> Vec<StyledTextInstance> {
+    ) -> PreparedStyledText {
         let mut instances = Vec::new();
+        let mut color_instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
@@ -2131,69 +2266,103 @@ impl TextRenderer {
                 } else {
                     style.fill
                 };
-                let Some(quad) = self.raster_quad(atlas, queue, placement, glyph_color) else {
+                let Some(routed) = self.raster_quad_routed(
+                    atlas,
+                    color_atlas.as_deref_mut(),
+                    queue,
+                    placement,
+                    glyph_color,
+                ) else {
                     continue;
                 };
-                let quad = quad.scaled(inv_scale);
-                let uv = quad.uv;
+                match routed {
+                    RoutedQuad::Color(quad) => {
+                        let quad = quad.scaled(inv_scale);
+                        let offset_x = quad.position[0] - origin[0];
+                        let offset_y = quad.position[1] - origin[1];
+                        let glyph_x = origin[0] + offset_x * scale_x;
+                        let glyph_y = origin[1] + offset_y * scale_y;
+                        let glyph_w = quad.size[0] * scale_x;
+                        let glyph_h = quad.size[1] * scale_y;
+                        let pivot = match transform.origin {
+                            None => [0.0, quad.baseline * scale_y],
+                            Some((x, y)) => [x * scale_x, y * scale_y],
+                        };
+                        color_instances.push(TextInstance::with_transform(
+                            [glyph_x, glyph_y],
+                            [glyph_w, glyph_h],
+                            quad.uv,
+                            [1.0, 1.0, 1.0, glyph_color[3]],
+                            [transform.skew, transform.rotation, 1.0, 1.0],
+                            pivot,
+                        ));
+                    }
+                    RoutedQuad::Mask(quad) => {
+                        let quad = quad.scaled(inv_scale);
+                        let uv = quad.uv;
 
-                let offset_x = quad.position[0] - origin[0];
-                let offset_y = quad.position[1] - origin[1];
-                let glyph_x = origin[0] + offset_x * scale_x;
-                let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = quad.size[0] * scale_x;
-                let glyph_h = quad.size[1] * scale_y;
+                        let offset_x = quad.position[0] - origin[0];
+                        let offset_y = quad.position[1] - origin[1];
+                        let glyph_x = origin[0] + offset_x * scale_x;
+                        let glyph_y = origin[1] + offset_y * scale_y;
+                        let glyph_w = quad.size[0] * scale_x;
+                        let glyph_h = quad.size[1] * scale_y;
 
-                // Calculate padding needed for outline and shadow
-                // The quad needs to be expanded to have room for effects outside the glyph
-                let outline_pad = style.outline_width;
-                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur;
-                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur;
-                let pad_x = outline_pad.max(shadow_pad_x);
-                let pad_y = outline_pad.max(shadow_pad_y);
+                        // Calculate padding needed for outline and shadow
+                        // The quad needs to be expanded to have room for effects outside the glyph
+                        let outline_pad = style.outline_width;
+                        let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur;
+                        let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur;
+                        let pad_x = outline_pad.max(shadow_pad_x);
+                        let pad_y = outline_pad.max(shadow_pad_y);
 
-                // Expanded quad position and size
-                let expanded_x = glyph_x - pad_x;
-                let expanded_y = glyph_y - pad_y;
-                let expanded_w = glyph_w + pad_x * 2.0;
-                let expanded_h = glyph_h + pad_y * 2.0;
+                        // Expanded quad position and size
+                        let expanded_x = glyph_x - pad_x;
+                        let expanded_y = glyph_y - pad_y;
+                        let expanded_w = glyph_w + pad_x * 2.0;
+                        let expanded_h = glyph_h + pad_y * 2.0;
 
-                // Calculate expanded UV coordinates
-                // UV per pixel for the original glyph
-                let [u0, v0, u1, v1] = uv;
-                let uv_per_px_x = (u1 - u0) / glyph_w;
-                let uv_per_px_y = (v1 - v0) / glyph_h;
+                        // Calculate expanded UV coordinates
+                        // UV per pixel for the original glyph
+                        let [u0, v0, u1, v1] = uv;
+                        let uv_per_px_x = (u1 - u0) / glyph_w;
+                        let uv_per_px_y = (v1 - v0) / glyph_h;
 
-                // Expand UV range (these may go "outside" the glyph, which is fine -
-                // the shader will return 0 when sampling outside glyph_uv_bounds)
-                let expanded_u0 = u0 - pad_x * uv_per_px_x;
-                let expanded_v0 = v0 - pad_y * uv_per_px_y;
-                let expanded_u1 = u1 + pad_x * uv_per_px_x;
-                let expanded_v1 = v1 + pad_y * uv_per_px_y;
+                        // Expand UV range (these may go "outside" the glyph, which is fine -
+                        // the shader will return 0 when sampling outside glyph_uv_bounds)
+                        let expanded_u0 = u0 - pad_x * uv_per_px_x;
+                        let expanded_v0 = v0 - pad_y * uv_per_px_y;
+                        let expanded_u1 = u1 + pad_x * uv_per_px_x;
+                        let expanded_v1 = v1 + pad_y * uv_per_px_y;
 
-                // The pivot, from the padded quad's corner: by default the
-                // glyph's left edge on the baseline (see
-                // `prepare_buffer_with_transform`).
-                let origin = match transform.origin {
-                    None => [pad_x, quad.baseline * scale_y + pad_y],
-                    Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
-                };
+                        // The pivot, from the padded quad's corner: by default the
+                        // glyph's left edge on the baseline (see
+                        // `prepare_buffer_with_transform`).
+                        let origin = match transform.origin {
+                            None => [pad_x, quad.baseline * scale_y + pad_y],
+                            Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
+                        };
 
-                let mut instance = StyledTextInstance::with_transform(
-                    [expanded_x, expanded_y],
-                    [expanded_w, expanded_h],
-                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
-                    [transform.skew, transform.rotation, 1.0, 1.0],
-                    origin,
-                );
-                // Set the original glyph UV bounds for sampling bounds checking
-                instance.glyph_uv_bounds = uv;
-                instance.style = if has_spans { glyph.metadata as u32 } else { 0 };
-                instances.push(instance);
+                        let mut instance = StyledTextInstance::with_transform(
+                            [expanded_x, expanded_y],
+                            [expanded_w, expanded_h],
+                            [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
+                            [transform.skew, transform.rotation, 1.0, 1.0],
+                            origin,
+                        );
+                        // Set the original glyph UV bounds for sampling bounds checking
+                        instance.glyph_uv_bounds = uv;
+                        instance.style = if has_spans { glyph.metadata as u32 } else { 0 };
+                        instances.push(instance);
+                    }
+                }
             }
         }
 
-        in_paint_order(&instances, &style, StyledTextInstance::on_layer)
+        PreparedStyledText {
+            styled: in_paint_order(&instances, &style, StyledTextInstance::on_layer),
+            color: color_instances,
+        }
     }
 
     /// Prepares text with per-character instances for animation.
@@ -3070,6 +3239,11 @@ impl TextRenderer {
     ///     [100.0, 200.0], 48.0, 0.0,
     /// );
     /// ```
+    /// Prepares scalable (SDF) text for rendering.
+    ///
+    /// Color glyphs (emoji, COLR, CBDT/sbix bitmaps) are bitmaps rather than
+    /// monochrome outlines and bypass SDF generation when prepared through the
+    /// compositor, rendering via the color text lane instead.
     #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
     pub fn prepare_buffer_sdf(
         &mut self,
@@ -3081,11 +3255,44 @@ impl TextRenderer {
         target_size: f32,
         letter_spacing: f32,
     ) -> Vec<SdfTextInstance> {
+        self.prepare_buffer_sdf_with_color(
+            buffer,
+            sdf_atlas,
+            None,
+            sdf_generator,
+            queue,
+            position,
+            target_size,
+            letter_spacing,
+            1.0,
+        )
+        .sdf
+    }
+
+    /// Prepares scalable (SDF) text, routing color glyphs to `color_atlas` so
+    /// emoji render in full color alongside resolution-independent MSDF text.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_buffer_sdf_with_color(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        target_size: f32,
+        letter_spacing: f32,
+        alpha: f32,
+    ) -> PreparedSdfText {
         let target_size = drawable_size(target_size);
         if target_size == 0.0 {
-            return Vec::new();
+            return PreparedSdfText {
+                sdf: Vec::new(),
+                color: Vec::new(),
+            };
         }
         let mut instances = Vec::new();
+        let mut color_instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
@@ -3101,28 +3308,36 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+                let glyph_size = glyph.font_size * inv_scale * size_scale;
+                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
+                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
+
+                if let Some(ca) = color_atlas.as_deref_mut()
+                    && let Some(quad) =
+                        self.try_color_glyph_at_size(ca, queue, glyph, glyph_size * scale)
+                {
+                    let logical_scale = quad.stretch * inv_scale;
+                    color_instances.push(TextInstance::new(
+                        [
+                            position[0] + pen_x + quad.glyph.left as f32 * logical_scale,
+                            position[1] + baseline_y - quad.glyph.top as f32 * logical_scale,
+                        ],
+                        [
+                            quad.glyph.location.width as f32 * logical_scale,
+                            quad.glyph.location.height as f32 * logical_scale,
+                        ],
+                        quad.glyph.location.uv(),
+                        [1.0, 1.0, 1.0, alpha],
+                    ));
+                    continue;
+                }
+
                 let Some(location) = self.sdf_atlas_glyph(sdf_atlas, sdf_generator, queue, glyph)
                 else {
                     continue;
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
-
-                // Per-glyph target size honors per-span font_size overrides
-                // while remaining equal to `target_size` for uniform text.
-                let glyph_size = glyph.font_size * inv_scale * size_scale;
                 let screen_px_range = (glyph_size / sdf_size) * sdf_range * 2.0;
-
-                // Calculate glyph position using plane_bounds.
-                //
-                // plane_bounds is in em units (0-1 = 1em) relative to the typographic origin:
-                // - left/right: horizontal offset from pen position
-                // - bottom/top: vertical offset from baseline (Y-up in font coords)
-                //
-                // For Y-down screen coordinates, we flip the Y:
-                //   glyph_y = baseline_y - plane_bounds.top * glyph_size
-
-                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
-                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
 
                 // Position using plane_bounds (em units * glyph_size = pixels)
                 let pb = &metrics.plane_bounds;
@@ -3142,22 +3357,19 @@ impl TextRenderer {
             }
         }
 
-        instances
+        PreparedSdfText {
+            sdf: instances,
+            color: color_instances,
+        }
     }
 
     /// Prepares styled SDF text with outline and shadow effects, a layer at a
     /// time in the order the run paints them, as
     /// [`prepare_buffer_styled`](Self::prepare_buffer_styled) does.
     ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `sdf_atlas` - The SDF glyph atlas
-    /// * `sdf_generator` - The SDF generator
-    /// * `queue` - GPU command queue
-    /// * `position` - Base position [x, y] in logical pixels
-    /// * `style` - Text styling (fill, outline, shadow, transform)
-    /// * `target_size` - Desired display font size in logical pixels; no
-    ///   size above zero draws nothing
+    /// Color glyphs bypass SDF and outline/shadow effects when prepared through
+    /// the compositor, rendering through the color text lane with the run's
+    /// transform and fill alpha.
     #[allow(clippy::too_many_arguments)] // All args are distinct and required for SDF text rendering
     pub fn prepare_buffer_sdf_styled(
         &mut self,
@@ -3169,11 +3381,41 @@ impl TextRenderer {
         style: TextStyle,
         target_size: f32,
     ) -> Vec<SdfTextInstance> {
+        self.prepare_buffer_sdf_styled_with_color(
+            buffer,
+            sdf_atlas,
+            None,
+            sdf_generator,
+            queue,
+            position,
+            style,
+            target_size,
+        )
+        .sdf
+    }
+
+    /// Prepares styled SDF text while routing color glyphs to `color_atlas`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_buffer_sdf_styled_with_color(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        style: TextStyle,
+        target_size: f32,
+    ) -> PreparedSdfText {
         let target_size = drawable_size(target_size);
         if target_size == 0.0 {
-            return Vec::new();
+            return PreparedSdfText {
+                sdf: Vec::new(),
+                color: Vec::new(),
+            };
         }
         let mut instances = Vec::new();
+        let mut color_instances = Vec::new();
         let scale = self.scale_factor;
         let inv_scale = 1.0 / scale;
 
@@ -3189,21 +3431,45 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+                let glyph_size = glyph.font_size * inv_scale * size_scale;
+                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
+                let pen_x = pen_x + glyph_index as f32 * style.letter_spacing;
+
+                if let Some(ca) = color_atlas.as_deref_mut()
+                    && let Some(quad) =
+                        self.try_color_glyph_at_size(ca, queue, glyph, glyph_size * scale)
+                {
+                    let logical_scale = quad.stretch * inv_scale;
+                    let base_x = pen_x + quad.glyph.left as f32 * logical_scale;
+                    let base_y = baseline_y - quad.glyph.top as f32 * logical_scale;
+                    let base_w = quad.glyph.location.width as f32 * logical_scale;
+                    let base_h = quad.glyph.location.height as f32 * logical_scale;
+                    let glyph_x = position[0] + base_x * scale_x;
+                    let glyph_y = position[1] + base_y * scale_y;
+                    let glyph_w = base_w * scale_x;
+                    let glyph_h = base_h * scale_y;
+                    let pivot = match transform.origin {
+                        None => [0.0, quad.glyph.top as f32 * logical_scale * scale_y],
+                        Some((x, y)) => [x * scale_x, y * scale_y],
+                    };
+                    color_instances.push(TextInstance::with_transform(
+                        [glyph_x, glyph_y],
+                        [glyph_w, glyph_h],
+                        quad.glyph.location.uv(),
+                        [1.0, 1.0, 1.0, style.fill[3]],
+                        [transform.skew, transform.rotation, 1.0, 1.0],
+                        pivot,
+                    ));
+                    continue;
+                }
+
                 let Some(location) = self.sdf_atlas_glyph(sdf_atlas, sdf_generator, queue, glyph)
                 else {
                     continue;
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
-
-                let glyph_size = glyph.font_size * inv_scale * size_scale;
                 let drawn_size = glyph_size * scale_mean;
                 let screen_px_range = (drawn_size / sdf_size) * sdf_range * 2.0;
-
-                // Calculate glyph position using plane_bounds.
-                // See prepare_buffer_sdf for detailed explanation.
-
-                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
-                let pen_x = pen_x + glyph_index as f32 * style.letter_spacing;
 
                 // Position using plane_bounds (em units * glyph_size = pixels)
                 let pb = &metrics.plane_bounds;
@@ -3265,7 +3531,82 @@ impl TextRenderer {
             }
         }
 
-        in_paint_order(&instances, &style, SdfTextInstance::on_layer)
+        PreparedSdfText {
+            sdf: in_paint_order(&instances, &style, SdfTextInstance::on_layer),
+            color: color_instances,
+        }
+    }
+
+    /// Rasterizes `glyph` into `color_atlas` at `drawn_px_per_em` (capped at
+    /// `MAX_RASTER_PX_PER_EM`) if and only if it is a color glyph.
+    fn try_color_glyph_at_size(
+        &mut self,
+        color_atlas: &mut ColorGlyphAtlas,
+        queue: &wgpu::Queue,
+        glyph: &cosmic_text::LayoutGlyph,
+        drawn_px_per_em: f32,
+    ) -> Option<SizedColorGlyph> {
+        let raster_px = drawn_px_per_em.min(super::MAX_RASTER_PX_PER_EM);
+        let stretch = if drawn_px_per_em > super::MAX_RASTER_PX_PER_EM {
+            drawn_px_per_em / super::MAX_RASTER_PX_PER_EM
+        } else {
+            1.0
+        };
+        let (cache_key, _, _) = cosmic_text::CacheKey::new(
+            glyph.font_id,
+            glyph.glyph_id,
+            raster_px,
+            (0.0, 0.0),
+            glyph.font_weight,
+            glyph.cache_key_flags | cosmic_text::CacheKeyFlags::DISABLE_HINTING,
+        );
+        if let Some(atlas_glyph) = color_atlas.get(&cache_key) {
+            self.degraded_glyphs += usize::from(stretch > 1.0);
+            return Some(SizedColorGlyph {
+                glyph: atlas_glyph,
+                stretch,
+            });
+        }
+        if !self.rasterizer.is_color_glyph(
+            &mut self.font_system,
+            glyph.font_id,
+            glyph.font_weight,
+            glyph.glyph_id,
+        ) {
+            return None;
+        }
+        if color_atlas.refuses(&cache_key) {
+            self.skipped_glyphs += 1;
+            return None;
+        }
+        let image = self
+            .rasterizer
+            .image(&mut self.font_system, GlyphKey::from(cache_key))?;
+        let placement = image.placement;
+        if image.content != cosmic_text::SwashContent::Color
+            || placement.width == 0
+            || placement.height == 0
+        {
+            return None;
+        }
+        self.glyphs_rasterized += 1;
+        let pixels = match image.source {
+            swash::scale::Source::ColorOutline(_) => srgb_premul_to_linear_premul_srgb(&image.data),
+            _ => straight_srgb_to_linear_premul_srgb(&image.data),
+        };
+        match color_atlas.insert(queue, cache_key, placement, &pixels) {
+            Ok(atlas_glyph) => {
+                self.degraded_glyphs += usize::from(stretch > 1.0);
+                Some(SizedColorGlyph {
+                    glyph: atlas_glyph,
+                    stretch,
+                })
+            }
+            Err(_) => {
+                self.skipped_glyphs += 1;
+                None
+            }
+        }
     }
 
     /// The glyph `glyph` in `sdf_atlas`, its distance field generated and

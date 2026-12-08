@@ -26,9 +26,9 @@ use crate::backend::pipelines::SdfTextPipeline;
 #[cfg(feature = "text")]
 use crate::backend::pipelines::TextUniforms;
 use crate::backend::pipelines::{
-    BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, DualFilterPipeline,
-    FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet, SdfFrameUniforms,
-    SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, ColorTextPipeline,
+    DualFilterPipeline, FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet,
+    SdfFrameUniforms, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::backdrop::{BackdropNeed, BackdropRegion, with_fallbacks};
@@ -49,7 +49,7 @@ use crate::engine::DamageRegion;
 #[cfg(feature = "text")]
 use crate::layout::PositionedText;
 #[cfg(feature = "text")]
-use crate::text::{GlyphAtlas, TextRenderer};
+use crate::text::{ColorGlyphAtlas, GlyphAtlas, TextRenderer};
 #[cfg(feature = "text-sdf")]
 use crate::text::{SdfAtlas, SdfGenerator};
 
@@ -317,6 +317,8 @@ impl Compositor {
         text_locale: Option<&str>,
         glyph_atlas_size: u32,
         glyph_atlas_max_size: u32,
+        color_glyph_atlas_size: u32,
+        color_glyph_atlas_max_size: u32,
         sdf_atlas_max_size: u32,
         enable_feedback: bool,
     ) -> Result<Self, CompositorError> {
@@ -388,6 +390,12 @@ impl Compositor {
                     None
                 };
 
+            let color_text_pipeline = if set.contains(Pipeline::ColorText) {
+                Some(ColorTextPipeline::new(&device, &queue, surface_format))
+            } else {
+                None
+            };
+
             // Create styled text pipeline when text is enabled (for shadow/outline effects)
             #[cfg(feature = "text")]
             let styled_text_pipeline = if enable_text || set.contains(Pipeline::StyledText) {
@@ -437,7 +445,9 @@ impl Compositor {
             let (
                 text_renderer,
                 glyph_atlas,
+                color_glyph_atlas,
                 text_instance_buffer,
+                color_text_instance_buffer,
                 styled_text_instance_buffer,
                 vibrant_text_instance_buffer,
                 extra_text_instance_buffer,
@@ -452,6 +462,11 @@ impl Compositor {
                 tr.set_scale_factor(scale_factor);
 
                 let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);
+                let color_atlas = ColorGlyphAtlas::new(
+                    &device,
+                    color_glyph_atlas_size,
+                    color_glyph_atlas_max_size,
+                );
 
                 // Text buffers start at the quad buffers' capacity and grow
                 // within the frame that outgrows them.
@@ -459,6 +474,11 @@ impl Compositor {
                     &device,
                     buffer_capacity,
                     "Lumina Text Instance Buffer",
+                );
+                let color_text_buffer = InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Color Text Instance Buffer",
                 );
                 let styled_buffer = InstanceBuffer::<StyledTextInstance>::new(
                     &device,
@@ -489,7 +509,9 @@ impl Compositor {
                 (
                     Some(tr),
                     Some(atlas),
+                    Some(color_atlas),
                     Some(text_buffer),
+                    Some(color_text_buffer),
                     Some(styled_buffer),
                     Some(vibrant_buffer),
                     Some(extra_buffer),
@@ -497,7 +519,7 @@ impl Compositor {
                     Some(rtt_styled_buffer),
                 )
             } else {
-                (None, None, None, None, None, None, None, None)
+                (None, None, None, None, None, None, None, None, None, None)
             };
 
             // SDF text resources (when feature enabled and text is enabled)
@@ -625,6 +647,7 @@ impl Compositor {
                 dual_filter_pipeline,
                 material_pipeline,
                 text_pipeline,
+                color_text_pipeline,
                 styled_text_pipeline,
                 vibrant_text_pipeline,
                 region_blur_pool,
@@ -633,7 +656,11 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 glyph_atlas,
                 #[cfg(feature = "text")]
+                color_glyph_atlas,
+                #[cfg(feature = "text")]
                 text_instance_buffer,
+                #[cfg(feature = "text")]
+                color_text_instance_buffer,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer,
                 #[cfg(feature = "text")]
@@ -821,6 +848,7 @@ impl Compositor {
                 dual_filter_pipeline: None,
                 material_pipeline: None,
                 text_pipeline: None,
+                color_text_pipeline: None,
                 styled_text_pipeline: None,
                 vibrant_text_pipeline: None,
                 region_blur_pool: None,
@@ -830,7 +858,11 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 glyph_atlas: None,
                 #[cfg(feature = "text")]
+                color_glyph_atlas: None,
+                #[cfg(feature = "text")]
                 text_instance_buffer: None,
+                #[cfg(feature = "text")]
+                color_text_instance_buffer: None,
                 #[cfg(feature = "text")]
                 styled_text_instance_buffer: None,
                 #[cfg(feature = "text")]
@@ -895,6 +927,12 @@ impl Compositor {
             Pipeline::Text => {
                 if resources.text_pipeline.is_none() {
                     resources.text_pipeline = Some(TextPipeline::new(device, queue, format));
+                }
+            }
+            Pipeline::ColorText => {
+                if resources.color_text_pipeline.is_none() {
+                    resources.color_text_pipeline =
+                        Some(ColorTextPipeline::new(device, queue, format));
                 }
             }
             Pipeline::StyledText => {
@@ -1154,6 +1192,7 @@ impl Compositor {
             dual_filter_pipeline,
             material_pipeline,
             text_pipeline,
+            color_text_pipeline: None,
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
             region_blur_pool,
@@ -1164,7 +1203,11 @@ impl Compositor {
             #[cfg(feature = "text")]
             glyph_atlas: None,
             #[cfg(feature = "text")]
+            color_glyph_atlas: None,
+            #[cfg(feature = "text")]
             text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            color_text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
             #[cfg(feature = "text")]
@@ -1889,6 +1932,7 @@ impl Compositor {
                 self.state.max_backdrop_regions,
             )),
             text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
+            color_text_pipeline: None,
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
             region_blur_pool,
@@ -1899,7 +1943,11 @@ impl Compositor {
             #[cfg(feature = "text")]
             glyph_atlas: None,
             #[cfg(feature = "text")]
+            color_glyph_atlas: None,
+            #[cfg(feature = "text")]
             text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            color_text_instance_buffer: None,
             #[cfg(feature = "text")]
             styled_text_instance_buffer: None,
             #[cfg(feature = "text")]
@@ -2835,6 +2883,21 @@ impl Compositor {
                             )?;
                             first_batch = false;
                         }
+                        if let Some((start, count)) = ranges.color {
+                            self.render_color_text_instance_range(
+                                &device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                wgpu_clear_color,
+                                first_batch && first_clear,
+                                width,
+                                height,
+                                None,
+                            )?;
+                            first_batch = false;
+                        }
                     }
                     #[cfg(feature = "text")]
                     RenderBatch::VibrantText { config, .. } => {
@@ -2852,6 +2915,21 @@ impl Compositor {
                                 width,
                                 height,
                                 [0.0, 0.0],
+                                None,
+                            )?;
+                            first_batch = false;
+                        }
+                        if let Some((start, count)) = ranges.color {
+                            self.render_color_text_instance_range(
+                                &device,
+                                encoder,
+                                target,
+                                start,
+                                count,
+                                wgpu_clear_color,
+                                first_batch && first_clear,
+                                width,
+                                height,
                                 None,
                             )?;
                             first_batch = false;
@@ -3135,6 +3213,120 @@ impl Compositor {
         render_pass.set_bind_group(1, &atlas_bind_group, &[]);
         render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
         text_instance_buffer.draw(&mut render_pass, start..start + count);
+
+        drop(render_pass);
+
+        #[cfg(feature = "gpu-profiler")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
+
+        Ok(())
+    }
+
+    /// Renders a pre-uploaded range of RGBA color glyph instances from
+    /// `color_text_instance_buffer`.
+    #[cfg(feature = "text")]
+    pub(crate) fn render_color_text_instance_range(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        start: u32,
+        count: u32,
+        clear_color: wgpu::Color,
+        is_first: bool,
+        width: u32,
+        height: u32,
+        scissor_rect: Option<[u32; 4]>,
+    ) -> Result<(), CompositorError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let clamped_scissor = match scissor_rect {
+            Some([x, y, w, h]) => match super::clamp_scissor_rect(x, y, w, h, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(()),
+            },
+            None => None,
+        };
+
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        let color_pipeline = resources
+            .color_text_pipeline
+            .as_ref()
+            .ok_or(CompositorError::TextPipelineNotInitialized)?;
+        let color_atlas = resources
+            .color_glyph_atlas
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let Some(atlas_view) = color_atlas.texture_view() else {
+            return Ok(());
+        };
+        let color_instance_buffer = resources
+            .color_text_instance_buffer
+            .as_ref()
+            .ok_or(CompositorError::TextNotEnabled)?;
+
+        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
+            .with_blend_space(self.blend_space());
+        let text_uniform_bind_group =
+            color_pipeline.create_uniform_bind_group(device, &text_uniforms);
+        let atlas_bind_group = color_pipeline.atlas_bind_group(device, atlas_view);
+
+        let load_op = if is_first {
+            wgpu::LoadOp::Clear(clear_color)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        #[cfg(feature = "gpu-profiler")]
+        let query = self
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| ts.begin_pass_query("color_text_instance_range", encoder));
+        #[cfg(feature = "gpu-profiler")]
+        let timestamp_writes = query
+            .as_ref()
+            .and_then(|q| q.render_pass_timestamp_writes());
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lumina Color Text Instance Range Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: load_op,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: {
+                #[cfg(feature = "gpu-profiler")]
+                {
+                    timestamp_writes
+                }
+                #[cfg(not(feature = "gpu-profiler"))]
+                {
+                    None
+                }
+            },
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+            render_pass.set_scissor_rect(cx, cy, cw, ch);
+        }
+        render_pass.set_pipeline(color_pipeline.pipeline());
+        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, color_pipeline.vertex_buffer().slice(..));
+        color_instance_buffer.draw(&mut render_pass, start..start + count);
 
         drop(render_pass);
 
@@ -4108,6 +4300,26 @@ impl Compositor {
         self.resources.as_mut().and_then(|r| r.glyph_atlas.as_mut())
     }
 
+    /// Returns a mutable reference to the internal RGBA color glyph atlas.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn color_glyph_atlas_mut(&mut self) -> Option<&mut crate::text::ColorGlyphAtlas> {
+        self.resources
+            .as_mut()
+            .and_then(|r| r.color_glyph_atlas.as_mut())
+    }
+
+    /// Returns a reference to the internal RGBA color glyph atlas.
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn color_glyph_atlas(&self) -> Option<&crate::text::ColorGlyphAtlas> {
+        self.resources
+            .as_ref()
+            .and_then(|r| r.color_glyph_atlas.as_ref())
+    }
+
     /// Returns mutable references to both the TextRenderer and GlyphAtlas.
     ///
     /// This is useful when you need to call methods like `prepare_buffer`
@@ -4367,6 +4579,9 @@ impl Compositor {
             if let Some(atlas) = resources.glyph_atlas.as_mut() {
                 atlas.end_frame();
             }
+            if let Some(atlas) = resources.color_glyph_atlas.as_mut() {
+                atlas.end_frame();
+            }
             if let Some(text_renderer) = resources.text_renderer.as_mut() {
                 text_renderer.end_frame();
             }
@@ -4392,6 +4607,9 @@ impl Compositor {
             }
             if let Some(text) = &mut resources.text_pipeline {
                 text.clear_bind_group_cache();
+            }
+            if let Some(color_text) = &mut resources.color_text_pipeline {
+                color_text.clear_bind_group_cache();
             }
         }
     }

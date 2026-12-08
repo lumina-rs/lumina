@@ -32,7 +32,8 @@ use crate::compositor::damage::{
 };
 #[cfg(feature = "text")]
 use crate::compositor::damage::{
-    plain_glyph_painted_item, styled_glyph_painted_item, vibrant_glyph_painted_item,
+    color_glyph_painted_item, plain_glyph_painted_item, styled_glyph_painted_item,
+    vibrant_glyph_painted_item,
 };
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, SlotPlacement};
@@ -1226,6 +1227,10 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let color_atlas_gen = resources
+            .color_glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
         let glyph_styles = resources.glyph_styles.as_ref();
@@ -1241,6 +1246,21 @@ impl Compositor {
                         for inst in &self.state.scaled_text_buffer[start..end] {
                             let item = plain_glyph_painted_item(
                                 inst, atlas_gen, viewport, debug_mode, None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
+                    GlyphLane::Color => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_color_text_buffer.len());
+                        for inst in &self.state.scaled_color_text_buffer[start..end] {
+                            let item = color_glyph_painted_item(
+                                inst,
+                                color_atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
                             );
                             self.state.scene_damage.push_item(item);
                         }
@@ -1313,6 +1333,10 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let color_atlas_gen = resources
+            .color_glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
         let glyph_styles = resources.glyph_styles.as_ref();
@@ -1328,6 +1352,27 @@ impl Compositor {
                         for inst in &self.state.scaled_text_buffer[start..end] {
                             let mut item = plain_glyph_painted_item(
                                 inst, atlas_gen, viewport, debug_mode, None,
+                            );
+                            item.bounds = item
+                                .bounds
+                                .intersection(rtt_bounds)
+                                .unwrap_or_else(DamageRegion::empty);
+                            if !item.bounds.is_empty() {
+                                out.push(item);
+                            }
+                        }
+                    }
+                    GlyphLane::Color => {
+                        let start = glyphs.start as usize;
+                        let end = (start + glyphs.count as usize)
+                            .min(self.state.scaled_color_text_buffer.len());
+                        for inst in &self.state.scaled_color_text_buffer[start..end] {
+                            let mut item = color_glyph_painted_item(
+                                inst,
+                                color_atlas_gen,
+                                viewport,
+                                debug_mode,
+                                None,
                             );
                             item.bounds = item
                                 .bounds
@@ -1402,6 +1447,10 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let color_atlas_gen = resources
+            .color_glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
         let glyph_styles = resources.glyph_styles.as_ref();
@@ -1413,6 +1462,15 @@ impl Compositor {
                 let e = (s + run.count as usize).min(self.state.scaled_text_buffer.len());
                 for inst in &self.state.scaled_text_buffer[s..e] {
                     plain_glyph_painted_item(inst, atlas_gen, viewport, debug_mode, None)
+                        .fingerprint
+                        .hash(hasher);
+                }
+            }
+            GlyphLane::Color => {
+                let s = run.start as usize;
+                let e = (s + run.count as usize).min(self.state.scaled_color_text_buffer.len());
+                for inst in &self.state.scaled_color_text_buffer[s..e] {
+                    color_glyph_painted_item(inst, color_atlas_gen, viewport, debug_mode, None)
                         .fingerprint
                         .hash(hasher);
                 }

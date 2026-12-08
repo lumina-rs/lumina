@@ -390,6 +390,8 @@ pub struct BatchRef<'a> {
     pub styled_text_range: Option<(u32, u32)>,
     /// Range into scaled_vibrant_text_buffer for VibrantText batches: (start, count).
     pub vibrant_range: Option<(u32, u32)>,
+    /// Range into scaled_color_text_buffer for RGBA color glyphs in this batch: (start, count).
+    pub color_text_range: Option<(u32, u32)>,
     /// Range into scaled_sdf_text_buffer for scalable Text batches: (start, count).
     #[cfg(feature = "text-sdf")]
     pub sdf_range: Option<(u32, u32)>,
@@ -402,7 +404,8 @@ impl std::fmt::Debug for BatchRef<'_> {
         s.field("batch", &"<RenderBatch>")
             .field("text_range", &self.text_range)
             .field("styled_text_range", &self.styled_text_range)
-            .field("vibrant_range", &self.vibrant_range);
+            .field("vibrant_range", &self.vibrant_range)
+            .field("color_text_range", &self.color_text_range);
         #[cfg(feature = "text-sdf")]
         s.field("sdf_range", &self.sdf_range);
         s.finish()
@@ -423,6 +426,8 @@ pub struct TextBatchRange {
     pub styled: Option<(u32, u32)>,
     /// Range into scaled_vibrant_text_buffer: (start, count).
     pub vibrant: Option<(u32, u32)>,
+    /// Range into scaled_color_text_buffer: (start, count).
+    pub color: Option<(u32, u32)>,
     /// Range into scaled_sdf_text_buffer: (start, count).
     #[cfg(feature = "text-sdf")]
     pub sdf: Option<(u32, u32)>,

@@ -220,6 +220,9 @@ impl<'c> TextBuilder<'c> {
     /// Vibrant text renders through its raster pipeline and ignores this
     /// flag: vibrancy has no SDF variant. Shadows and outlines draw from the
     /// same distance field as the fill, so styled text stays scalable.
+    /// Color glyphs (emoji) are multi-color bitmaps or vector paint graphs
+    /// rather than monochrome outlines, so they bypass SDF generation and
+    /// always render through the color-glyph lane.
     ///
     /// # Feature Requirement
     ///

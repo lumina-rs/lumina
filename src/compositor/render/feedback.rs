@@ -183,6 +183,68 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     Ok(())
 }
 
+/// Renders RGBA color glyph instances to a feedback target buffer.
+#[cfg(feature = "text")]
+pub(super) fn render_color_text_instance_range_to_feedback_target(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    range: InstanceRange,
+    viewport: Viewport,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
+) -> Result<(), CompositorError> {
+    let count = range.count;
+    if count == 0 {
+        return Ok(());
+    }
+
+    let color_pipeline = resources
+        .color_text_pipeline
+        .as_ref()
+        .ok_or(CompositorError::TextPipelineNotInitialized)?;
+    let color_atlas = resources
+        .color_glyph_atlas
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let Some(atlas_view) = color_atlas.texture_view() else {
+        return Ok(());
+    };
+    let color_instance_buffer = resources
+        .color_text_instance_buffer
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+
+    let text_uniforms =
+        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
+            .with_blend_space(crate::backend::BlendSpace::of_format(
+                resources.sdf_pipeline.surface_format(),
+            ));
+    let text_uniform_bind_group = color_pipeline.create_uniform_bind_group(device, &text_uniforms);
+    let atlas_bind_group = color_pipeline.atlas_bind_group(device, atlas_view);
+
+    draw_to_feedback_target(
+        encoder,
+        target,
+        "Feedback Color Text Batch",
+        #[cfg(feature = "gpu-profiler")]
+        gpu_timestamps,
+        #[cfg(feature = "gpu-profiler")]
+        "feedback_color_text",
+        |render_pass| {
+            render_pass.set_pipeline(color_pipeline.pipeline());
+            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, color_pipeline.vertex_buffer().slice(..));
+            color_instance_buffer.draw(render_pass, range.start..range.start + count);
+        },
+    );
+
+    Ok(())
+}
+
 /// Renders scalable (SDF) text instances to feedback target buffer.
 #[cfg(feature = "text-sdf")]
 pub(super) fn render_sdf_text_instance_range_to_feedback_target(

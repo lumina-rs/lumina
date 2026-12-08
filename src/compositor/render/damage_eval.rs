@@ -486,6 +486,11 @@ impl Compositor {
 
         #[cfg(feature = "text")]
         let glyph_atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        #[cfg(feature = "text")]
+        let color_atlas_gen = resources
+            .color_glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
 
@@ -564,6 +569,23 @@ impl Compositor {
                             }
                         }
                     }
+                    if let Some((start, count)) = batch_ref.color_text_range {
+                        let s = start as usize;
+                        let e = (s + count as usize).min(self.state.scaled_color_text_buffer.len());
+                        for inst in &self.state.scaled_color_text_buffer[s..e] {
+                            let item = crate::compositor::damage::color_glyph_painted_item(
+                                inst,
+                                color_atlas_gen,
+                                (width, height),
+                                debug_mode,
+                                None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                            if also_push_to_bg {
+                                self.state.scene_damage.push_bg_item(item);
+                            }
+                        }
+                    }
                 }
                 #[cfg(feature = "text")]
                 RenderBatch::VibrantText { config, .. } => {
@@ -576,6 +598,23 @@ impl Compositor {
                                 inst,
                                 config,
                                 glyph_atlas_gen,
+                                (width, height),
+                                debug_mode,
+                                None,
+                            );
+                            self.state.scene_damage.push_item(item);
+                            if also_push_to_bg {
+                                self.state.scene_damage.push_bg_item(item);
+                            }
+                        }
+                    }
+                    if let Some((start, count)) = batch_ref.color_text_range {
+                        let s = start as usize;
+                        let e = (s + count as usize).min(self.state.scaled_color_text_buffer.len());
+                        for inst in &self.state.scaled_color_text_buffer[s..e] {
+                            let item = crate::compositor::damage::color_glyph_painted_item(
+                                inst,
+                                color_atlas_gen,
                                 (width, height),
                                 debug_mode,
                                 None,

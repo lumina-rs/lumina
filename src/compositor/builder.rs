@@ -83,6 +83,10 @@ pub struct CompositorBuilder {
     glyph_atlas_size_explicit: bool,
     /// Maximum glyph atlas size for auto-growth (default 4096).
     glyph_atlas_max_size: u32,
+    /// Initial size of the RGBA color glyph atlas (default 512).
+    color_glyph_atlas_size: u32,
+    /// Maximum RGBA color glyph atlas size for auto-growth (default 2048).
+    color_glyph_atlas_max_size: u32,
     /// Maximum SDF atlas size for auto-growth (default 4096).
     sdf_atlas_max_size: u32,
     /// Whether to enable feedback effects (trails, tunnels, warp).
@@ -127,6 +131,26 @@ impl CompositorBuilder {
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            color_glyph_atlas_size: {
+                #[cfg(feature = "text")]
+                {
+                    crate::text::ColorGlyphAtlas::DEFAULT_SIZE
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    MIN_ATLAS_SIZE
+                }
+            },
+            color_glyph_atlas_max_size: {
+                #[cfg(feature = "text")]
+                {
+                    crate::text::ColorGlyphAtlas::DEFAULT_MAX_SIZE
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    MIN_ATLAS_SIZE
+                }
+            },
             sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
             enable_feedback: false,
         }
@@ -395,6 +419,22 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the initial size of the RGBA color glyph atlas (default 512).
+    ///
+    /// The backing texture allocates lazily on the first color glyph.
+    #[must_use]
+    pub fn color_glyph_atlas_size(mut self, size: u32) -> Self {
+        self.color_glyph_atlas_size = size.max(MIN_ATLAS_SIZE);
+        self
+    }
+
+    /// Sets the maximum RGBA color glyph atlas size for auto-growth (default 2048).
+    #[must_use]
+    pub fn color_glyph_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.color_glyph_atlas_max_size = max_size.max(MIN_ATLAS_SIZE);
+        self
+    }
+
     /// Sets the maximum SDF atlas size for auto-growth.
     ///
     /// Same as [`glyph_atlas_max_size()`](Self::glyph_atlas_max_size) but for
@@ -509,6 +549,8 @@ impl CompositorBuilder {
             self.locale.as_deref(),
             glyph_atlas_size,
             self.glyph_atlas_max_size,
+            self.color_glyph_atlas_size,
+            self.color_glyph_atlas_max_size,
             self.sdf_atlas_max_size,
             self.enable_feedback,
         )?;

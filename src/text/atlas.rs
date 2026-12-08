@@ -130,7 +130,7 @@ pub struct AtlasGlyph {
 }
 
 impl AtlasGlyph {
-    fn new(location: GlyphLocation, bearing: Bearing) -> Self {
+    pub(super) fn new(location: GlyphLocation, bearing: Bearing) -> Self {
         Self {
             location,
             left: bearing.left,
@@ -142,9 +142,9 @@ impl AtlasGlyph {
 /// Where a glyph's texels sit from its pen position: what [`AtlasGlyph`] adds
 /// to a packed location.
 #[derive(Debug, Clone, Copy)]
-struct Bearing {
-    left: i32,
-    top: i32,
+pub(super) struct Bearing {
+    pub(super) left: i32,
+    pub(super) top: i32,
 }
 
 /// Statistics for a glyph atlas (raster or SDF).

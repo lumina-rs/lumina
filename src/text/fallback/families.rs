@@ -228,6 +228,24 @@ pub const DEFAULT_FAMILIES: &[FallbackFamily] = &[
         locales: &[],
         ranges: &[0x1780..=0x17FF, 0x19E0..=0x19FF],
     },
+    // Google Fonts serves Noto Color Emoji as pure COLRv1 (zero v0 fallback
+    // layers), so only enroll it when the COLRv1 rasterizer is compiled in —
+    // otherwise fallback would download slices that render blank.
+    #[cfg(feature = "color-fonts")]
+    FallbackFamily {
+        name: "Noto Color Emoji",
+        locales: &[],
+        ranges: &[
+            0x2600..=0x26FF,   // Miscellaneous Symbols
+            0x2700..=0x27BF,   // Dingbats
+            0x1F1E6..=0x1F1FF, // Regional Indicator Symbols (flags)
+            0x1F300..=0x1F5FF, // Miscellaneous Symbols and Pictographs
+            0x1F600..=0x1F64F, // Emoticons
+            0x1F680..=0x1F6FF, // Transport and Map Symbols
+            0x1F900..=0x1F9FF, // Supplemental Symbols and Pictographs
+            0x1FA70..=0x1FAFF, // Symbols and Pictographs Extended-A
+        ],
+    },
     // Broad Latin/Greek/Cyrillic sweeper for codepoints past Inter's
     // coverage (rare diacritics, historic blocks). Last on purpose — it
     // must never shadow a script family above.
@@ -311,6 +329,23 @@ mod tests {
     fn uncovered_codepoints_have_no_family() {
         assert_eq!(name_for('\u{E000}', "en-US"), None); // private use
         assert_eq!(name_for('A', "en-US"), None); // ASCII: bundled Inter's job
+    }
+
+    #[test]
+    fn emoji_fallback_follows_color_fonts_feature() {
+        let expected = if cfg!(feature = "color-fonts") {
+            Some("Noto Color Emoji")
+        } else {
+            None
+        };
+        for ch in ['😀', '🔥', '🚀', '🥳', '🫶', '☀', '❤', '🇺'] {
+            assert_eq!(
+                name_for(ch, "en-US"),
+                expected,
+                "codepoint U+{:04X}",
+                u32::from(ch)
+            );
+        }
     }
 
     #[test]

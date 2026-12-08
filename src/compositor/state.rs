@@ -686,6 +686,7 @@ impl SortedRenderData {
                     text_range: ranges.plain,
                     styled_text_range: ranges.styled,
                     vibrant_range: ranges.vibrant,
+                    color_text_range: ranges.color,
                     #[cfg(feature = "text-sdf")]
                     sdf_range: ranges.sdf,
                 });
@@ -1426,6 +1427,9 @@ pub struct CompositorState {
     /// Reusable buffer for scaled vibrant text instances (backdrop-adaptive)
     #[cfg(feature = "text")]
     pub scaled_vibrant_text_buffer: Vec<TextInstance>,
+    /// Reusable buffer for scaled RGBA color glyph instances (emoji, COLR, CBDT/sbix)
+    #[cfg(feature = "text")]
+    pub scaled_color_text_buffer: Vec<TextInstance>,
 
     /// Reusable buffer for accumulated SDF (scalable) text instances — the
     /// clipped path's fourth text lane, mirroring
@@ -1606,6 +1610,8 @@ impl CompositorState {
             scaled_styled_text_buffer: Vec::with_capacity(256),
             #[cfg(feature = "text")]
             scaled_vibrant_text_buffer: Vec::with_capacity(256),
+            #[cfg(feature = "text")]
+            scaled_color_text_buffer: Vec::new(),
             #[cfg(feature = "text-sdf")]
             scaled_sdf_text_buffer: Vec::with_capacity(256),
             stored_device: None,

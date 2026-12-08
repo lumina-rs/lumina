@@ -70,6 +70,15 @@ behavior as a CSS webfont. Costs and behavior:
 - Han unification follows the shaping locale: set
   `CompositorBuilder::locale("ja-JP")` (etc.) to pin the CJK variant;
   the default is the browser's `navigator.language`.
+- **Color emoji (`color-fonts` feature):** CBDT, sbix, and COLRv0 color fonts
+  loaded manually via `load_font` work under the standard `text` feature.
+  Google Fonts serves `Noto Color Emoji` as pure COLRv1 (vector paint graphs
+  with gradients and composites), which requires the opt-in `color-fonts`
+  feature (`features = ["color-fonts"]`). When `color-fonts` is enabled,
+  `Noto Color Emoji` is included in the default fallback family table so
+  emoji resolve on demand just like CJK; when `color-fonts` is disabled,
+  emoji blocks are omitted from automatic fallback so the browser never
+  downloads COLRv1 slices it cannot rasterize.
 
 ## Privacy: self-hosting instead of Google's CDN
 

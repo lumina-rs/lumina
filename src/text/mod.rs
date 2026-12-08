@@ -65,6 +65,9 @@
 
 mod atlas;
 mod clipboard;
+mod color_atlas;
+#[cfg(feature = "color-fonts")]
+pub(crate) mod colr;
 mod commands;
 mod dilation;
 mod fallback;
@@ -102,6 +105,7 @@ mod sdf_generator;
 // Re-exports
 pub use atlas::{AtlasError, AtlasGlyph, AtlasStats, GlyphAtlas, GlyphKey, GlyphLocation};
 pub use clipboard::{EditableText, TextClipboard};
+pub use color_atlas::ColorGlyphAtlas;
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use dilation::GlyphDilation;
 pub use fallback::{

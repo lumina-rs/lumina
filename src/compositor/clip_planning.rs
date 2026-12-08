@@ -515,6 +515,8 @@ pub(super) enum GlyphLane {
     Plain,
     /// Raster glyphs with shadows or outlines.
     Styled,
+    /// RGBA color glyphs (emoji, COLR, CBDT/sbix).
+    Color,
     /// Distance-field glyphs.
     #[cfg(feature = "text-sdf")]
     Scalable,
@@ -559,6 +561,7 @@ impl GlyphLane {
         match self {
             Self::Plain => "Lumina Plain Text",
             Self::Styled => "Lumina Styled Text",
+            Self::Color => "Lumina Color Text",
             #[cfg(feature = "text-sdf")]
             Self::Scalable => "Lumina Scalable Text",
         }

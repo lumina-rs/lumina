@@ -927,6 +927,25 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `a_shelf_the_frame_uses_is_never_evicted`,
   `a_distance_field_the_atlas_has_no_room_for_is_generated_once`
 
+### `ColorGlyphAtlas::DEFAULT_MAX_SIZE`
+
+`src/text/color_atlas.rs`
+
+- **Value:** `2048`
+- **Unit:** texels (atlas side)
+- **Bounds:** how far the `Rgba8UnormSrgb` color glyph atlas grows by doubling: 2048², 16 MiB
+- **Derived from:** matching the R8 mask atlas's 16 MiB ceiling (`4096² × 1 B`) at 4 bytes per texel
+  (`2048² × 4 B = 16 MiB`), well within `PORTABLE_TEXTURE_LIMIT` (4096). `ColorGlyphAtlas::new` also
+  clamps to the device's 2D texture limit with a warning, and allocates no GPU texture until the
+  first color glyph is inserted.
+- **Past it:** growth stops, and a full atlas evicts the least recently used shelves the frame does
+  not draw through the shared `ShelfPacker`. Only when a single frame's color glyphs fill 2048² or a
+  glyph alone exceeds it is the glyph skipped and counted as `Dropped::Glyph`, and remembered in the
+  refusal set so it is not re-rasterized until a frame has room.
+- **Tested by:** `color_atlas_constants_match_budget`, `extent_clamps_to_the_device_limit`,
+  `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
+  `a_shelf_the_frame_uses_is_never_evicted`
+
 ### `UNUSED_INSTANCE_BUDGET`
 
 `src/text/instance_cache.rs`

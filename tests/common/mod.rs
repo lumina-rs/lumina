@@ -9,6 +9,7 @@
 
 pub mod area;
 pub mod blur;
+pub mod colr_fixture;
 pub mod coverage;
 pub mod filter;
 pub mod frame;

@@ -535,6 +535,44 @@ pub(crate) fn vibrant_glyph_painted_item(
     }
 }
 
+/// Builds a [`PaintedItem`] for a physical RGBA color [`TextInstance`].
+#[cfg(feature = "text")]
+pub(crate) fn color_glyph_painted_item(
+    inst: &TextInstance,
+    color_atlas_generation: u64,
+    viewport: (u32, u32),
+    debug_mode: u32,
+    extra_scissor: Option<[u32; 4]>,
+) -> PaintedItem {
+    let bounds = physical_glyph_bounds(
+        inst.position,
+        inst.size,
+        inst.transform,
+        inst.origin,
+        inst.clip_rect,
+        viewport,
+        extra_scissor,
+    );
+    let mut h = FastHasher::default();
+    0x14_u8.hash(&mut h);
+    hash_f32_slice(&mut h, &inst.position);
+    hash_f32_slice(&mut h, &inst.size);
+    hash_f32_slice(&mut h, &inst.uv);
+    inst.color[3].to_bits().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.transform);
+    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1]]);
+    if debug_mode == 1 {
+        inst.z_index[0].to_bits().hash(&mut h);
+    }
+    hash_f32_slice(&mut h, &inst.clip_rect);
+    color_atlas_generation.hash(&mut h);
+    extra_scissor.hash(&mut h);
+    PaintedItem {
+        fingerprint: h.finish(),
+        bounds,
+    }
+}
+
 /// Builds a [`PaintedItem`] for a physical [`SdfTextInstance`].
 #[cfg(feature = "text-sdf")]
 pub(crate) fn sdf_glyph_painted_item(

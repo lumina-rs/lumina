@@ -75,6 +75,9 @@ mod edge_cases;
 #[path = "visual/text.rs"]
 mod text;
 
+#[path = "visual/color_emoji.rs"]
+mod color_emoji;
+
 #[path = "visual/styled_spans.rs"]
 mod styled_spans;
 

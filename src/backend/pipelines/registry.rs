@@ -31,6 +31,8 @@ pub enum Pipeline {
     Sdf,
     /// Basic text rendering from glyph atlas.
     Text,
+    /// RGBA color glyph rendering (emoji, COLR, CBDT/sbix).
+    ColorText,
     /// Styled text with outlines and shadows.
     StyledText,
     /// Gaussian blur for backdrop effects.
@@ -62,6 +64,7 @@ impl Pipeline {
         &[
             Pipeline::Sdf,
             Pipeline::Text,
+            Pipeline::ColorText,
             Pipeline::StyledText,
             Pipeline::Blur,
             Pipeline::Kawase,
@@ -261,6 +264,12 @@ impl PipelineSetBuilder {
     #[must_use]
     pub fn text(self) -> Self {
         self.include(Pipeline::Text)
+    }
+
+    /// Includes the ColorText pipeline.
+    #[must_use]
+    pub fn color_text(self) -> Self {
+        self.include(Pipeline::ColorText)
     }
 
     /// Includes the StyledText pipeline.

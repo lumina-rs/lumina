@@ -152,6 +152,7 @@ impl Compositor {
         self.state.scaled_text_buffer.clear();
         self.state.scaled_styled_text_buffer.clear();
         self.state.scaled_vibrant_text_buffer.clear();
+        self.state.scaled_color_text_buffer.clear();
         #[cfg(feature = "text-sdf")]
         self.state.scaled_sdf_text_buffer.clear();
 
@@ -180,6 +181,7 @@ impl Compositor {
 
                 for text in in_z_order {
                     let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+                    let color_before = state.scaled_color_text_buffer.len();
                     if let Some(config) = text.vibrant {
                         let before = state.scaled_vibrant_text_buffer.len();
                         crate::compositor::render::text_helpers::accumulate_vibrant_text_instances(
@@ -190,6 +192,11 @@ impl Compositor {
                             instance.clip_rect = phys_clip;
                         }
                         band.push_vibrant(before as u32, added.len() as u32, config);
+                        let color = &mut state.scaled_color_text_buffer[color_before..];
+                        for instance in color.iter_mut() {
+                            instance.clip_rect = phys_clip;
+                        }
+                        band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
                         continue;
                     }
 
@@ -203,6 +210,11 @@ impl Compositor {
                         )?;
                         let after = state.scaled_sdf_text_buffer.len() as u32;
                         band.push_glyphs(GlyphLane::Scalable, before, after - before);
+                        let color = &mut state.scaled_color_text_buffer[color_before..];
+                        for instance in color.iter_mut() {
+                            instance.clip_rect = phys_clip;
+                        }
+                        band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
                         continue;
                     }
 
@@ -221,6 +233,11 @@ impl Compositor {
                         instance.clip_rect = phys_clip;
                     }
                     band.push_glyphs(GlyphLane::Styled, styled_before as u32, styled.len() as u32);
+                    let color = &mut state.scaled_color_text_buffer[color_before..];
+                    for instance in color.iter_mut() {
+                        instance.clip_rect = phys_clip;
+                    }
+                    band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
                 }
 
                 Ok(band)
@@ -541,6 +558,12 @@ impl Compositor {
                 .iter()
                 .map(|i| i.z_index[0])
                 .fold(1.0_f32, f32::max);
+            let color_max = self
+                .state
+                .scaled_color_text_buffer
+                .iter()
+                .map(|i| i.z_index[0])
+                .fold(1.0_f32, f32::max);
             #[cfg(feature = "text-sdf")]
             let sdf_max = self
                 .state
@@ -550,7 +573,7 @@ impl Compositor {
                 .fold(1.0_f32, f32::max);
             #[cfg(not(feature = "text-sdf"))]
             let sdf_max = 1.0_f32;
-            plain_max.max(styled_max).max(sdf_max)
+            plain_max.max(styled_max).max(color_max).max(sdf_max)
         });
 
         if global_max_z > 0.0 {
@@ -562,6 +585,9 @@ impl Compositor {
                 inst.z_index[0] *= z_scale;
             }
             for inst in &mut self.state.scaled_vibrant_text_buffer {
+                inst.z_index[0] *= z_scale;
+            }
+            for inst in &mut self.state.scaled_color_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
             #[cfg(feature = "text-sdf")]
@@ -592,6 +618,12 @@ impl Compositor {
             }
             if let Some(buf) = resources.vibrant_text_instance_buffer.as_mut() {
                 let _ = buf.upload_delta(&device, queue, &state.scaled_vibrant_text_buffer);
+            }
+            if !state.scaled_color_text_buffer.is_empty() {
+                resources.ensure_color_text_pipeline(&device, queue);
+            }
+            if let Some(buf) = resources.color_text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.scaled_color_text_buffer);
             }
             #[cfg(feature = "text-sdf")]
             if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
@@ -822,6 +854,40 @@ fn draw_glyph_run(
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let mut pass = glyph_pass(
+                encoder,
+                target,
+                label,
+                viewport,
+                clamped_scissor,
+                timestamp_writes,
+            );
+            pass.set_pipeline(pipeline.pipeline());
+            pass.set_bind_group(0, &uniform_bind_group, &[]);
+            pass.set_bind_group(1, &atlas_bind_group, &[]);
+            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+            buffer.draw(&mut pass, instances);
+        }
+        GlyphLane::Color => {
+            let pipeline = resources
+                .color_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .color_glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let Some(atlas_view) = atlas.texture_view() else {
+                return Ok(());
+            };
+            let buffer = resources
+                .color_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms =
+                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas_view);
             let mut pass = glyph_pass(
                 encoder,
                 target,

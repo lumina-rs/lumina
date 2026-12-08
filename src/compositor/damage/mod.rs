@@ -17,8 +17,8 @@ pub(crate) use items::{
 };
 #[cfg(feature = "text")]
 pub(crate) use items::{
-    physical_glyph_bounds, plain_glyph_painted_item, styled_glyph_painted_item,
-    vibrant_glyph_painted_item,
+    color_glyph_painted_item, physical_glyph_bounds, plain_glyph_painted_item,
+    styled_glyph_painted_item, vibrant_glyph_painted_item,
 };
 
 use crate::backend::BlendSpace;

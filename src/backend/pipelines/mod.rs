@@ -10,6 +10,7 @@
 //! - `blit`: Full-screen texture copy/composite
 //! - `material`: Material composite with vibrancy, brightness, noise
 //! - `text`: Text rendering with texture atlas
+//! - `color_text`: RGBA color glyph rendering (emoji, COLR, CBDT/sbix)
 //! - `styled_text`: Text rendering with outlines and shadows
 //! - `vibrant_text`: Backdrop-aware text rendering
 //! - `sdf_text`: Resolution-independent SDF text rendering (feature: `text-sdf`)
@@ -39,6 +40,7 @@ mod blit;
 mod blur;
 mod blur_plan;
 mod color_matrix;
+mod color_text;
 mod drop_shadow;
 mod dual_filter;
 mod feedback;
@@ -72,6 +74,7 @@ pub use blur_plan::{
     kawase_plan, kawase_variance, plan,
 };
 pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
+pub use color_text::ColorTextPipeline;
 pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
 pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};

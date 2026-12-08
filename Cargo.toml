@@ -57,6 +57,11 @@ fontdf = { version = "0.1", path = "../fontdf", optional = true, features = ["sw
 # Swash, which cosmic-text shapes with: rasterizes glyph outlines, and reads
 # them for fontdf's SDF generation
 swash = { version = "0.2", optional = true }
+# OpenType table parser (already transitive via fontdb; direct for COLR inspection)
+ttf-parser = { version = "0.25", optional = true }
+# Pure-Rust 2D CPU vector rasterizer for COLRv1 color-font paint graphs
+# (already compiled into `svg` builds via resvg)
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"], optional = true }
 
 # Accessibility - OS-level screen reader integration
 # Optional: disabled for embedded builds where accessibility isn't available
@@ -262,7 +267,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash"]
+text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash", "dep:ttf-parser"]
 
 # Bundled Inter font — provides a guaranteed default on all platforms.
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.
@@ -346,6 +351,8 @@ desktop = ["rfd", "tray-icon", "clipboard"]
 # SDF text rendering for resolution-independent text (sharp at any scale)
 # Enables headlines, animated text, accessibility zoom without blur
 text-sdf = ["text", "dep:fontdf"]
+# COLRv1 vector color font rasterization (Google Noto Color Emoji, Twemoji COLRv1)
+color-fonts = ["text", "dep:tiny-skia"]
 
 # === Convenience Profiles ===
 
@@ -354,7 +361,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
+full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
 
 [lints.rust]
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the
