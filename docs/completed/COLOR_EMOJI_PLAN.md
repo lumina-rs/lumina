@@ -1,6 +1,6 @@
 # Color Emoji Plan
 
-> **Status:** PROPOSED
+> **Status:** COMPLETE (shipped in `33e0c572`: Phase A RGBA color-glyph lane, Phase B COLRv1 sidecar behind `color-fonts`, Phase C `Noto Color Emoji` fallback)
 >
 > **Problem:** Lumina renders every color emoji as garbage or blank. Two
 > independent gaps, verified 2026-07-19 against real bytes and source:
