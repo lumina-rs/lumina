@@ -255,7 +255,7 @@ fn shape_display_name(shape: &Shape) -> &'static str {
         Shape::RoundedRect => "RoundedRect",
         Shape::Ellipse => "Ellipse",
         Shape::Line { .. } => "Line",
-        Shape::Polygon { .. } => "Polygon",
+        Shape::Polygon(_) => "Polygon",
         Shape::Arc { .. } => "Arc",
     }
 }
@@ -463,7 +463,7 @@ fn extract_text_data(view: &View) -> Option<TextInspectorData> {
 
 /// Extracts accessibility inspector data from a [`View`] (requires `a11y` feature).
 fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
-    let a11y = &view.a11y;
+    let a11y = view.a11y();
     Some(A11yInspectorData {
         role: format!("{:?}", a11y.role),
         label: a11y.label.clone(),

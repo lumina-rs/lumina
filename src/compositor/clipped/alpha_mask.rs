@@ -59,7 +59,7 @@ fn build_mask_quad(
                 mask_region.corner_radii[2] * scale,
                 mask_region.corner_radii[3] * scale,
             ])
-            .shape(mask_region.shape),
+            .shape(mask_region.shape.clone()),
         render_layer: Default::default(),
         camera: None,
     }

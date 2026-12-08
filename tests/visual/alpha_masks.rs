@@ -18,7 +18,7 @@ use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 const WHITE: [f32; 3] = [1.0; 3];
 
 /// An alpha mask: `shape`, its edge faded over `feather` px.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Mask {
     shape: Placed,
     feather: f32,
@@ -36,9 +36,9 @@ impl Mask {
         }
     }
 
-    fn region(self) -> AlphaMaskRegion {
+    fn region(&self) -> AlphaMaskRegion {
         AlphaMaskRegion {
-            shape: self.shape.shape,
+            shape: self.shape.shape.clone(),
             bounds: self.shape.rect,
             corner_radii: self.shape.radii,
             feather: self.feather,
@@ -48,7 +48,7 @@ impl Mask {
     /// How much of its content the mask lets through at pixel `(x, y)`. A
     /// feather narrower than the distance's step across the pixel (`fwidth`)
     /// widens to it, so the edge never aliases.
-    fn alpha(self, x: u32, y: u32) -> f32 {
+    fn alpha(&self, x: u32, y: u32) -> f32 {
         let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
         let d = self.shape.distance([cx, cy]);
         if d >= 0.0 {
@@ -68,7 +68,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn group(alpha_mask: Option<Mask>, quads: Vec<Quad>) -> ClippedQuadGroup {
+fn group(alpha_mask: Option<&Mask>, quads: Vec<Quad>) -> ClippedQuadGroup {
     ClippedQuadGroup {
         filter: None,
         clip_rect: None,
@@ -103,7 +103,7 @@ fn render(harness: &mut CompositorTestHarness, groups: &[ClippedQuadGroup]) -> F
 /// 1 px feather widens to `fwidth`, the GPU differences the distance across
 /// the pixel's 2 × 2 quad rather than about its centre, which moves the
 /// steepest edge pixels by up to two.
-fn assert_masked(frame: &Frame, mask: Mask, content: impl Fn(u32) -> [f32; 3], what: &str) {
+fn assert_masked(frame: &Frame, mask: &Mask, content: impl Fn(u32) -> [f32; 3], what: &str) {
     let [x, y, w, h] = mask.shape.rect;
     let (x0, y0, x1, y1) = (x as u32, y as u32, (x + w) as u32, (y + h) as u32);
     frame.assert_stores(2, what, |px, py| {
@@ -148,7 +148,7 @@ fn mixed_mask() -> Mask {
 fn mixed_masked() -> ClippedQuadGroup {
     let mask = mixed_mask();
     group(
-        Some(mask),
+        Some(&mask),
         vec![fill(mask.shape.rect, Color::rgb(51, 128, 204))],
     )
 }
@@ -166,7 +166,7 @@ const HEXAGON_GREEN: Color = Color::rgb(51, 204, 102);
 const STAR_ORANGE: Color = Color::rgb(204, 102, 51);
 
 fn masked(mask: Mask, color: Color) -> ClippedQuadGroup {
-    group(Some(mask), vec![fill(mask.shape.rect, color)])
+    group(Some(&mask), vec![fill(mask.shape.rect, color)])
 }
 
 /// Feathered rounded-rect masks, multi-child elliptical masks, wide feathers,
@@ -188,13 +188,13 @@ fn alpha_masks_feather_isolate_and_compose() {
         let color = Color::rgb(204, 77, 77);
         let frame = render(
             &mut harness,
-            &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
+            &[group(Some(&mask), vec![fill(mask.shape.rect, color)])],
         );
         frame.capture("alpha_masks/soft_rounded_rect");
 
         assert_masked(
             &frame,
-            mask,
+            &mask,
             |_| linear_rgb(color),
             "soft rounded-rect mask",
         );
@@ -212,11 +212,11 @@ fn alpha_masks_feather_isolate_and_compose() {
             fill([0.0, 0.0, 150.0, 200.0], red),
             fill([150.0, 0.0, 150.0, 200.0], blue),
         ];
-        let frame = render(&mut harness, &[group(Some(mask), children)]);
+        let frame = render(&mut harness, &[group(Some(&mask), children)]);
         frame.capture("alpha_masks/multiple_children");
 
         let content = |x| linear_rgb(if x < 150 { red } else { blue });
-        assert_masked(&frame, mask, content, "mask over two children");
+        assert_masked(&frame, &mask, content, "mask over two children");
     }
 
     // 3. A feather wider than a fifth of the mask fades it in like a gradient.
@@ -225,11 +225,11 @@ fn alpha_masks_feather_isolate_and_compose() {
         let color = Color::rgb(77, 204, 102);
         let frame = render(
             &mut harness,
-            &[group(Some(mask), vec![fill(mask.shape.rect, color)])],
+            &[group(Some(&mask), vec![fill(mask.shape.rect, color)])],
         );
         frame.capture("alpha_masks/high_feather");
 
-        assert_masked(&frame, mask, |_| linear_rgb(color), "40 px feather");
+        assert_masked(&frame, &mask, |_| linear_rgb(color), "40 px feather");
     }
 
     // 4. An unmasked group then a masked one: each draws as it does alone.
@@ -240,13 +240,13 @@ fn alpha_masks_feather_isolate_and_compose() {
         let card = Placed::rounded(MIXED_CARD, [8.0; 4]);
         assert_silhouette(
             &frame,
-            card,
+            &card,
             linear_rgb(Color::rgb(230, 230, 230)),
             WHITE,
             "the card",
         );
         let blue = linear_rgb(Color::rgb(51, 128, 204));
-        assert_masked(&frame, mixed_mask(), |_| blue, "the masked ellipse");
+        assert_masked(&frame, &mixed_mask(), |_| blue, "the masked ellipse");
 
         let left = render(&mut harness, &[mixed_unmasked()]);
         let right = render(&mut harness, &[mixed_masked()]);
@@ -275,13 +275,13 @@ fn alpha_masks_feather_isolate_and_compose() {
 
         assert_masked(
             &frame,
-            hexagon_mask(),
+            &hexagon_mask(),
             |_| linear_rgb(HEXAGON_GREEN),
             "hexagon mask",
         );
         assert_masked(
             &frame,
-            star_mask(),
+            &star_mask(),
             |_| linear_rgb(STAR_ORANGE),
             "star mask",
         );

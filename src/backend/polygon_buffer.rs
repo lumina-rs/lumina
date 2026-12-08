@@ -237,120 +237,120 @@ impl PolygonData {
                 })
             }
 
-            Shape::Polygon {
-                vertices,
-                radii,
-                count: _,
-            } => Some(Self {
-                verts_01: [
-                    vertices.first().map_or(0.0, |v| v.0),
-                    vertices.first().map_or(0.0, |v| v.1),
-                    vertices.get(1).map_or(0.0, |v| v.0),
-                    vertices.get(1).map_or(0.0, |v| v.1),
-                ],
-                verts_23: [
-                    vertices.get(2).map_or(0.0, |v| v.0),
-                    vertices.get(2).map_or(0.0, |v| v.1),
-                    vertices.get(3).map_or(0.0, |v| v.0),
-                    vertices.get(3).map_or(0.0, |v| v.1),
-                ],
-                verts_45: [
-                    vertices.get(4).map_or(0.0, |v| v.0),
-                    vertices.get(4).map_or(0.0, |v| v.1),
-                    vertices.get(5).map_or(0.0, |v| v.0),
-                    vertices.get(5).map_or(0.0, |v| v.1),
-                ],
-                verts_67: [
-                    vertices.get(6).map_or(0.0, |v| v.0),
-                    vertices.get(6).map_or(0.0, |v| v.1),
-                    vertices.get(7).map_or(0.0, |v| v.0),
-                    vertices.get(7).map_or(0.0, |v| v.1),
-                ],
-                verts_89: [
-                    vertices.get(8).map_or(0.0, |v| v.0),
-                    vertices.get(8).map_or(0.0, |v| v.1),
-                    vertices.get(9).map_or(0.0, |v| v.0),
-                    vertices.get(9).map_or(0.0, |v| v.1),
-                ],
-                verts_ab: [
-                    vertices.get(10).map_or(0.0, |v| v.0),
-                    vertices.get(10).map_or(0.0, |v| v.1),
-                    vertices.get(11).map_or(0.0, |v| v.0),
-                    vertices.get(11).map_or(0.0, |v| v.1),
-                ],
-                verts_cd: [
-                    vertices.get(12).map_or(0.0, |v| v.0),
-                    vertices.get(12).map_or(0.0, |v| v.1),
-                    vertices.get(13).map_or(0.0, |v| v.0),
-                    vertices.get(13).map_or(0.0, |v| v.1),
-                ],
-                verts_ef: [
-                    vertices.get(14).map_or(0.0, |v| v.0),
-                    vertices.get(14).map_or(0.0, |v| v.1),
-                    vertices.get(15).map_or(0.0, |v| v.0),
-                    vertices.get(15).map_or(0.0, |v| v.1),
-                ],
-                verts_gh: [
-                    vertices.get(16).map_or(0.0, |v| v.0),
-                    vertices.get(16).map_or(0.0, |v| v.1),
-                    vertices.get(17).map_or(0.0, |v| v.0),
-                    vertices.get(17).map_or(0.0, |v| v.1),
-                ],
-                verts_ij: [
-                    vertices.get(18).map_or(0.0, |v| v.0),
-                    vertices.get(18).map_or(0.0, |v| v.1),
-                    vertices.get(19).map_or(0.0, |v| v.0),
-                    vertices.get(19).map_or(0.0, |v| v.1),
-                ],
-                verts_kl: [
-                    vertices.get(20).map_or(0.0, |v| v.0),
-                    vertices.get(20).map_or(0.0, |v| v.1),
-                    vertices.get(21).map_or(0.0, |v| v.0),
-                    vertices.get(21).map_or(0.0, |v| v.1),
-                ],
-                verts_mn: [
-                    vertices.get(22).map_or(0.0, |v| v.0),
-                    vertices.get(22).map_or(0.0, |v| v.1),
-                    vertices.get(23).map_or(0.0, |v| v.0),
-                    vertices.get(23).map_or(0.0, |v| v.1),
-                ],
-                radii_0: [
-                    radii.first().copied().unwrap_or(0.0),
-                    radii.get(1).copied().unwrap_or(0.0),
-                    radii.get(2).copied().unwrap_or(0.0),
-                    radii.get(3).copied().unwrap_or(0.0),
-                ],
-                radii_1: [
-                    radii.get(4).copied().unwrap_or(0.0),
-                    radii.get(5).copied().unwrap_or(0.0),
-                    radii.get(6).copied().unwrap_or(0.0),
-                    radii.get(7).copied().unwrap_or(0.0),
-                ],
-                radii_2: [
-                    radii.get(8).copied().unwrap_or(0.0),
-                    radii.get(9).copied().unwrap_or(0.0),
-                    radii.get(10).copied().unwrap_or(0.0),
-                    radii.get(11).copied().unwrap_or(0.0),
-                ],
-                radii_3: [
-                    radii.get(12).copied().unwrap_or(0.0),
-                    radii.get(13).copied().unwrap_or(0.0),
-                    radii.get(14).copied().unwrap_or(0.0),
-                    radii.get(15).copied().unwrap_or(0.0),
-                ],
-                radii_4: [
-                    radii.get(16).copied().unwrap_or(0.0),
-                    radii.get(17).copied().unwrap_or(0.0),
-                    radii.get(18).copied().unwrap_or(0.0),
-                    radii.get(19).copied().unwrap_or(0.0),
-                ],
-                radii_5: [
-                    radii.get(20).copied().unwrap_or(0.0),
-                    radii.get(21).copied().unwrap_or(0.0),
-                    radii.get(22).copied().unwrap_or(0.0),
-                    radii.get(23).copied().unwrap_or(0.0),
-                ],
-            }),
+            Shape::Polygon(poly) => {
+                let vertices = &poly.vertices;
+                let radii = &poly.radii;
+                Some(Self {
+                    verts_01: [
+                        vertices.first().map_or(0.0, |v| v.0),
+                        vertices.first().map_or(0.0, |v| v.1),
+                        vertices.get(1).map_or(0.0, |v| v.0),
+                        vertices.get(1).map_or(0.0, |v| v.1),
+                    ],
+                    verts_23: [
+                        vertices.get(2).map_or(0.0, |v| v.0),
+                        vertices.get(2).map_or(0.0, |v| v.1),
+                        vertices.get(3).map_or(0.0, |v| v.0),
+                        vertices.get(3).map_or(0.0, |v| v.1),
+                    ],
+                    verts_45: [
+                        vertices.get(4).map_or(0.0, |v| v.0),
+                        vertices.get(4).map_or(0.0, |v| v.1),
+                        vertices.get(5).map_or(0.0, |v| v.0),
+                        vertices.get(5).map_or(0.0, |v| v.1),
+                    ],
+                    verts_67: [
+                        vertices.get(6).map_or(0.0, |v| v.0),
+                        vertices.get(6).map_or(0.0, |v| v.1),
+                        vertices.get(7).map_or(0.0, |v| v.0),
+                        vertices.get(7).map_or(0.0, |v| v.1),
+                    ],
+                    verts_89: [
+                        vertices.get(8).map_or(0.0, |v| v.0),
+                        vertices.get(8).map_or(0.0, |v| v.1),
+                        vertices.get(9).map_or(0.0, |v| v.0),
+                        vertices.get(9).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ab: [
+                        vertices.get(10).map_or(0.0, |v| v.0),
+                        vertices.get(10).map_or(0.0, |v| v.1),
+                        vertices.get(11).map_or(0.0, |v| v.0),
+                        vertices.get(11).map_or(0.0, |v| v.1),
+                    ],
+                    verts_cd: [
+                        vertices.get(12).map_or(0.0, |v| v.0),
+                        vertices.get(12).map_or(0.0, |v| v.1),
+                        vertices.get(13).map_or(0.0, |v| v.0),
+                        vertices.get(13).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ef: [
+                        vertices.get(14).map_or(0.0, |v| v.0),
+                        vertices.get(14).map_or(0.0, |v| v.1),
+                        vertices.get(15).map_or(0.0, |v| v.0),
+                        vertices.get(15).map_or(0.0, |v| v.1),
+                    ],
+                    verts_gh: [
+                        vertices.get(16).map_or(0.0, |v| v.0),
+                        vertices.get(16).map_or(0.0, |v| v.1),
+                        vertices.get(17).map_or(0.0, |v| v.0),
+                        vertices.get(17).map_or(0.0, |v| v.1),
+                    ],
+                    verts_ij: [
+                        vertices.get(18).map_or(0.0, |v| v.0),
+                        vertices.get(18).map_or(0.0, |v| v.1),
+                        vertices.get(19).map_or(0.0, |v| v.0),
+                        vertices.get(19).map_or(0.0, |v| v.1),
+                    ],
+                    verts_kl: [
+                        vertices.get(20).map_or(0.0, |v| v.0),
+                        vertices.get(20).map_or(0.0, |v| v.1),
+                        vertices.get(21).map_or(0.0, |v| v.0),
+                        vertices.get(21).map_or(0.0, |v| v.1),
+                    ],
+                    verts_mn: [
+                        vertices.get(22).map_or(0.0, |v| v.0),
+                        vertices.get(22).map_or(0.0, |v| v.1),
+                        vertices.get(23).map_or(0.0, |v| v.0),
+                        vertices.get(23).map_or(0.0, |v| v.1),
+                    ],
+                    radii_0: [
+                        radii.first().copied().unwrap_or(0.0),
+                        radii.get(1).copied().unwrap_or(0.0),
+                        radii.get(2).copied().unwrap_or(0.0),
+                        radii.get(3).copied().unwrap_or(0.0),
+                    ],
+                    radii_1: [
+                        radii.get(4).copied().unwrap_or(0.0),
+                        radii.get(5).copied().unwrap_or(0.0),
+                        radii.get(6).copied().unwrap_or(0.0),
+                        radii.get(7).copied().unwrap_or(0.0),
+                    ],
+                    radii_2: [
+                        radii.get(8).copied().unwrap_or(0.0),
+                        radii.get(9).copied().unwrap_or(0.0),
+                        radii.get(10).copied().unwrap_or(0.0),
+                        radii.get(11).copied().unwrap_or(0.0),
+                    ],
+                    radii_3: [
+                        radii.get(12).copied().unwrap_or(0.0),
+                        radii.get(13).copied().unwrap_or(0.0),
+                        radii.get(14).copied().unwrap_or(0.0),
+                        radii.get(15).copied().unwrap_or(0.0),
+                    ],
+                    radii_4: [
+                        radii.get(16).copied().unwrap_or(0.0),
+                        radii.get(17).copied().unwrap_or(0.0),
+                        radii.get(18).copied().unwrap_or(0.0),
+                        radii.get(19).copied().unwrap_or(0.0),
+                    ],
+                    radii_5: [
+                        radii.get(20).copied().unwrap_or(0.0),
+                        radii.get(21).copied().unwrap_or(0.0),
+                        radii.get(22).copied().unwrap_or(0.0),
+                        radii.get(23).copied().unwrap_or(0.0),
+                    ],
+                })
+            }
         }
     }
 
@@ -662,7 +662,7 @@ mod tests {
                 Shape::RoundedRect
                 | Shape::Ellipse
                 | Shape::Line { .. }
-                | Shape::Polygon { .. }
+                | Shape::Polygon(_)
                 | Shape::Arc { .. } => {}
             }
         }

@@ -82,7 +82,7 @@ fn assert_stencil_cuts(
     let frame = render(
         harness,
         &[stencil_group(
-            clip.shape,
+            clip.shape.clone(),
             clip.rect,
             clip.radii,
             vec![child],

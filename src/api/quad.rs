@@ -709,7 +709,7 @@ impl Quad {
         // 4. 0 (default material)
         let material_id = if let Some(ref mat) = self.style.inline_material {
             // Inline material from Style - auto-register, injecting resolved gradient
-            let mut built = mat.clone();
+            let mut built = (**mat).clone();
             if resolved_gradient_id > 0 {
                 built = built.advanced_gradient(resolved_gradient_id);
             }

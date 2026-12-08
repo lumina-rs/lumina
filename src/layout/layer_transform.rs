@@ -156,7 +156,7 @@ impl LayerTransform {
                 quad.style.inline_material = Some(material);
             } else {
                 let shadows: Vec<crate::Shadow> = material.shadows().iter().map(apply).collect();
-                quad.style.inline_material = Some(material.box_shadow(shadows));
+                quad.style.inline_material = Some(Box::new((*material).box_shadow(shadows)));
             }
         }
     }

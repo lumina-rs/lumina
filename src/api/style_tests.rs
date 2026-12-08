@@ -1190,8 +1190,8 @@ fn alpha_mask_sets_shape() {
 fn alpha_mask_hexagon() {
     let style = Style::new().alpha_mask(Shape::hexagon());
     assert!(style.alpha_mask.is_some());
-    if let Some(Shape::Polygon { count, .. }) = &style.alpha_mask {
-        assert_eq!(*count, 6);
+    if let Some(Shape::Polygon(poly)) = &style.alpha_mask {
+        assert_eq!(poly.count, 6);
     } else {
         panic!("Expected polygon shape");
     }

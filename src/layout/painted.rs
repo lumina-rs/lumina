@@ -336,7 +336,7 @@ fn walk(
         (Some(anchor), false) => Cow::Owned(format!("{anchor}/{}", inherited.path)),
         _ => key.clone(),
     };
-    let role = view.a11y.role.name().unwrap_or("View");
+    let role = view.a11y().role.name().unwrap_or("View");
 
     // The render transform, not the app's slot: a morph hides its live
     // destination by composing opacity 0 over whatever the app set.
@@ -466,7 +466,7 @@ fn readable_name(view: &View, role: &str, identity: &str, explicit: bool) -> Str
     if explicit {
         return identity.to_owned();
     }
-    match &view.a11y.label {
+    match &view.a11y().label {
         Some(label) => format!("{role} \"{label}\" ({identity})"),
         None => format!("{role} {identity}"),
     }

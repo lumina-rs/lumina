@@ -353,7 +353,7 @@ pub struct Style {
     /// the high-level View/Style API to use optical materials without manual pre-registration.
     ///
     /// Takes precedence over `material_id` and Style effect properties.
-    pub inline_material: Option<Material>,
+    pub inline_material: Option<Box<Material>>,
 
     // === Gradient Properties ===
     /// Gradient start color. When gradient is enabled, this replaces the solid background.
@@ -1385,7 +1385,7 @@ impl Style {
     ///     .size(80.0, 80.0);
     /// ```
     #[inline]
-    pub const fn shape(mut self, shape: Shape) -> Self {
+    pub fn shape(mut self, shape: Shape) -> Self {
         self.shape = shape;
         self
     }
@@ -1395,7 +1395,7 @@ impl Style {
     /// Convenience method equivalent to `.shape(Shape::Ellipse)`.
     /// A square element produces a perfect circle.
     #[inline]
-    pub const fn ellipse(mut self) -> Self {
+    pub fn ellipse(mut self) -> Self {
         self.shape = Shape::Ellipse;
         self
     }
@@ -2296,7 +2296,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn with_material(mut self, material: Material) -> Self {
-        self.inline_material = Some(material);
+        self.inline_material = Some(Box::new(material));
         self
     }
 
@@ -3712,16 +3712,12 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
             discriminant(cap).hash(hasher);
             thickness.to_bits().hash(hasher);
         }
-        Shape::Polygon {
-            vertices,
-            radii,
-            count,
-        } => {
-            count.hash(hasher);
-            for i in 0..(*count as usize) {
-                vertices[i].0.to_bits().hash(hasher);
-                vertices[i].1.to_bits().hash(hasher);
-                radii[i].to_bits().hash(hasher);
+        Shape::Polygon(poly) => {
+            poly.count.hash(hasher);
+            for i in 0..(poly.count as usize) {
+                poly.vertices[i].0.to_bits().hash(hasher);
+                poly.vertices[i].1.to_bits().hash(hasher);
+                poly.radii[i].to_bits().hash(hasher);
             }
         }
         Shape::Arc {

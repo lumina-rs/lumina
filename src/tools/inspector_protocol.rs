@@ -226,7 +226,7 @@ impl ViewTree {
 
         let depth = path.len();
         path.push(
-            view.a11y
+            view.a11y()
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("View({id})")),
@@ -235,7 +235,7 @@ impl ViewTree {
         for (index, child) in view.child_views().iter().enumerate() {
             path.push(
                 child
-                    .a11y
+                    .a11y()
                     .label
                     .clone()
                     .unwrap_or_else(|| format!("child[{index}]")),
@@ -252,7 +252,7 @@ impl ViewTree {
 
         // Accessibility attributes (behind a11y feature)
         let (role, label, value, disabled, expanded, selected, checked) = {
-            let a = &view.a11y;
+            let a = view.a11y();
             let role = match a.role {
                 crate::a11y::Role::GenericContainer => None,
                 _ => Some(type_name.clone()),

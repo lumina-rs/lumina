@@ -1940,7 +1940,7 @@ impl ViewTree {
         {
             use crate::a11y::Role;
             if matches!(
-                view.a11y.role,
+                view.a11y().role,
                 Role::Button
                     | Role::Checkbox
                     | Role::RadioButton

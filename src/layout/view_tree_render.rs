@@ -937,7 +937,7 @@ pub(super) fn inject_interaction_effects(
     // We must include all style effects because inline_material takes priority
     // over auto-generated materials in Quad::to_instance().
     let mut mat = if let Some(ref existing) = style.inline_material {
-        existing.clone()
+        (**existing).clone()
     } else {
         let mut m = crate::Material::new();
         // Mirror style effects so they aren't lost (same logic as Quad::to_material)
@@ -1017,7 +1017,7 @@ pub(super) fn inject_interaction_effects(
         mat = mat.interaction_reveal(reveal);
     }
 
-    style.inline_material = Some(mat);
+    style.inline_material = Some(Box::new(mat));
     true
 }
 

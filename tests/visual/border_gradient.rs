@@ -155,13 +155,10 @@ impl Ring {
 
     /// `Shape::hexagon()` scaled to a `side` × `side` box.
     fn hexagon(margin: f32, side: f32, border: f32) -> Self {
-        let Shape::Polygon {
-            vertices, count, ..
-        } = Shape::hexagon()
-        else {
+        let Shape::Polygon(poly) = Shape::hexagon() else {
             panic!("a hexagon is a polygon");
         };
-        let vertices = vertices[..usize::from(count)]
+        let vertices = poly.vertices[..usize::from(poly.count)]
             .iter()
             .map(|&(x, y)| [(x - 0.5) * side, (y - 0.5) * side])
             .collect();

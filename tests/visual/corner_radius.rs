@@ -117,7 +117,7 @@ fn over_half_corner_radii_fill_clip_and_render_text() {
         };
         for (rect, radii, color, what) in shapes {
             let shape = Placed::rounded(drawn(rect), radii);
-            assert_silhouette(&frame, shape, linear_rgb(color), BLACK, what);
+            assert_silhouette(&frame, &shape, linear_rgb(color), BLACK, what);
         }
         let pill = Placed::rounded(drawn(shapes[3].0), shapes[3].1);
         let capsule = (120.0 - 40.0) * 40.0 + PI * 20.0 * 20.0;
@@ -161,7 +161,7 @@ fn over_half_corner_radii_fill_clip_and_render_text() {
             |_: u32, y: u32| linear_rgb(if (50..66).contains(&y) { blue } else { orange });
         assert_silhouette(
             &frame,
-            Placed::rounded(rect, radii),
+            &Placed::rounded(rect, radii),
             content,
             BLACK,
             "clipped content",

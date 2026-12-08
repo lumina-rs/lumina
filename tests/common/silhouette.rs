@@ -51,7 +51,7 @@ impl<F: Fn(u32, u32) -> [f32; 3]> Paint for F {
 /// height]`, with `radii` (top-left, top-right, bottom-right, bottom-left) for
 /// a rounded rect. Its distance is what the shader's `calculate_shape_sdf`
 /// evaluates for that quad, so the two agree on where the edge is.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Placed {
     pub shape: Shape,
     pub rect: [f32; 4],
@@ -91,10 +91,10 @@ impl Placed {
         let half = [w / 2.0, h / 2.0];
         let p = [point[0] - (x + half[0]), point[1] - (y + half[1])];
         let local = |(u, v): (f32, f32)| [u * w - half[0], v * h - half[1]];
-        match self.shape {
+        match &self.shape {
             Shape::RoundedRect => sd_rounded_box(p, half, normalize_corner_radii(self.radii, w, h)),
             Shape::Ellipse => sd_ellipse(p, half),
-            Shape::Line {
+            &Shape::Line {
                 start,
                 end,
                 cap,
@@ -107,17 +107,13 @@ impl Placed {
                 };
                 sd_line(p, local(start), local(end), thickness / 2.0, cap).max(sd_box_2d(p, half))
             }
-            Shape::Polygon {
-                vertices,
-                radii,
-                count,
-            } => {
-                let n = usize::from(count);
-                let v: Vec<[f32; 2]> = vertices[..n].iter().copied().map(local).collect();
-                let r: Vec<f32> = radii[..n].iter().map(|r| r * w.min(h)).collect();
+            Shape::Polygon(poly) => {
+                let n = usize::from(poly.count);
+                let v: Vec<[f32; 2]> = poly.vertices[..n].iter().copied().map(local).collect();
+                let r: Vec<f32> = poly.radii[..n].iter().map(|r| r * w.min(h)).collect();
                 sd_polygon_rounded(p, &v, &r, n).max(sd_box_2d(p, half))
             }
-            Shape::Arc {
+            &Shape::Arc {
                 start_angle,
                 sweep_angle,
                 inner_radius,
@@ -155,10 +151,8 @@ impl Placed {
     /// The vertices of a polygon in frame pixels.
     pub fn vertices(&self) -> Vec<[f32; 2]> {
         let [x, y, w, h] = self.rect;
-        match self.shape {
-            Shape::Polygon {
-                vertices, count, ..
-            } => vertices[..usize::from(count)]
+        match &self.shape {
+            Shape::Polygon(poly) => poly.vertices[..usize::from(poly.count)]
                 .iter()
                 .map(|&(u, v)| [x + u * w, y + v * h])
                 .collect(),
@@ -302,7 +296,7 @@ pub fn assert_coverage_is_area(
 /// against the area its distance field encloses.
 pub fn assert_silhouette(
     frame: &Frame,
-    shape: Placed,
+    shape: &Placed,
     fill: impl Paint + Copy,
     background: [f32; 3],
     what: &str,

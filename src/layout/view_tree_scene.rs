@@ -1585,13 +1585,13 @@ fn enter_scene_node<'a>(
 
     // Clip shape stack: explicit clip_shape goes through stencil;
     // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
-    let clip_shape_for_children = view.style.clip_shape.filter(|_| !ctx.flat);
+    let clip_shape_for_children = view.style.clip_shape.as_ref().filter(|_| !ctx.flat);
 
     let child_clip_shapes_owned = clip_shape_for_children.map(|clip_shape| {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
-            shape: clip_shape,
+            shape: clip_shape.clone(),
             bounds: [x, y, width, height],
             corner_radii: clip_corner_radii,
             depth,
@@ -1605,7 +1605,7 @@ fn enter_scene_node<'a>(
         None
     } else if let Some(ref mask_shape) = view.style.alpha_mask {
         Some(Box::new(AlphaMaskRegion {
-            shape: *mask_shape,
+            shape: mask_shape.clone(),
             bounds: [x, y, width, height],
             corner_radii: clip_corner_radii,
             feather: view.style.alpha_mask_feather,

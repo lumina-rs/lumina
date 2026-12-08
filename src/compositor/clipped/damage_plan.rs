@@ -1541,14 +1541,10 @@ fn hash_alpha_mask(mask: &crate::layout::AlphaMaskRegion) -> u64 {
     match &mask.shape {
         crate::api::Shape::RoundedRect => {}
         crate::api::Shape::Ellipse => {}
-        crate::api::Shape::Polygon {
-            vertices,
-            radii,
-            count,
-        } => {
-            count.hash(&mut h);
-            let n = (*count as usize).min(vertices.len());
-            for (v, r) in vertices[..n].iter().zip(radii[..n].iter()) {
+        crate::api::Shape::Polygon(poly) => {
+            poly.count.hash(&mut h);
+            let n = (poly.count as usize).min(poly.vertices.len());
+            for (v, r) in poly.vertices[..n].iter().zip(poly.radii[..n].iter()) {
                 hash_f32_slice(&mut h, &[v.0, v.1, *r]);
             }
         }

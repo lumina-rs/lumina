@@ -898,7 +898,7 @@ mod tests {
         let paused_quads = overlay.render(&recorder);
         let paused_polygons = paused_quads
             .iter()
-            .filter(|q| matches!(q.style.shape, Shape::Polygon { .. }))
+            .filter(|q| matches!(q.style.shape, Shape::Polygon(_)))
             .count();
         // Play triangle + Export down-arrow triangle
         assert_eq!(paused_polygons, 2);
@@ -907,7 +907,7 @@ mod tests {
         let playing_quads = overlay.render(&recorder);
         let playing_polygons = playing_quads
             .iter()
-            .filter(|q| matches!(q.style.shape, Shape::Polygon { .. }))
+            .filter(|q| matches!(q.style.shape, Shape::Polygon(_)))
             .count();
         // Pause uses two bars; only Export down-arrow triangle remains
         assert_eq!(playing_polygons, 1);

@@ -285,7 +285,7 @@ fn spans_bounds(quad: &Quad, bounds: Rect) -> bool {
 fn strip_shadows(quad: &mut Quad) {
     quad.style.box_shadows.clear();
     if let Some(material) = quad.style.inline_material.take() {
-        quad.style.inline_material = Some(material.box_shadow(Vec::new()));
+        quad.style.inline_material = Some(Box::new((*material).box_shadow(Vec::new())));
     }
 }
 

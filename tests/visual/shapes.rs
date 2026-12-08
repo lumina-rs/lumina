@@ -47,7 +47,7 @@ impl Scene {
     }
 
     /// The quad that draws `placed` in `color`, its polygon data registered.
-    fn quad(&mut self, placed: Placed, color: Color) -> QuadInstance {
+    fn quad(&mut self, placed: &Placed, color: Color) -> QuadInstance {
         let polygon = self.polygon(&placed.shape);
         quad(placed, color, polygon)
     }
@@ -65,7 +65,7 @@ impl Scene {
 }
 
 /// The quad that draws `placed` in `color` from the polygon data `polygon`.
-fn quad(placed: Placed, color: Color, polygon: u32) -> QuadInstance {
+fn quad(placed: &Placed, color: Color, polygon: u32) -> QuadInstance {
     let [x, y, w, h] = placed.rect;
     QuadInstance::new()
         .at(x, y)
@@ -154,7 +154,7 @@ fn stroke_across(
 
 /// Asserts what [`assert_silhouette`] does, with the coverage held to the
 /// closed-form `area` as well as to the distance field's own.
-fn assert_shape(frame: &Frame, placed: Placed, fill: [f32; 3], area: f32, what: &str) {
+fn assert_shape(frame: &Frame, placed: &Placed, fill: [f32; 3], area: f32, what: &str) {
     assert_silhouette(frame, placed, fill, WHITE, what);
     assert_coverage_is_area(
         frame,
@@ -167,10 +167,10 @@ fn assert_shape(frame: &Frame, placed: Placed, fill: [f32; 3], area: f32, what: 
 }
 
 /// Draws each `(shape, rect, color)` over white.
-fn draw(scene: &mut Scene, shapes: &[(Placed, Color)]) -> Frame {
+fn draw<'a>(scene: &mut Scene, shapes: impl IntoIterator<Item = (&'a Placed, Color)>) -> Frame {
     let quads: Vec<_> = shapes
-        .iter()
-        .map(|&(shape, color)| scene.quad(shape, color))
+        .into_iter()
+        .map(|(shape, color)| scene.quad(shape, color))
         .collect();
     scene.render(&quads, WHITE)
 }
@@ -194,15 +194,18 @@ fn check_ellipses_fill_their_bounds(scene: &mut Scene) {
         ),
     ]
     .map(|(rect, color, what)| (Placed::new(Shape::Ellipse, rect), color, what));
-    let frame = draw(scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(
+        scene,
+        shapes.iter().map(|(shape, color, _)| (shape, *color)),
+    );
     frame.capture("shapes/ellipse");
 
-    for (shape, color, what) in shapes {
+    for (shape, color, what) in &shapes {
         let [x, y, w, h] = shape.rect;
         assert_shape(
             &frame,
             shape,
-            linear_rgb(color),
+            linear_rgb(*color),
             PI * w / 2.0 * h / 2.0,
             what,
         );
@@ -231,16 +234,15 @@ fn check_triangles_point_their_way(scene: &mut Scene) {
         )
     })
     .collect::<Vec<_>>();
-    let shapes: Vec<_> = triangles
-        .iter()
-        .map(|&(_, shape, color)| (shape, color))
-        .collect();
-    let frame = draw(scene, &shapes);
+    let frame = draw(
+        scene,
+        triangles.iter().map(|(_, shape, color)| (shape, *color)),
+    );
     frame.capture("shapes/triangles");
 
-    for (direction, shape, color) in triangles {
+    for (direction, shape, color) in &triangles {
         let what = format!("{direction:?} triangle");
-        let fill = linear_rgb(color);
+        let fill = linear_rgb(*color);
         assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), &what);
 
         // The apex, 3.5 px in from the edge it points at, is covered, and the
@@ -291,24 +293,27 @@ fn assert_regular_shapes(
         i += 1.0;
         (Placed::new(shape, rect), color, what)
     });
-    let frame = draw(scene, &placed.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(
+        scene,
+        placed.iter().map(|(shape, color, _)| (shape, *color)),
+    );
     frame.capture(capture);
 
-    for (shape, color, what) in placed {
+    for (shape, color, what) in &placed {
         assert_shape(
             &frame,
             shape,
-            linear_rgb(color),
+            linear_rgb(*color),
             shoelace(&shape.vertices()),
             what,
         );
         let [x, y] = [shape.rect[0] as u32, shape.rect[1] as u32];
         let cell = [x, y, x + 100, y + 100];
         assert_mirror_symmetric(&frame, cell, Mirror::Vertical(x + 50), what);
-        if !vertical_only.contains(&what) {
+        if !vertical_only.contains(what) {
             assert_mirror_symmetric(&frame, cell, Mirror::Horizontal(y + 50), what);
         }
-        if diagonal.contains(&what) {
+        if diagonal.contains(what) {
             assert_mirror_symmetric(&frame, cell, Mirror::Diagonal, what);
         }
     }
@@ -383,7 +388,7 @@ fn check_lines_keep_their_thickness_at_any_angle(scene: &mut Scene) {
         ),
     ]
     .map(|(shape, rect, color, what)| (Placed::new(shape.thickness(thickness), rect), color, what));
-    let frame = draw(scene, &lines.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, lines.iter().map(|(shape, color, _)| (shape, *color)));
     frame.capture("shapes/lines");
 
     // A line runs between its canvas's edges, which cut its round caps off:
@@ -392,13 +397,14 @@ fn check_lines_keep_their_thickness_at_any_angle(scene: &mut Scene) {
     // it, 120² − (120 − t/√2)².
     let diagonal = 120.0_f32.powi(2) - (120.0 - thickness / 2.0_f32.sqrt()).powi(2);
     let areas = [200.0 * thickness, 150.0 * thickness, diagonal, diagonal];
-    for ((shape, color, what), area) in lines.into_iter().zip(areas) {
-        assert_shape(&frame, shape, linear_rgb(color), area, what);
+    for ((shape, color, what), area) in lines.iter().zip(areas) {
+        assert_shape(&frame, shape, linear_rgb(*color), area, what);
     }
 
     // Every column the horizontal line crosses holds 4 px of it, centred on
     // its canvas's middle row, and every row of the vertical one likewise.
-    let [(_, horizontal, _), (_, vertical, _), ..] = lines;
+    let [(_, horizontal, _), (_, vertical, _), ..] = &lines;
+    let (horizontal, vertical) = (*horizontal, *vertical);
     for x in 50..250 {
         let column = (28..52).map(|y| ((x, y), y as f32 + 0.5));
         let (width, centre) = stroke_across(&frame, column, linear_rgb(horizontal), WHITE);
@@ -447,10 +453,13 @@ fn check_callouts_point_from_their_edge(scene: &mut Scene) {
             .build(w, h);
         (edge, Placed::new(shape, [x, y, w, h]), color)
     });
-    let frame = draw(scene, &callouts.map(|(_, shape, color)| (shape, color)));
+    let frame = draw(
+        scene,
+        callouts.iter().map(|(_, shape, color)| (shape, *color)),
+    );
     frame.capture("shapes/callouts");
 
-    for (edge, shape, color) in callouts {
+    for &(edge, ref shape, color) in &callouts {
         let what = format!("callout pointing {edge:?}");
         let fill = linear_rgb(color);
         assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), &what);
@@ -512,11 +521,14 @@ fn check_rounded_callouts_share_one_pointer_shape(scene: &mut Scene) {
             color,
         )
     });
-    let frame = draw(scene, &callouts.map(|(.., shape, color)| (shape, color)));
+    let frame = draw(
+        scene,
+        callouts.iter().map(|(.., shape, color)| (shape, *color)),
+    );
     frame.capture("shapes/callouts_rounded");
 
     let mut pointers = Vec::new();
-    for (edge, position, shape, color) in callouts {
+    for &(edge, position, ref shape, color) in &callouts {
         let what = format!("rounded callout pointing {edge:?} at {position}");
         let fill = linear_rgb(color);
         assert_silhouette(&frame, shape, fill, WHITE, &what);
@@ -585,18 +597,21 @@ fn check_chevrons_and_arrows_point_their_way(scene: &mut Scene) {
         i += 1.0;
         (Placed::new(shape, rect), color, what)
     });
-    let frame = draw(scene, &shapes.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(
+        scene,
+        shapes.iter().map(|(shape, color, _)| (shape, *color)),
+    );
     frame.capture("shapes/arrows");
 
-    for (shape, color, what) in shapes {
-        let fill = linear_rgb(color);
+    for (shape, color, what) in &shapes {
+        let fill = linear_rgb(*color);
         assert_shape(&frame, shape, fill, shoelace(&shape.vertices()), what);
 
         // The tip, 3.5 px in from the edge it points at, is covered. Across
         // from it a chevron leaves its notch open and an arrow has its tail.
         let [x, y, w, h] = shape.rect;
         let cell = [x as u32, y as u32, (x + w) as u32, (y + h) as u32];
-        let (tip, back, mirror) = if what == "chevron down" {
+        let (tip, back, mirror) = if *what == "chevron down" {
             let axis = x + w / 2.0;
             (
                 (axis, y + h - 3.5),
@@ -612,7 +627,7 @@ fn check_chevrons_and_arrows_point_their_way(scene: &mut Scene) {
             )
         };
         assert_pixels_store(&frame, &[tip], fill, &format!("{what}'s tip"));
-        let back_stores = if what == "arrow right" { fill } else { WHITE };
+        let back_stores = if *what == "arrow right" { fill } else { WHITE };
         assert_pixels_store(&frame, &[back], back_stores, &format!("{what}'s back"));
         assert_mirror_symmetric(&frame, cell, mirror, what);
     }
@@ -677,11 +692,11 @@ fn polylines() -> [(Placed, Color, &'static str); 5] {
 /// half.
 fn check_polylines_are_cut_by_their_bounds(scene: &mut Scene) {
     let paths = polylines();
-    let frame = draw(scene, &paths.map(|(shape, color, _)| (shape, color)));
+    let frame = draw(scene, paths.iter().map(|(shape, color, _)| (shape, *color)));
     frame.capture("shapes/polylines");
 
-    for (shape, color, what) in paths {
-        assert_silhouette(&frame, shape, linear_rgb(color), WHITE, what);
+    for (shape, color, what) in &paths {
+        assert_silhouette(&frame, shape, linear_rgb(*color), WHITE, what);
     }
 }
 
@@ -743,22 +758,30 @@ fn every_shape_type_draws_in_one_batch() {
             "separator",
         ),
     ];
-    let stars = [40.0, 85.0, 130.0].map(|x| Placed::new(star, [x, 300.0, 40.0, 40.0]));
+    let stars = [40.0, 85.0, 130.0].map(|x| Placed::new(star.clone(), [x, 300.0, 40.0, 40.0]));
 
-    let mut quads = vec![scene.quad(card, card_color)];
-    quads.extend(shapes.map(|(shape, color, _)| scene.quad(shape, color)));
+    let mut quads = vec![scene.quad(&card, card_color)];
+    quads.extend(
+        shapes
+            .iter()
+            .map(|(shape, color, _)| scene.quad(shape, *color)),
+    );
     let star_polygon = scene.polygon(&star);
-    quads.extend(stars.map(|shape| quad(shape, star_color, star_polygon)));
+    quads.extend(
+        stars
+            .iter()
+            .map(|shape| quad(shape, star_color, star_polygon)),
+    );
     let frame = scene.render(&quads, clear);
     frame.capture("shapes/mixed");
 
     // The card shows wherever it is clear of every shape on it, and the
     // clear colour wherever the frame is clear of the card.
     let card_fill = linear_rgb(card_color);
-    let all: Vec<Placed> = shapes
+    let all: Vec<&Placed> = shapes
         .iter()
-        .map(|&(shape, ..)| shape)
-        .chain(stars)
+        .map(|(shape, ..)| shape)
+        .chain(stars.iter())
         .collect();
     frame.assert_stores(1, "the card", |x, y| {
         let on_card = card.at_pixel(x, y);
@@ -772,10 +795,10 @@ fn every_shape_type_draws_in_one_batch() {
             (on_card < -CLEAR_OF_EDGE && nearest > CLEAR_OF_EDGE).then_some(card_fill)
         }
     });
-    for (shape, color, what) in shapes {
-        assert_silhouette(&frame, shape, linear_rgb(color), card_fill, what);
+    for (shape, color, what) in &shapes {
+        assert_silhouette(&frame, shape, linear_rgb(*color), card_fill, what);
     }
-    for (i, shape) in stars.into_iter().enumerate() {
+    for (i, shape) in stars.iter().enumerate() {
         let what = format!("star {}", i + 1);
         assert_silhouette(&frame, shape, linear_rgb(star_color), card_fill, &what);
     }
@@ -853,10 +876,10 @@ fn check_arcs_sweep_clockwise_from_twelve(scene: &mut Scene) {
             angles,
         )
     });
-    let frame = draw(scene, &arcs.map(|(shape, color, ..)| (shape, color)));
+    let frame = draw(scene, arcs.iter().map(|(shape, color, ..)| (shape, *color)));
     frame.capture("shapes/arcs");
 
-    for (shape, color, what, (drawn, open)) in arcs {
+    for (shape, color, what, (drawn, open)) in &arcs {
         let Shape::Arc {
             sweep_angle,
             inner_radius,
@@ -867,7 +890,7 @@ fn check_arcs_sweep_clockwise_from_twelve(scene: &mut Scene) {
             panic!("{what} is an arc");
         };
         let (inner, outer) = (inner_radius * 50.0, outer_radius * 50.0);
-        let fill = linear_rgb(color);
+        let fill = linear_rgb(*color);
         let sector = sweep_angle / 2.0 * (outer * outer - inner * inner);
         assert_shape(&frame, shape, fill, sector, what);
 
@@ -879,8 +902,8 @@ fn check_arcs_sweep_clockwise_from_twelve(scene: &mut Scene) {
                 y + 50.0 - radius * angle.cos(),
             )
         };
-        assert_pixels_store(&frame, &[at(drawn)], fill, &format!("{what} at {drawn}°"));
-        if let Some(open) = open {
+        assert_pixels_store(&frame, &[at(*drawn)], fill, &format!("{what} at {drawn}°"));
+        if let Some(open) = *open {
             assert_pixels_store(&frame, &[at(open)], WHITE, &format!("{what} at {open}°"));
         }
     }

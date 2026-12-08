@@ -3029,7 +3029,7 @@ impl ViewTree {
 
     /// [`get_type_name`](Self::get_type_name) for a view already in hand.
     pub(crate) fn type_name_of(view: &View) -> String {
-        match view.a11y.role {
+        match view.a11y().role {
             crate::a11y::Role::Heading { level } => format!("Heading(h{level})"),
             role => role.name().unwrap_or("View").to_string(),
         }
@@ -3053,13 +3053,14 @@ impl ViewTree {
         view: &View,
         path: impl FnOnce() -> Option<String>,
     ) -> String {
-        if let Some(label) = &view.a11y.label {
+        let a11y = view.a11y();
+        if let Some(label) = &a11y.label {
             return label.clone();
         }
-        if let crate::a11y::Role::Heading { level } = view.a11y.role {
+        if let crate::a11y::Role::Heading { level } = a11y.role {
             return format!("Heading (h{level})");
         }
-        if let Some(role) = view.a11y.role.name() {
+        if let Some(role) = a11y.role.name() {
             return role.to_string();
         }
         match path() {
@@ -3088,7 +3089,7 @@ impl ViewTree {
         }
 
         let label = view
-            .a11y
+            .a11y()
             .label
             .clone()
             .unwrap_or_else(|| format!("View({})", view.id().0));
@@ -3096,7 +3097,7 @@ impl ViewTree {
 
         for (index, child) in view.children.iter().enumerate() {
             let child_label = child
-                .a11y
+                .a11y()
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("child[{}]", index));
@@ -3151,7 +3152,7 @@ impl ViewTree {
 
     /// Gets the accessibility attributes for a view (requires `a11y` feature).
     pub fn get_a11y(&self, view_id: ViewId) -> Option<&crate::a11y::AccessibilityAttrs> {
-        self.view_at(view_id).map(|v| &v.a11y)
+        self.view_at(view_id).map(View::a11y)
     }
 
     // ==========================================================================

@@ -176,6 +176,7 @@ pub use api::{
     PointerEvent,
     PointerEventKind,
     PointerType,
+    PolygonShape,
     Position,
     PreeditStyle,
     Quad,

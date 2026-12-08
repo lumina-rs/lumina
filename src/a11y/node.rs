@@ -259,7 +259,7 @@ pub enum HasPopup {
 ///
 /// A field's caret and selection are not attributes: they are published from
 /// the edit state on the view holding its text, as the frame drew it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AccessibilityAttrs {
     /// Human-readable name/label (required for most interactive elements)
     pub label: Option<String>,
@@ -359,10 +359,42 @@ pub struct AccessibilityAttrs {
     pub password: bool,
 }
 
+impl Default for AccessibilityAttrs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AccessibilityAttrs {
     /// Creates new accessibility attributes with defaults.
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            label: None,
+            description: None,
+            role: Role::GenericContainer,
+            disabled: false,
+            hidden: false,
+            live: Live::Off,
+            value: None,
+            numeric_value: None,
+            value_min: None,
+            value_max: None,
+            expanded: None,
+            selected: None,
+            checked: None,
+            required: false,
+            keyboard_shortcut: None,
+            set_size: None,
+            position_in_set: None,
+            sort_direction: None,
+            scroll_position: None,
+            labelled_by: None,
+            editable: false,
+            multiline: false,
+            placeholder: None,
+            has_popup: None,
+            password: false,
+        }
     }
 
     /// The value assistive technology and tooling are given.

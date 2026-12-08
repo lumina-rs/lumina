@@ -537,7 +537,7 @@ impl Compositor {
                         style: Style::new()
                             .background(Color::WHITE)
                             .with_corner_radii_px(region.corner_radii)
-                            .shape(region.shape),
+                            .shape(region.shape.clone()),
                         render_layer: Default::default(),
                         camera: None,
                     };

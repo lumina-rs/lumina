@@ -558,10 +558,12 @@ pub struct View {
     pub(crate) style: Style,
     /// Child views
     pub(crate) children: Vec<View>,
-    /// Text content for this view (used for layout intrinsic sizing and rendering)
-    pub(crate) text_content: Option<TextContent>,
-    /// Accessibility attributes for screen readers (requires `a11y` feature)
-    pub(crate) a11y: AccessibilityAttrs,
+    /// Text content for this view (used for layout intrinsic sizing and rendering).
+    /// Boxed so views without text do not pay for `TextContent` inline on the stack.
+    pub(crate) text_content: Option<Box<TextContent>>,
+    /// Accessibility attributes for screen readers (requires `a11y` feature).
+    /// Boxed and lazily allocated so plain container views carry a single pointer.
+    pub(crate) a11y: Option<Box<AccessibilityAttrs>>,
     /// Optional event handlers (None for most views to save memory)
     pub(crate) handlers: Option<Box<EventHandlers>>,
     /// Interactive state styles (None for non-interactive views to save memory)
@@ -736,7 +738,7 @@ impl View {
             style: Style::new(),
             children: Vec::new(),
             text_content: None,
-            a11y: AccessibilityAttrs::default(),
+            a11y: None,
             handlers: None,
             interactive: None,
             tab_index: None,
@@ -803,10 +805,7 @@ impl View {
         self.style = Style::new();
         self.children.clear(); // Retains Vec capacity
         self.text_content = None;
-
-        {
-            self.a11y = AccessibilityAttrs::default();
-        }
+        self.a11y = None;
 
         // These must be set to None (not cleared-in-place) because
         // is_interactive() checks is_some(), and a recycled view must
@@ -1596,6 +1595,18 @@ impl View {
 
     // === Text Content Methods ===
 
+    #[inline]
+    fn text_content_mut(&mut self) -> &mut TextContent {
+        self.text_content
+            .get_or_insert_with(|| Box::new(TextContent::default()))
+    }
+
+    #[inline]
+    pub(crate) fn a11y_mut(&mut self) -> &mut AccessibilityAttrs {
+        self.a11y
+            .get_or_insert_with(|| Box::new(AccessibilityAttrs::new()))
+    }
+
     /// Sets text content for this View.
     ///
     /// The View's intrinsic size will be computed based on text
@@ -1611,7 +1622,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text(mut self, text: impl Into<String>) -> Self {
-        self.text_content = Some(TextContent::new(text));
+        self.text_content = Some(Box::new(TextContent::new(text)));
         self
     }
 
@@ -1623,7 +1634,7 @@ impl View {
     #[inline]
     pub fn rich_text(mut self, rich: RichText) -> Self {
         let (text, spans) = rich.into_text_and_spans();
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.text = text;
         tc.spans = spans;
         self
@@ -1637,7 +1648,7 @@ impl View {
     /// [`text_edit_info`](Self::text_edit_info)).
     #[inline]
     pub fn text_spans(mut self, spans: impl IntoIterator<Item = StyledSpan>) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.spans = spans.into_iter().collect();
         self
     }
@@ -1662,8 +1673,8 @@ impl View {
     /// ```
     #[inline]
     pub fn text_tier(mut self, tier: crate::api::design::TextTier) -> Self {
-        let tc = self.text_content.take().unwrap_or_default();
-        self.text_content = Some(tc.tier(tier));
+        let tc = self.text_content_mut();
+        *tc = std::mem::take(tc).tier(tier);
         self
     }
 
@@ -1686,8 +1697,8 @@ impl View {
     /// ```
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
-        let tc = self.text_content.take().unwrap_or_default();
-        self.text_content = Some(tc.font_size(size));
+        let tc = self.text_content_mut();
+        *tc = std::mem::take(tc).font_size(size);
         self
     }
 
@@ -1700,8 +1711,8 @@ impl View {
     /// counts as zero: the text draws about its line and takes no height.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
-        let tc = self.text_content.take().unwrap_or_default();
-        self.text_content = Some(tc.line_height(height));
+        let tc = self.text_content_mut();
+        *tc = std::mem::take(tc).line_height(height);
         self
     }
 
@@ -1721,7 +1732,7 @@ impl View {
     /// ```
     #[inline]
     pub fn font_family(mut self, family: impl Into<String>) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.font_family = Some(family.into());
         self
     }
@@ -1741,8 +1752,8 @@ impl View {
     /// ```
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        let tc = self.text_content.take().unwrap_or_default();
-        self.text_content = Some(tc.letter_spacing(spacing));
+        let tc = self.text_content_mut();
+        *tc = std::mem::take(tc).letter_spacing(spacing);
         self
     }
 
@@ -1759,8 +1770,8 @@ impl View {
     /// ```
     #[inline]
     pub fn text_weight(mut self, weight: FontWeight) -> Self {
-        let tc = self.text_content.take().unwrap_or_default();
-        self.text_content = Some(tc.weight(weight));
+        let tc = self.text_content_mut();
+        *tc = std::mem::take(tc).weight(weight);
         self
     }
 
@@ -1795,7 +1806,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_style(mut self, style: FontStyle) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.style = Some(style);
         self
     }
@@ -1817,7 +1828,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_italic(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.style = Some(FontStyle::Italic);
         self
     }
@@ -1863,7 +1874,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_scalable(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.scalable = true;
         self
     }
@@ -1885,7 +1896,7 @@ impl View {
     /// ```
     #[inline]
     pub fn font_features(mut self, features: FontFeatures) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.font_features = Some(features);
         self
     }
@@ -1915,7 +1926,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_edit_info(mut self, info: Option<crate::api::text_content::TextEditInfo>) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.edit_info = info;
         self
     }
@@ -1933,7 +1944,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_color(mut self, color: Color) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.color = Some(color);
         self
     }
@@ -1943,7 +1954,7 @@ impl View {
     /// If no text content exists, creates one with an empty string.
     #[inline]
     pub fn text_align(mut self, align: TextAlign) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.align = align;
         self
     }
@@ -1953,7 +1964,7 @@ impl View {
     /// If no text content exists, creates one with an empty string.
     #[inline]
     pub fn text_valign(mut self, valign: TextValign) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.valign = valign;
         self
     }
@@ -1972,7 +1983,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_centered(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.align = TextAlign::Center;
         tc.valign = TextValign::Center;
         self
@@ -1992,7 +2003,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_overflow(mut self, overflow: TextOverflow) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.overflow = overflow;
         self
     }
@@ -2003,7 +2014,7 @@ impl View {
     /// If no text content exists, creates one with an empty string.
     #[inline]
     pub fn wrap(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.overflow = TextOverflow::Wrap { max_lines: None };
         self
     }
@@ -2022,7 +2033,7 @@ impl View {
     /// ```
     #[inline]
     pub fn max_lines(mut self, lines: u32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.overflow = TextOverflow::Wrap {
             max_lines: Some(lines),
         };
@@ -2037,7 +2048,7 @@ impl View {
     /// If no text content exists, creates one with an empty string.
     #[inline]
     pub fn truncate(mut self) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.overflow = TextOverflow::Ellipsis;
         self
     }
@@ -2045,7 +2056,7 @@ impl View {
     /// Returns a reference to the text content, if any.
     #[inline]
     pub fn text_content(&self) -> Option<&TextContent> {
-        self.text_content.as_ref()
+        self.text_content.as_deref()
     }
 
     // === Text Styling Methods ===
@@ -2063,7 +2074,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_shadow(mut self, color: Color, offset: [f32; 2]) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.shadow = Some(TextShadow::new(color, offset));
         self
     }
@@ -2081,7 +2092,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_blur_shadow(mut self, color: Color, offset: [f32; 2], blur: f32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.shadow = Some(TextShadow::new(color, offset).blur(blur));
         self
     }
@@ -2103,7 +2114,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_outline(mut self, color: Color, width: f32) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.outline = Some(TextOutline::new(color, width));
         self
     }
@@ -2125,7 +2136,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_vibrant(mut self, config: VibrantTextConfig) -> Self {
-        let tc = self.text_content.get_or_insert_with(TextContent::default);
+        let tc = self.text_content_mut();
         tc.vibrant = Some(config);
         self
     }
@@ -2155,7 +2166,7 @@ impl View {
     /// Sets full accessibility attributes for this view.
     #[inline]
     pub fn accessibility(mut self, attrs: AccessibilityAttrs) -> Self {
-        self.a11y = attrs;
+        self.a11y = Some(Box::new(attrs));
         self
     }
 
@@ -2164,28 +2175,28 @@ impl View {
     /// This is the primary text that assistive technologies will announce.
     #[inline]
     pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.a11y.label = Some(label.into());
+        self.a11y_mut().label = Some(label.into());
         self
     }
 
     /// Sets the accessible description for additional context.
     #[inline]
     pub fn a11y_description(mut self, desc: impl Into<String>) -> Self {
-        self.a11y.description = Some(desc.into());
+        self.a11y_mut().description = Some(desc.into());
         self
     }
 
     /// Sets the semantic role for accessibility.
     #[inline]
     pub fn role(mut self, role: Role) -> Self {
-        self.a11y.role = role;
+        self.a11y_mut().role = role;
         self
     }
 
     /// Marks this view as disabled for accessibility.
     #[inline]
     pub fn a11y_disabled(mut self, disabled: bool) -> Self {
-        self.a11y.disabled = disabled;
+        self.a11y_mut().disabled = disabled;
         self
     }
 
@@ -2194,7 +2205,7 @@ impl View {
     /// Use for decorative elements that don't convey meaningful information.
     #[inline]
     pub fn a11y_hidden(mut self, hidden: bool) -> Self {
-        self.a11y.hidden = hidden;
+        self.a11y_mut().hidden = hidden;
         self
     }
 
@@ -2206,7 +2217,7 @@ impl View {
     /// "collapsed" alongside the label.
     #[inline]
     pub fn a11y_expanded(mut self, expanded: bool) -> Self {
-        self.a11y.expanded = Some(expanded);
+        self.a11y_mut().expanded = Some(expanded);
         self
     }
 
@@ -2217,7 +2228,7 @@ impl View {
     /// technologies announce the state alongside the label.
     #[inline]
     pub fn a11y_checked(mut self, checked: bool) -> Self {
-        self.a11y.checked = Some(checked);
+        self.a11y_mut().checked = Some(checked);
         self
     }
 
@@ -2228,7 +2239,7 @@ impl View {
     /// that is current, as distinct from a checkbox's independent state.
     #[inline]
     pub fn a11y_selected(mut self, selected: bool) -> Self {
-        self.a11y.selected = Some(selected);
+        self.a11y_mut().selected = Some(selected);
         self
     }
 
@@ -2241,7 +2252,7 @@ impl View {
     /// assistive technology sets a new one.
     #[inline]
     pub fn a11y_value(mut self, value: impl Into<String>) -> Self {
-        self.a11y.value = Some(value.into());
+        self.a11y_mut().value = Some(value.into());
         self
     }
 
@@ -2255,9 +2266,10 @@ impl View {
     /// text.
     #[inline]
     pub fn a11y_number(mut self, value: f64, range: std::ops::RangeInclusive<f64>) -> Self {
-        self.a11y.numeric_value = Some(value);
-        self.a11y.value_min = Some(*range.start());
-        self.a11y.value_max = Some(*range.end());
+        let a11y = self.a11y_mut();
+        a11y.numeric_value = Some(value);
+        a11y.value_min = Some(*range.start());
+        a11y.value_max = Some(*range.end());
         self
     }
 
@@ -2269,7 +2281,7 @@ impl View {
     /// nearest ancestor that declares one, ARIA reads it from the item.
     #[inline]
     pub fn a11y_set_size(mut self, size: usize) -> Self {
-        self.a11y.set_size = Some(size);
+        self.a11y_mut().set_size = Some(size);
         self
     }
 
@@ -2282,8 +2294,9 @@ impl View {
     /// the set.
     #[inline]
     pub fn a11y_in_set(mut self, position: usize, total: usize) -> Self {
-        self.a11y.position_in_set = Some(position);
-        self.a11y.set_size = Some(total);
+        let a11y = self.a11y_mut();
+        a11y.position_in_set = Some(position);
+        a11y.set_size = Some(total);
         self
     }
 
@@ -2301,7 +2314,7 @@ impl View {
         key: impl Into<String>,
         axis: crate::a11y::ScrollAxis,
     ) -> Self {
-        self.a11y.scroll_position = Some(crate::a11y::ScrollPositionSource {
+        self.a11y_mut().scroll_position = Some(crate::a11y::ScrollPositionSource {
             key: key.into(),
             axis,
         });
@@ -2314,7 +2327,7 @@ impl View {
     /// absence is what says "sortable, unsorted".
     #[inline]
     pub fn a11y_sort_direction(mut self, direction: crate::a11y::SortDirection) -> Self {
-        self.a11y.sort_direction = Some(direction);
+        self.a11y_mut().sort_direction = Some(direction);
         self
     }
 
@@ -2326,7 +2339,7 @@ impl View {
     /// such as a disabled field that still reads as multiline.
     #[inline]
     pub fn a11y_multiline(mut self, multiline: bool) -> Self {
-        self.a11y.multiline = multiline;
+        self.a11y_mut().multiline = multiline;
         self
     }
 
@@ -2334,7 +2347,7 @@ impl View {
     /// is empty.
     #[inline]
     pub fn a11y_placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        self.a11y.placeholder = Some(placeholder.into());
+        self.a11y_mut().placeholder = Some(placeholder.into());
         self
     }
 
@@ -2346,7 +2359,7 @@ impl View {
     /// so a reader cannot tell an action from a list of choices.
     #[inline]
     pub fn a11y_has_popup(mut self, popup: crate::a11y::HasPopup) -> Self {
-        self.a11y.has_popup = Some(popup);
+        self.a11y_mut().has_popup = Some(popup);
         self
     }
 
@@ -2354,7 +2367,7 @@ impl View {
     /// assistive technologies can announce it with the label.
     #[inline]
     pub fn a11y_keyboard_shortcut(mut self, shortcut: impl Into<String>) -> Self {
-        self.a11y.keyboard_shortcut = Some(shortcut.into());
+        self.a11y_mut().keyboard_shortcut = Some(shortcut.into());
         self
     }
 
@@ -2385,7 +2398,7 @@ impl View {
     pub fn a11y_labelled_by(mut self, caption_key: impl Into<String>) -> Self {
         let key = caption_key.into();
         if !self.name_role_bearing(&key) {
-            self.a11y.labelled_by = Some(key);
+            self.a11y_mut().labelled_by = Some(key);
         }
         self
     }
@@ -2395,12 +2408,14 @@ impl View {
     /// accessibility tree since nothing there is published. Reports whether
     /// one was found.
     fn name_role_bearing(&mut self, caption_key: &str) -> bool {
-        if self.a11y.hidden {
-            return false;
-        }
-        if self.a11y.role != Role::GenericContainer {
-            self.a11y.labelled_by = Some(caption_key.to_owned());
-            return true;
+        if let Some(a11y) = self.a11y.as_deref_mut() {
+            if a11y.hidden {
+                return false;
+            }
+            if a11y.role != Role::GenericContainer {
+                a11y.labelled_by = Some(caption_key.to_owned());
+                return true;
+            }
         }
         self.children
             .iter_mut()
@@ -2416,14 +2431,15 @@ impl View {
     /// hear immediately (errors).
     #[inline]
     pub fn live(mut self, live: Live) -> Self {
-        self.a11y.live = live;
+        self.a11y_mut().live = live;
         self
     }
 
     /// Returns a reference to the accessibility attributes.
     #[inline]
     pub fn a11y(&self) -> &AccessibilityAttrs {
-        &self.a11y
+        static DEFAULT_A11Y: AccessibilityAttrs = AccessibilityAttrs::new();
+        self.a11y.as_deref().unwrap_or(&DEFAULT_A11Y)
     }
 
     // === Event Handlers ===
@@ -2825,7 +2841,7 @@ impl View {
         // reader's SetValue arrive on, so having one is what makes the view
         // editable — there is no second way to say it, and no way for the two
         // to disagree.
-        self.a11y.editable = true;
+        self.a11y_mut().editable = true;
         self
     }
 
@@ -3260,8 +3276,12 @@ impl View {
         // What the field accepts is also how it reads: one that takes line
         // breaks is announced as multiline, and a password is announced as
         // obscured and never publishes its text.
-        self.a11y.multiline = content.multiline;
-        self.a11y.password = content.kind == crate::api::ime::ImeContentKind::Password;
+        let password = content.kind == crate::api::ime::ImeContentKind::Password;
+        if content.multiline || password || self.a11y.is_some() {
+            let a11y = self.a11y_mut();
+            a11y.multiline = content.multiline;
+            a11y.password = password;
+        }
         self.ime_content = Some(content);
         self
     }
@@ -4913,5 +4933,50 @@ mod tests {
         let view = View::new().hdr_content(true).exposure(2.0);
         assert!(view.style.hdr_content);
         assert_eq!(view.style.exposure, 2.0);
+    }
+
+    /// `View` and `Style` are passed by value through fluent builder chains, so
+    /// unoptimized debug builds materialize a stack copy at every chained call.
+    /// Rare large payloads (`Shape::Polygon`, `Style::inline_material`,
+    /// `View::text_content`, `View::a11y`) stay boxed so a builder chain cannot
+    /// quietly grow back into multi-kilobyte per-call stack frames (and overflow
+    /// Windows' 1 MiB main thread stack).
+    #[test]
+    fn view_and_style_stay_compact() {
+        use std::mem::size_of;
+
+        let shape = size_of::<crate::api::Shape>();
+        let style = size_of::<Style>();
+        let view = size_of::<View>();
+        let quad = size_of::<crate::api::Quad>();
+
+        assert!(
+            shape <= 32,
+            "Shape grew to {shape} B (budget 32 B); box any large variant payload"
+        );
+        assert!(
+            style <= 1024,
+            "Style grew to {style} B (budget 1024 B); box rare large fields instead of inlining them"
+        );
+        assert!(
+            view <= 1344,
+            "View grew to {view} B (budget 1344 B); box rare large fields instead of inlining them"
+        );
+        assert!(
+            quad <= 1088,
+            "Quad grew to {quad} B (budget 1088 B); keep Style and Quad compact"
+        );
+    }
+
+    #[test]
+    fn default_view_does_not_allocate_a11y_or_text() {
+        let view = View::new();
+        assert!(view.text_content.is_none());
+        assert!(view.a11y.is_none());
+        assert_eq!(view.a11y().role, crate::a11y::Role::GenericContainer);
+        assert!(view.a11y().label.is_none());
+        assert!(!view.a11y().disabled);
+        assert!(!view.a11y().hidden);
+        assert_eq!(view.a11y().live, crate::a11y::Live::Off);
     }
 }

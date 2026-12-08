@@ -772,7 +772,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `24`
 - **Unit:** count (vertices per polygon)
-- **Bounds:** a polygon's vertices: `Shape::Polygon`'s fixed arrays and the GPU record's 24 slots
+- **Bounds:** a polygon's vertices: `PolygonShape`'s fixed arrays (boxed inside `Shape::Polygon`) and the GPU record's 24 slots
 - **Derived from:** none. "24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12), callouts
   (7), stars (up to 12-pointed), and most practical UI shapes." (audit L31)
 - **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline` past 12 points

@@ -410,6 +410,22 @@ impl DeferredShape {
 // Shape Enum
 // ============================================================================
 
+/// Polygon geometry for [`Shape::Polygon`].
+///
+/// Stored behind a `Box` inside [`Shape::Polygon`] so that common shapes
+/// (`RoundedRect`, `Ellipse`, `Line`, `Arc`) keep `Shape` (and therefore
+/// [`crate::Style`] and [`crate::View`]) compact on the stack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolygonShape {
+    /// Vertex positions in normalized coordinates (0-1).
+    /// Unused vertices (beyond `count`) are ignored.
+    pub vertices: [(f32, f32); MAX_POLYGON_VERTICES],
+    /// Corner radius for each vertex. Unused radii are ignored.
+    pub radii: [f32; MAX_POLYGON_VERTICES],
+    /// Number of active vertices (3-24).
+    pub count: u8,
+}
+
 /// Shape primitive for SDF rendering.
 ///
 /// Shapes are mutually exclusive - an element can only have one shape.
@@ -440,8 +456,7 @@ impl DeferredShape {
 /// // Star
 /// Style::new().shape(Shape::star(5, 0.4)).size(32.0, 32.0);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Shape {
     /// Rounded rectangle (default). Corner radii controlled via Style.
     ///
@@ -508,15 +523,7 @@ pub enum Shape {
     /// ## Per-Vertex Corner Radii
     ///
     /// Each vertex can have an independent corner radius for rounded corners.
-    Polygon {
-        /// Vertex positions in normalized coordinates (0-1).
-        /// Unused vertices (beyond `count`) are ignored.
-        vertices: [(f32, f32); MAX_POLYGON_VERTICES],
-        /// Corner radius for each vertex. Unused radii are ignored.
-        radii: [f32; MAX_POLYGON_VERTICES],
-        /// Number of active vertices (3-24).
-        count: u8,
-    },
+    Polygon(Box<PolygonShape>),
 
     /// Arc (annular sector) for progress rings, spinners, gauges, pie slices.
     ///
@@ -680,7 +687,7 @@ impl Shape {
     ///     .size(100.0, 100.0);  // 45° angle, 2px thick
     /// ```
     #[inline]
-    pub const fn thickness(self, thickness: f32) -> Self {
+    pub fn thickness(self, thickness: f32) -> Self {
         match self {
             Self::Line {
                 start,
@@ -823,7 +830,7 @@ impl Shape {
     ///     .size(12.0, 8.0);
     /// ```
     #[inline]
-    pub const fn triangle(direction: TriangleDirection) -> Self {
+    pub fn triangle(direction: TriangleDirection) -> Self {
         let vertices = match direction {
             TriangleDirection::Up => [
                 (0.5, 0.0),
@@ -930,19 +937,19 @@ impl Shape {
                 (0.0, 0.0),
             ],
         };
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 3,
-        }
+        }))
     }
 
     /// Custom triangle with arbitrary vertices.
     ///
     /// Vertices are normalized coordinates where (0,0) is top-left.
     #[inline]
-    pub const fn triangle_custom(v0: (f32, f32), v1: (f32, f32), v2: (f32, f32)) -> Self {
-        Self::Polygon {
+    pub fn triangle_custom(v0: (f32, f32), v1: (f32, f32), v2: (f32, f32)) -> Self {
+        Self::Polygon(Box::new(PolygonShape {
             vertices: [
                 v0,
                 v1,
@@ -971,7 +978,7 @@ impl Shape {
             ],
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 3,
-        }
+        }))
     }
 
     // ========================================================================
@@ -996,11 +1003,11 @@ impl Shape {
             *vertex = (0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin());
         }
 
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: n as u8,
-        }
+        }))
     }
 
     /// Convenience: regular hexagon.
@@ -1019,8 +1026,8 @@ impl Shape {
     ///
     /// Useful for decorative elements, status indicators, and game UI.
     #[inline]
-    pub const fn diamond() -> Self {
-        Self::Polygon {
+    pub fn diamond() -> Self {
+        Self::Polygon(Box::new(PolygonShape {
             vertices: [
                 (0.5, 0.0), // top
                 (1.0, 0.5), // right
@@ -1049,7 +1056,7 @@ impl Shape {
             ],
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 4,
-        }
+        }))
     }
 
     /// Chevron pointing in the given direction.
@@ -1173,11 +1180,11 @@ impl Shape {
             ],
         };
 
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 6,
-        }
+        }))
     }
 
     /// Arrow pointing in the given direction.
@@ -1303,11 +1310,11 @@ impl Shape {
             ],
         };
 
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: 7,
-        }
+        }))
     }
 
     /// Pill/stadium shape (rectangle with fully rounded ends).
@@ -1370,11 +1377,11 @@ impl Shape {
             *vertex = (0.5 + radius * angle.cos(), 0.5 + radius * angle.sin());
         }
 
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: (n * 2) as u8,
-        }
+        }))
     }
 
     // ========================================================================
@@ -1738,11 +1745,11 @@ impl Shape {
             ],
         };
 
-        Self::Polygon {
+        Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii,
             count,
-        }
+        }))
     }
 
     // ========================================================================
@@ -1774,11 +1781,11 @@ impl Shape {
         for (i, v) in verts.iter().enumerate() {
             vertices[i] = *v;
         }
-        Ok(Self::Polygon {
+        Ok(Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count: verts.len() as u8,
-        })
+        })))
     }
 
     /// Create an arbitrary polygon with per-vertex corner radii.
@@ -1814,11 +1821,11 @@ impl Shape {
             vertices[i] = *v;
             radii[i] = *r;
         }
-        Ok(Self::Polygon {
+        Ok(Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii,
             count: verts.len() as u8,
-        })
+        })))
     }
 
     /// Create a polyline from connected points.
@@ -1898,11 +1905,11 @@ impl Shape {
         }
 
         let count = (n * 2) as u8;
-        Ok(Self::Polygon {
+        Ok(Self::Polygon(Box::new(PolygonShape {
             vertices,
             radii: [0.0; MAX_POLYGON_VERTICES],
             count,
-        })
+        })))
     }
 
     // ========================================================================
@@ -1911,9 +1918,9 @@ impl Shape {
 
     /// Returns the number of vertices if this is a polygon, 0 otherwise.
     #[inline]
-    pub const fn vertex_count(&self) -> usize {
+    pub fn vertex_count(&self) -> usize {
         match self {
-            Self::Polygon { count, .. } => *count as usize,
+            Self::Polygon(poly) => poly.count as usize,
             Self::RoundedRect | Self::Ellipse | Self::Line { .. } | Self::Arc { .. } => 0,
         }
     }
@@ -1923,7 +1930,7 @@ impl Shape {
     pub const fn needs_polygon_buffer(&self) -> bool {
         matches!(
             self,
-            Self::Polygon { .. } | Self::Line { .. } | Self::Arc { .. }
+            Self::Polygon(_) | Self::Line { .. } | Self::Arc { .. }
         )
     }
 
@@ -1939,7 +1946,7 @@ impl Shape {
         match self {
             Self::RoundedRect => 0,
             Self::Ellipse => 1,
-            Self::Polygon { .. } => 2,
+            Self::Polygon(_) => 2,
             Self::Line { .. } => 3,
             Self::Arc { .. } => 4,
         }
@@ -2066,15 +2073,14 @@ mod tests {
             .pointer_size(30.0, 6.5)
             .corner_radius(13.0)
             .build(w, h);
-        let Shape::Polygon {
+        let Shape::Polygon(poly) = shape else {
+            panic!("a callout is a polygon");
+        };
+        let PolygonShape {
             vertices,
             count,
             radii,
-            ..
-        } = shape
-        else {
-            panic!("a callout is a polygon");
-        };
+        } = *poly;
         assert_eq!(count, 7);
         // Base vertices are 3 (right) and 5 (left), in normalized x.
         let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
@@ -2101,9 +2107,10 @@ mod tests {
             .corner_radius(13.0)
             .position(0.3)
             .build(w, h);
-        let Shape::Polygon { vertices, .. } = shape else {
+        let Shape::Polygon(poly) = shape else {
             panic!("a callout is a polygon");
         };
+        let vertices = poly.vertices;
         let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
         assert!((right - left - 30.0).abs() < 1e-3);
         assert!(((left + right) / 2.0 - 0.3 * w).abs() < 1e-3);
@@ -2187,17 +2194,17 @@ mod tests {
         let low = CalloutConfig::new(Edge::Top)
             .position(0.0)
             .build(100.0, 100.0);
-        if let Shape::Polygon { vertices, .. } = low {
+        if let Shape::Polygon(poly) = low {
             // The apex vertex should be at clamped position
-            assert!((vertices[2].0 - 0.1).abs() < 0.001);
+            assert!((poly.vertices[2].0 - 0.1).abs() < 0.001);
         }
 
         // Position too high should clamp to 0.9
         let high = CalloutConfig::new(Edge::Top)
             .position(1.0)
             .build(100.0, 100.0);
-        if let Shape::Polygon { vertices, .. } = high {
-            assert!((vertices[2].0 - 0.9).abs() < 0.001);
+        if let Shape::Polygon(poly) = high {
+            assert!((poly.vertices[2].0 - 0.9).abs() < 0.001);
         }
     }
 
