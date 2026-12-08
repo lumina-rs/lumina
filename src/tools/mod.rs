@@ -83,16 +83,24 @@
 //! recorder.toggle();
 //!
 //! // In your update loop:
-//! button_scale.update(dt);
-//! recorder.record(alpha, |idx| match idx {
-//!     0 => SpringSnapshot::from_1d(
-//!         button_scale.position(),
-//!         button_scale.velocity,
-//!         button_scale.target,
-//!         button_scale.is_animating(),
-//!     ),
-//!     _ => SpringSnapshot::default(),
-//! });
+//! if let Some(frame) = recorder.advance_playback(dt) {
+//!     if let Some(snap) = frame.spring(scale_id) {
+//!         button_scale.current = snap.position_1d();
+//!         button_scale.velocity = snap.velocity_1d();
+//!         button_scale.target = snap.target_1d();
+//!     }
+//! } else {
+//!     button_scale.update(dt);
+//!     recorder.record(alpha, |idx| match idx {
+//!         0 => SpringSnapshot::from_1d(
+//!             button_scale.position(),
+//!             button_scale.velocity,
+//!             button_scale.target,
+//!             button_scale.is_animating(),
+//!         ),
+//!         _ => SpringSnapshot::default(),
+//!     });
+//! }
 //!
 //! // Render timeline overlay
 //! overlay.update_layout(screen_width, screen_height);

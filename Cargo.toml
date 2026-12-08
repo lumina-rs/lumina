@@ -536,7 +536,7 @@ path = "examples/performance/late_latch_demo.rs"
 [[example]]
 name = "physics_recorder_demo"
 path = "examples/performance/physics_recorder_demo.rs"
-required-features = ["devtools"]
+required-features = ["devtools", "text"]
 
 [[example]]
 name = "debug_overlay_demo"

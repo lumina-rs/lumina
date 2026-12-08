@@ -45,7 +45,7 @@
 //! ```
 
 use super::physics_recorder::PhysicsRecorder;
-use crate::{Color, Quad};
+use crate::{Color, Quad, Shape, Style, TriangleDirection};
 
 /// Timeline overlay configuration.
 #[derive(Debug, Clone)]
@@ -86,18 +86,18 @@ impl Default for TimelineConfig {
 /// Hit test result for timeline interaction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimelineHit {
-    /// No hit
+    /// Click missed the timeline overlay
     None,
+    /// Click landed on non-interactive space of the timeline bar
+    Bar,
     /// Play/pause button
     PlayPause,
-    /// Track (with normalized x position 0.0-1.0)
+    /// Track or scrubber handle (with normalized x position `0.0`–`1.0`)
     Track {
         /// Normalized position along the track
         normalized_x: f32,
     },
-    /// Scrubber handle
-    Handle,
-    /// Stop button
+    /// Stop button (exit playback back to live mode)
     Stop,
     /// Export button
     Export,
@@ -231,13 +231,24 @@ impl TimelineOverlay {
 
         // Track fills the middle (with space for time label)
         let track_left = self.play_button_rect.x + self.play_button_rect.width + 16.0;
-        let track_right = self.stop_button_rect.x - 100.0; // Space for time label
+        let track_right = self.stop_button_rect.x - 116.0; // Space for handle clearance + time label
         self.track_rect = Rect {
             x: track_left,
             y: self.bar_rect.y + height / 2.0 - 4.0,
             width: (track_right - track_left).max(50.0), // Minimum width
             height: 8.0,
         };
+    }
+
+    /// Generous hit target covering the track and scrubber handle across the bar height.
+    fn track_hit_rect(&self) -> Rect {
+        const HANDLE_HALF_WIDTH: f32 = 6.0;
+        Rect {
+            x: self.track_rect.x - HANDLE_HALF_WIDTH,
+            y: self.bar_rect.y + 4.0,
+            width: self.track_rect.width + HANDLE_HALF_WIDTH * 2.0,
+            height: self.bar_rect.height - 8.0,
+        }
     }
 
     /// Hit test a point against the overlay.
@@ -255,11 +266,14 @@ impl TimelineOverlay {
         if self.export_button_rect.contains(x, y) {
             return TimelineHit::Export;
         }
-        if self.track_rect.contains(x, y) {
+        if self.track_hit_rect().contains(x, y) {
             let normalized = (x - self.track_rect.x) / self.track_rect.width;
             return TimelineHit::Track {
                 normalized_x: normalized.clamp(0.0, 1.0),
             };
+        }
+        if self.bar_rect.contains(x, y) {
+            return TimelineHit::Bar;
         }
 
         TimelineHit::None
@@ -267,8 +281,10 @@ impl TimelineOverlay {
 
     /// Handle mouse down. Returns the hit result for the caller to act on.
     ///
-    /// For PlayPause, Stop actions, this method handles the recorder interaction.
+    /// For PlayPause, Track, and Stop actions, this method updates the recorder.
     /// For Export, the caller should handle it (e.g., save to file).
+    /// Returns [`TimelineHit::Bar`] when clicking non-interactive bar area so the
+    /// caller can consume the click without passing it to the scene behind the bar.
     pub fn handle_mouse_down(
         &mut self,
         x: f32,
@@ -279,22 +295,18 @@ impl TimelineOverlay {
 
         match hit {
             TimelineHit::PlayPause => {
-                if recorder.is_playing_back() {
-                    recorder.stop_playback();
-                } else if recorder.frame_count() > 0 {
-                    recorder.scrub(0.0);
-                }
+                recorder.toggle_playback();
             }
             TimelineHit::Track { normalized_x } => {
-                self.dragging = true;
-                recorder.scrub(normalized_x);
+                if recorder.frame_count() > 0 {
+                    self.dragging = true;
+                    recorder.scrub(normalized_x);
+                }
             }
             TimelineHit::Stop => {
                 recorder.stop_playback();
             }
-            TimelineHit::Export | TimelineHit::Handle | TimelineHit::None => {
-                // Export handled by caller, Handle/None ignored
-            }
+            TimelineHit::Export | TimelineHit::Bar | TimelineHit::None => {}
         }
 
         hit
@@ -316,8 +328,8 @@ impl TimelineOverlay {
     /// Generate the time label text (e.g., "6.2s / 10.0s").
     pub fn time_label(&self, recorder: &PhysicsRecorder) -> String {
         let current_ms = recorder
-            .playback_position_ms()
-            .unwrap_or(recorder.duration_ms());
+            .playback_elapsed_ms()
+            .unwrap_or_else(|| recorder.duration_ms());
         let total_ms = recorder.duration_ms();
         format!(
             "{:.1}s / {:.1}s",
@@ -329,8 +341,8 @@ impl TimelineOverlay {
     /// Position for the time label.
     pub fn time_label_position(&self) -> (f32, f32) {
         (
-            self.stop_button_rect.x - 90.0,
-            self.bar_rect.y + self.bar_rect.height / 2.0 - 8.0,
+            self.stop_button_rect.x - 92.0,
+            self.bar_rect.y + self.bar_rect.height / 2.0 - 7.0,
         )
     }
 
@@ -352,16 +364,27 @@ impl TimelineOverlay {
             return vec![];
         }
 
-        let mut quads = Vec::with_capacity(8);
+        let has_frames = recorder.frame_count() > 0;
+        let is_playing = recorder.is_playing();
+        let in_playback = recorder.is_playing_back();
+
+        let mut quads = Vec::with_capacity(14);
 
         // Background bar
-        quads.push(self.quad(self.bar_rect, self.config.background, 8.0));
+        quads.push(
+            self.quad(self.bar_rect, self.config.background, 8.0)
+                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.14)),
+        );
 
         // Track background
         quads.push(self.quad(self.track_rect, self.config.track_color, 4.0));
 
-        // Track progress
-        let progress = recorder.playback_progress();
+        // Track progress (empty when nothing has been recorded yet)
+        let progress = if has_frames {
+            recorder.playback_progress()
+        } else {
+            0.0
+        };
         if progress > 0.0 {
             let progress_rect = Rect {
                 x: self.track_rect.x,
@@ -376,29 +399,142 @@ impl TimelineOverlay {
         let handle_x = self.track_rect.x + self.track_rect.width * progress - 6.0;
         let handle_rect = Rect {
             x: handle_x,
-            y: self.track_rect.y - 4.0,
+            y: self.track_rect.y - 5.0,
             width: 12.0,
-            height: 16.0,
+            height: 18.0,
         };
-        quads.push(self.quad(handle_rect, self.config.handle_color, 2.0));
+        let mut handle_color = self.config.handle_color;
+        if !has_frames {
+            handle_color[3] *= 0.4;
+        }
+        quads.push(self.quad(handle_rect, handle_color, 4.0));
 
-        // Play/pause button
-        quads.push(self.quad(self.play_button_rect, self.config.button_color, 4.0));
+        // Play/pause button + icon
+        let play_bg = if is_playing {
+            self.config.progress_color
+        } else {
+            self.config.button_color
+        };
+        quads.push(self.quad(self.play_button_rect, play_bg, 6.0));
+        let play_icon_color = self.icon_color(has_frames);
+        let p_cx = self.play_button_rect.x + self.play_button_rect.width / 2.0;
+        let p_cy = self.play_button_rect.y + self.play_button_rect.height / 2.0;
+        if is_playing {
+            // Pause icon: two vertical bars
+            let bar_w = 4.0;
+            let bar_h = 14.0;
+            let gap = 4.0;
+            quads.push(self.quad(
+                Rect {
+                    x: p_cx - gap / 2.0 - bar_w,
+                    y: p_cy - bar_h / 2.0,
+                    width: bar_w,
+                    height: bar_h,
+                },
+                play_icon_color,
+                1.5,
+            ));
+            quads.push(self.quad(
+                Rect {
+                    x: p_cx + gap / 2.0,
+                    y: p_cy - bar_h / 2.0,
+                    width: bar_w,
+                    height: bar_h,
+                },
+                play_icon_color,
+                1.5,
+            ));
+        } else {
+            // Play icon: right-pointing triangle (+1px x for optical centering)
+            let tri_w = 12.0;
+            let tri_h = 14.0;
+            quads.push(
+                Quad::new()
+                    .at(p_cx - tri_w / 2.0 + 1.0, p_cy - tri_h / 2.0)
+                    .size(tri_w, tri_h)
+                    .with_style(
+                        Style::new()
+                            .shape(Shape::triangle(TriangleDirection::Right))
+                            .background(Self::srgba(play_icon_color)),
+                    ),
+            );
+        }
 
-        // Stop button
-        quads.push(self.quad(self.stop_button_rect, self.config.button_color, 4.0));
+        // Stop (exit playback) button + square icon
+        quads.push(self.quad(self.stop_button_rect, self.config.button_color, 6.0));
+        let stop_icon_color = self.icon_color(in_playback);
+        let s_cx = self.stop_button_rect.x + self.stop_button_rect.width / 2.0;
+        let s_cy = self.stop_button_rect.y + self.stop_button_rect.height / 2.0;
+        quads.push(self.quad(
+            Rect {
+                x: s_cx - 6.0,
+                y: s_cy - 6.0,
+                width: 12.0,
+                height: 12.0,
+            },
+            stop_icon_color,
+            2.0,
+        ));
 
-        // Export button
-        quads.push(self.quad(self.export_button_rect, self.config.button_color, 4.0));
+        // Export / save button + download-tray icon
+        quads.push(self.quad(self.export_button_rect, self.config.button_color, 6.0));
+        let exp_icon_color = self.icon_color(has_frames);
+        let e_cx = self.export_button_rect.x + self.export_button_rect.width / 2.0;
+        let e_cy = self.export_button_rect.y + self.export_button_rect.height / 2.0;
+        // Arrow stem
+        quads.push(self.quad(
+            Rect {
+                x: e_cx - 1.5,
+                y: e_cy - 7.5,
+                width: 3.0,
+                height: 7.5,
+            },
+            exp_icon_color,
+            1.0,
+        ));
+        // Arrow head
+        quads.push(
+            Quad::new()
+                .at(e_cx - 5.5, e_cy - 1.5)
+                .size(11.0, 6.0)
+                .with_style(
+                    Style::new()
+                        .shape(Shape::triangle(TriangleDirection::Down))
+                        .background(Self::srgba(exp_icon_color)),
+                ),
+        );
+        // Base tray
+        quads.push(self.quad(
+            Rect {
+                x: e_cx - 7.0,
+                y: e_cy + 5.5,
+                width: 14.0,
+                height: 2.5,
+            },
+            exp_icon_color,
+            1.0,
+        ));
 
         quads
+    }
+
+    fn icon_color(&self, active: bool) -> [f32; 4] {
+        let mut c = self.config.text_color;
+        if !active {
+            c[3] *= 0.35;
+        }
+        c
+    }
+
+    fn srgba(color: [f32; 4]) -> Color {
+        Color::srgba(color[0], color[1], color[2], color[3])
     }
 
     fn quad(&self, rect: Rect, color: [f32; 4], radius: f32) -> Quad {
         Quad::new()
             .at(rect.x, rect.y)
             .size(rect.width, rect.height)
-            .color(Color::linear(color[0], color[1], color[2], color[3]))
+            .color(Self::srgba(color))
             .corner_radius(radius)
     }
 }
@@ -701,5 +837,98 @@ mod tests {
         let mut overlay = TimelineOverlay::new();
         overlay.config_mut().height = 64.0;
         assert_eq!(overlay.config().height, 64.0);
+    }
+
+    #[test]
+    fn play_pause_button_toggles_active_playback() {
+        let mut overlay = TimelineOverlay::new();
+        overlay.update_layout(800.0, 600.0);
+        overlay.set_visible(true);
+
+        let mut recorder = PhysicsRecorder::new();
+        recorder.register_1d("test", crate::Transition::SMOOTH);
+        recorder.set_test_frames(&[0, 500, 1000]);
+
+        let px = overlay.play_button_rect.x + 5.0;
+        let py = overlay.play_button_rect.y + 5.0;
+
+        // First click starts playback
+        assert_eq!(
+            overlay.handle_mouse_down(px, py, &mut recorder),
+            TimelineHit::PlayPause
+        );
+        assert!(recorder.is_playing());
+        assert!(recorder.is_playing_back());
+
+        // Second click pauses playback without leaving playback mode
+        overlay.handle_mouse_down(px, py, &mut recorder);
+        assert!(!recorder.is_playing());
+        assert!(recorder.is_playing_back());
+    }
+
+    #[test]
+    fn hit_test_covers_handle_overflow_and_bar_background() {
+        let mut overlay = TimelineOverlay::new();
+        overlay.update_layout(800.0, 600.0);
+        overlay.set_visible(true);
+
+        // Just above the 8px track (where the scrubber handle sticks out) still hits Track
+        let above_track = overlay.hit_test(
+            overlay.track_rect.x + overlay.track_rect.width * 0.5,
+            overlay.track_rect.y - 4.0,
+        );
+        assert!(matches!(above_track, TimelineHit::Track { .. }));
+
+        // Non-interactive time-label area on the bar returns Bar (consumes click)
+        let (lx, ly) = overlay.time_label_position();
+        assert_eq!(overlay.hit_test(lx + 10.0, ly + 4.0), TimelineHit::Bar);
+    }
+
+    #[test]
+    fn render_draws_pause_bars_while_playing_and_play_triangle_when_paused() {
+        let mut overlay = TimelineOverlay::new();
+        overlay.update_layout(800.0, 600.0);
+        overlay.set_visible(true);
+
+        let mut recorder = PhysicsRecorder::new();
+        recorder.register_1d("test", crate::Transition::SMOOTH);
+        recorder.set_test_frames(&[0, 1000]);
+        recorder.seek(500);
+
+        let paused_quads = overlay.render(&recorder);
+        let paused_polygons = paused_quads
+            .iter()
+            .filter(|q| matches!(q.style.shape, Shape::Polygon { .. }))
+            .count();
+        // Play triangle + Export down-arrow triangle
+        assert_eq!(paused_polygons, 2);
+
+        recorder.play();
+        let playing_quads = overlay.render(&recorder);
+        let playing_polygons = playing_quads
+            .iter()
+            .filter(|q| matches!(q.style.shape, Shape::Polygon { .. }))
+            .count();
+        // Pause uses two bars; only Export down-arrow triangle remains
+        assert_eq!(playing_polygons, 1);
+        assert_eq!(playing_quads.len(), paused_quads.len() + 1);
+    }
+
+    #[test]
+    fn empty_recorder_renders_without_progress_fill() {
+        let mut overlay = TimelineOverlay::new();
+        overlay.update_layout(800.0, 600.0);
+        overlay.set_visible(true);
+
+        let empty = PhysicsRecorder::new();
+        let empty_quads = overlay.render(&empty);
+
+        let mut recorded = PhysicsRecorder::new();
+        recorded.register_1d("test", crate::Transition::SMOOTH);
+        recorded.set_test_frames(&[0, 1000]);
+        let recorded_quads = overlay.render(&recorded);
+
+        // Recorded live state adds the progress fill bar quad
+        assert_eq!(recorded_quads.len(), empty_quads.len() + 1);
     }
 }
