@@ -292,17 +292,50 @@ fn create_benchmark_instances(
     instances
 }
 
-/// The instance path's shapes: the same grid, motion and colours as
-/// [`create_benchmark_instances`], written straight into [`QuadInstance`]s.
-/// Borders and shadows are materials and belong to the styled path, so this
-/// one carries what an instance carries on its own: position, size, colour,
-/// corner radius. Rounded rectangles only — a polygon needs the polygon
-/// buffer, which is again the compositor's side of the conversion.
+/// Pre-registered polygon IDs and vertex counts for the zero-copy `instances`
+/// path so all 6 shape modes work without per-frame polygon buffer writes.
+#[derive(Clone, Copy, Default)]
+struct PolygonIds {
+    tri_up: (u32, u8),
+    tri_down: (u32, u8),
+    tri_left: (u32, u8),
+    tri_right: (u32, u8),
+    hexagon: (u32, u8),
+    star: (u32, u8),
+    diamond: (u32, u8),
+}
+
+impl PolygonIds {
+    fn register(compositor: &mut Compositor) -> Self {
+        let Some(polygons) = compositor.polygons_mut() else {
+            return Self::default();
+        };
+        let add = |polygons: &mut lumina::backend::polygon_buffer::PolygonBuffer, shape: Shape| {
+            let vc = shape.vertex_count() as u8;
+            (polygons.add_shape(&shape), vc)
+        };
+        Self {
+            tri_up: add(polygons, Shape::triangle(TriangleDirection::Up)),
+            tri_down: add(polygons, Shape::triangle(TriangleDirection::Down)),
+            tri_left: add(polygons, Shape::triangle(TriangleDirection::Left)),
+            tri_right: add(polygons, Shape::triangle(TriangleDirection::Right)),
+            hexagon: add(polygons, Shape::hexagon()),
+            star: add(polygons, Shape::star(5, CLASSIC_STAR_RATIO)),
+            diamond: add(polygons, Shape::diamond()),
+        }
+    }
+}
+
+/// The instance path's shapes: the same grid, motion, colors, and shape modes
+/// as [`create_benchmark_instances`], written straight into [`QuadInstance`]s
+/// using pre-registered polygon IDs.
 fn create_benchmark_quad_instances(
     width: f32,
     height: f32,
     time: f32,
     count: usize,
+    mode: ShapeMode,
+    polygons: &PolygonIds,
 ) -> Vec<QuadInstance> {
     let mut instances = Vec::with_capacity(count);
     let cols = (count as f32).sqrt().ceil() as usize;
@@ -311,6 +344,13 @@ fn create_benchmark_quad_instances(
     let quad_width = (width - padding * 2.0) / cols as f32 - padding;
     let quad_height = (height - padding * 2.0) / rows as f32 - padding;
     let size = quad_width.min(quad_height).max(4.0);
+
+    let tris = [
+        polygons.tri_up,
+        polygons.tri_down,
+        polygons.tri_left,
+        polygons.tri_right,
+    ];
 
     for i in 0..count {
         let col = i % cols;
@@ -324,13 +364,51 @@ fn create_benchmark_quad_instances(
         let (r, g, b) = hsl_to_rgb(hue * 360.0, 0.8, 0.5);
         let radius = (size * 0.3) * ((i % 5) as f32 / 4.0);
 
-        instances.push(
-            QuadInstance::new()
-                .at(base_x + offset_x, base_y + offset_y)
-                .size(size, size)
-                .color(Color::srgba(r, g, b, 1.0))
-                .corner_radius(radius),
-        );
+        let base = QuadInstance::new()
+            .at(base_x + offset_x, base_y + offset_y)
+            .size(size, size)
+            .color(Color::srgba(r, g, b, 1.0));
+
+        let inst = match mode {
+            ShapeMode::RoundedRect => base.corner_radius(radius),
+            ShapeMode::Ellipse => base.with_shape_type(1),
+            ShapeMode::Triangle => {
+                let (id, vc) = tris[i % 4];
+                base.with_shape_type(2)
+                    .with_polygon(id)
+                    .with_vertex_count(vc)
+            }
+            ShapeMode::Hexagon => base
+                .with_shape_type(2)
+                .with_polygon(polygons.hexagon.0)
+                .with_vertex_count(polygons.hexagon.1),
+            ShapeMode::Star => base
+                .with_shape_type(2)
+                .with_polygon(polygons.star.0)
+                .with_vertex_count(polygons.star.1),
+            ShapeMode::Mixed => match i % 6 {
+                0 => base.corner_radius(radius),
+                1 => base.with_shape_type(1),
+                2 => base
+                    .with_shape_type(2)
+                    .with_polygon(polygons.tri_down.0)
+                    .with_vertex_count(polygons.tri_down.1),
+                3 => base
+                    .with_shape_type(2)
+                    .with_polygon(polygons.hexagon.0)
+                    .with_vertex_count(polygons.hexagon.1),
+                4 => base
+                    .with_shape_type(2)
+                    .with_polygon(polygons.star.0)
+                    .with_vertex_count(polygons.star.1),
+                _ => base
+                    .with_shape_type(2)
+                    .with_polygon(polygons.diamond.0)
+                    .with_vertex_count(polygons.diamond.1),
+            },
+        };
+
+        instances.push(inst);
     }
 
     instances
@@ -361,9 +439,10 @@ struct BenchmarkApp {
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
     compositor: Option<Compositor>,
-    start_time: Instant,
+    polygon_ids: PolygonIds,
+    anim_time: f32,
+    last_tick: Instant,
     frame_times: VecDeque<f64>,
-    last_frame: Instant,
     frame_count: u64,
     quad_count: usize,
     paused: bool,
@@ -378,15 +457,30 @@ impl BenchmarkApp {
             window: None,
             gpu: None,
             compositor: None,
-            start_time: Instant::now(),
+            polygon_ids: PolygonIds::default(),
+            anim_time: 0.0,
+            last_tick: Instant::now(),
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
-            last_frame: Instant::now(),
             frame_count: 0,
             quad_count,
             paused: false,
             shape_mode,
             path,
             consecutive_acquire_failures: 0,
+        }
+    }
+
+    fn update_window_title(&self) {
+        if let Some(window) = &self.window {
+            let paused_tag = if self.paused { " [PAUSED]" } else { "" };
+            window.set_title(&format!(
+                "Lumina Benchmark — {} {} ({}) | {:.0} FPS{} | Up/Down: Count | 1-6: Shape | Space: Pause | Q/Esc: Quit",
+                self.quad_count,
+                self.shape_mode.name(),
+                self.path.name(),
+                self.avg_fps(),
+                paused_tag,
+            ));
         }
     }
 
@@ -460,11 +554,12 @@ impl BenchmarkApp {
             return Ok(());
         };
 
-        let time = if self.paused {
-            0.0
-        } else {
-            self.start_time.elapsed().as_secs_f32()
-        };
+        let dt = frame_start.duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = frame_start;
+        if !self.paused {
+            self.anim_time += dt;
+        }
+        let time = self.anim_time;
 
         // Use compositor's logical size for layout (handles HiDPI automatically)
         let (width, height) = compositor.logical_size();
@@ -475,9 +570,14 @@ impl BenchmarkApp {
             Path::Instances => Vec::new(),
         };
         let instances = match self.path {
-            Path::Instances => {
-                create_benchmark_quad_instances(width, height, time, self.quad_count)
-            }
+            Path::Instances => create_benchmark_quad_instances(
+                width,
+                height,
+                time,
+                self.quad_count,
+                self.shape_mode,
+                &self.polygon_ids,
+            ),
             Path::Quads => Vec::new(),
         };
 
@@ -555,7 +655,10 @@ impl BenchmarkApp {
         self.frame_times.push_back(frame_time);
         self.frame_count += 1;
 
-        // Print stats every 120 frames
+        // Keep title bar live and print stats periodically
+        if self.frame_count.is_multiple_of(60) {
+            self.update_window_title();
+        }
         if self.frame_count.is_multiple_of(120) {
             println!(
                 "FPS: {:.1} | Frame: {:.2}ms (min: {:.2}ms, max: {:.2}ms) | Quads: {} | Shape: {} | Path: {}",
@@ -592,7 +695,7 @@ impl ApplicationHandler for BenchmarkApp {
 
         // Initialize compositor with HiDPI support, pre-warmed pipelines,
         // and large buffer capacity for benchmark (up to 100K quads)
-        let compositor = Compositor::builder()
+        let mut compositor = Compositor::builder()
             .size(size.width, size.height)
             .scale(scale_factor)
             .buffer_capacity(100_000)
@@ -603,11 +706,13 @@ impl ApplicationHandler for BenchmarkApp {
             )
             .expect("Failed to create compositor");
 
+        self.polygon_ids = PolygonIds::register(&mut compositor);
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.compositor = Some(compositor);
-        self.start_time = Instant::now();
-        self.last_frame = Instant::now();
+        self.anim_time = 0.0;
+        self.last_tick = Instant::now();
+        self.update_window_title();
 
         println!("Lumina Benchmark Started");
         println!("========================");
@@ -642,38 +747,47 @@ impl ApplicationHandler for BenchmarkApp {
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
                             self.paused = !self.paused;
+                            self.update_window_title();
                             println!("{}", if self.paused { "Paused" } else { "Resumed" });
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
                             self.quad_count = (self.quad_count + 1000).min(MAX_QUAD_COUNT);
+                            self.update_window_title();
                             println!("Quad count: {}", self.quad_count);
                         }
                         PhysicalKey::Code(KeyCode::ArrowDown) => {
                             self.quad_count = self.quad_count.saturating_sub(1000).max(100);
+                            self.update_window_title();
                             println!("Quad count: {}", self.quad_count);
                         }
                         PhysicalKey::Code(KeyCode::Digit1) => {
                             self.shape_mode = ShapeMode::RoundedRect;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         PhysicalKey::Code(KeyCode::Digit2) => {
                             self.shape_mode = ShapeMode::Ellipse;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         PhysicalKey::Code(KeyCode::Digit3) => {
                             self.shape_mode = ShapeMode::Triangle;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         PhysicalKey::Code(KeyCode::Digit4) => {
                             self.shape_mode = ShapeMode::Hexagon;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         PhysicalKey::Code(KeyCode::Digit5) => {
                             self.shape_mode = ShapeMode::Star;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         PhysicalKey::Code(KeyCode::Digit6) => {
                             self.shape_mode = ShapeMode::Mixed;
+                            self.update_window_title();
                             println!("Shape mode: {}", self.shape_mode.name());
                         }
                         _ => {}

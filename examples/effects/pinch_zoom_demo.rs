@@ -1,6 +1,6 @@
 //! Pinch-to-Zoom Demo
 //!
-//! Demonstrates Lumina's `MagnifyEvent` for trackpad pinch gestures. A colorful
+//! Demonstrates trackpad pinch-to-zoom via `WindowEvent::PinchGesture`. A colorful
 //! grid of nested squares responds to two-finger pinch with smooth scaling around
 //! the cursor position. The pattern makes zoom level immediately obvious.
 //!
@@ -21,6 +21,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 const WINDOW_WIDTH: u32 = 900;
 const WINDOW_HEIGHT: u32 = 700;
+const MIN_ZOOM: f32 = 0.05;
+const MAX_ZOOM: f32 = 30.0;
 
 // ============================================================================
 // Zoom State
@@ -57,7 +59,7 @@ impl ZoomState {
     /// Apply a magnification delta, zooming toward the cursor position.
     fn magnify(&mut self, delta: f32) {
         let old_scale = self.scale;
-        self.scale = (self.scale * (1.0 + delta)).clamp(0.05, 30.0);
+        self.scale = (self.scale * (1.0 + delta)).clamp(MIN_ZOOM, MAX_ZOOM);
         let ratio = self.scale / old_scale;
 
         // Adjust offset so the point under the cursor stays fixed.
@@ -219,8 +221,10 @@ fn generate_quads(
             .corner_radii([8.0; 4]),
     );
 
-    // Zoom bar indicator inside HUD
-    let bar_w = (hud_w - 16.0) * (zoom_pct.log2() / 30.0_f32.log2()).clamp(0.0, 1.0);
+    // Zoom bar normalized in log space across MIN_ZOOM..=MAX_ZOOM (5%..=3000%).
+    let zoom_t =
+        ((zoom.scale.ln() - MIN_ZOOM.ln()) / (MAX_ZOOM.ln() - MIN_ZOOM.ln())).clamp(0.0, 1.0);
+    let bar_w = (hud_w - 16.0) * zoom_t;
     let bar_color = if zoom_pct > 100.0 {
         Color::srgba(0.3, 0.85, 0.4, 0.8)
     } else {
@@ -287,6 +291,15 @@ fn generate_quads(
             .size(ch_size, ch_thick)
             .color(ch_color)
             .corner_radii([1.0; 4]),
+    );
+
+    #[cfg(feature = "text")]
+    quads.push(
+        Quad::new()
+            .at(16.0, viewport_h - 44.0)
+            .size(340.0, 28.0)
+            .color(Color::srgba(0.0, 0.0, 0.0, 0.65))
+            .corner_radii([6.0; 4]),
     );
 
     quads
@@ -413,6 +426,13 @@ impl App for PinchZoomApp {
                 .text(&fps_label)
                 .at(w - 60.0 - 16.0 + 4.0, 58.0)
                 .size(11.0)
+                .color(Color::WHITE.with_alpha(0.85))
+                .queue();
+            frame
+                .renderer
+                .text("Pinch: Zoom | Scroll: Pan | R: Reset | Q/Esc: Quit")
+                .at(26.0, h - 37.0)
+                .size(12.0)
                 .color(Color::WHITE.with_alpha(0.85))
                 .queue();
         }

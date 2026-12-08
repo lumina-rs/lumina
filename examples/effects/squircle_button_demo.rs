@@ -2,7 +2,7 @@
 //!
 //! Showcases a squircle button with real-time adjustable effects:
 //! - Squircle corner smoothing (standard to superellipse)
-//! - UV displacement effects (ConvexLens, ConcaveLens, Ripple, HeatHaze, Swirl)
+//! - UV displacement effects (ConvexLens, ConcaveLens, Ripple, HeatHaze, Swirl, EdgeBand)
 //! - Backdrop blur with vibrancy
 //! - Specular highlights with dynamic lighting
 //!
@@ -12,7 +12,7 @@
 //!   [/]         - Adjust corner smoothing +/- 0.05
 //!
 //!   **Displacement**
-//!   D           - Cycle displacement shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl)
+//!   D           - Cycle displacement shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl/EdgeBand)
 //!   Up/Down     - Adjust center displacement strength +/- 0.02
 //!   E/T         - Adjust edge refraction strength +/- 0.02
 //!   Left/Right  - Adjust IOR (index of refraction) +/- 0.1
@@ -30,7 +30,7 @@
 //!   **General**
 //!   Space       - Pause/resume animation
 //!   R           - Reset all settings to defaults
-//!   H           - Print help/controls
+//!   H           - Toggle on-screen help overlay (also prints controls)
 //!   Q/Escape    - Quit
 
 use std::collections::VecDeque;
@@ -63,6 +63,8 @@ const PREVIEW_SIZE: f32 = 70.0;
 const PREVIEW_GAP: f32 = 15.0;
 const PREVIEW_LABEL_GAP: f32 = 6.0;
 const PREVIEW_SECTION_GAP: f32 = 16.0;
+const STATUS_LINE_GAP: f32 = 4.0;
+const FOOTNOTE_LINE_HEIGHT: f32 = 14.3;
 const PAGE_PADDING: f32 = 30.0;
 
 // ============================================================================
@@ -276,21 +278,31 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
 }
 
 /// Build the main UI layout
-fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
+fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
     let button_material = settings.build_button_material();
 
-    // Settings text
-    let settings_text = format!(
-        "Smoothing: {:.2} ({})  |  Blur: {:.0}  |  Vibrancy: {:.1}  |  Specular: {}",
+    let paused_prefix = if paused { "PAUSED  |  " } else { "" };
+    let status_line_1 = format!(
+        "{paused_prefix}Smoothing: {:.2} ({})  |  Disp: {:.2}  |  Edge: {:.2}  |  IOR: {:.1}",
         settings.corner_smoothing,
         settings.corner_smoothing_name(),
+        settings.displacement_strength,
+        settings.displacement_edge_strength,
+        settings.displacement_ior,
+    );
+    let specular_state = if settings.specular_enabled {
+        "ON"
+    } else {
+        "OFF"
+    };
+    let status_line_2 = format!(
+        "Blur: {:.0}  |  Vibrancy: {:.1}  |  Brightness: {:+.2}  |  Specular: {} ({:.1})  |  Lighting: {}",
         settings.blur_radius,
         settings.vibrancy,
-        if settings.specular_enabled {
-            "ON"
-        } else {
-            "OFF"
-        }
+        settings.brightness,
+        specular_state,
+        settings.specular_intensity,
+        settings.lighting_mode_name(),
     );
 
     View::new()
@@ -314,9 +326,9 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                 )
                 .child(
                     View::new()
-                        .text("Click preview buttons below or use keyboard: D=cycle, Arrows=adjust, H=help")
+                        .text("Click a shape below or press: D: Cycle | Up/Down: Disp | E/T: Edge | Left/Right: IOR | Space: Pause | H: Help")
                         .text_tier(TextTier::Caption)
-                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.5)),
+                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.55)),
                 ),
         )
         // Main button section
@@ -363,15 +375,142 @@ fn build_ui(settings: &ButtonSettings, w: f32, h: f32) -> View {
                         .child(build_preview_button(DisplacementShape::ConcaveLens, "Concave", settings))
                         .child(build_preview_button(DisplacementShape::Ripple, "Ripple", settings))
                         .child(build_preview_button(DisplacementShape::HeatHaze, "Heat", settings))
-                        .child(build_preview_button(DisplacementShape::Swirl, "Swirl", settings)),
+                        .child(build_preview_button(DisplacementShape::Swirl, "Swirl", settings))
+                        .child(build_preview_button(DisplacementShape::EdgeBand, "EdgeBand", settings)),
                 )
                 .child(
                     View::new()
-                        .text(&settings_text)
-                        .text_tier(TextTier::Footnote)
-                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.4)),
+                        .with_style(|s| {
+                            s.column()
+                                .align(AlignItems::Center)
+                                .gap(Space::Px(STATUS_LINE_GAP))
+                        })
+                        .child(
+                            View::new()
+                                .text(&status_line_1)
+                                .text_tier(TextTier::Footnote)
+                                .text_color(if paused {
+                                    Color::srgba(1.0, 0.82, 0.35, 0.9)
+                                } else {
+                                    Color::srgba(1.0, 1.0, 1.0, 0.55)
+                                }),
+                        )
+                        .child(
+                            View::new()
+                                .text(&status_line_2)
+                                .text_tier(TextTier::Footnote)
+                                .text_color(Color::srgba(1.0, 1.0, 1.0, 0.45)),
+                        ),
                 ),
         )
+}
+
+/// Draw the centered controls modal above the backdrop layer.
+#[cfg(feature = "text")]
+fn push_help_overlay(quads: &mut Vec<Quad>, renderer: &mut Renderer, w: f32, h: f32) {
+    let card_w = 560.0;
+    let card_h = 510.0;
+    let card_x = (w - card_w) * 0.5;
+    let card_y = (h - card_h) * 0.5;
+
+    // Scrim and modal card sit above backdrop z (0.0) so they render sharp.
+    quads.push(
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(w, h)
+            .z(4.0)
+            .color(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+    );
+    quads.push(
+        Quad::new()
+            .at(card_x, card_y)
+            .size(card_w, card_h)
+            .z(5.0)
+            .color(Color::srgba(0.08, 0.09, 0.13, 0.96))
+            .corner_radius(16.0)
+            .border(1.5, Color::WHITE.with_alpha(0.22)),
+    );
+
+    let text_x = card_x + 24.0;
+    let mut y = card_y + 20.0;
+
+    renderer
+        .text("Controls — Press H to close")
+        .at(text_x, y)
+        .z(6.0)
+        .size(18.0)
+        .font_weight(700)
+        .color(Color::WHITE)
+        .queue();
+    y += 32.0;
+
+    let sections: &[(&str, &[&str])] = &[
+        (
+            "Corner Smoothing",
+            &[
+                "1 / 2 / 3       Standard (0.0) / Squircle (0.6) / Superellipse (1.0)",
+                "[ / ]           Adjust corner smoothing +/- 0.05",
+            ],
+        ),
+        (
+            "Displacement",
+            &[
+                "D / Click       Cycle or pick shape (incl. EdgeBand)",
+                "Up / Down       Center displacement strength +/- 0.02",
+                "E / T           Edge refraction strength +/- 0.02",
+                "Left / Right    Index of refraction (IOR) +/- 0.1",
+            ],
+        ),
+        (
+            "Backdrop Blur & Vibrancy",
+            &[
+                "B / N           Blur radius +/- 2.0",
+                "V / C           Vibrancy +/- 0.1",
+                "I / K           Brightness +/- 0.05",
+            ],
+        ),
+        (
+            "Specular & Lighting",
+            &[
+                "S               Toggle specular highlights",
+                "L               Cycle lighting mode (Static / Cursor / Animated)",
+                "+ / -           Specular intensity +/- 0.1",
+            ],
+        ),
+        (
+            "General",
+            &[
+                "Space           Pause / resume animation",
+                "R               Reset all settings to defaults",
+                "H               Toggle this help overlay",
+                "Q / Escape      Quit",
+            ],
+        ),
+    ];
+
+    for &(heading, rows) in sections {
+        renderer
+            .text(heading)
+            .at(text_x, y)
+            .z(6.0)
+            .size(13.0)
+            .font_weight(700)
+            .color(Color::srgba(0.5, 0.85, 1.0, 1.0))
+            .queue();
+        y += 20.0;
+
+        for &row in rows {
+            renderer
+                .text(row)
+                .at(text_x + 8.0, y)
+                .z(6.0)
+                .size(12.5)
+                .color(Color::WHITE.with_alpha(0.88))
+                .queue();
+            y += 18.0;
+        }
+        y += 8.0;
+    }
 }
 
 /// Build animated background quads
@@ -452,6 +591,8 @@ struct SquircleApp {
     frame_times: VecDeque<f64>,
     frame_count: u64,
     paused: bool,
+    #[cfg(feature = "text")]
+    show_help: bool,
     cursor_pos: (f32, f32),
     // Preview button bounds for click detection: [(x, y, w, h, shape), ...]
     preview_bounds: Vec<(f32, f32, f32, f32, DisplacementShape)>,
@@ -465,6 +606,8 @@ impl SquircleApp {
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             paused: false,
+            #[cfg(feature = "text")]
+            show_help: false,
             cursor_pos: (0.0, 0.0),
             preview_bounds: Vec::new(),
         }
@@ -547,9 +690,12 @@ impl SquircleApp {
         println!("  [/]       - Adjust smoothing +/- 0.05");
         println!();
         println!("Displacement:");
-        println!("  D         - Cycle shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl)");
-        println!("  Up/Down   - Adjust strength +/- 0.02");
-        println!("  Left/Right- Adjust IOR +/- 0.1");
+        println!(
+            "  D          - Cycle shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl/EdgeBand)"
+        );
+        println!("  Up/Down    - Adjust center displacement strength +/- 0.02");
+        println!("  E/T        - Adjust edge refraction strength +/- 0.02");
+        println!("  Left/Right - Adjust IOR +/- 0.1");
         println!();
         println!("Backdrop Blur:");
         println!("  B/N       - Blur radius +/- 2.0");
@@ -564,7 +710,7 @@ impl SquircleApp {
         println!("General:");
         println!("  Space     - Pause/resume");
         println!("  R         - Reset to defaults");
-        println!("  H         - Show this help");
+        println!("  H         - Toggle on-screen help overlay");
         println!("  Q/Escape  - Quit");
         println!("================\n");
     }
@@ -582,19 +728,20 @@ impl SquircleApp {
             DisplacementShape::Ripple,
             DisplacementShape::HeatHaze,
             DisplacementShape::Swirl,
+            DisplacementShape::EdgeBand,
         ];
 
-        let total_width = 6.0 * PREVIEW_SIZE + 5.0 * PREVIEW_GAP;
+        let count = shapes.len() as f32;
+        let total_width = count * PREVIEW_SIZE + (count - 1.0) * PREVIEW_GAP;
         let start_x = (w - total_width) / 2.0;
-        // Position is approximate - in a real app we'd get this from the ViewTree layout
-        // bottom padding - settings text - gap - preview size - gap - label
-        let y =
-            h - PAGE_PADDING - 11.0 - PREVIEW_SECTION_GAP - PREVIEW_SIZE - PREVIEW_LABEL_GAP - 11.0;
+        let status_block_h = 2.0 * FOOTNOTE_LINE_HEIGHT + STATUS_LINE_GAP;
+        let item_h = PREVIEW_SIZE + PREVIEW_LABEL_GAP + FOOTNOTE_LINE_HEIGHT;
+        let y = h - PAGE_PADDING - status_block_h - PREVIEW_SECTION_GAP - item_h;
 
         for (i, shape) in shapes.iter().enumerate() {
             let x = start_x + i as f32 * (PREVIEW_SIZE + PREVIEW_GAP);
             self.preview_bounds
-                .push((x, y, PREVIEW_SIZE, PREVIEW_SIZE, *shape));
+                .push((x, y, PREVIEW_SIZE, item_h, *shape));
         }
     }
 }
@@ -650,6 +797,10 @@ impl App for SquircleApp {
                         );
                     }
                     PhysicalKey::Code(KeyCode::KeyH) => {
+                        #[cfg(feature = "text")]
+                        {
+                            self.show_help = !self.show_help;
+                        }
                         Self::print_help();
                     }
                     PhysicalKey::Code(KeyCode::KeyR) => {
@@ -816,7 +967,7 @@ impl App for SquircleApp {
         let background_quads = build_background_quads(w, h, time);
 
         // Build UI with ViewTree
-        let ui = build_ui(&self.settings, w, h);
+        let ui = build_ui(&self.settings, self.paused, w, h);
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
         let renderer = &mut *frame.renderer;
@@ -848,6 +999,11 @@ impl App for SquircleApp {
         // Combine background and UI quads
         let mut all_quads = background_quads;
         all_quads.extend(ui_quads);
+
+        #[cfg(feature = "text")]
+        if self.show_help {
+            push_help_overlay(&mut all_quads, renderer, w, h);
+        }
 
         // Render frame
         let clear_color = wgpu::Color {

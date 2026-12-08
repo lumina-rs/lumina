@@ -15,19 +15,21 @@
 //!
 //! Controls:
 //! - **Mouse**: Move cursor to see dynamic lighting response
-//! - **1-6**: Switch between material presets
-//! - **Space**: Toggle animation
+//! - **1-6 / Up/Down / Click**: Switch between material presets
+//! - **Space**: Pause/resume background animation
 //! - **Q/Escape**: Quit
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
+#[cfg(feature = "text")]
+use lumina::RenderLayer;
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{ColorScheme, CursorPosition, GlassVariant, Material, Quad};
 
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 const WINDOW_WIDTH: u32 = 1200;
@@ -97,6 +99,7 @@ struct OpticalMaterialsApp {
     selected_preset: usize,
     presets: Vec<PresetInfo>,
     animating: bool,
+    anim_time: f64,
     // Material IDs for selected versions (with border highlight)
     selected_material_ids: Vec<u32>,
 }
@@ -110,8 +113,29 @@ impl OpticalMaterialsApp {
             selected_preset: 0,
             presets: create_presets(),
             animating: true,
+            anim_time: 0.0,
             selected_material_ids: Vec::new(),
         }
+    }
+
+    fn preset_card_rect(index: usize) -> (f32, f32, f32, f32) {
+        let start_x = 660.0;
+        let start_y = 70.0;
+        let card_width = 360.0;
+        let card_height = 96.0;
+        let spacing = 12.0;
+        let y = start_y + (index as f32) * (card_height + spacing);
+        (start_x, y, card_width, card_height)
+    }
+
+    fn hit_test_preset(&self, x: f32, y: f32) -> Option<usize> {
+        for i in 0..self.presets.len() {
+            let (cx, cy, cw, ch) = Self::preset_card_rect(i);
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                return Some(i);
+            }
+        }
+        None
     }
 
     fn calculate_fps(&self) -> f64 {
@@ -126,8 +150,8 @@ impl OpticalMaterialsApp {
     fn create_background_quads(&self, width: f32, height: f32, time: f64) -> Vec<Quad> {
         let mut quads = Vec::new();
 
-        // Animated background with colorful shapes
-        let base_hue = if self.animating { time * 0.1 } else { 0.0 };
+        // Animated background driven by accumulated anim_time so pausing freezes smoothly in place.
+        let base_hue = time * 0.1;
 
         for i in 0..12 {
             let angle = f64::from(i) / 12.0 * std::f64::consts::TAU + base_hue;
@@ -173,8 +197,8 @@ impl OpticalMaterialsApp {
         let preset = &self.presets[self.selected_preset];
 
         Quad::new()
-            .at(100.0, 150.0)
-            .size(500.0, 400.0)
+            .at(80.0, 120.0)
+            .size(520.0, 480.0)
             .corner_radii([24.0; 4])
             .color(preset.fill_color)
             .material(preset.material_id)
@@ -182,14 +206,9 @@ impl OpticalMaterialsApp {
 
     fn create_small_samples(&self) -> Vec<Quad> {
         let mut quads = Vec::new();
-        let start_x = 650.0;
-        let start_y = 150.0;
-        let card_width = 240.0;
-        let card_height = 100.0;
-        let spacing = 10.0;
 
         for (i, preset) in self.presets.iter().enumerate() {
-            let y = start_y + (i as f32) * (card_height + spacing);
+            let (start_x, y, card_width, card_height) = Self::preset_card_rect(i);
             let is_selected = i == self.selected_preset;
 
             let base_color = if is_selected {
@@ -257,10 +276,10 @@ impl App for OpticalMaterialsApp {
         Ok(())
     }
 
-    // The background shapes drift continuously, so redraw every visible
-    // frame; occlusion still stops rendering while the window is hidden.
+    // Animate continuously while unpaused; idle when paused (cursor movement
+    // and clicks still trigger redraws via AppLoop).
     fn is_animating(&self) -> bool {
-        true
+        self.animating
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -294,7 +313,17 @@ impl App for OpticalMaterialsApp {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_pos = (position.x as f32, position.y as f32);
+                self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
+            }
+
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(idx) = self.hit_test_preset(self.cursor_pos.0, self.cursor_pos.1) {
+                    self.selected_preset = idx;
+                }
             }
 
             _ => {}
@@ -304,13 +333,107 @@ impl App for OpticalMaterialsApp {
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         let frame_start = Instant::now();
 
-        let time = frame.time;
+        if self.animating {
+            self.anim_time += f64::from(frame.dt);
+        }
+        let time = self.anim_time;
         let (width, height) = (frame.width, frame.height);
 
         // Build all quads first (immutable borrows of self)
         let mut quads = self.create_background_quads(width, height, time);
         quads.push(self.create_main_panel_quad());
         quads.extend(self.create_small_samples());
+
+        #[cfg(feature = "text")]
+        {
+            let selected = &self.presets[self.selected_preset];
+
+            // Legible dark label pill on main showcase panel
+            quads.push(
+                Quad::new()
+                    .at(100.0, 140.0)
+                    .size(310.0, 56.0)
+                    .color(Color::srgba(0.05, 0.07, 0.12, 0.78))
+                    .corner_radius(10.0)
+                    .layer(RenderLayer::Overlay),
+            );
+            frame
+                .renderer
+                .text(selected.name)
+                .at(116.0, 149.0)
+                .size(18.0)
+                .color(Color::WHITE)
+                .layer(RenderLayer::Overlay)
+                .queue();
+            frame
+                .renderer
+                .text("Move cursor across surface for dynamic lighting")
+                .at(116.0, 173.0)
+                .size(12.0)
+                .color(Color::srgba(0.78, 0.84, 0.94, 0.9))
+                .layer(RenderLayer::Overlay)
+                .queue();
+
+            // Labels on all 6 preset cards
+            for (i, preset) in self.presets.iter().enumerate() {
+                let (cx, cy, cw, ch) = Self::preset_card_rect(i);
+                let is_selected = i == self.selected_preset;
+                quads.push(
+                    Quad::new()
+                        .at(cx + 12.0, cy + ch - 36.0)
+                        .size(cw - 24.0, 26.0)
+                        .color(Color::srgba(0.04, 0.06, 0.10, 0.75))
+                        .corner_radius(6.0)
+                        .layer(RenderLayer::Overlay),
+                );
+                let label = if is_selected {
+                    format!("{}. {}  (active)", i + 1, preset.name)
+                } else {
+                    format!("{}. {}", i + 1, preset.name)
+                };
+                frame
+                    .renderer
+                    .text(&label)
+                    .at(cx + 22.0, cy + ch - 30.0)
+                    .size(13.0)
+                    .color(if is_selected {
+                        Color::srgb(0.55, 0.9, 1.0)
+                    } else {
+                        Color::WHITE
+                    })
+                    .layer(RenderLayer::Overlay)
+                    .queue();
+            }
+
+            // Bottom HUD controls bar
+            let hud_h = 38.0;
+            let hud_y = (height - hud_h - 16.0).max(16.0);
+            quads.push(
+                Quad::new()
+                    .at(80.0, hud_y)
+                    .size((width - 160.0).max(400.0), hud_h)
+                    .color(Color::srgba(0.05, 0.07, 0.12, 0.84))
+                    .corner_radius(8.0)
+                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.14))
+                    .layer(RenderLayer::Overlay),
+            );
+            let hud_text = format!(
+                "1-6 / Up/Down / Click: Preset | Mouse: Light | Space: {} | Q/Esc: Quit",
+                if self.animating {
+                    "Pause"
+                } else {
+                    "Resume (Paused)"
+                }
+            );
+            frame
+                .renderer
+                .text(&hud_text)
+                .at(96.0, hud_y + 11.0)
+                .size(13.0)
+                .color(Color::srgba(0.86, 0.90, 0.98, 0.95))
+                .layer(RenderLayer::Overlay)
+                .queue();
+        }
 
         // Cursor position for dynamic lighting
         let cursor = CursorPosition::at(self.cursor_pos.0, self.cursor_pos.1);
@@ -392,9 +515,9 @@ fn main() {
     println!();
     println!("Controls:");
     println!("  Mouse      - Move cursor to see lighting response");
-    println!("  1-6        - Select material preset");
+    println!("  1-6/Click  - Select material preset");
     println!("  Up/Down    - Navigate presets");
-    println!("  Space      - Toggle background animation");
+    println!("  Space      - Pause/resume background animation");
     println!("  Q/Escape   - Quit");
     println!();
 

@@ -107,6 +107,8 @@ struct App {
     /// Occlusion-aware pacer; created once the window exists so its clock
     /// starts at reveal, not at process launch.
     pacer: Option<FramePacer>,
+    last_frame_time: Option<f64>,
+    frame_time_ms: f64,
 }
 
 impl App {
@@ -116,6 +118,8 @@ impl App {
             gpu: None,
             compositor: None,
             pacer: None,
+            last_frame_time: None,
+            frame_time_ms: 0.0,
         }
     }
 
@@ -162,6 +166,18 @@ impl App {
         // after a successful acquire, so a skipped frame never leaves stale
         // glyphs queued for the next one.
         let output = acquired?;
+
+        let dt_ms = match self.last_frame_time.replace(time) {
+            Some(prev) => ((time - prev) * 1000.0).max(0.0),
+            None => 0.0,
+        };
+        if dt_ms > 0.0 && dt_ms < 250.0 {
+            self.frame_time_ms = if self.frame_time_ms == 0.0 {
+                dt_ms
+            } else {
+                self.frame_time_ms * 0.9 + dt_ms * 0.1
+            };
+        }
 
         let Some(ref mut compositor) = self.compositor else {
             return Ok(());
@@ -316,12 +332,14 @@ impl App {
             .font_weight(900)
             .queue();
 
-        // Font style comparison
+        // Font style comparison (right column bounded by panel's inner right edge)
+        let right_col_width = (width - 480.0 - 80.0).max(100.0);
+
         compositor
             .text("Normal style")
             .at(480.0, 590.0)
             .size(20.0)
-            .max_width(text_width)
+            .max_width(right_col_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .queue();
 
@@ -329,7 +347,7 @@ impl App {
             .text("Italic style — true italic typeface")
             .at(480.0, 620.0)
             .size(20.0)
-            .max_width(text_width)
+            .max_width(right_col_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_style(lumina::FontStyle::Italic)
             .queue();
@@ -338,7 +356,7 @@ impl App {
             .text("Oblique style — slanted variant")
             .at(480.0, 650.0)
             .size(20.0)
-            .max_width(text_width)
+            .max_width(right_col_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_style(lumina::FontStyle::Oblique)
             .queue();
@@ -347,18 +365,18 @@ impl App {
             .text("Bold + Italic combined")
             .at(480.0, 680.0)
             .size(20.0)
-            .max_width(text_width)
+            .max_width(right_col_width)
             .color(Color::srgba(0.85, 0.95, 0.9, 1.0))
             .font_weight(700)
             .font_style(lumina::FontStyle::Italic)
             .queue();
 
-        // Animated text
+        // Animated frame-time readout and controls hint
         let animated_hue = (time * 0.5).sin() as f32 * 0.5 + 0.5;
         let animated_color = hsv_to_rgb(animated_hue, 0.7, 1.0);
 
         compositor
-            .text(&format!("Frame time: {:.1}ms", time * 1000.0 % 1000.0))
+            .text(&format!("Frame time: {:.1}ms", self.frame_time_ms))
             .at(80.0, height - 80.0)
             .size(16.0)
             .color(Color::srgba(
@@ -367,6 +385,13 @@ impl App {
                 animated_color.2,
                 1.0,
             ))
+            .queue();
+
+        compositor
+            .text("Q/Esc: Quit")
+            .at(width - 175.0, height - 80.0)
+            .size(14.0)
+            .color(Color::srgba(0.6, 0.6, 0.7, 1.0))
             .queue();
 
         let view = output
@@ -427,7 +452,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let window_attrs = WindowAttributes::default()
             .with_title("Lumina Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 1050));
+            .with_inner_size(winit::dpi::LogicalSize::new(900, 880));
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
         let size = window.inner_size();

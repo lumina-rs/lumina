@@ -17,13 +17,15 @@
 //! Controls:
 //! - Space: Toggle blur on/off
 //! - Up/Down: Adjust blur strength
-//! - F12: Toggle visual inspector (shows layout bounds, padding, margin)
+//! - F12: Toggle visual inspector (requires `--features devtools`)
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use lumina::Quad;
+#[cfg(feature = "text")]
+use lumina::RenderLayer;
 use lumina::Renderer;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
@@ -47,8 +49,6 @@ struct BackdropApp {
     /// ViewTree is the single source of truth for foreground panel layout.
     /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
-    #[allow(dead_code)]
-    mouse_pos: (f32, f32),
 }
 
 impl BackdropApp {
@@ -59,7 +59,6 @@ impl BackdropApp {
             blur_radius: 16.0,
             blur_enabled: true,
             view_tree: None,
-            mouse_pos: (0.0, 0.0),
         }
     }
 
@@ -197,16 +196,25 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
         .label("Central Panel")
         .children(inner_views);
 
-    // Status indicator - absolutely positioned
+    // Status indicator - absolutely positioned, reflects blur_enabled state
+    let blur_on = blur_radius > 0.0;
     let status_indicator = View::new()
         .with_style(|mut s| {
             s.position = Position::Absolute;
             s.inset_top = Dimension::Px(20.0);
             s.inset_right = Dimension::Px(20.0);
-            s.width = Dimension::Px(100.0);
+            s.width = Dimension::Px(136.0);
             s.height = Dimension::Px(40.0);
-            s.background = Color::srgba(0.2, 0.8, 0.4, 0.9);
-            let bc = Color::srgba(0.4, 1.0, 0.6, 1.0);
+            s.background = if blur_on {
+                Color::srgba(0.2, 0.8, 0.4, 0.9)
+            } else {
+                Color::srgba(0.6, 0.25, 0.28, 0.9)
+            };
+            let bc = if blur_on {
+                Color::srgba(0.4, 1.0, 0.6, 1.0)
+            } else {
+                Color::srgba(0.9, 0.45, 0.48, 1.0)
+            };
             s.border_top = Some((2.0, bc));
             s.border_right = Some((2.0, bc));
             s.border_bottom = Some((2.0, bc));
@@ -316,10 +324,6 @@ impl App for BackdropApp {
                     _ => {}
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = cx.renderer.to_logical(position.x as f32, position.y as f32);
-                self.mouse_pos = (x, y);
-            }
             WindowEvent::Resized(_) => {
                 self.rebuild_view_tree(cx.renderer);
             }
@@ -347,7 +351,54 @@ impl App for BackdropApp {
 
         // Combine background and foreground — auto-backdrop detection sees
         // the backdrop flag on foreground quads and applies blur.
-        let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
+        let mut all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
+
+        #[cfg(feature = "text")]
+        {
+            // Status badge label (top-right)
+            let badge_label = if self.blur_enabled {
+                format!("Blur: {:.0}px", self.blur_radius)
+            } else {
+                "Blur: OFF".to_string()
+            };
+            frame
+                .renderer
+                .text(&badge_label)
+                .at(width - 140.0, 31.0)
+                .size(14.0)
+                .color(Color::WHITE)
+                .layer(RenderLayer::Overlay)
+                .queue();
+
+            // Bottom HUD bar with current state and controls
+            let hud_w = (width - 40.0).min(760.0);
+            let hud_h = 40.0;
+            let hud_x = (width - hud_w) / 2.0;
+            let hud_y = (height - hud_h - 20.0).max(20.0);
+            all_quads.push(
+                Quad::new()
+                    .at(hud_x, hud_y)
+                    .size(hud_w, hud_h)
+                    .color(Color::srgba(0.06, 0.08, 0.12, 0.84))
+                    .corner_radius(10.0)
+                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.16))
+                    .layer(RenderLayer::Overlay),
+            );
+            let hud_line = format!(
+                "Blur: {} ({:.0}px)  |  Space: Blur | Up/Down: Radius | F12: Inspector (devtools) | Q/Esc: Quit",
+                if self.blur_enabled { "ON" } else { "OFF" },
+                self.blur_radius,
+            );
+            frame
+                .renderer
+                .text(&hud_line)
+                .at(hud_x + 16.0, hud_y + 12.0)
+                .size(12.5)
+                .color(Color::srgba(0.9, 0.94, 1.0, 0.95))
+                .layer(RenderLayer::Overlay)
+                .queue();
+        }
 
         let clear_color = wgpu::Color {
             r: 0.05,

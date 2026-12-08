@@ -629,7 +629,7 @@ path = "examples/effects/clip_shape_demo.rs"
 [[example]]
 name = "hdr_demo"
 path = "examples/effects/hdr_demo.rs"
-required-features = ["hdr"]
+required-features = ["hdr", "text"]
 
 # --- Testing ---
 [[example]]

@@ -244,20 +244,24 @@ fn build_animated_ring(theme: &Theme, time: f64) -> View {
         )
 }
 
-fn bloom_status(bloom: Option<&BloomConfig>) -> String {
-    match bloom {
-        Some(b) => format!(
+fn bloom_status(enabled: bool, tuning: &BloomConfig) -> String {
+    if enabled {
+        format!(
             "Bloom: {:.2} above {:.2} [B, Left/Right, PgUp/PgDn]",
-            b.intensity, b.threshold
-        ),
-        None => "Bloom: off [B]".to_string(),
+            tuning.intensity, tuning.threshold
+        )
+    } else {
+        format!(
+            "Bloom: off [B] ({:.2} above {:.2})",
+            tuning.intensity, tuning.threshold
+        )
     }
 }
 
 fn build_ui(
     theme: &Theme,
     config: &HdrConfig,
-    bloom: Option<&BloomConfig>,
+    (bloom_enabled, bloom_tuning): (bool, &BloomConfig),
     supports_hdr: bool,
     surface_format: &str,
     (width, height): (f32, f32),
@@ -369,9 +373,13 @@ fn build_ui(
                 )
                 .child(
                     View::new()
-                        .text(bloom_status(bloom))
+                        .text(bloom_status(bloom_enabled, bloom_tuning))
                         .text_tier(TextTier::Caption)
-                        .text_color(theme.accent),
+                        .text_color(if bloom_enabled {
+                            theme.accent
+                        } else {
+                            theme.text_dim
+                        }),
                 )
                 .child(
                     View::new()
@@ -432,7 +440,7 @@ impl HdrApp {
             "  Operator: {}  |  Exposure: {:+.2} EV  |  {}",
             operator_name(self.hdr_config.operator),
             self.hdr_config.exposure_ev,
-            bloom_status(self.bloom.as_ref()),
+            bloom_status(self.bloom.is_some(), &self.bloom_tuning),
         );
     }
 
@@ -549,7 +557,7 @@ impl App for HdrApp {
         let ui = build_ui(
             &theme,
             &self.hdr_config,
-            self.bloom.as_ref(),
+            (self.bloom.is_some(), &self.bloom_tuning),
             self.supports_hdr,
             &self.surface_format_name,
             (w, h),

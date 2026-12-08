@@ -3,13 +3,14 @@
 //! Demonstrates Lumina's internal view-to-view drag and drop system.
 //!
 //! - **Drag sources**: Colored cards on the left that can be dragged
-//! - **Drop targets**: Slots on the right that accept drops with visual feedback
-//! - **Type safety**: Each slot only accepts specific item types
+//! - **Drop targets**: Slots on the right that accept `ColorCard` payloads via `accepts::<ColorCard>()`
+//! - **Type-checked payloads**: Drop targets validate payloads using `DragData` type matching
 //! - **Visual feedback**: Drop targets highlight when a valid drag hovers over them
 //! - **Escape to cancel**: Press Escape during a drag to cancel it
 //!
 //! Controls:
 //! - Mouse drag: Drag colored cards from left to right slots
+//! - R / Reset button: Clear all filled slots
 //! - Escape: Cancel active drag
 //! - Q: Quit
 
@@ -31,7 +32,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 // ============================================================================
 
 /// A color card that can be dragged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct ColorCard {
     name: &'static str,
     color: Color,
@@ -64,15 +65,15 @@ fn make_drag_card(card: &ColorCard) -> View {
     let name = card.name;
     View::new()
         .key(format!("card-{}", card.name))
-        .draggable(DragData::new(card.clone()))
+        .draggable(DragData::new(*card))
         .on_drag_start(move |_data| {
             println!("[drag] Started dragging: {name}");
             EventResult::Consume
         })
         .style(
             Style::new()
-                .width(120.0)
-                .height(80.0)
+                .width(130.0)
+                .height(64.0)
                 .background(card.color)
                 .corner_radius(Radius::Xl)
                 .shadow(6.0, Color::BLACK.with_alpha(0.4), [0.0, 3.0])
@@ -97,11 +98,11 @@ fn make_drag_card(card: &ColorCard) -> View {
         )
 }
 
-fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
-    let fill_color = filled.get();
+fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<ColorCard>>>) -> View {
+    let filled_card = filled.get();
 
-    let (bg, label) = if let Some(color) = fill_color {
-        (color, "Filled!")
+    let (bg, label) = if let Some(card) = filled_card {
+        (card.color, card.name)
     } else {
         (SLOT_BG, "Drop here")
     };
@@ -127,7 +128,7 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
         .on_drop(move |data, _x, _y| {
             if let Some(card) = data.get::<ColorCard>() {
                 println!("[drag] Dropped {} into slot {index}", card.name);
-                filled.set(Some(card.color));
+                filled.set(Some(*card));
             }
             EventResult::Consume
         })
@@ -139,8 +140,8 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
         )
         .style(
             Style::new()
-                .width(120.0)
-                .height(80.0)
+                .width(130.0)
+                .height(64.0)
                 .background(bg)
                 .corner_radius(Radius::Xl)
                 .border(1.0, SLOT_BORDER)
@@ -151,11 +152,15 @@ fn make_drop_slot(index: usize, filled: &Rc<Cell<Option<Color>>>) -> View {
             View::new()
                 .text(label)
                 .text_tier(TextTier::Callout)
-                .text_color(if fill_color.is_some() { TEXT } else { TEXT_DIM }),
+                .text_color(if filled_card.is_some() {
+                    TEXT
+                } else {
+                    TEXT_DIM
+                }),
         )
 }
 
-fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View {
+fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<ColorCard>>>]) -> View {
     let cards = [
         ColorCard {
             name: "Red",
@@ -183,7 +188,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .style(
             Style::new()
                 .column()
-                .gap(Space::Lg)
+                .gap(Space::Md)
                 .padding(Space::Lg)
                 .background(CARD_BG)
                 .corner_radius(Radius::Px(16.0)),
@@ -200,7 +205,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         .style(
             Style::new()
                 .column()
-                .gap(Space::Lg)
+                .gap(Space::Md)
                 .padding(Space::Lg)
                 .background(CARD_BG)
                 .corner_radius(Radius::Px(16.0)),
@@ -213,6 +218,35 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
         )
         .children(slots.iter().enumerate().map(|(i, s)| make_drop_slot(i, s)));
 
+    let slots_for_reset: Vec<_> = slots.to_vec();
+    let reset_button = View::new()
+        .key("reset-slots")
+        .on_click(move || {
+            for slot in &slots_for_reset {
+                slot.set(None);
+            }
+            println!("[drag] Reset all slots");
+        })
+        .style(
+            Style::new()
+                .background(CARD_BG)
+                .padding_vh(Space::Sm, Space::Lg)
+                .corner_radius(Radius::Lg)
+                .border(1.0, SLOT_BORDER)
+                .cursor(CursorStyle::Pointer),
+        )
+        .hover_style(
+            StyleOverride::new()
+                .background(Color::hex(0x282838))
+                .border_color(DROP_HIGHLIGHT),
+        )
+        .child(
+            View::new()
+                .text("Reset Slots (R)")
+                .text_tier(TextTier::Control)
+                .text_color(TEXT),
+        );
+
     View::new()
         .style(
             Style::new()
@@ -222,8 +256,8 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(Space::Xl)
-                .padding(Space::Xxl),
+                .gap(Space::Md)
+                .padding(Space::Lg),
         )
         .children([
             // Title
@@ -232,7 +266,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
                 .text_tier(TextTier::Title)
                 .text_color(TEXT),
             View::new()
-                .text("Drag colored cards into the slots")
+                .text("Drag cards to slots | R: Reset | Esc: Cancel drag | Q: Quit")
                 .text_tier(TextTier::Caption)
                 .text_color(TEXT_DIM),
             // Content row
@@ -244,6 +278,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
                         .align(AlignItems::Start),
                 )
                 .children([source_column, target_column]),
+            reset_button,
         ])
 }
 
@@ -253,7 +288,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<Color>>>]) -> View 
 
 struct DragApp {
     view_tree: Option<ViewTree>,
-    slots: Vec<Rc<Cell<Option<Color>>>>,
+    slots: Vec<Rc<Cell<Option<ColorCard>>>>,
 }
 
 impl DragApp {
@@ -262,6 +297,13 @@ impl DragApp {
             view_tree: None,
             slots: (0..5).map(|_| Rc::new(Cell::new(None))).collect(),
         }
+    }
+
+    fn reset_slots(&self) {
+        for slot in &self.slots {
+            slot.set(None);
+        }
+        println!("[drag] Reset all slots");
     }
 
     fn rebuild_ui(&mut self, width: f32, height: f32) {
@@ -287,8 +329,7 @@ impl App for DragApp {
         self.rebuild_ui(w, h);
 
         println!("Lumina - Drag & Drop Demo");
-        println!("Drag colored cards from left to right slots.");
-        println!("Press Escape to cancel a drag, Q to quit.");
+        println!("Drag cards to slots | R: Reset | Esc: Cancel drag | Q: Quit");
         Ok(())
     }
 
@@ -304,13 +345,16 @@ impl App for DragApp {
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
-        // Q quits; Escape is left to the ViewTree, which uses it to cancel an
-        // active drag.
+        // Q quits and R resets filled slots; Escape is left to the ViewTree,
+        // which uses it to cancel an active drag.
         if let WindowEvent::KeyboardInput { event: key, .. } = event
             && key.state.is_pressed()
-            && let PhysicalKey::Code(KeyCode::KeyQ) = key.physical_key
         {
-            cx.exit();
+            match key.physical_key {
+                PhysicalKey::Code(KeyCode::KeyQ) => cx.exit(),
+                PhysicalKey::Code(KeyCode::KeyR) => self.reset_slots(),
+                _ => {}
+            }
         }
 
         // Every event goes to the ViewTree (drag, hover, keyboard); the
@@ -348,7 +392,7 @@ impl App for DragApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Drag & Drop Demo")
-        .size(700, 550)
+        .size(760, 680)
         .run(DragApp::new())
         .expect("event loop failed");
 }

@@ -283,7 +283,10 @@ impl LifeApp {
 impl App for LifeApp {
     fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} — Game of Life & friends", lumina::VERSION);
-        println!("1-6 worlds · Space pause · R reseed · drag to paint · Q to quit");
+        println!(
+            "1-6 worlds · Space pause · S step · R reseed · C clear · B boundary · \
+             Up/Down speed · left-drag paint · right-drag erase · E electron (Wireworld) · Q/Esc quit"
+        );
         Ok(())
     }
 
@@ -456,10 +459,10 @@ impl App for LifeApp {
                 .renderer
                 .text(&format!(
                     "1-6 world · space pause · s step · r reseed · c clear · \
-                     b boundary: {boundary} · up/down speed · drag paint · e electron"
+                     b: {boundary} · up/down speed · left-drag paint · right-drag erase · e: electron (Wireworld)"
                 ))
-                .at(12.0, 27.0)
-                .size(13.0)
+                .at(12.0, 28.0)
+                .size(11.5)
                 .color(Color::srgba(1.0, 1.0, 1.0, 0.45))
                 .queue();
         }

@@ -190,33 +190,34 @@ impl App for LateLatchApp {
         // Info panel background
         let panel_x = 20.0;
         let panel_y = 20.0;
-        let panel_w = 320.0;
-        let panel_h = 100.0;
+        let panel_w = 360.0;
+        let panel_h = 104.0;
 
         quads.push(
             Quad::new()
                 .at(panel_x, panel_y)
                 .size(panel_w, panel_h)
-                .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.72))
                 .corner_radius(8.0)
-                .border(1.0, Color::srgba(0.3, 0.3, 0.3, 0.8)),
+                .border(1.0, Color::srgba(0.3, 0.35, 0.45, 0.8)),
         );
 
-        // Instructions panel at bottom
-        let inst_y = height - 90.0;
-        let inst_w = 360.0;
-        let inst_h = 70.0;
+        // Instructions & legend panel at bottom
+        let inst_y = height - 96.0;
+        let inst_w = 400.0;
+        let inst_h = 76.0;
 
         quads.push(
             Quad::new()
                 .at(panel_x, inst_y)
                 .size(inst_w, inst_h)
-                .color(Color::srgba(0.0, 0.0, 0.0, 0.5))
-                .corner_radius(8.0),
+                .color(Color::srgba(0.0, 0.0, 0.0, 0.6))
+                .corner_radius(8.0)
+                .border(1.0, Color::srgba(0.3, 0.35, 0.45, 0.5)),
         );
 
         // Legend indicators
-        let legend_y = inst_y + 20.0;
+        let legend_y = inst_y + 18.0;
 
         // Smoothed cursor indicator (gray circle)
         quads.push(
@@ -231,11 +232,64 @@ impl App for LateLatchApp {
         // Late-latched cursor indicator (cyan circle)
         quads.push(
             Quad::new()
-                .at(panel_x + 15.0, legend_y + 25.0)
+                .at(panel_x + 15.0, legend_y + 26.0)
                 .size(15.0, 15.0)
                 .color(Color::srgba(0.0, 0.8, 1.0, 0.9))
                 .corner_radius(7.5),
         );
+
+        #[cfg(feature = "text")]
+        {
+            // Top-left info panel labels
+            frame
+                .renderer
+                .text("Late-Latching Input Demo")
+                .at(panel_x + 14.0, panel_y + 12.0)
+                .size(15.0)
+                .color(Color::WHITE)
+                .queue();
+            frame
+                .renderer
+                .text("Mode: Late-Latched (atomic cursor read)")
+                .at(panel_x + 14.0, panel_y + 36.0)
+                .size(13.0)
+                .color(Color::srgba(0.4, 0.9, 1.0, 0.95))
+                .queue();
+            let cursor_info = format!(
+                "Cursor: ({cursor_x:.0}, {cursor_y:.0})  |  Trail: {}",
+                if self.show_trail { "ON" } else { "OFF" }
+            );
+            frame
+                .renderer
+                .text(&cursor_info)
+                .at(panel_x + 14.0, panel_y + 58.0)
+                .size(12.5)
+                .color(Color::srgba(0.84, 0.88, 0.96, 0.9))
+                .queue();
+            frame
+                .renderer
+                .text("Move mouse | T: Toggle trail | Q/Esc: Quit")
+                .at(panel_x + 14.0, panel_y + 80.0)
+                .size(12.0)
+                .color(Color::srgba(0.68, 0.74, 0.86, 0.9))
+                .queue();
+
+            // Bottom legend labels aligned with the gray & cyan indicator circles
+            frame
+                .renderer
+                .text("Gray: Smoothed cursor (lagged comparison)")
+                .at(panel_x + 38.0, legend_y)
+                .size(13.0)
+                .color(Color::srgba(0.82, 0.84, 0.88, 0.92))
+                .queue();
+            frame
+                .renderer
+                .text("Cyan: Late-latched cursor (minimal latency)")
+                .at(panel_x + 38.0, legend_y + 26.0)
+                .size(13.0)
+                .color(Color::srgba(0.45, 0.92, 1.0, 0.95))
+                .queue();
+        }
 
         // Render
         let clear_color = wgpu::Color {

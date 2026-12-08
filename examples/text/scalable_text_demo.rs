@@ -7,14 +7,11 @@
 //! [`View::text_scalable`]: one MTSDF glyph per character serves every size,
 //! staying sharp through the whole pulse.
 //!
-//! Run with the SDF pipeline:
+//! Run with the required `text-sdf` feature:
 //!
 //! ```bash
 //! cargo run --example scalable_text_demo --features text-sdf
 //! ```
-//!
-//! Run *without* `--features text-sdf` to see the graceful fallback: the
-//! scalable label compiles and renders identically to the raster one.
 //!
 //! Controls:
 //! - Space: pause/resume the pulse
@@ -22,7 +19,7 @@
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{Color, Radius, Space, TextTier, View, ViewTree};
+use lumina::{AlignItems, Color, JustifyContent, Radius, Space, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -50,7 +47,49 @@ fn row(caption: &str, sample: View) -> View {
         .child(sample)
 }
 
-fn build_ui(width: f32, height: f32, font_size: f32) -> View {
+fn build_footer(font_size: f32, paused: bool) -> View {
+    let mut left = View::new()
+        .with_style(|s| s.row().align(AlignItems::Center).gap(Space::Md))
+        .child(
+            View::new()
+                .text(format!("Size: {font_size:.1}px"))
+                .text_tier(TextTier::Caption)
+                .text_color(Color::srgb(0.75, 0.78, 0.88)),
+        );
+
+    if paused {
+        left = left.child(
+            View::new()
+                .with_style(|s| {
+                    s.padding_vh(Space::Px(2.0), Space::Sm)
+                        .background(Color::rgb(217, 119, 6))
+                        .corner_radius(Radius::Sm)
+                })
+                .child(
+                    View::new()
+                        .text("PAUSED")
+                        .text_tier(TextTier::Caption)
+                        .text_color(Color::WHITE),
+                ),
+        );
+    }
+
+    View::new()
+        .with_style(|s| {
+            s.row()
+                .align(AlignItems::Center)
+                .justify(JustifyContent::SpaceBetween)
+        })
+        .child(left)
+        .child(
+            View::new()
+                .text("Space: Pause/Resume  |  Q/Esc: Quit")
+                .text_tier(TextTier::Caption)
+                .text_color(Color::srgb(0.55, 0.57, 0.66)),
+        )
+}
+
+fn build_ui(width: f32, height: f32, font_size: f32, paused: bool) -> View {
     // The sample views are identical except for the one flag under test.
     let raster = View::new()
         .text("Grow 123")
@@ -75,6 +114,7 @@ fn build_ui(width: f32, height: f32, font_size: f32) -> View {
         })
         .child(row("RASTER — re-rasterized per size", raster))
         .child(row("SCALABLE — one MTSDF glyph, any size", scalable))
+        .child(build_footer(font_size, paused))
 }
 
 #[derive(Default)]
@@ -90,12 +130,7 @@ impl App for ScalableTextApp {
         println!("Lumina Scalable Text Demo");
         println!("=========================");
         println!();
-        if cfg!(feature = "text-sdf") {
-            println!("text-sdf ENABLED — the bottom label renders via MTSDF.");
-        } else {
-            println!("text-sdf DISABLED — both labels raster (graceful fallback).");
-            println!("Re-run with: cargo run --example scalable_text_demo --features text-sdf");
-        }
+        println!("text-sdf ENABLED — the bottom label renders via MTSDF.");
         println!();
         println!("Space: pause/resume    Q/Escape: quit");
         Ok(())
@@ -113,7 +148,10 @@ impl App for ScalableTextApp {
         {
             match event.physical_key {
                 PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
-                PhysicalKey::Code(KeyCode::Space) => self.paused = !self.paused,
+                PhysicalKey::Code(KeyCode::Space) => {
+                    self.paused = !self.paused;
+                    cx.request_frame();
+                }
                 _ => {}
             }
         }
@@ -131,7 +169,7 @@ impl App for ScalableTextApp {
         // set at nearly every frame of this sweep; SDF text never does.
         let font_size = 36.0 + 22.0 * (time * 1.2).sin() as f32;
 
-        let ui = build_ui(frame.width, frame.height, font_size);
+        let ui = build_ui(frame.width, frame.height, font_size, self.paused);
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");
 
         let clear_color = wgpu::Color {

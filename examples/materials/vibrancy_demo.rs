@@ -16,28 +16,32 @@
 //!   1/2/3     - Switch blur algorithm (Gaussian/Kawase/DualFilter)
 //!   Up/Down   - Adjust blur radius
 //!   V/B       - Adjust vibrancy (+/-)
+//!   [/]       - Adjust brightness (-/+)
 //!   N/M       - Adjust noise intensity (+/-)
 //!   L         - Toggle linear color space
 //!   R         - Toggle reduced transparency (accessibility)
+//!   S         - Print status to console
 //!   Space     - Pause/resume animation
 //!   Q/Escape  - Quit
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
+#[cfg(feature = "text")]
+use lumina::RenderLayer;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::{BackdropConfig, BlurAlgorithm};
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Quad, Radius, Space,
-    View, ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Material, Position, Quad, Radius,
+    Space, View, ViewTree,
 };
 
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-const WINDOW_WIDTH: u32 = 1920;
-const WINDOW_HEIGHT: u32 = 1080;
+const WINDOW_WIDTH: u32 = 1280;
+const WINDOW_HEIGHT: u32 = 800;
 const FPS_SAMPLE_COUNT: usize = 120;
 
 /// Material preset with display info.
@@ -129,8 +133,28 @@ impl VibrancyApp {
         }
     }
 
-    fn update_backdrop_config(&self, renderer: &mut Renderer) {
-        let config = BackdropConfig {
+    fn effective_preset_config(&self, base: BackdropConfig) -> BackdropConfig {
+        let blur_scale = self.blur_radius / 20.0;
+        let vibrancy_delta = self.vibrancy - 1.6;
+        let noise_delta = self.noise_intensity - 0.025;
+        BackdropConfig {
+            algorithm: self.blur_algorithm,
+            blur_radius: (base.blur_radius * blur_scale).clamp(1.0, 60.0),
+            vibrancy: (base.vibrancy + vibrancy_delta).clamp(0.0, 3.0),
+            brightness: (base.brightness + self.brightness).clamp(-0.5, 0.5),
+            noise_intensity: (base.noise_intensity + noise_delta).clamp(0.0, 0.15),
+            filter_space: if self.linear_space {
+                lumina::BlendSpace::Linear
+            } else {
+                lumina::BlendSpace::Srgb
+            },
+            reduced_transparency: self.reduced_transparency,
+            ..base
+        }
+    }
+
+    fn global_backdrop_config(&self) -> BackdropConfig {
+        BackdropConfig {
             algorithm: self.blur_algorithm,
             blur_radius: self.blur_radius,
             vibrancy: self.vibrancy,
@@ -143,17 +167,31 @@ impl VibrancyApp {
             },
             reduced_transparency: self.reduced_transparency,
             ..Default::default()
-        };
-        renderer.compositor_mut().set_backdrop_config(config);
+        }
+    }
+
+    fn sync_materials(&mut self, renderer: &mut Renderer) {
+        renderer
+            .compositor_mut()
+            .set_backdrop_config(self.global_backdrop_config());
+        self.rebuild_view_tree(renderer);
     }
 
     fn rebuild_view_tree(&mut self, renderer: &Renderer) {
         let (w, h) = renderer.size();
+        let configs = self.presets.map(|p| self.effective_preset_config(p.config));
+        let global_cfg = self.global_backdrop_config();
+        let info_cfg = BackdropConfig {
+            blur_radius: (self.blur_radius * 0.8).clamp(1.0, 60.0),
+            tint: Color::srgba(0.08, 0.09, 0.14, 0.86),
+            ..global_cfg
+        };
         self.view_tree = Some(create_panel_view_tree(
             w,
             h,
-            self.blur_radius,
             &self.presets,
+            &configs,
+            info_cfg,
         ));
     }
 
@@ -188,40 +226,74 @@ impl VibrancyApp {
     }
 }
 
+/// Non-overlapping layout geometry for the four corner preset panels and the
+/// centered info card, shared between ViewTree building and text placement.
+struct PanelLayout {
+    panel_w: f32,
+    panel_h: f32,
+    positions: [(f32, f32); 4],
+    info_x: f32,
+    info_y: f32,
+    info_w: f32,
+    info_h: f32,
+}
+
+fn compute_panel_layout(width: f32, height: f32) -> PanelLayout {
+    let margin = 32.0;
+    let top_margin = 100.0;
+    let panel_w = ((width - margin * 2.0) * 0.28).clamp(240.0, 360.0);
+    let panel_h = ((height - top_margin - margin) * 0.38).clamp(180.0, 260.0);
+
+    let positions = [
+        (margin, top_margin),
+        (width - panel_w - margin, top_margin),
+        (margin, height - panel_h - margin),
+        (width - panel_w - margin, height - panel_h - margin),
+    ];
+
+    let available_center_w = (width - panel_w * 2.0 - margin * 2.0 - 32.0).max(360.0);
+    let info_w = available_center_w.min(500.0);
+    let info_h = 136.0;
+    let info_x = (width - info_w) / 2.0;
+    let info_y = (height - info_h) / 2.0;
+
+    PanelLayout {
+        panel_w,
+        panel_h,
+        positions,
+        info_x,
+        info_y,
+        info_w,
+        info_h,
+    }
+}
+
 /// Creates a ViewTree with the four material showcase panels and central info panel.
 fn create_panel_view_tree(
     width: f32,
     height: f32,
-    blur_radius: f32,
     presets: &[MaterialPreset; 4],
+    configs: &[BackdropConfig; 4],
+    info_cfg: BackdropConfig,
 ) -> ViewTree {
-    let panel_width = 380.0;
-    let panel_height = 280.0;
-    let margin = 40.0;
-    let top_margin = 180.0;
+    let layout = compute_panel_layout(width, height);
 
-    // Calculate positions for 2x2 grid
-    let positions = [
-        (margin, top_margin),                                           // Top-left
-        (width - panel_width - margin, top_margin),                     // Top-right
-        (margin, height - panel_height - margin),                       // Bottom-left
-        (width - panel_width - margin, height - panel_height - margin), // Bottom-right
-    ];
-
-    // Create the four material panels
-    let panels: Vec<View> = positions
+    // Create the four material panels, each carrying its own BackdropConfig material
+    let panels: Vec<View> = layout
+        .positions
         .iter()
-        .zip(presets.iter())
-        .map(|((x, y), preset)| {
-            let tint = preset.config.tint;
+        .enumerate()
+        .map(|(i, (x, y))| {
+            let preset = &presets[i];
+            let cfg = configs[i];
 
             // Inner content areas
-            let inner_views: Vec<View> = (0..3)
+            let inner_views: Vec<View> = (0..2)
                 .map(|_| {
                     View::new().with_style(|mut s| {
                         s.background = Color::srgba(1.0, 1.0, 1.0, 0.08);
                         s.width = Dimension::Percent(100.0);
-                        s.height = Dimension::Px(50.0);
+                        s.height = Dimension::Px(42.0);
                         s.corner_radius(Radius::Xl)
                     })
                 })
@@ -233,63 +305,38 @@ fn create_panel_view_tree(
                     s.position = Position::Absolute;
                     s.inset_left = Dimension::Px(*x);
                     s.inset_top = Dimension::Px(*y);
-                    s.width = Dimension::Px(panel_width);
-                    s.height = Dimension::Px(panel_height);
-                    s.background = tint;
-                    let bc = Color::srgba(1.0, 1.0, 1.0, 0.3);
-                    s.border_top = Some((1.0, bc));
-                    s.border_right = Some((1.0, bc));
-                    s.border_bottom = Some((1.0, bc));
-                    s.border_left = Some((1.0, bc));
-                    s.box_shadows = vec![lumina::Shadow {
-                        offset: [0.0, 8.0],
-                        blur: 16.0,
-                        spread: 0.0,
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.4),
-                        inset: false,
-                    }];
+                    s.width = Dimension::Px(layout.panel_w);
+                    s.height = Dimension::Px(layout.panel_h);
+                    s.background = Color::TRANSPARENT;
                     s.flex_direction = FlexDirection::Column;
-                    // Enable backdrop blur
-                    s.backdrop = true;
-                    s.backdrop_blur = blur_radius;
-                    // Extra top padding for label space
-                    s.padding_edges(Space::Xxl, Space::Xl, Space::Xl, Space::Xl)
-                        .gap(Space::Md)
+                    // Leave room at the top for the preset title & parameter subtitle.
+                    s.padding_edges(Space::Px(64.0), Space::Lg, Space::Lg, Space::Lg)
+                        .gap(Space::Sm)
                         .corner_radius(Radius::Px(24.0))
+                        .with_material(
+                            Material::new()
+                                .backdrop_blur(cfg)
+                                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.3))
+                                .shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
+                        )
                 })
                 .children(inner_views)
         })
         .collect();
 
-    // Central info panel
-    let info_width = 500.0;
-    let info_height = 100.0;
-    let info_x = (width - info_width) / 2.0;
-    let info_y = (height - info_height) / 2.0;
-
     let info_panel = View::new().label("Algorithm Info").with_style(|mut s| {
         s.position = Position::Absolute;
-        s.inset_left = Dimension::Px(info_x);
-        s.inset_top = Dimension::Px(info_y);
-        s.width = Dimension::Px(info_width);
-        s.height = Dimension::Px(info_height);
-        s.background = Color::srgba(0.1, 0.1, 0.15, 0.85);
-        let bc = Color::srgba(1.0, 1.0, 1.0, 0.4);
-        s.border_top = Some((2.0, bc));
-        s.border_right = Some((2.0, bc));
-        s.border_bottom = Some((2.0, bc));
-        s.border_left = Some((2.0, bc));
-        s.box_shadows = vec![lumina::Shadow {
-            offset: [0.0, 12.0],
-            blur: 24.0,
-            spread: 0.0,
-            color: Color::srgba(0.0, 0.0, 0.0, 0.5),
-            inset: false,
-        }];
-        // Enable backdrop blur for info panel too
-        s.backdrop = true;
-        s.backdrop_blur = blur_radius;
-        s.corner_radius(Radius::Px(20.0))
+        s.inset_left = Dimension::Px(layout.info_x);
+        s.inset_top = Dimension::Px(layout.info_y);
+        s.width = Dimension::Px(layout.info_w);
+        s.height = Dimension::Px(layout.info_h);
+        s.background = Color::TRANSPARENT;
+        s.corner_radius(Radius::Px(20.0)).with_material(
+            Material::new()
+                .backdrop_blur(info_cfg)
+                .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.35))
+                .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 12.0]),
+        )
     });
 
     // Root view
@@ -400,15 +447,14 @@ impl App for VibrancyApp {
         // This demo lets users switch algorithms live, so enable all of them.
         renderer.enable_all_blur_algorithms()?;
 
-        // Apply initial config and build the panel view tree.
-        self.update_backdrop_config(renderer);
-        self.rebuild_view_tree(renderer);
+        // Sync backdrop config and build the panel view tree with per-preset materials.
+        self.sync_materials(renderer);
 
         println!("\n========================================");
         println!("   Lumina Visual Vibrancy Demo");
         println!("========================================\n");
         println!("Showcasing Phase 14 Material System:\n");
-        println!("  - Apple-style materials (frosted glass, vibrant dark, etc.)");
+        println!("  - Apple-style materials (frosted glass, vibrant dark, ultra thin, thick)");
         println!("  - Three blur algorithms with different performance profiles");
         println!("  - Vibrancy: selective saturation boost for muted colors");
         println!("  - Linear color space blending (no dark halos)");
@@ -417,9 +463,11 @@ impl App for VibrancyApp {
         println!("  1/2/3     - Blur algorithm (Gaussian/Kawase/DualFilter)");
         println!("  Up/Down   - Blur radius");
         println!("  V/B       - Vibrancy (+/-)");
+        println!("  [/]       - Brightness (-/+)");
         println!("  N/M       - Noise (+/-)");
         println!("  L         - Toggle linear color space");
         println!("  R         - Toggle reduced transparency (a11y)");
+        println!("  S         - Print full status");
         println!("  Space     - Pause animation");
         println!("  Q/Escape  - Quit\n");
 
@@ -456,62 +504,72 @@ impl App for VibrancyApp {
                     // Algorithm selection
                     PhysicalKey::Code(KeyCode::Digit1) => {
                         self.blur_algorithm = BlurAlgorithm::Gaussian;
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Algorithm: Gaussian (highest quality, ~2.1ms @ 1080p)");
                     }
                     PhysicalKey::Code(KeyCode::Digit2) => {
                         self.blur_algorithm = BlurAlgorithm::Kawase;
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Algorithm: Kawase (balanced, ~0.3ms @ 1080p)");
                     }
                     PhysicalKey::Code(KeyCode::Digit3) => {
                         self.blur_algorithm = BlurAlgorithm::DualFilter;
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Algorithm: DualFilter (fastest, ~0.15ms @ 1080p)");
                     }
 
-                    // Blur radius (also affects the view tree's backdrop_blur)
+                    // Blur radius
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
                         self.blur_radius = (self.blur_radius + 2.0).min(60.0);
-                        self.update_backdrop_config(cx.renderer);
-                        self.rebuild_view_tree(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Blur radius: {:.1}", self.blur_radius);
                     }
                     PhysicalKey::Code(KeyCode::ArrowDown) => {
                         self.blur_radius = (self.blur_radius - 2.0).max(1.0);
-                        self.update_backdrop_config(cx.renderer);
-                        self.rebuild_view_tree(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Blur radius: {:.1}", self.blur_radius);
                     }
 
                     // Vibrancy
                     PhysicalKey::Code(KeyCode::KeyV) => {
                         self.vibrancy = (self.vibrancy + 0.1).min(2.5);
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Vibrancy: {:.2}", self.vibrancy);
                     }
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         self.vibrancy = (self.vibrancy - 0.1).max(0.0);
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Vibrancy: {:.2}", self.vibrancy);
+                    }
+
+                    // Brightness
+                    PhysicalKey::Code(KeyCode::BracketRight) => {
+                        self.brightness = (self.brightness + 0.05).min(0.4);
+                        self.sync_materials(cx.renderer);
+                        println!("Brightness: {:+.2}", self.brightness);
+                    }
+                    PhysicalKey::Code(KeyCode::BracketLeft) => {
+                        self.brightness = (self.brightness - 0.05).max(-0.4);
+                        self.sync_materials(cx.renderer);
+                        println!("Brightness: {:+.2}", self.brightness);
                     }
 
                     // Noise
                     PhysicalKey::Code(KeyCode::KeyN) => {
                         self.noise_intensity = (self.noise_intensity + 0.005).min(0.1);
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Noise: {:.3}", self.noise_intensity);
                     }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         self.noise_intensity = (self.noise_intensity - 0.005).max(0.0);
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!("Noise: {:.3}", self.noise_intensity);
                     }
 
                     // Linear color space
                     PhysicalKey::Code(KeyCode::KeyL) => {
                         self.linear_space = !self.linear_space;
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!(
                             "Linear color space: {} ({})",
                             self.linear_space,
@@ -526,7 +584,7 @@ impl App for VibrancyApp {
                     // Reduced transparency (accessibility)
                     PhysicalKey::Code(KeyCode::KeyR) => {
                         self.reduced_transparency = !self.reduced_transparency;
-                        self.update_backdrop_config(cx.renderer);
+                        self.sync_materials(cx.renderer);
                         println!(
                             "Reduced transparency: {} (accessibility mode)",
                             self.reduced_transparency
@@ -574,6 +632,103 @@ impl App for VibrancyApp {
 
         // Combine all quads — auto-backdrop detection sees the backdrop flag.
         let all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
+
+        #[cfg(feature = "text")]
+        {
+            let layout = compute_panel_layout(width, height);
+            for ((x, y), preset) in layout.positions.iter().zip(self.presets.iter()) {
+                let eff = self.effective_preset_config(preset.config);
+                frame
+                    .renderer
+                    .text(preset.name)
+                    .at(*x + 18.0, *y + 16.0)
+                    .size(18.0)
+                    .color(Color::WHITE)
+                    .layer(RenderLayer::Overlay)
+                    .queue();
+                let params = format!(
+                    "blur {:.0}px · vib {:.1} · bright {:+.2} · str {:.0}%",
+                    eff.blur_radius,
+                    eff.vibrancy,
+                    eff.brightness,
+                    eff.effect_strength * 100.0,
+                );
+                frame
+                    .renderer
+                    .text(&params)
+                    .at(*x + 18.0, *y + 40.0)
+                    .size(12.0)
+                    .color(Color::srgba(0.86, 0.90, 0.96, 0.88))
+                    .layer(RenderLayer::Overlay)
+                    .queue();
+            }
+
+            // Central Algorithm Info box
+            let algo = match self.blur_algorithm {
+                BlurAlgorithm::Gaussian => "Gaussian",
+                BlurAlgorithm::Kawase => "Kawase",
+                BlurAlgorithm::DualFilter => "DualFilter",
+            };
+            let title = if self.paused {
+                "Visual Vibrancy Engine (PAUSED)"
+            } else {
+                "Visual Vibrancy Engine"
+            };
+            let line1 = format!(
+                "Algo: {algo} | Blur: {:.0}px | Vib: {:.2} | Bright: {:+.2}",
+                self.blur_radius, self.vibrancy, self.brightness
+            );
+            let line2 = format!(
+                "Noise: {:.3} | Space: {} | Reduced Transp: {}",
+                self.noise_intensity,
+                if self.linear_space { "Linear" } else { "sRGB" },
+                if self.reduced_transparency {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+            );
+            frame
+                .renderer
+                .text(title)
+                .at(layout.info_x + 18.0, layout.info_y + 14.0)
+                .size(16.0)
+                .color(Color::WHITE)
+                .layer(RenderLayer::Overlay)
+                .queue();
+            frame
+                .renderer
+                .text(&line1)
+                .at(layout.info_x + 18.0, layout.info_y + 39.0)
+                .size(13.0)
+                .color(Color::srgba(0.92, 0.95, 1.0, 0.95))
+                .layer(RenderLayer::Overlay)
+                .queue();
+            frame
+                .renderer
+                .text(&line2)
+                .at(layout.info_x + 18.0, layout.info_y + 59.0)
+                .size(13.0)
+                .color(Color::srgba(0.85, 0.90, 0.98, 0.9))
+                .layer(RenderLayer::Overlay)
+                .queue();
+            frame
+                .renderer
+                .text("1-3: Algo | Up/Down: Blur | V/B: Vib | [/]: Bright | N/M: Noise")
+                .at(layout.info_x + 18.0, layout.info_y + 86.0)
+                .size(11.5)
+                .color(Color::srgba(0.72, 0.78, 0.88, 0.9))
+                .layer(RenderLayer::Overlay)
+                .queue();
+            frame
+                .renderer
+                .text("L: Linear | R: A11y | S: Status | Space: Pause | Q/Esc: Quit")
+                .at(layout.info_x + 18.0, layout.info_y + 105.0)
+                .size(11.5)
+                .color(Color::srgba(0.72, 0.78, 0.88, 0.9))
+                .layer(RenderLayer::Overlay)
+                .queue();
+        }
 
         let clear_color = wgpu::Color {
             r: 0.08,

@@ -21,8 +21,8 @@
 //!
 //! - Type characters to test IME input
 //! - Backspace: Delete last character
-//! - Escape/Q: Quit
-//! - Enter: Clear text buffer
+//! - Enter: Clear text buffer (when not composing)
+//! - Escape (when not composing) or Cmd/Ctrl+Q: Quit
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -34,7 +34,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
@@ -117,6 +117,7 @@ struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer<'static>>,
     text_field: TextField,
+    modifiers: ModifiersState,
     start_time: Instant,
 }
 
@@ -126,6 +127,7 @@ impl App {
             window: None,
             renderer: None,
             text_field: TextField::empty(),
+            modifiers: ModifiersState::empty(),
             start_time: Instant::now(),
         }
     }
@@ -244,7 +246,8 @@ impl App {
         };
         // text_renderer borrow ends here
 
-        // Update IME cursor area for candidate window placement
+        // Update IME cursor area for candidate window placement and draw a
+        // visible caret at the insertion point.
         if let Some((x, y, h)) = ime_cursor_info {
             let text_x = text_origin[0] + x;
             let text_y = text_origin[1] + y;
@@ -253,6 +256,14 @@ impl App {
             window.set_ime_cursor_area(
                 PhysicalPosition::new((text_x * scale) as i32, (text_y * scale) as i32),
                 winit::dpi::PhysicalSize::new(1, (h * scale) as u32),
+            );
+
+            quads.push(
+                Quad::new()
+                    .at(text_x, text_y)
+                    .size(2.0, h)
+                    .corner_radius(1.0)
+                    .color(Color::srgba(0.4, 0.8, 1.0, 1.0)),
             );
         }
 
@@ -305,7 +316,7 @@ impl App {
             ),
             ("", 14.0, Color::srgba(0.7, 0.7, 0.8, 1.0)),
             (
-                "Controls: Backspace=delete, Enter=clear, Q/Esc=quit",
+                "Controls: Backspace=delete, Enter=clear, Esc/Cmd+Q=quit",
                 14.0,
                 Color::srgba(0.5, 0.5, 0.6, 1.0),
             ),
@@ -370,13 +381,15 @@ impl ApplicationHandler for App {
         ))
         .expect("Failed to create renderer");
 
+        window.request_redraw();
         self.window = Some(window);
         self.renderer = Some(renderer);
 
         println!("\n=== IME Demo ===");
         println!("Type text to test IME input.");
         println!("Enable your system IME and type in Japanese/Chinese/Korean.");
-        println!("Example: Type 'toukyou' with Japanese IME to get 東京\n");
+        println!("Example: Type 'toukyou' with Japanese IME to get 東京");
+        println!("Controls: Backspace=delete, Enter=clear, Esc/Cmd+Q=quit\n");
     }
 
     fn window_event(
@@ -390,34 +403,50 @@ impl ApplicationHandler for App {
             renderer.handle_window_event(&event);
         }
 
+        let mut needs_redraw = false;
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
 
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
+                    let primary_mod = self.modifiers.super_key() || self.modifiers.control_key();
                     match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
+                        PhysicalKey::Code(KeyCode::KeyQ) if primary_mod => {
                             event_loop.exit();
                         }
-                        PhysicalKey::Code(KeyCode::Backspace) => {
-                            self.text_field.delete_backward();
+                        PhysicalKey::Code(KeyCode::Escape) if !self.text_field.is_composing() => {
+                            event_loop.exit();
                         }
-                        PhysicalKey::Code(KeyCode::Enter) => {
+                        PhysicalKey::Code(KeyCode::Backspace)
+                            if !self.text_field.is_composing() =>
+                        {
+                            self.text_field.delete_backward();
+                            needs_redraw = true;
+                        }
+                        PhysicalKey::Code(KeyCode::Enter) if !self.text_field.is_composing() => {
                             println!("\n[Buffer cleared]");
                             self.text_field.clear();
+                            needs_redraw = true;
                         }
-                        _ => {
+                        _ if !primary_mod => {
                             // Handle direct character input via KeyEvent.text
                             if let Some(text) = &event.text {
                                 for ch in text.chars() {
                                     if !ch.is_control() {
                                         self.text_field.insert_char(ch);
+                                        needs_redraw = true;
                                     }
                                 }
                             }
                         }
+                        _ => {}
                     }
                 }
             }
@@ -427,6 +456,14 @@ impl ApplicationHandler for App {
                 let event = ImeEvent::from_winit(&ime);
                 println!("[IME] {:?}", event);
                 self.text_field.handle_ime(&event);
+                needs_redraw = true;
+            }
+
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Focused(_)
+            | WindowEvent::Occluded(false) => {
+                needs_redraw = true;
             }
 
             WindowEvent::RedrawRequested => {
@@ -438,8 +475,7 @@ impl ApplicationHandler for App {
             _ => {}
         }
 
-        // Request redraw
-        if let Some(window) = self.window.as_ref() {
+        if needs_redraw && let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
     }

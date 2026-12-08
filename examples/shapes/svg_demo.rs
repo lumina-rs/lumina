@@ -25,7 +25,9 @@ const STAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 const CIRCLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" style="stop-color:#3498db"/><stop offset="100%" style="stop-color:#9b59b6"/></linearGradient></defs><circle cx="50" cy="50" r="48" fill="url(#g)"/></svg>"##;
 
-const LOGO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80"><rect width="200" height="80" rx="16" fill="#2c3e50"/><text x="100" y="50" text-anchor="middle" font-family="sans-serif" font-size="32" font-weight="bold" fill="#ecf0f1">LUMINA</text></svg>"##;
+// Pure-vector 2.5:1 logo badge (resvg is built without its text feature, so
+// paths/shapes keep the mark crisp and make ImageFit cropping/stretching clear).
+const LOGO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/></linearGradient><linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#f472b6"/></linearGradient></defs><rect x="2" y="2" width="196" height="76" rx="14" fill="url(#bg)" stroke="#38bdf8" stroke-width="3"/><circle cx="36" cy="40" r="22" fill="#0ea5e9" fill-opacity="0.2" stroke="#38bdf8" stroke-width="2.5"/><polygon points="36,22 48,40 36,58 24,40" fill="#facc15"/><circle cx="36" cy="40" r="5" fill="#0f172a"/><path d="M72 26 V54 H84 M91 26 V46 C91 54 105 54 105 46 V26 M113 54 V26 L122 42 L131 26 V54 M139 26 V54 M147 54 V26 L161 54 V26 M168 54 L176 26 L184 54 M170.5 45 H181.5" fill="none" stroke="#f8fafc" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><rect x="70" y="61" width="114" height="4" rx="2" fill="url(#accent)"/></svg>"##;
 
 // ============================================================================
 // Demo Mode
@@ -106,7 +108,7 @@ impl App {
     }
 
     /// Returns (texture_id, quads) for the current mode.
-    fn build_mode(&self, _width: f32, _height: f32) -> (Option<TextureId>, Vec<Quad>) {
+    fn build_mode(&self) -> (Option<TextureId>, Vec<Quad>) {
         match self.demo_mode {
             DemoMode::Heart => self.build_heart(),
             DemoMode::Star => self.build_star(),
@@ -315,24 +317,24 @@ impl App {
         // Large logo
         quads.push(
             Quad::new()
-                .at(60.0, 60.0)
-                .size(400.0, 160.0)
+                .at(40.0, 62.0)
+                .size(360.0, 144.0)
                 .with_texture(tex, 1.0)
                 .corner_radius(16.0)
                 .shadow(16.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0]),
         );
 
-        // ImageFit demonstration
+        // ImageFit demonstration: 4 square boxes (4 * 140 + 3 * 20 = 620px, centered in 700px)
         let fits = [
-            (ImageFit::Cover, "Cover"),
-            (ImageFit::Contain, "Contain"),
-            (ImageFit::Fill, "Fill"),
-            (ImageFit::ScaleDown, "ScaleDown"),
+            ImageFit::Cover,
+            ImageFit::Contain,
+            ImageFit::Fill,
+            ImageFit::ScaleDown,
         ];
 
-        for (i, (fit, _name)) in fits.iter().enumerate() {
-            let x = 60.0 + i as f32 * 160.0;
-            let y = 280.0;
+        for (i, &fit) in fits.iter().enumerate() {
+            let x = 40.0 + i as f32 * 160.0;
+            let y = 248.0;
             let view_w = 140.0;
             let view_h = 140.0;
 
@@ -343,7 +345,7 @@ impl App {
                     .size(view_w, view_h)
                     .color(Color::srgb(0.15, 0.15, 0.18))
                     .corner_radius(12.0)
-                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.1)),
+                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.12)),
             );
 
             // The wide logo in a square box: the shader fits it from the
@@ -353,20 +355,20 @@ impl App {
                     .at(x, y)
                     .size(view_w, view_h)
                     .with_texture(tex, 1.0)
-                    .image_fit(*fit)
+                    .image_fit(fit)
                     .corner_radius(12.0)
                     .z(1.0),
             );
         }
 
-        // Small logos in a row
-        let widths = [100.0, 150.0, 200.0, 300.0];
-        let mut x = 60.0;
+        // Aspect-ratio-preserving scaled logos: 80+20+120+20+160+20+200 = 620px
+        let widths = [80.0, 120.0, 160.0, 200.0];
+        let mut x = 40.0;
         for w in widths {
-            let h = w * 80.0 / 200.0; // maintain aspect ratio
+            let h = w * 80.0 / 200.0;
             quads.push(
                 Quad::new()
-                    .at(x, 460.0)
+                    .at(x, 452.0)
                     .size(w, h)
                     .with_texture(tex, 1.0)
                     .corner_radius(8.0),
@@ -377,13 +379,55 @@ impl App {
         (Some(tex), quads)
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let (w, h) = match self.renderer {
-            Some(ref renderer) => renderer.size(),
-            None => return Ok(()),
-        };
+    #[cfg(feature = "text")]
+    fn queue_hud(demo_mode: DemoMode, renderer: &mut Renderer, width: f32) {
+        renderer
+            .text(&format!("Mode: {}", demo_mode.name()))
+            .at(24.0, 21.0)
+            .size(14.0)
+            .color(Color::WHITE)
+            .queue();
 
-        let (texture_id, quads) = self.build_mode(w, h);
+        renderer
+            .text("1-4: Mode  |  Q/Esc: Quit")
+            .at((width - 210.0).max(260.0), 21.0)
+            .size(13.0)
+            .color(Color::srgba(0.7, 0.75, 0.85, 1.0))
+            .queue();
+
+        if demo_mode == DemoMode::Logo {
+            renderer
+                .text("ImageFit modes (2.5:1 SVG inside 1:1 boxes):")
+                .at(40.0, 224.0)
+                .size(13.0)
+                .color(Color::srgba(0.7, 0.75, 0.85, 1.0))
+                .queue();
+
+            for (i, label) in ["Cover", "Contain", "Fill", "ScaleDown"].iter().enumerate() {
+                let x = 40.0 + i as f32 * 160.0;
+                renderer
+                    .text(label)
+                    .at(x + 8.0, 394.0)
+                    .size(13.0)
+                    .color(Color::srgba(0.85, 0.9, 0.95, 1.0))
+                    .queue();
+            }
+
+            renderer
+                .text("Aspect-ratio scaling:")
+                .at(40.0, 428.0)
+                .size(13.0)
+                .color(Color::srgba(0.7, 0.75, 0.85, 1.0))
+                .queue();
+        }
+    }
+
+    fn render(&mut self) -> Result<(), RenderError> {
+        if self.renderer.is_none() {
+            return Ok(());
+        }
+
+        let (texture_id, quads) = self.build_mode();
 
         let clear = wgpu::Color {
             r: 0.08,
@@ -392,7 +436,25 @@ impl App {
             a: 1.0,
         };
 
+        #[cfg(feature = "text")]
+        let demo_mode = self.demo_mode;
         let renderer = self.renderer.as_mut().unwrap();
+        #[cfg(feature = "text")]
+        let quads = {
+            let w = renderer.size().0;
+            Self::queue_hud(demo_mode, renderer, w);
+            let mut q = quads;
+            q.insert(
+                0,
+                Quad::new()
+                    .at(12.0, 12.0)
+                    .size((w - 24.0).max(200.0), 34.0)
+                    .color(Color::srgba(0.0, 0.0, 0.0, 0.55))
+                    .corner_radius(8.0),
+            );
+            q
+        };
+
         let mut frame = renderer.frame(clear, 0.0)?;
         if let Some(id) = texture_id {
             frame = frame.with_texture_id(id);
@@ -441,6 +503,10 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(ref mut renderer) = self.renderer {
+            renderer.handle_window_event(&event);
+        }
+
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
@@ -479,9 +545,11 @@ impl ApplicationHandler for App {
                     _ => {}
                 }
             }
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.resize(size.width, size.height);
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false) => {
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
                 }
             }
             WindowEvent::RedrawRequested => {

@@ -31,6 +31,8 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+#[cfg(feature = "text")]
+use lumina::RenderLayer;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{
@@ -96,6 +98,16 @@ enum AudioPattern {
     Ambient,
     Pulse,
     Chaos,
+}
+
+impl AudioPattern {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ambient => "Ambient",
+            Self::Pulse => "Pulse",
+            Self::Chaos => "Chaos",
+        }
+    }
 }
 
 /// Feedback effect modes for the visualizer
@@ -1018,7 +1030,9 @@ impl VisualizerApp {
         }
 
         // === Blur panels (frosted glass effect) ===
-        if self.enable_blur {
+        // Feedback rendering supersedes the backdrop blur pass, so skip both the
+        // blur regions and their tint overlays while feedback is active.
+        if self.enable_blur && self.feedback_mode == FeedbackMode::Off {
             // Three floating blur panels that drift across the screen
             let panel_positions = [
                 (
@@ -1362,7 +1376,33 @@ impl VisualizerApp {
             );
         }
 
+        #[cfg(feature = "text")]
+        {
+            let hud_h = 54.0;
+            let hud_y = (height - hud_h - 14.0).max(14.0);
+            let hud_w = (width - 28.0).max(200.0);
+            foreground_quads.push(
+                Quad::new()
+                    .at(14.0, hud_y)
+                    .size(hud_w, hud_h)
+                    .color(Color::srgba(0.04, 0.05, 0.09, 0.78))
+                    .corner_radius(10.0)
+                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.14))
+                    .layer(RenderLayer::Overlay),
+            );
+        }
+
         (background_quads, blur_regions, foreground_quads)
+    }
+
+    fn blur_status_label(&self) -> &'static str {
+        if !self.enable_blur {
+            "OFF"
+        } else if self.feedback_mode != FeedbackMode::Off {
+            "OFF (Feedback active)"
+        } else {
+            "ON"
+        }
     }
 
     fn update_fps(&mut self, dt: f32) {
@@ -1439,6 +1479,9 @@ impl VisualizerApp {
         let (background_quads, blur_regions, foreground_quads) =
             self.generate_instances(width, height, time);
 
+        #[cfg(feature = "text")]
+        let blur_label = self.blur_status_label();
+
         let gpu = self.gpu.as_ref().unwrap();
         let compositor = self.compositor.as_mut().unwrap();
 
@@ -1483,12 +1526,39 @@ impl VisualizerApp {
             a: 1.0,
         };
 
-        // Combine all quads for scene, use backdrop if blur is enabled
-        let mut all_quads = background_quads;
-        all_quads.extend(foreground_quads);
+        #[cfg(feature = "text")]
+        {
+            let hud_y = (height - 54.0 - 14.0).max(14.0);
+            let paused_tag = if self.paused { " | PAUSED" } else { "" };
+            let status_line = format!(
+                "Audio: {} | Theme: {} | Complexity: {}/5 | Blur: {} | Feedback: {} | Geo: {} | Trails: {}{}",
+                self.audio.pattern.name(),
+                self.color_theme.name(),
+                self.complexity_level + 1,
+                blur_label,
+                self.feedback_mode.name(),
+                if self.enable_geometry { "ON" } else { "OFF" },
+                if self.enable_trails { "ON" } else { "OFF" },
+                paused_tag,
+            );
+            compositor
+                .text(&status_line)
+                .at(26.0, hud_y + 9.0)
+                .size(13.0)
+                .color(Color::srgba(0.95, 0.96, 1.0, 0.96))
+                .layer(RenderLayer::Overlay)
+                .queue();
+            compositor
+                .text("1-3: Audio | Left/Right: Theme | Up/Down: Complexity | B: Blur | F: Feedback | G: Geo | T: Trails | Space: Pause | Q/Esc: Quit")
+                .at(26.0, hud_y + 30.0)
+                .size(12.0)
+                .color(Color::srgba(0.72, 0.78, 0.88, 0.92))
+                .layer(RenderLayer::Overlay)
+                .queue();
+        }
 
-        if self.enable_blur && !blur_regions.is_empty() {
-            // Use backdrop blur API
+        if self.enable_blur && self.feedback_mode == FeedbackMode::Off && !blur_regions.is_empty() {
+            // Pass background_quads behind the blur panels and foreground_quads sharp on top.
             compositor
                 .render(
                     &gpu.device,
@@ -1496,13 +1566,21 @@ impl VisualizerApp {
                     RenderRequest {
                         backdrop: Some(BackdropRequest {
                             regions: &blur_regions,
-                            foreground: &[],
+                            foreground: &foreground_quads,
                         }),
-                        ..RenderRequest::new(&mut encoder, &view, &all_quads, clear_color, time)
+                        ..RenderRequest::new(
+                            &mut encoder,
+                            &view,
+                            &background_quads,
+                            clear_color,
+                            time,
+                        )
                     },
                 )
                 .expect("render failed");
         } else {
+            let mut all_quads = background_quads;
+            all_quads.extend(foreground_quads);
             compositor
                 .render(
                     &gpu.device,
@@ -1522,13 +1600,14 @@ impl VisualizerApp {
     fn print_status(&self) {
         println!();
         println!(
-            "Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {} | Feedback: {}",
+            "Audio: {} | Theme: {} | Complexity: {}/5 | Particles: {} | Trails: {} | Geometry: {} | Blur: {} | Feedback: {}",
+            self.audio.pattern.name(),
             self.color_theme.name(),
             self.complexity_level + 1,
             self.particle_count(),
             if self.enable_trails { "ON" } else { "OFF" },
             if self.enable_geometry { "ON" } else { "OFF" },
-            if self.enable_blur { "ON" } else { "OFF" },
+            self.blur_status_label(),
             self.feedback_mode.name(),
         );
     }
@@ -1551,11 +1630,14 @@ impl ApplicationHandler for VisualizerApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
-        let compositor = Compositor::builder()
+        let builder = Compositor::builder()
             .size(size.width, size.height)
             .scale(scale_factor)
             .buffer_capacity(10000) // More capacity for complex scenes
-            .with_feedback() // Enable feedback effects for tunnel/trails/warp
+            .with_feedback(); // Enable feedback effects for tunnel/trails/warp
+        #[cfg(feature = "text")]
+        let builder = builder.with_text();
+        let compositor = builder
             .build(
                 gpu.device.clone(),
                 gpu.queue.clone(),
@@ -1619,10 +1701,14 @@ impl ApplicationHandler for VisualizerApp {
                                 self.pause_time = raw - self.time_offset;
                                 println!("\n⏸ Paused");
                             } else {
-                                // Fold the paused interval into the offset so
-                                // the timeline resumes where it stopped.
+                                // Fold the paused interval into the offset and reset the
+                                // physics clock so resuming doesn't replay a burst of ticks.
                                 self.time_offset = raw - self.pause_time;
+                                self.engine.reset_after_idle();
                                 println!("\n▶ Playing");
+                            }
+                            if let Some(window) = &self.window {
+                                window.request_redraw();
                             }
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) => {
@@ -1656,26 +1742,56 @@ impl ApplicationHandler for VisualizerApp {
                         PhysicalKey::Code(KeyCode::Digit1) => {
                             self.audio.pattern = AudioPattern::Ambient;
                             println!("\nAudio: Ambient (slow waves)");
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::Digit2) => {
                             self.audio.pattern = AudioPattern::Pulse;
                             println!("\nAudio: Pulse (steady beat)");
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::Digit3) => {
                             self.audio.pattern = AudioPattern::Chaos;
                             println!("\nAudio: Chaos (complex)");
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::KeyT) => {
                             self.enable_trails = !self.enable_trails;
                             self.print_status();
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::KeyG) => {
                             self.enable_geometry = !self.enable_geometry;
                             self.print_status();
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::KeyB) => {
                             self.enable_blur = !self.enable_blur;
                             self.print_status();
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         PhysicalKey::Code(KeyCode::KeyF) => {
                             self.feedback_mode = self.feedback_mode.next();
@@ -1689,6 +1805,11 @@ impl ApplicationHandler for VisualizerApp {
                                 }
                             }
                             self.print_status();
+                            if self.paused
+                                && let Some(window) = &self.window
+                            {
+                                window.request_redraw();
+                            }
                         }
                         _ => {}
                     }

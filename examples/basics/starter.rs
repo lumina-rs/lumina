@@ -11,14 +11,24 @@
 //! ```bash
 //! cargo run --example starter
 //! ```
+//!
+//! Controls:
+//! - Click or Tab + Space/Enter: Activate Cancel or Save
+//! - Q/Escape: Quit
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    Color, JustifyContent, Radius, Role, Space, Style, StyleOverride, TextTier, View, ViewTree,
+    AlignItems, Color, JustifyContent, Radius, Role, Space, Style, StyleOverride, TextTier, View,
+    ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
+
+type Status = Rc<Cell<&'static str>>;
 
 // Three neutral surfaces, two text colours, and one accent that marks the
 // primary action and nothing else. Hierarchy is tonal: no borders, no
@@ -30,11 +40,13 @@ const TEXT: Color = Color::rgb(26, 26, 31);
 const TEXT_SECONDARY: Color = Color::rgb(115, 117, 128);
 const ACCENT: Color = Color::rgb(36, 100, 232);
 const ACCENT_HOVER: Color = Color::rgb(30, 86, 204);
+const ACCENT_PRESSED: Color = Color::rgb(24, 72, 178);
 const ON_ACCENT: Color = Color::WHITE;
 const GHOST_HOVER: Color = Color::rgb(233, 233, 238);
+const GHOST_PRESSED: Color = Color::rgb(220, 221, 229);
 
-/// The whole screen, as a pure function of its size.
-pub fn screen(width: f32, height: f32) -> View {
+/// The whole screen, as a pure function of its size and action status.
+fn screen(width: f32, height: f32, status: &Status, status_text: &'static str) -> View {
     let heading = View::new()
         .style(Style::new().column().gap(Space::Sm))
         .children([
@@ -54,12 +66,34 @@ pub fn screen(width: f32, height: f32) -> View {
     ]);
 
     // The primary action sits at the trailing edge, the way a confirmation
-    // row reads on every desktop platform.
-    let actions = View::new()
-        .style(Style::new().row().justify(JustifyContent::End))
+    // row reads on every desktop platform, with action feedback on the left.
+    let buttons = View::new()
+        .style(Style::new().row().gap(Space::Sm))
         .children([
-            button("Cancel", "cancel", ButtonKind::Ghost),
-            button("Save", "save", ButtonKind::Primary),
+            button("Cancel", "cancel", ButtonKind::Ghost).on_click({
+                let status = status.clone();
+                move || status.set("Changes discarded")
+            }),
+            button("Save", "save", ButtonKind::Primary).on_click({
+                let status = status.clone();
+                move || status.set("Backup settings saved")
+            }),
+        ]);
+
+    let actions = View::new()
+        .style(
+            Style::new()
+                .row()
+                .align(AlignItems::Center)
+                .justify(JustifyContent::SpaceBetween),
+        )
+        .children([
+            View::new()
+                .key("status")
+                .text(status_text)
+                .text_tier(TextTier::Caption)
+                .text_color(TEXT_SECONDARY),
+            buttons,
         ]);
 
     // Xl between the card's regions, the ordinary gap inside them: the step
@@ -111,12 +145,12 @@ enum ButtonKind {
     Primary,
 }
 
-/// A button: a control-tier label on the Md radius, its hover tint moving
-/// on the ambient spring because nothing here says otherwise.
+/// A button: a control-tier label on the Md radius, its hover, focus and press
+/// states moving on the ambient spring because nothing here says otherwise.
 fn button(label: &str, key: &'static str, kind: ButtonKind) -> View {
-    let (fill, hover, ink) = match kind {
-        ButtonKind::Ghost => (Color::TRANSPARENT, GHOST_HOVER, TEXT),
-        ButtonKind::Primary => (ACCENT, ACCENT_HOVER, ON_ACCENT),
+    let (fill, hover, pressed, ink) = match kind {
+        ButtonKind::Ghost => (Color::TRANSPARENT, GHOST_HOVER, GHOST_PRESSED, TEXT),
+        ButtonKind::Primary => (ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ON_ACCENT),
     };
     View::new()
         .key(key)
@@ -131,46 +165,63 @@ fn button(label: &str, key: &'static str, kind: ButtonKind) -> View {
                 .text_color(ink),
         )
         .hover_style(StyleOverride::new().background(hover))
+        .focused_style(
+            StyleOverride::new()
+                .outline(2.0, ACCENT)
+                .outline_offset(2.0),
+        )
+        .pressed_style(StyleOverride::new().background(pressed).scale(0.98))
         .child(View::new().text(label).text_tier(TextTier::Control))
 }
 
-#[derive(Default)]
 struct StarterApp {
     tree: Option<ViewTree>,
-    pointer: (f32, f32),
-    /// Whether a hover spring is still settling, so the runner keeps
+    status: Status,
+    shown_status: &'static str,
+    /// Whether an interaction spring is still settling, so the runner keeps
     /// drawing until it has.
     animating: bool,
 }
 
-impl StarterApp {
-    fn rebuild(&mut self, renderer: &mut lumina::Renderer) {
-        let (width, height) = renderer.size();
-        match ViewTree::new(screen(width, height)) {
-            Ok(tree) => self.tree = Some(tree),
-            Err(e) => eprintln!("could not build the screen: {e}"),
+impl Default for StarterApp {
+    fn default() -> Self {
+        let initial = "Tab to focus · Esc/Q to quit";
+        Self {
+            tree: None,
+            status: Rc::new(Cell::new(initial)),
+            shown_status: initial,
+            animating: false,
         }
     }
+}
 
-    fn update_hover(&self, renderer: &mut lumina::Renderer) {
-        let Some(tree) = &self.tree else {
-            return;
-        };
-        let key = tree
-            .interactive_key_at(self.pointer.0, self.pointer.1)
-            .map(str::to_owned);
-        renderer.interaction_state_mut().set_hovered(key);
+impl StarterApp {
+    fn sync_screen(&mut self, width: f32, height: f32) {
+        self.shown_status = self.status.get();
+        let root = screen(width, height, &self.status, self.shown_status);
+        match &mut self.tree {
+            Some(tree) => {
+                if let Err(e) = tree.set_root(root) {
+                    eprintln!("could not update the screen: {e}");
+                }
+            }
+            None => match ViewTree::new(root) {
+                Ok(tree) => self.tree = Some(tree),
+                Err(e) => eprintln!("could not build the screen: {e}"),
+            },
+        }
     }
 }
 
 impl App for StarterApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
-        self.rebuild(renderer);
+        let (width, height) = renderer.size();
+        self.sync_screen(width, height);
         Ok(())
     }
 
     fn is_animating(&self) -> bool {
-        self.animating
+        self.animating || self.status.get() != self.shown_status
     }
 
     fn view_tree(&self) -> Option<&ViewTree> {
@@ -178,6 +229,10 @@ impl App for StarterApp {
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let Some(tree) = &mut self.tree {
+            cx.renderer.dispatch_to_tree(tree, event);
+        }
+
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed()
@@ -186,21 +241,22 @@ impl App for StarterApp {
                     cx.exit();
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.pointer = cx.renderer.to_logical(position.x as f32, position.y as f32);
-                self.update_hover(cx.renderer);
-                cx.request_frame();
+            WindowEvent::Resized(_) => {
+                let (width, height) = cx.renderer.size();
+                self.sync_screen(width, height);
             }
-            WindowEvent::Resized(_) => self.rebuild(cx.renderer),
             _ => {}
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        if self.status.get() != self.shown_status {
+            self.sync_screen(frame.width, frame.height);
+        }
         self.animating = frame
             .renderer
             .interaction_state_mut()
-            .update_animations(frame.dt);
+            .update_animations(frame.dt.min(0.1));
         let Some(tree) = &mut self.tree else {
             return Ok(());
         };

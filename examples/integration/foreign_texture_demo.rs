@@ -299,6 +299,55 @@ impl App for ForeignTextureApp {
         };
         let quads = create_shell_quads(frame.width, frame.height, time, viewport);
 
+        #[cfg(feature = "text")]
+        {
+            let [vx, vy, vw, _vh] = viewport_rect(frame.width, frame.height);
+            let (vp_w, vp_h) = viewport_physical_size(frame.renderer);
+
+            // Floating badge over the foreign texture
+            frame
+                .renderer
+                .text("Foreign GPU")
+                .at(vx + vw - 114.0, vy + 18.0)
+                .size(13.0)
+                .color(Color::srgba(0.92, 0.96, 1.0, 0.95))
+                .z(2.0)
+                .queue();
+
+            // URL bar label
+            frame
+                .renderer
+                .text("lumina://foreign-texture — Shared wgpu::Device Viewport")
+                .at(112.0, 16.0)
+                .size(13.0)
+                .color(Color::srgba(0.84, 0.87, 0.94, 0.95))
+                .z(12.0)
+                .queue();
+
+            // Status bar text & quit hint
+            let status_y = frame.height - STATUS_HEIGHT + 7.0;
+            let status_text = format!(
+                "Status: Foreign texture compositing active ({vp_w}x{vp_h} {FOREIGN_FORMAT:?})"
+            );
+            frame
+                .renderer
+                .text(&status_text)
+                .at(28.0, status_y)
+                .size(12.0)
+                .color(Color::srgba(0.82, 0.86, 0.92, 0.92))
+                .z(12.0)
+                .queue();
+
+            frame
+                .renderer
+                .text("Q/Esc: Quit")
+                .at((frame.width - 88.0).max(360.0), status_y)
+                .size(12.0)
+                .color(Color::srgba(0.7, 0.75, 0.85, 0.85))
+                .z(12.0)
+                .queue();
+        }
+
         frame
             .renderer
             .frame(

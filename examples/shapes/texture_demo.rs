@@ -1,20 +1,20 @@
-//! Texture loading and real-time update demo.
+//! Texture creation, blending, and real-time update demo.
 //!
 //! This example demonstrates Lumina's texture API capabilities:
 //!
-//! - **Loading**: PNG files and raw RGBA data
-//! - **Procedural**: Generator function for noise/gradients
-//! - **Real-time updates**: Per-frame texture streaming
-//! - **Partial updates**: Region-based updates for spectrograms
-//! - **Mipmapping**: Quality at varying scales
-//! - **Lifecycle**: Resize and remove textures
+//! - **Raw RGBA upload**: Uploading RGBA pixel buffers with optional mipmaps
+//! - **Procedural generation**: Generator closures for checkerboard and noise textures
+//! - **Real-time updates**: Per-frame procedural texture streaming via `renderer.textures().update_procedural()`
+//! - **Partial updates**: Single-column region updates for a scrolling spectrogram via `update_region()`
+//! - **Mipmapping**: Trilinear mipmap comparison across multiple display scales
 //!
-//! This demo uses `Renderer` which provides integrated texture management via
-//! `renderer.textures_mut()` and `frame.with_texture()`.
+//! This demo uses `Renderer` for integrated texture management via
+//! `renderer.create_procedural_texture()`, `renderer.load_rgba_texture()`,
+//! `renderer.textures()`, and `frame.with_texture_id()`.
 //!
 //! Controls:
-//! - Space: Toggle animation
 //! - 1-4: Switch demo mode
+//! - Space: Pause/resume animation
 //! - Q/Escape: Quit
 
 use lumina::api::Color;
@@ -232,7 +232,7 @@ impl TextureApp {
         self.spectrogram_column = (column + 1) % 256;
     }
 
-    fn create_blend_quads(&self, _width: f32, _height: f32) -> Vec<Quad> {
+    fn create_blend_quads(&self) -> Vec<Quad> {
         let Some(tex_id) = self.checkerboard else {
             return vec![];
         };
@@ -245,7 +245,7 @@ impl TextureApp {
             .enumerate()
             .map(|(i, &blend)| {
                 Quad::new()
-                    .at(50.0 + i as f32 * 140.0, 100.0)
+                    .at(50.0 + i as f32 * 140.0, 110.0)
                     .size(120.0, 120.0)
                     .color(Color::srgb(0.2, 0.4, 0.8)) // Blue base
                     .with_texture(tex_id, blend)
@@ -313,7 +313,7 @@ impl TextureApp {
             None => return vec![],
         };
 
-        let sizes = [200.0, 100.0, 50.0, 25.0, 12.0];
+        let sizes = [180.0, 100.0, 50.0, 25.0, 12.0];
 
         let mut quads = Vec::new();
 
@@ -322,7 +322,7 @@ impl TextureApp {
         for size in sizes {
             quads.push(
                 Quad::new()
-                    .at(x, 80.0)
+                    .at(x, 86.0)
                     .size(size, size)
                     .with_texture(mip_id, 1.0)
                     .corner_radius(4.0),
@@ -335,7 +335,7 @@ impl TextureApp {
         for size in sizes {
             quads.push(
                 Quad::new()
-                    .at(x, 320.0)
+                    .at(x, 312.0)
                     .size(size, size)
                     .with_texture(no_mip_id, 1.0)
                     .corner_radius(4.0),
@@ -344,6 +344,90 @@ impl TextureApp {
         }
 
         quads
+    }
+
+    #[cfg(feature = "text")]
+    fn queue_labels(&self, renderer: &mut lumina::Renderer, width: f32) {
+        let mode_label = if !self.animated {
+            format!("Mode: {}  [PAUSED]", self.demo_mode.name())
+        } else {
+            format!("Mode: {}", self.demo_mode.name())
+        };
+        renderer
+            .text(&mode_label)
+            .at(28.0, 22.0)
+            .size(14.0)
+            .color(Color::WHITE)
+            .queue();
+
+        renderer
+            .text("1-4: Mode  |  Space: Pause  |  Q/Esc: Quit")
+            .at((width - 310.0).max(320.0), 22.0)
+            .size(13.0)
+            .color(Color::srgba(0.7, 0.75, 0.85, 1.0))
+            .queue();
+
+        match self.demo_mode {
+            DemoMode::BlendLevels => {
+                renderer
+                    .text("Checkerboard texture blended over a solid blue quad:")
+                    .at(50.0, 78.0)
+                    .size(14.0)
+                    .color(Color::srgba(0.75, 0.8, 0.9, 1.0))
+                    .queue();
+
+                for (i, label) in ["0%", "25%", "50%", "75%", "100%"].iter().enumerate() {
+                    renderer
+                        .text(label)
+                        .at(50.0 + i as f32 * 140.0 + 44.0, 244.0)
+                        .size(14.0)
+                        .color(Color::srgba(0.85, 0.9, 0.95, 1.0))
+                        .queue();
+                }
+            }
+            DemoMode::AnimatedNoise => {
+                renderer
+                    .text("Procedural plasma (128x128 updated per frame)")
+                    .at(100.0, 74.0)
+                    .size(13.0)
+                    .color(Color::srgba(0.75, 0.8, 0.9, 1.0))
+                    .queue();
+                renderer
+                    .text("3x3 tiled (texture_scale)")
+                    .at(450.0, 74.0)
+                    .size(13.0)
+                    .color(Color::srgba(0.75, 0.8, 0.9, 1.0))
+                    .queue();
+            }
+            DemoMode::Spectrogram => {
+                renderer
+                    .text("Scrolling spectrogram (1px column partial update per frame)")
+                    .at(50.0, 74.0)
+                    .size(13.0)
+                    .color(Color::srgba(0.75, 0.8, 0.9, 1.0))
+                    .queue();
+                renderer
+                    .text("Secondary view")
+                    .at(580.0, 74.0)
+                    .size(13.0)
+                    .color(Color::srgba(0.75, 0.8, 0.9, 1.0))
+                    .queue();
+            }
+            DemoMode::Mipmaps => {
+                renderer
+                    .text("Mipmapped (Trilinear)")
+                    .at(50.0, 62.0)
+                    .size(14.0)
+                    .color(Color::srgba(0.8, 0.9, 1.0, 1.0))
+                    .queue();
+                renderer
+                    .text("Non-mipmapped (compare smaller sizes)")
+                    .at(50.0, 288.0)
+                    .size(14.0)
+                    .color(Color::srgba(0.8, 0.9, 1.0, 1.0))
+                    .queue();
+            }
+        }
     }
 }
 
@@ -394,6 +478,7 @@ impl App for TextureApp {
                 PhysicalKey::Code(KeyCode::Space) => {
                     self.animated = !self.animated;
                     println!("Animation: {}", if self.animated { "ON" } else { "OFF" });
+                    cx.request_frame();
                 }
                 PhysicalKey::Code(KeyCode::Digit1) => {
                     self.demo_mode = DemoMode::BlendLevels;
@@ -434,25 +519,29 @@ impl App for TextureApp {
             }
         }
 
-        let (w, h) = (frame.width, frame.height);
-
         // Create quads based on mode (borrows self immutably - no renderer conflict)
-        let mut quads = match self.demo_mode {
-            DemoMode::BlendLevels => self.create_blend_quads(w, h),
+        let quads = match self.demo_mode {
+            DemoMode::BlendLevels => self.create_blend_quads(),
             DemoMode::AnimatedNoise => self.create_noise_quads(time),
             DemoMode::Spectrogram => self.create_spectrogram_quads(),
             DemoMode::Mipmaps => self.create_mipmap_quads(),
         };
 
-        // Add mode label background
-        quads.insert(
-            0,
-            Quad::new()
-                .at(10.0, 10.0)
-                .size(200.0, 40.0)
-                .color(Color::srgba(0.0, 0.0, 0.0, 0.7))
-                .corner_radius(8.0),
-        );
+        #[cfg(feature = "text")]
+        let quads = {
+            let w = frame.width;
+            self.queue_labels(frame.renderer, w);
+            let mut q = quads;
+            q.insert(
+                0,
+                Quad::new()
+                    .at(16.0, 12.0)
+                    .size((w - 32.0).max(200.0), 36.0)
+                    .color(Color::srgba(0.0, 0.0, 0.0, 0.65))
+                    .corner_radius(8.0),
+            );
+            q
+        };
 
         // Get active texture for binding
         let texture_id = match self.demo_mode {
@@ -482,7 +571,7 @@ impl App for TextureApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Texture Demo")
-        .size(800, 500)
+        .size(800, 540)
         .run(TextureApp::new())
         .expect("event loop failed");
 }

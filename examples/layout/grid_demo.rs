@@ -147,7 +147,9 @@ impl App {
         let gap = tokens.space(Space::Lg);
         let content = w - 2.0 * tokens.space(Space::Xl);
         let columns = (((content + gap) / (220.0 + gap)).floor() as usize).max(1);
-        let hint = format!("repeat(auto-fill, minmax(220px, 1fr)) — {columns} columns at {w:.0}px");
+        let hint = format!(
+            "repeat(auto-fill, minmax(220px, 1fr)) — {columns} columns at {w:.0}px  ·  Resize window to reflow columns | Q/Esc: Quit"
+        );
 
         let ui = build_ui(w, h, &hint);
         let mut tree = ViewTree::new(ui).expect("failed to create view tree");

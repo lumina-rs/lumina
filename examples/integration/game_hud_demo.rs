@@ -7,19 +7,22 @@
 //! - Runtime quality switching
 //!
 //! Controls:
-//!   A         - Toggle adaptive vibrancy (vs standard)
-//!   1-4       - Quality preset (Performance/Balanced/Quality/Ultra)
-//!   Up/Down   - Adjust temporal blend
+//!   A          - Toggle adaptive vibrancy (vs standard)
+//!   1-4        - Quality preset (Performance/Balanced/Quality/Ultra)
+//!   Up/Down    - Adjust temporal blend
 //!   Left/Right - Adjust sample radius
-//!   Space     - Pause/resume animation
-//!   S         - Print status
-//!   Q/Escape  - Quit
+//!   B          - Cycle vibrancy blend mode
+//!   Space      - Pause/resume animation
+//!   S          - Print status
+//!   Q/Escape   - Quit
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use web_time::Instant;
 
+#[cfg(feature = "text")]
+use lumina::RenderLayer;
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{
@@ -202,6 +205,49 @@ impl GameHudApp {
         }
     }
 
+    fn hud_backdrop_config(&self, adaptive: Option<AdaptiveVibrancyConfig>) -> BackdropConfig {
+        let (blur_radius, capture_scale, vibrancy, noise_intensity) = match self.quality {
+            MaterialQuality::Performance => (10.0, 0.5, 1.15, 0.0),
+            MaterialQuality::Balanced => (18.0, 0.75, 1.35, 0.015),
+            MaterialQuality::Quality => (26.0, 1.0, 1.5, 0.02),
+            MaterialQuality::Ultra => (36.0, 1.0, 1.65, 0.03),
+        };
+        BackdropConfig {
+            blur_radius,
+            capture_scale,
+            algorithm: BlurAlgorithm::Kawase,
+            vibrancy,
+            brightness: 0.05,
+            noise_intensity,
+            filter_space: lumina::BlendSpace::Linear,
+            adaptive,
+            ..Default::default()
+        }
+    }
+
+    fn cycle_blend_mode(mode: VibrancyBlendMode) -> VibrancyBlendMode {
+        match mode {
+            VibrancyBlendMode::Auto => VibrancyBlendMode::Lighten,
+            VibrancyBlendMode::Lighten => VibrancyBlendMode::Darken,
+            VibrancyBlendMode::Darken => VibrancyBlendMode::Overlay,
+            VibrancyBlendMode::Overlay => VibrancyBlendMode::SoftLight,
+            VibrancyBlendMode::SoftLight => VibrancyBlendMode::Auto,
+        }
+    }
+
+    fn effective_sample_radius(&self) -> f32 {
+        self.adaptive_config().sample_radius
+    }
+
+    fn radius_summary(&self) -> String {
+        let eff = self.effective_sample_radius();
+        if (eff - self.sample_radius).abs() > 0.01 {
+            format!("{:.1} (eff {:.1})", self.sample_radius, eff)
+        } else {
+            format!("{:.1}", self.sample_radius)
+        }
+    }
+
     fn print_status(&self) {
         println!("\n--- Adaptive Vibrancy Status ---");
         println!(
@@ -214,8 +260,9 @@ impl GameHudApp {
         );
         println!("Quality: {}", self.quality_name());
         println!("Temporal Blend: {:.2}", self.temporal_blend);
-        println!("Sample Radius: {:.1}", self.sample_radius);
+        println!("Sample Radius: {}", self.radius_summary());
         println!("Blend Mode: {:?}", self.blend_mode);
+        println!("Paused: {}", if self.paused { "YES" } else { "NO" });
         println!("FPS: {:.1}", self.avg_fps());
         println!("--------------------------------\n");
     }
@@ -306,7 +353,6 @@ fn create_game_background(width: f32, height: f32, time: f64) -> Vec<Quad> {
 
 /// Creates HUD elements (health bar, minimap, notifications).
 fn create_hud_foreground(
-    _compositor: &mut Compositor,
     width: f32,
     height: f32,
     notification_visible: bool,
@@ -412,6 +458,21 @@ fn create_hud_foreground(
             .color(Color::srgba(1.0, 1.0, 1.0, 0.8)),
     );
 
+    #[cfg(feature = "text")]
+    {
+        let bar_w = (width - 440.0).clamp(520.0, 920.0);
+        let bar_h = 56.0;
+        instances.push(
+            Quad::new()
+                .at(30.0, height - bar_h - 30.0)
+                .size(bar_w, bar_h)
+                .color(Color::srgba(0.05, 0.06, 0.11, 0.82))
+                .corner_radii([10.0; 4])
+                .border(1.0, Color::srgba(0.55, 0.65, 0.85, 0.35))
+                .layer(RenderLayer::Overlay),
+        );
+    }
+
     instances
 }
 
@@ -450,16 +511,19 @@ impl ApplicationHandler for GameHudApp {
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
             .expect("Failed to create GPU state");
 
+        let builder = Compositor::builder()
+            .size(size.width, size.height)
+            .scale(scale_factor);
+        #[cfg(feature = "text")]
+        let builder = builder.with_text();
         self.compositor = Some(
-            Compositor::new(
-                gpu.device.clone(),
-                gpu.queue.clone(),
-                size.width,
-                size.height,
-                gpu.surface_config.format,
-                scale_factor,
-            )
-            .expect("Failed to create compositor"),
+            builder
+                .build(
+                    gpu.device.clone(),
+                    gpu.queue.clone(),
+                    gpu.surface_config.format,
+                )
+                .expect("Failed to create compositor"),
         );
 
         self.window = Some(window);
@@ -479,6 +543,7 @@ impl ApplicationHandler for GameHudApp {
         println!("  1/2/3/4     - Quality (Performance/Balanced/Quality/Ultra)");
         println!("  Up/Down     - Temporal blend (+/-)");
         println!("  Left/Right  - Sample radius (+/-)");
+        println!("  B           - Cycle vibrancy blend mode");
         println!("  Space       - Pause animation");
         println!("  S           - Print status");
         println!("  Q/Escape    - Quit\n");
@@ -554,11 +619,17 @@ impl ApplicationHandler for GameHudApp {
                         // Sample radius
                         PhysicalKey::Code(KeyCode::ArrowRight) => {
                             self.sample_radius = (self.sample_radius + 0.5).min(3.0);
-                            println!("Sample radius: {:.1}", self.sample_radius);
+                            println!("Sample radius: {}", self.radius_summary());
                         }
                         PhysicalKey::Code(KeyCode::ArrowLeft) => {
                             self.sample_radius = (self.sample_radius - 0.5).max(1.0);
-                            println!("Sample radius: {:.1}", self.sample_radius);
+                            println!("Sample radius: {}", self.radius_summary());
+                        }
+
+                        // Vibrancy blend mode
+                        PhysicalKey::Code(KeyCode::KeyB) => {
+                            self.blend_mode = Self::cycle_blend_mode(self.blend_mode);
+                            println!("Blend mode: {:?}", self.blend_mode);
                         }
 
                         // Print status
@@ -567,6 +638,9 @@ impl ApplicationHandler for GameHudApp {
                         }
 
                         _ => {}
+                    }
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
                     }
                 }
             }
@@ -585,6 +659,7 @@ impl ApplicationHandler for GameHudApp {
                 // Advance the background clock by the paced delta. The paced
                 // clock is frozen while hidden, so `dt` is zero across an
                 // occluded interval and the scene resumes in place on reveal.
+                let mut frame_dt = 0.0;
                 if let Some(pacer) = self.pacer.as_mut() {
                     let paced = pacer.time(now);
                     if pacer.take_resume_pending() {
@@ -593,16 +668,19 @@ impl ApplicationHandler for GameHudApp {
                     let dt = (paced - self.last_paced).max(0.0);
                     self.last_paced = paced;
                     if !self.paused {
+                        frame_dt = dt as f32;
                         self.scene_time += dt;
                     }
                 }
                 let time = self.scene_time;
 
-                // Update notification animation
-                self.notification_timer += 0.016; // ~60fps
-                if self.notification_timer > 5.0 {
-                    self.notification_visible = !self.notification_visible;
-                    self.notification_timer = 0.0;
+                // Update notification animation only while unpaused
+                if !self.paused {
+                    self.notification_timer += frame_dt;
+                    if self.notification_timer > 5.0 {
+                        self.notification_visible = !self.notification_visible;
+                        self.notification_timer = 0.0;
+                    }
                 }
                 let notification_slide = if self.notification_visible {
                     (self.notification_timer * 3.0).min(1.0)
@@ -616,7 +694,23 @@ impl ApplicationHandler for GameHudApp {
                 } else {
                     None
                 };
+                let hud_config = self.hud_backdrop_config(adaptive);
                 let notification_visible = self.notification_visible;
+                #[cfg(feature = "text")]
+                let status_text = format!(
+                    "Mode: {} | Quality: {} (blur {:.0}px) | Temporal: {:.2} | Radius: {} | Blend: {:?}{}",
+                    if self.adaptive_enabled {
+                        "ADAPTIVE"
+                    } else {
+                        "STANDARD"
+                    },
+                    self.quality_name(),
+                    hud_config.blur_radius,
+                    self.temporal_blend,
+                    self.radius_summary(),
+                    self.blend_mode,
+                    if self.paused { " | PAUSED" } else { "" },
+                );
 
                 let Some(gpu) = &mut self.gpu else {
                     return;
@@ -629,13 +723,67 @@ impl ApplicationHandler for GameHudApp {
 
                 // Create game scene
                 let background = create_game_background(width, height, time);
-                let foreground = create_hud_foreground(
-                    compositor,
-                    width,
-                    height,
-                    notification_visible,
-                    notification_slide,
-                );
+                let foreground =
+                    create_hud_foreground(width, height, notification_visible, notification_slide);
+
+                #[cfg(feature = "text")]
+                {
+                    // Health bar label
+                    compositor
+                        .text("HP  75%")
+                        .at(44.0, 41.0)
+                        .size(15.0)
+                        .color(Color::WHITE)
+                        .layer(RenderLayer::Overlay)
+                        .queue();
+
+                    // Minimap label
+                    let minimap_x = width - 180.0 - 30.0;
+                    compositor
+                        .text("MINIMAP")
+                        .at(minimap_x + 12.0, 40.0)
+                        .size(12.0)
+                        .color(Color::srgba(0.8, 0.86, 1.0, 0.9))
+                        .layer(RenderLayer::Overlay)
+                        .queue();
+
+                    // Notification text
+                    if notification_visible {
+                        let notif_x = width - 350.0 - 30.0 + (1.0 - notification_slide) * 400.0;
+                        let notif_y = height - 80.0 - 30.0;
+                        compositor
+                            .text("Achievement Unlocked")
+                            .at(notif_x + 78.0, notif_y + 18.0)
+                            .size(15.0)
+                            .color(Color::WHITE)
+                            .layer(RenderLayer::Overlay)
+                            .queue();
+                        compositor
+                            .text("Adaptive Vibrancy HUD Active")
+                            .at(notif_x + 78.0, notif_y + 42.0)
+                            .size(12.0)
+                            .color(Color::srgba(0.82, 0.78, 0.94, 0.9))
+                            .layer(RenderLayer::Overlay)
+                            .queue();
+                    }
+
+                    // Bottom-left settings & controls bar
+                    let bar_y = height - 56.0 - 30.0;
+                    compositor
+                        .text(&status_text)
+                        .at(44.0, bar_y + 10.0)
+                        .size(13.0)
+                        .color(Color::srgba(0.95, 0.97, 1.0, 0.96))
+                        .layer(RenderLayer::Overlay)
+                        .queue();
+                    compositor
+                        .text("A: Adaptive | 1-4: Quality | Up/Down: Temporal | Left/Right: Radius | B: Blend | Space: Pause | Q/Esc: Quit")
+                        .at(44.0, bar_y + 32.0)
+                        .size(12.0)
+                        .color(Color::srgba(0.72, 0.78, 0.9, 0.9))
+                        .layer(RenderLayer::Overlay)
+                        .queue();
+                }
 
                 // Acquire the surface texture as a Result so the pacer can
                 // infer occlusion: a SurfaceOccluded/Timeout here is how a
@@ -704,17 +852,6 @@ impl ApplicationHandler for GameHudApp {
                     g: 0.02,
                     b: 0.05,
                     a: 1.0,
-                };
-
-                let hud_config = BackdropConfig {
-                    blur_radius: 20.0,
-                    algorithm: BlurAlgorithm::Kawase,
-                    vibrancy: 1.4,
-                    brightness: 0.05,
-                    noise_intensity: 0.02,
-                    filter_space: lumina::BlendSpace::Linear,
-                    adaptive,
-                    ..Default::default()
                 };
 
                 // HUD regions
@@ -797,7 +934,7 @@ impl ApplicationHandler for GameHudApp {
             Instant::now(),
             DecideInputs {
                 animations_active: false,
-                has_continuous: true,
+                has_continuous: !self.paused,
                 external_deadline: None,
             },
         );

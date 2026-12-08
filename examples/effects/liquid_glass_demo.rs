@@ -14,6 +14,7 @@
 //! - **T**: Toggle green tint on/off
 //! - **+/-**: Increase/decrease displacement strength
 //! - **e/E**: Increase/decrease edge refraction strength
+//! - **←/→**: Rotate glass shape
 //! - **C**: Toggle convex/concave lens
 //! - **P**: Toggle profiler overlay (requires `profiler` feature)
 //! - **Q/Escape**: Quit
@@ -288,13 +289,16 @@ impl App for LiquidGlassApp {
         println!();
         println!("Controls:");
         println!("  Mouse drag - Move the glass");
-        println!("  1-5       - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
-        println!("  R         - Cycle Regular / Regular (Dark) / Clear glass variant");
-        println!("  T         - Toggle green tint on/off");
-        println!("  +/-       - Adjust displacement strength");
-        println!("  C         - Toggle convex/concave");
-        println!("  P         - Toggle profiler overlay");
-        println!("  Q         - Quit");
+        println!("  1-5        - Change shape (Circle/Squircle/Horizontal/Pentagon/Capsule)");
+        println!("  R          - Cycle Regular / Regular (Dark) / Clear glass variant");
+        println!("  T          - Toggle green tint on/off");
+        println!("  +/-        - Adjust displacement strength");
+        println!("  e/E        - Increase/decrease edge refraction strength");
+        println!("  Left/Right - Rotate glass shape");
+        println!("  C          - Toggle convex/concave lens");
+        #[cfg(feature = "profiler")]
+        println!("  P          - Toggle profiler overlay");
+        println!("  Q/Esc      - Quit");
         Ok(())
     }
 
@@ -367,7 +371,7 @@ impl App for LiquidGlassApp {
                         );
                     }
                     PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => {
-                        self.lens_strength = (self.lens_strength + 0.02).min(0.5);
+                        self.lens_strength = (self.lens_strength + 0.02).min(1.0);
                         println!("Lens strength: {:.2}", self.lens_strength);
                     }
                     PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => {
@@ -458,8 +462,9 @@ impl App for LiquidGlassApp {
             DisplacementShape::ConcaveLens
         };
 
-        // Use glass variant preset with configurable displacement and blur
-        let base_material = self.glass_variant.material();
+        // G2+ squircle corners avoid diagonal lens artifacts and satisfy
+        // Material::displacement's corner_smoothing >= 0.5 requirement.
+        let base_material = self.glass_variant.material().corner_smoothing(0.6);
         let glass_material = if self.glass_tinted {
             base_material.glass_tint(Color::srgba(0.2, 0.7, 0.3, 0.25))
         } else {
@@ -551,6 +556,7 @@ impl App for LiquidGlassApp {
 
             extra_quads.extend(overlay::render_quads(profiler, origin, 60.0, z));
 
+            #[cfg(feature = "text")]
             if let Some((fps_line, detail_line)) = overlay::text_lines(profiler) {
                 let tl = overlay::text_layout(origin, z);
                 frame
@@ -608,10 +614,15 @@ impl App for LiquidGlassApp {
                 .z(3.0)
                 .queue();
 
+            #[cfg(feature = "profiler")]
+            let prof_hint = "  [P] prof";
+            #[cfg(not(feature = "profiler"))]
+            let prof_hint = "";
+
             frame
                 .renderer
                 .text(&format!(
-                    "[1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°",
+                    "Drag: Move  [1-5] {}  [R] {}  [T] tint={}  [C] {}  [+/-] {:.2}  [e/E] {:.2}  [←/→] {:.0}°{}  [Q/Esc] Quit",
                     self.glass_shape.name(),
                     self.glass_variant.name(),
                     tint_str,
@@ -619,9 +630,10 @@ impl App for LiquidGlassApp {
                     self.lens_strength,
                     self.edge_strength,
                     self.rotation_degrees,
+                    prof_hint,
                 ))
-                .at(15.0, h - 24.0)
-                .size(13.0)
+                .at(15.0, h - 23.0)
+                .size(12.0)
                 .color(Color::WHITE.with_alpha(0.9))
                 .z(3.0)
                 .queue();

@@ -71,7 +71,7 @@ impl App for StyledTextApp {
                     Color::srgba(0.1, 0.1, 0.2, 1.0),
                     Color::srgba(0.2, 0.15, 0.25, 1.0),
                 )
-                .gradient_angle_degrees(std::f32::consts::FRAC_PI_2)
+                .gradient_angle_degrees(90.0)
                 .corner_radius(16.0)
                 .border(2.0, Color::srgba(0.3, 0.3, 0.4, 1.0))
                 .shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [4.0, 4.0]),
@@ -85,13 +85,12 @@ impl App for StyledTextApp {
                 )
                 .gradient_angle_degrees(0.0)
                 .corner_radius(3.0),
-            // SDF section divider (if SDF enabled)
-            #[cfg(feature = "text-sdf")]
+            // Column divider between raster and SDF sections
             Quad::new()
                 .at(width / 2.0 - 1.0, 80.0)
                 .size(2.0, height - 180.0)
                 .color(Color::srgba(0.3, 0.3, 0.4, 0.5)),
-            // Animated accent with diagonal gradient
+            // Animated accent with rotating gradient
             Quad::new()
                 .at(60.0, height - 100.0)
                 .size(200.0, 40.0)
@@ -99,7 +98,7 @@ impl App for StyledTextApp {
                     Color::srgba(0.2, 0.8, 0.4, 0.8),
                     Color::srgba(0.8, 0.4, 0.2, 0.8),
                 )
-                .gradient_angle_degrees((time * 0.5).rem_euclid(360.0) as f32)
+                .gradient_angle_degrees((time * 30.0).rem_euclid(360.0) as f32)
                 .corner_radius(8.0)
                 .skew(-0.15),
         ];
@@ -279,18 +278,20 @@ impl App for StyledTextApp {
             .rotation((time * 0.3).sin() as f32 * 0.1)
             .queue();
 
-        // Stats line
-        let stats_text = format!("Time: {:.1}s", time);
+        // Footer stats & controls
+        let stats_text = format!("Time: {:.1}s  |  Q/Esc: Quit", time);
         renderer
             .text(&stats_text)
-            .at(width - 180.0, height - 80.0)
+            .at(width - 280.0, height - 80.0)
             .size(14.0)
-            .color(Color::srgba(0.5, 0.5, 0.6, 1.0))
+            .color(Color::srgba(0.6, 0.6, 0.7, 1.0))
             .queue();
 
-        // SDF text section (feature-gated)
+        // SDF text section (or feature hint when compiled without `text-sdf`)
         #[cfg(feature = "text-sdf")]
         queue_sdf_text(renderer, time, width);
+        #[cfg(not(feature = "text-sdf"))]
+        queue_sdf_disabled_note(renderer, width);
 
         // Render frame
         let clear_color = wgpu::Color {
@@ -378,6 +379,33 @@ fn queue_sdf_text(renderer: &mut lumina::Renderer, time: f64, width: f32) {
         .color(Color::WHITE)
         .shadow([0.0, 0.0, 0.0, 0.7], [3.0, 3.0])
         .scalable()
+        .queue();
+}
+
+#[cfg(not(feature = "text-sdf"))]
+fn queue_sdf_disabled_note(renderer: &mut lumina::Renderer, width: f32) {
+    let x_offset = width / 2.0 + 40.0;
+    let col_width = (width / 2.0 - 100.0).max(160.0);
+
+    renderer
+        .text("SDF TEXT (disabled)")
+        .at(x_offset, 90.0)
+        .size(24.0)
+        .color(Color::srgba(0.65, 0.7, 0.82, 1.0))
+        .max_width(col_width)
+        .queue();
+
+    renderer
+        .text(
+            "Build with --features text-sdf to enable the resolution-independent \
+             SDF comparison column:\n\n\
+             cargo run --example styled_text_demo --features text-sdf",
+        )
+        .at(x_offset, 140.0)
+        .size(15.0)
+        .line_height(22.0)
+        .max_width(col_width)
+        .color(Color::srgba(0.6, 0.65, 0.75, 1.0))
         .queue();
 }
 

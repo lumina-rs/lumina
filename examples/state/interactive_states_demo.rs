@@ -15,9 +15,14 @@
 //!    design tokens, so no view here names a transition
 //!
 //! Controls:
-//! - Mouse: Hover and click buttons, cards and option rows
+//! - Mouse: Hover and click buttons, cards and option rows (click toggles Selected)
 //! - Tab / Shift+Tab: Move keyboard focus
+//! - Space / Enter: Toggle Selected on focused button or option row
+//! - D: Toggle Disabled state on the "Disabled" button
 //! - Q/Escape: Quit
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
@@ -27,6 +32,8 @@ use lumina::{
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
+
+type PendingToggles = Rc<RefCell<Vec<&'static str>>>;
 
 // Color palette (sRGB u8 values — const-compatible)
 const BG_DARK: Color = Color::rgb(20, 20, 31);
@@ -137,7 +144,7 @@ fn create_hover_card(title: &str, description: &str) -> View {
 /// A state style reads the state of the view it is set on, and the box is
 /// never focused and is hovered only while the pointer is on it. The row is
 /// an interaction group, and the box follows the group for all three states.
-fn create_option_row(label: &str) -> View {
+fn create_option_row(label: &str, key: &'static str, pending: &PendingToggles) -> View {
     let option_box = View::new()
         .style(
             Style::new()
@@ -149,6 +156,11 @@ fn create_option_row(label: &str) -> View {
         )
         .hover_style(StyleOverride::new().border_color(BLUE_LIGHT))
         .pressed_style(StyleOverride::new().background(BLUE_DARK).scale(0.92))
+        .selected_style(
+            StyleOverride::new()
+                .background(BLUE)
+                .border_color(BLUE_LIGHT),
+        )
         .focused_style(
             StyleOverride::new()
                 .outline(2.0, FOCUS_RING)
@@ -156,9 +168,12 @@ fn create_option_row(label: &str) -> View {
         )
         .follow_group(InteractionState::Hover)
         .follow_group(InteractionState::Pressed)
+        .follow_group(InteractionState::Selected)
         .follow_group(InteractionState::Focused);
 
+    let pending = pending.clone();
     View::new()
+        .key(key)
         .style(
             Style::new()
                 .flex_direction(FlexDirection::Row)
@@ -168,6 +183,7 @@ fn create_option_row(label: &str) -> View {
         )
         .interaction_group()
         .focusable(true)
+        .on_click(move || pending.borrow_mut().push(key))
         .children([
             option_box,
             View::new()
@@ -178,11 +194,19 @@ fn create_option_row(label: &str) -> View {
 }
 
 /// Creates the main UI layout.
-fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
-    let button1 = create_button("Primary", BLUE, BLUE_LIGHT, BLUE_DARK).key("btn-1");
-    let button2 = create_button("Success", GREEN, GREEN_LIGHT, GREEN_DARK).key("btn-2");
-    let button3 = create_button("Special", PURPLE, PURPLE_LIGHT, PURPLE_DARK).key("btn-3");
-    let button4 = create_button("Warning", ORANGE, ORANGE_LIGHT, ORANGE_DARK).key("btn-4");
+fn create_ui(width: f32, height: f32, pending: &PendingToggles) -> Result<ViewTree, LayoutError> {
+    let toggle_button = |label, key: &'static str, base, hover, pressed| {
+        let pending = pending.clone();
+        create_button(label, base, hover, pressed)
+            .key(key)
+            .on_click(move || pending.borrow_mut().push(key))
+    };
+
+    let button1 = toggle_button("Primary", "btn-1", BLUE, BLUE_LIGHT, BLUE_DARK);
+    let button2 = toggle_button("Success", "btn-2", GREEN, GREEN_LIGHT, GREEN_DARK);
+    let button3 = toggle_button("Special", "btn-3", PURPLE, PURPLE_LIGHT, PURPLE_DARK);
+    let button4 = toggle_button("Warning", "btn-4", ORANGE, ORANGE_LIGHT, ORANGE_DARK);
+    let button5 = toggle_button("Disabled", "btn-5", BLUE, BLUE_LIGHT, BLUE_DARK);
 
     let root = View::new()
         .style(
@@ -193,7 +217,7 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::Center)
-                .gap(Space::Xxl)
+                .gap(Space::Xl)
                 .padding(Space::Xxl),
         )
         .children([
@@ -202,23 +226,23 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                 .text_tier(TextTier::Title)
                 .text_color(TEXT_WHITE),
             View::new()
-                .text("Hover, press, or Tab through the buttons, cards and option rows")
+                .text("Click / Space / Enter: Toggle Selected  |  Tab / Shift+Tab: Focus  |  D: Toggle Disabled  |  Q/Esc: Quit")
                 .text_tier(TextTier::Caption)
                 .text_color(TEXT_MUTED),
             View::new()
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(Space::Lg)
-                        .margin_vh(24.0, 0.0),
+                        .gap(Space::Md)
+                        .margin_vh(20.0, 0.0),
                 )
-                .children([button1, button2, button3, button4]),
+                .children([button1, button2, button3, button4, button5]),
             View::new()
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
                         .gap(Space::Lg)
-                        .margin_vh(24.0, 0.0),
+                        .margin_vh(20.0, 0.0),
                 )
                 .children([
                     create_hover_card("Hover Card 1", "Hover to see the lift effect").key("card-1"),
@@ -232,9 +256,9 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
                         .gap(Space::Xl),
                 )
                 .children([
-                    create_option_row("The box follows its row").key("option-1"),
-                    create_option_row("Tab rings the box").key("option-2"),
-                    create_option_row("Press anywhere on the row").key("option-3"),
+                    create_option_row("The box follows its row", "option-1", pending),
+                    create_option_row("Tab rings the box", "option-2", pending),
+                    create_option_row("Click toggles selected", "option-3", pending),
                 ]),
         ]);
 
@@ -244,13 +268,14 @@ fn create_ui(width: f32, height: f32) -> Result<ViewTree, LayoutError> {
 #[derive(Default)]
 struct InteractiveStatesApp {
     view_tree: Option<ViewTree>,
+    pending_toggles: PendingToggles,
 }
 
 impl InteractiveStatesApp {
     /// Rebuilds the UI view tree for the renderer's current logical size.
     fn do_layout(&mut self, renderer: &mut lumina::Renderer) {
         let (w, h) = renderer.size();
-        match create_ui(w, h) {
+        match create_ui(w, h, &self.pending_toggles) {
             Ok(tree) => self.view_tree = Some(tree),
             Err(e) => eprintln!("Failed to create UI: {e}"),
         }
@@ -260,11 +285,17 @@ impl InteractiveStatesApp {
 impl App for InteractiveStatesApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         let (w, h) = renderer.size();
-        self.view_tree = Some(create_ui(w, h).expect("Failed to create UI"));
+        self.view_tree = Some(create_ui(w, h, &self.pending_toggles).expect("Failed to create UI"));
+
+        // Demonstrate both selected and disabled states from the first frame.
+        let state = renderer.interaction_state_mut();
+        state.set_selected("btn-1", true);
+        state.set_selected("option-1", true);
+        state.set_disabled("btn-5", true);
 
         println!("Lumina v{} - Interactive States Demo", lumina::VERSION);
-        println!("Hover, press, or Tab through the controls to see smooth transitions.");
-        println!("Press Q or Escape to quit.");
+        println!("Click / Space / Enter toggles Selected; Tab / Shift+Tab moves focus.");
+        println!("Press D to toggle the Disabled button; press Q or Escape to quit.");
         Ok(())
     }
 
@@ -281,10 +312,16 @@ impl App for InteractiveStatesApp {
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
-                {
-                    cx.exit();
+                if event.state.is_pressed() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
+                        PhysicalKey::Code(KeyCode::KeyD) => {
+                            let state = cx.renderer.interaction_state_mut();
+                            let next = !state.is_disabled("btn-5");
+                            state.set_disabled("btn-5", next);
+                        }
+                        _ => {}
+                    }
                 }
             }
 
@@ -300,6 +337,15 @@ impl App for InteractiveStatesApp {
         // The tree tracks hover, press and focus from the events themselves.
         if let Some(tree) = &mut self.view_tree {
             cx.renderer.dispatch_to_tree(tree, event);
+        }
+
+        // Apply any selection toggles queued by `on_click` callbacks.
+        let state = cx.renderer.interaction_state_mut();
+        for key in self.pending_toggles.borrow_mut().drain(..) {
+            if !state.is_disabled(key) {
+                let next = !state.is_selected(key);
+                state.set_selected(key, next);
+            }
         }
     }
 

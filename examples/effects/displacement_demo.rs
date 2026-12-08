@@ -107,6 +107,14 @@ impl GpuState {
             surface_config,
         }
     }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_config.width = width;
+            self.surface_config.height = height;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
+    }
 }
 
 // ============================================================================
@@ -228,6 +236,9 @@ impl App {
         };
 
         let Some(gpu) = self.gpu.as_ref() else { return };
+        if gpu.surface_config.width == 0 || gpu.surface_config.height == 0 {
+            return;
+        }
 
         // Acquire the surface as a `Result` so the pacer can infer window
         // visibility: a `SurfaceOccluded`/timeout acquire is how hidden
@@ -291,7 +302,8 @@ impl App {
         );
 
         // Vertical stripes
-        for i in 0..45 {
+        let v_stripes = (w / 20.0).ceil() as usize + 1;
+        for i in 0..v_stripes {
             let x = i as f32 * 20.0;
             let color = if i % 2 == 0 {
                 Color::srgba(0.3, 0.5, 0.8, 1.0)
@@ -302,7 +314,8 @@ impl App {
         }
 
         // Horizontal stripes (semi-transparent)
-        for i in 0..30 {
+        let h_stripes = (h / 20.0).ceil() as usize + 1;
+        for i in 0..h_stripes {
             let y = i as f32 * 20.0;
             let color = if i % 2 == 0 {
                 Color::srgba(0.2, 0.7, 0.3, 0.4)
@@ -311,9 +324,6 @@ impl App {
             };
             quads.push(Quad::new().at(0.0, y).size(w, 10.0).color(color));
         }
-
-        // === Title ===
-        // (Text would go here if we had text support in this low-level path)
 
         // === Displacement effect panels ===
         let panel_width = 150.0;
@@ -359,6 +369,71 @@ impl App {
                     .corner_radius(16.0)
                     .material(material_id),
             );
+
+            // Panel label pill sits above the backdrop z (0.0) so auto-backdrop keeps it sharp.
+            #[cfg(feature = "text")]
+            {
+                let label_y = panel_y + panel_height + 10.0;
+                quads.push(
+                    Quad::new()
+                        .at(x, label_y)
+                        .size(panel_width, 28.0)
+                        .z(2.0)
+                        .color(Color::srgba(0.06, 0.06, 0.10, 0.85))
+                        .corner_radius(8.0),
+                );
+                compositor
+                    .text(config.title)
+                    .at(x + 12.0, label_y + 6.0)
+                    .size(14.0)
+                    .color(Color::WHITE)
+                    .z(3.0)
+                    .queue();
+            }
+        }
+
+        // === HUD header and footer ===
+        #[cfg(feature = "text")]
+        {
+            quads.push(
+                Quad::new()
+                    .at(0.0, 0.0)
+                    .size(w, 42.0)
+                    .z(2.0)
+                    .color(Color::srgba(0.06, 0.06, 0.10, 0.85)),
+            );
+            compositor
+                .text("UV Displacement Effects")
+                .at(16.0, 11.0)
+                .size(18.0)
+                .color(Color::WHITE)
+                .z(3.0)
+                .queue();
+
+            if self.paused {
+                compositor
+                    .text("PAUSED")
+                    .at(w - 84.0, 13.0)
+                    .size(14.0)
+                    .color(Color::srgba(1.0, 0.78, 0.3, 1.0))
+                    .z(3.0)
+                    .queue();
+            }
+
+            quads.push(
+                Quad::new()
+                    .at(0.0, h - 34.0)
+                    .size(w, 34.0)
+                    .z(2.0)
+                    .color(Color::srgba(0.06, 0.06, 0.10, 0.85)),
+            );
+            compositor
+                .text("Space: Pause/Resume  |  Q/Esc: Quit")
+                .at(16.0, h - 24.0)
+                .size(13.0)
+                .color(Color::WHITE.with_alpha(0.85))
+                .z(3.0)
+                .queue();
         }
 
         // === Render with auto-backdrop ===
@@ -412,6 +487,7 @@ impl ApplicationHandler for App {
             .scale(self.scale_factor)
             .prewarm(PipelineSet::rich())
             .max_backdrop_regions(8)
+            .with_text()
             .build(
                 gpu.device.clone(),
                 gpu.queue.clone(),
@@ -465,6 +541,24 @@ impl ApplicationHandler for App {
                         );
                     }
                     _ => {}
+                }
+            }
+            WindowEvent::Resized(new_size) => {
+                if new_size.width > 0
+                    && new_size.height > 0
+                    && let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor)
+                {
+                    gpu.resize(new_size.width, new_size.height);
+                    if let Err(e) = compositor.resize(&gpu.device, new_size.width, new_size.height)
+                    {
+                        eprintln!("Resize skipped: {e}");
+                    }
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = scale_factor as f32;
+                if let Some(compositor) = self.compositor.as_mut() {
+                    compositor.set_scale_factor(self.scale_factor);
                 }
             }
             WindowEvent::RedrawRequested => {

@@ -225,6 +225,33 @@ impl App for PerspectiveFoldApp {
 
         let quads = create_quads(frame.height, self.focus);
 
+        #[cfg(feature = "text")]
+        {
+            let hint_x = STRIP_X + ICON_SIZE + STRIP_PAD + 24.0;
+            frame
+                .renderer
+                .text("Perspective Fold")
+                .at(hint_x, 36.0)
+                .size(20.0)
+                .font_weight(600)
+                .color(Color::WHITE.with_alpha(0.92))
+                .queue();
+            frame
+                .renderer
+                .text("Move cursor vertically to roll")
+                .at(hint_x, 66.0)
+                .size(14.0)
+                .color(Color::WHITE.with_alpha(0.65))
+                .queue();
+            frame
+                .renderer
+                .text("Q / Esc: Quit")
+                .at(hint_x, 90.0)
+                .size(13.0)
+                .color(Color::WHITE.with_alpha(0.45))
+                .queue();
+        }
+
         frame
             .renderer
             .frame(

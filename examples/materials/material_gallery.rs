@@ -16,6 +16,7 @@
 //!   Mouse       - Hover over materials to highlight
 //!   Click       - Select material and show details
 //!   Arrow keys  - Navigate selection
+//!   Scroll      - Scroll gallery
 //!   Q/Escape    - Quit
 
 use std::collections::VecDeque;
@@ -30,7 +31,7 @@ use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::backend::pipelines::PipelineSet;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
 use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
-use lumina::{DecideInputs, FramePacer, Pace};
+use lumina::{DecideInputs, FramePacer, Pace, RenderLayer};
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -43,12 +44,14 @@ const WINDOW_HEIGHT: u32 = 900;
 const FPS_SAMPLE_COUNT: usize = 60;
 
 // Grid layout
+const HEADER_HEIGHT: f32 = 84.0;
+const DETAIL_BAR_HEIGHT: f32 = 64.0;
 const CARD_WIDTH: f32 = 200.0;
 const CARD_HEIGHT: f32 = 140.0;
 const CARD_SPACING: f32 = 24.0;
 const GRID_COLS: usize = 5;
 const GRID_MARGIN_X: f32 = 60.0;
-const GRID_MARGIN_Y: f32 = 80.0;
+const GRID_MARGIN_Y: f32 = 96.0;
 
 // ============================================================================
 // Material Definitions
@@ -735,7 +738,24 @@ impl MaterialGalleryApp {
         (x, y)
     }
 
+    fn viewport_height(&self) -> f32 {
+        self.compositor
+            .as_ref()
+            .map_or(WINDOW_HEIGHT as f32, |c| c.logical_size().1)
+    }
+
+    fn max_scroll(&self, viewport_height: f32) -> f32 {
+        let rows = self.materials.len().div_ceil(GRID_COLS);
+        let content_bottom = GRID_MARGIN_Y + rows as f32 * (CARD_HEIGHT + CARD_SPACING) + 24.0;
+        let visible_bottom = viewport_height - DETAIL_BAR_HEIGHT;
+        (content_bottom - visible_bottom).max(0.0)
+    }
+
     fn hit_test(&self, mx: f32, my: f32) -> Option<usize> {
+        let vh = self.viewport_height();
+        if my < HEADER_HEIGHT || my > vh - DETAIL_BAR_HEIGHT {
+            return None;
+        }
         for (i, _) in self.materials.iter().enumerate() {
             let (x, y) = self.card_position(i);
             if mx >= x && mx <= x + CARD_WIDTH && my >= y && my <= y + CARD_HEIGHT {
@@ -743,6 +763,39 @@ impl MaterialGalleryApp {
             }
         }
         None
+    }
+
+    #[cfg(feature = "text")]
+    fn selected_detail_lines(&self) -> (String, String) {
+        let Some(idx) = self.selected_index else {
+            return (
+                "No material selected".to_string(),
+                "Click a card or use Arrow keys to inspect its properties.".to_string(),
+            );
+        };
+        let mat = &self.materials[idx];
+        let title = format!("{} [{}] — {}", mat.name, mat.category, mat.description);
+        let mut parts = Vec::new();
+        if mat.uses_blur {
+            parts.push(format!(
+                "Backdrop blur (radius {:.1}px, vibrancy {:.2})",
+                mat.config.blur_radius, mat.config.vibrancy
+            ));
+        } else {
+            parts.push("Solid surface".to_string());
+        }
+        match &mat.gradient {
+            GradientType::None => {}
+            GradientType::Simple(_, _) => parts.push("Gradient: 2-color linear".to_string()),
+            GradientType::Advanced { kind, .. } => parts.push(format!("Gradient: {kind}")),
+        }
+        if mat.skew.is_some() {
+            parts.push("Skew transform".to_string());
+        }
+        if let Some(d) = mat.distortion {
+            parts.push(format!("Edge distortion ({d:.1})"));
+        }
+        (title, parts.join("  •  "))
     }
 
     fn select_material(&mut self, index: usize) {
@@ -802,6 +855,7 @@ fn create_all_cards(
     hovered: Option<usize>,
     selected: Option<usize>,
     scroll_offset: f32,
+    viewport_height: f32,
     hover_border_material: u32,
     selected_border_material: u32,
 ) -> Vec<Quad> {
@@ -813,8 +867,8 @@ fn create_all_cards(
         let base_x = GRID_MARGIN_X + col as f32 * (CARD_WIDTH + CARD_SPACING);
         let base_y = GRID_MARGIN_Y + row as f32 * (CARD_HEIGHT + CARD_SPACING) - scroll_offset;
 
-        // Skip if off-screen
-        if base_y + CARD_HEIGHT < 0.0 || base_y > WINDOW_HEIGHT as f32 {
+        // Skip if off-screen relative to the live viewport height
+        if base_y + CARD_HEIGHT < HEADER_HEIGHT || base_y > viewport_height {
             continue;
         }
 
@@ -912,12 +966,14 @@ impl ApplicationHandler for MaterialGalleryApp {
 
         let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height));
 
-        let mut compositor = Compositor::builder()
+        let builder = Compositor::builder()
             .size(size.width, size.height)
             .scale(scale_factor)
             .prewarm(PipelineSet::rich())
-            .max_backdrop_regions(16)
-            .with_text()
+            .max_backdrop_regions(16);
+        #[cfg(feature = "text")]
+        let builder = builder.with_text();
+        let mut compositor = builder
             .build(
                 gpu.device.clone(),
                 gpu.queue.clone(),
@@ -1076,11 +1132,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
                     winit::event::MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
                 };
-                let rows = self.materials.len().div_ceil(GRID_COLS);
-                let max_scroll = (rows as f32 * (CARD_HEIGHT + CARD_SPACING) + GRID_MARGIN_Y * 2.0
-                    - WINDOW_HEIGHT as f32)
-                    .max(0.0);
+                let max_scroll = self.max_scroll(self.viewport_height());
                 self.scroll_offset = (self.scroll_offset + scroll_amount).clamp(0.0, max_scroll);
+                self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
             }
 
             WindowEvent::Resized(size) => {
@@ -1090,6 +1144,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                         .resize(&gpu.device, size.width, size.height)
                         .expect("the window fits the device's textures");
                 }
+                let max_scroll = self.max_scroll(self.viewport_height());
+                self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
+                self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
             }
 
             WindowEvent::RedrawRequested => {
@@ -1128,6 +1185,9 @@ impl ApplicationHandler for MaterialGalleryApp {
                     })
                     .collect();
 
+                #[cfg(feature = "text")]
+                let (detail_title, detail_body) = self.selected_detail_lines();
+
                 let Some(gpu) = &mut self.gpu else { return };
                 let Some(compositor) = &mut self.compositor else {
                     return;
@@ -1141,48 +1201,91 @@ impl ApplicationHandler for MaterialGalleryApp {
                     hovered_index,
                     selected_index,
                     scroll_offset,
+                    height,
                     hover_border_id,
                     selected_border_id,
                 );
                 quads.extend(cards);
 
+                // Fixed opaque header mask so scrolled cards never bleed behind the title.
+                quads.push(
+                    Quad::new()
+                        .at(0.0, 0.0)
+                        .size(width, HEADER_HEIGHT)
+                        .color(Color::srgba(0.07, 0.06, 0.14, 0.96))
+                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.08))
+                        .layer(RenderLayer::Overlay),
+                );
+
+                // Fixed bottom detail bar showing selected material info.
+                quads.push(
+                    Quad::new()
+                        .at(0.0, (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT))
+                        .size(width, DETAIL_BAR_HEIGHT)
+                        .color(Color::srgba(0.06, 0.07, 0.13, 0.96))
+                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.10))
+                        .layer(RenderLayer::Overlay),
+                );
+
                 #[cfg(feature = "text")]
                 {
                     compositor
                         .text("Material Gallery")
-                        .at(GRID_MARGIN_X, 28.0)
-                        .size(32.0)
+                        .at(GRID_MARGIN_X, 16.0)
+                        .size(30.0)
                         .color(Color::WHITE)
+                        .layer(RenderLayer::Overlay)
                         .queue();
 
                     compositor
                         .text(
-                            "Hover to highlight \u{2022} Click to select \u{2022} Arrow keys to navigate",
+                            "Hover: Highlight \u{2022} Click/Arrows: Select \u{2022} Scroll: Browse \u{2022} Q/Esc: Quit",
                         )
-                        .at(GRID_MARGIN_X, 58.0)
-                        .size(14.0)
-                        .color(Color::srgba(1.0, 1.0, 1.0, 0.5))
+                        .at(GRID_MARGIN_X, 54.0)
+                        .size(13.5)
+                        .color(Color::srgba(1.0, 1.0, 1.0, 0.65))
+                        .layer(RenderLayer::Overlay)
                         .queue();
 
                     let fps_text = format!("{:.0} FPS", avg_fps);
                     compositor
                         .text(&fps_text)
-                        .at(width - 80.0, 28.0)
+                        .at(width - 88.0, 24.0)
                         .size(14.0)
-                        .color(Color::srgba(0.6, 0.8, 1.0, 0.8))
+                        .color(Color::srgba(0.6, 0.8, 1.0, 0.85))
+                        .layer(RenderLayer::Overlay)
                         .queue();
 
                     for (x, y, label_offset, name) in &card_positions {
-                        if *y + CARD_HEIGHT < 0.0 || *y > height {
+                        let label_y = *y + CARD_HEIGHT - 28.0;
+                        if label_y < HEADER_HEIGHT || label_y + 16.0 > height - DETAIL_BAR_HEIGHT {
                             continue;
                         }
                         compositor
                             .text(name)
-                            .at(*x + 16.0 + *label_offset, *y + CARD_HEIGHT - 28.0)
+                            .at(*x + 16.0 + *label_offset, label_y)
                             .size(13.0)
                             .color(Color::WHITE)
+                            .layer(RenderLayer::Foreground)
                             .queue();
                     }
+
+                    // Selected material details in bottom bar
+                    let detail_y = (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT);
+                    compositor
+                        .text(&detail_title)
+                        .at(GRID_MARGIN_X, detail_y + 12.0)
+                        .size(15.0)
+                        .color(Color::WHITE)
+                        .layer(RenderLayer::Overlay)
+                        .queue();
+                    compositor
+                        .text(&detail_body)
+                        .at(GRID_MARGIN_X, detail_y + 36.0)
+                        .size(12.5)
+                        .color(Color::srgba(0.75, 0.83, 0.95, 0.9))
+                        .layer(RenderLayer::Overlay)
+                        .queue();
                 }
 
                 // Map the acquire outcome into a `Result` the pacer can read:

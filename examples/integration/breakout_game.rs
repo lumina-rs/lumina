@@ -20,12 +20,12 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 // Constants
 // ---------------------------------------------------------------------------
 
-const WINDOW_W: f32 = 800.0;
-const WINDOW_H: f32 = 600.0;
+const DEFAULT_WINDOW_W: f32 = 800.0;
+const DEFAULT_WINDOW_H: f32 = 600.0;
 
 const PADDLE_W: f32 = 100.0;
 const PADDLE_H: f32 = 14.0;
-const PADDLE_Y: f32 = WINDOW_H - 40.0;
+const PADDLE_BOTTOM_MARGIN: f32 = 46.0;
 const PADDLE_SPEED: f32 = 500.0;
 const PADDLE_RADIUS: f32 = 7.0;
 
@@ -87,21 +87,36 @@ struct Ball {
 }
 
 struct Brick {
-    x: f32,
-    y: f32,
-    alive: bool,
+    col: usize,
     row: usize,
+    alive: bool,
+}
+
+impl Brick {
+    fn rect(&self, window_w: f32) -> (f32, f32) {
+        let grid_w = BRICK_COLS as f32 * (BRICK_W + BRICK_PAD) - BRICK_PAD;
+        let offset_x = (window_w - grid_w) / 2.0;
+        let x = offset_x + self.col as f32 * (BRICK_W + BRICK_PAD);
+        let y = BRICK_TOP + self.row as f32 * (BRICK_H + BRICK_PAD);
+        (x, y)
+    }
+}
+
+fn paddle_y(window_h: f32) -> f32 {
+    (window_h - PADDLE_BOTTOM_MARGIN).max(BRICK_TOP + 100.0)
 }
 
 struct Game {
+    width: f32,
+    height: f32,
     paddle_x: f32,
     ball: Ball,
     bricks: Vec<Brick>,
     score: u32,
     lives: u32,
     phase: Phase,
-    /// Keyboard-driven paddle movement: -1 left, 0 still, +1 right.
-    paddle_dir: f32,
+    left_held: bool,
+    right_held: bool,
     /// Mouse x in logical pixels (None until first CursorMoved).
     mouse_x: Option<f32>,
     /// Whether the paddle is being driven by mouse this frame.
@@ -111,12 +126,14 @@ struct Game {
 impl Game {
     fn new() -> Self {
         let bricks = Self::create_bricks();
-        let paddle_x = (WINDOW_W - PADDLE_W) / 2.0;
+        let paddle_x = (DEFAULT_WINDOW_W - PADDLE_W) / 2.0;
         Self {
+            width: DEFAULT_WINDOW_W,
+            height: DEFAULT_WINDOW_H,
             paddle_x,
             ball: Ball {
                 x: paddle_x + PADDLE_W / 2.0 - BALL_SIZE / 2.0,
-                y: PADDLE_Y - BALL_SIZE - 1.0,
+                y: paddle_y(DEFAULT_WINDOW_H) - BALL_SIZE - 1.0,
                 vx: 0.0,
                 vy: 0.0,
             },
@@ -124,23 +141,21 @@ impl Game {
             score: 0,
             lives: STARTING_LIVES,
             phase: Phase::Ready,
-            paddle_dir: 0.0,
+            left_held: false,
+            right_held: false,
             mouse_x: None,
             using_mouse: false,
         }
     }
 
     fn create_bricks() -> Vec<Brick> {
-        let grid_w = BRICK_COLS as f32 * (BRICK_W + BRICK_PAD) - BRICK_PAD;
-        let offset_x = (WINDOW_W - grid_w) / 2.0;
         let mut bricks = Vec::with_capacity(BRICK_COLS * BRICK_ROWS);
         for row in 0..BRICK_ROWS {
             for col in 0..BRICK_COLS {
                 bricks.push(Brick {
-                    x: offset_x + col as f32 * (BRICK_W + BRICK_PAD),
-                    y: BRICK_TOP + row as f32 * (BRICK_H + BRICK_PAD),
-                    alive: true,
+                    col,
                     row,
+                    alive: true,
                 });
             }
         }
@@ -163,14 +178,14 @@ impl Game {
 
     fn stick_ball_to_paddle(&mut self) {
         self.ball.x = self.paddle_x + PADDLE_W / 2.0 - BALL_SIZE / 2.0;
-        self.ball.y = PADDLE_Y - BALL_SIZE - 1.0;
+        self.ball.y = paddle_y(self.height) - BALL_SIZE - 1.0;
     }
 
     fn launch(&mut self) {
         if self.phase == Phase::Ready {
             // Deflect slightly based on where the paddle is — centered paddle
             // launches straight up, off-center paddles angle the ball.
-            let offset = (self.paddle_x + PADDLE_W / 2.0 - WINDOW_W / 2.0) / WINDOW_W;
+            let offset = (self.paddle_x + PADDLE_W / 2.0 - self.width / 2.0) / self.width.max(1.0);
             let angle = offset * 0.8; // small deflection in radians
             self.ball.vx = BALL_SPEED * angle.sin();
             self.ball.vy = -BALL_SPEED * angle.cos();
@@ -178,15 +193,20 @@ impl Game {
         }
     }
 
-    fn update(&mut self, dt: f32, window_w: f32) {
+    fn update(&mut self, dt: f32, window_w: f32, window_h: f32) {
+        self.width = window_w;
+        self.height = window_h;
+        let py = paddle_y(window_h);
+
         // --- Paddle movement ---
         if self.using_mouse {
             if let Some(mx) = self.mouse_x {
-                self.paddle_x = (mx - PADDLE_W / 2.0).clamp(0.0, window_w - PADDLE_W);
+                self.paddle_x = (mx - PADDLE_W / 2.0).clamp(0.0, (window_w - PADDLE_W).max(0.0));
             }
         } else {
-            self.paddle_x += self.paddle_dir * PADDLE_SPEED * dt;
-            self.paddle_x = self.paddle_x.clamp(0.0, window_w - PADDLE_W);
+            let paddle_dir = (self.right_held as i32 - self.left_held as i32) as f32;
+            self.paddle_x += paddle_dir * PADDLE_SPEED * dt;
+            self.paddle_x = self.paddle_x.clamp(0.0, (window_w - PADDLE_W).max(0.0));
         }
 
         if self.phase == Phase::Ready {
@@ -207,7 +227,7 @@ impl Game {
             self.ball.vx = self.ball.vx.abs();
         }
         if self.ball.x + BALL_SIZE >= window_w {
-            self.ball.x = window_w - BALL_SIZE;
+            self.ball.x = (window_w - BALL_SIZE).max(0.0);
             self.ball.vx = -self.ball.vx.abs();
         }
         if self.ball.y <= 0.0 {
@@ -216,7 +236,7 @@ impl Game {
         }
 
         // Bottom — lose a life
-        if self.ball.y + BALL_SIZE >= WINDOW_H {
+        if self.ball.y + BALL_SIZE >= window_h {
             self.lives = self.lives.saturating_sub(1);
             if self.lives == 0 {
                 self.phase = Phase::GameOver;
@@ -230,7 +250,7 @@ impl Game {
         if self.ball.vy > 0.0 {
             let bx = self.ball.x + BALL_SIZE / 2.0;
             let by = self.ball.y + BALL_SIZE;
-            if (PADDLE_Y..=PADDLE_Y + PADDLE_H).contains(&by)
+            if (py..=py + PADDLE_H).contains(&by)
                 && bx >= self.paddle_x
                 && bx <= self.paddle_x + PADDLE_W
             {
@@ -240,7 +260,7 @@ impl Game {
                 let speed = (self.ball.vx * self.ball.vx + self.ball.vy * self.ball.vy).sqrt();
                 self.ball.vx = speed * angle.sin();
                 self.ball.vy = -speed * angle.cos().abs();
-                self.ball.y = PADDLE_Y - BALL_SIZE - 0.1;
+                self.ball.y = py - BALL_SIZE - 0.1;
             }
         }
 
@@ -255,11 +275,12 @@ impl Game {
             if !brick.alive {
                 continue;
             }
+            let (brick_x, brick_y) = brick.rect(window_w);
             // AABB overlap test
-            if bx + bw > brick.x
-                && bx < brick.x + BRICK_W
-                && by + bh > brick.y
-                && by < brick.y + BRICK_H
+            if bx + bw > brick_x
+                && bx < brick_x + BRICK_W
+                && by + bh > brick_y
+                && by < brick_y + BRICK_H
             {
                 brick.alive = false;
                 hit_any = true;
@@ -268,10 +289,10 @@ impl Game {
                 self.score += (BRICK_ROWS - brick.row) as u32 * 10;
 
                 // Determine reflection axis by overlap depth.
-                let overlap_left = (bx + bw) - brick.x;
-                let overlap_right = (brick.x + BRICK_W) - bx;
-                let overlap_top = (by + bh) - brick.y;
-                let overlap_bottom = (brick.y + BRICK_H) - by;
+                let overlap_left = (bx + bw) - brick_x;
+                let overlap_right = (brick_x + BRICK_W) - bx;
+                let overlap_top = (by + bh) - brick_y;
+                let overlap_bottom = (brick_y + BRICK_H) - by;
                 let min_x = overlap_left.min(overlap_right);
                 let min_y = overlap_top.min(overlap_bottom);
 
@@ -316,10 +337,11 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f64) -> Vec<Quad> {
         if !brick.alive {
             continue;
         }
+        let (brick_x, brick_y) = brick.rect(width);
         let row_color = ROW_COLORS[brick.row];
         q.push(
             Quad::new()
-                .at(brick.x, brick.y)
+                .at(brick_x, brick_y)
                 .size(BRICK_W, BRICK_H)
                 .color(row_color)
                 .corner_radius(BRICK_RADIUS)
@@ -331,7 +353,7 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f64) -> Vec<Quad> {
     let paddle_glow = (time * 3.0).sin() as f32 * 0.08 + 0.15;
     q.push(
         Quad::new()
-            .at(game.paddle_x, PADDLE_Y)
+            .at(game.paddle_x, paddle_y(height))
             .size(PADDLE_W, PADDLE_H)
             .color(PADDLE_COLOR)
             .corner_radius(PADDLE_RADIUS)
@@ -373,7 +395,7 @@ impl BreakoutApp {
 impl App for BreakoutApp {
     fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} — Breakout", lumina::VERSION);
-        println!("Arrow keys / A,D to move · Space to launch · Q/Escape to quit");
+        println!("Arrows / A,D / Mouse: Paddle | Space: Launch | Q/Esc: Quit");
         Ok(())
     }
 
@@ -392,11 +414,11 @@ impl App for BreakoutApp {
                     }
                     PhysicalKey::Code(KeyCode::ArrowLeft | KeyCode::KeyA) => {
                         self.game.using_mouse = false;
-                        self.game.paddle_dir = if pressed { -1.0 } else { 0.0 };
+                        self.game.left_held = pressed;
                     }
                     PhysicalKey::Code(KeyCode::ArrowRight | KeyCode::KeyD) => {
                         self.game.using_mouse = false;
-                        self.game.paddle_dir = if pressed { 1.0 } else { 0.0 };
+                        self.game.right_held = pressed;
                     }
                     PhysicalKey::Code(KeyCode::Space) if pressed => match self.game.phase {
                         Phase::Ready => self.game.launch(),
@@ -424,7 +446,7 @@ impl App for BreakoutApp {
         let time = frame.time;
 
         let (w, h) = (frame.width, frame.height);
-        self.game.update(dt, w);
+        self.game.update(dt, w, h);
 
         // --- Build quads ---
         let quads = build_quads(&self.game, w, h, time);
@@ -448,6 +470,15 @@ impl App for BreakoutApp {
                 .at(w - 160.0, 12.0)
                 .size(20.0)
                 .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
+                .queue();
+
+            // Controls hint along bottom margin
+            frame
+                .renderer
+                .text("Arrows / A,D / Mouse: Paddle | Space: Launch | Q/Esc: Quit")
+                .at((w / 2.0 - 200.0).max(16.0), (h - 22.0).max(40.0))
+                .size(12.0)
+                .color(Color::srgba(0.65, 0.7, 0.8, 0.75))
                 .queue();
 
             // Phase banners
@@ -530,7 +561,7 @@ impl App for BreakoutApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina — Breakout")
-        .size(WINDOW_W as u32, WINDOW_H as u32)
+        .size(DEFAULT_WINDOW_W as u32, DEFAULT_WINDOW_H as u32)
         .run(BreakoutApp::new())
         .expect("event loop failed");
 }
