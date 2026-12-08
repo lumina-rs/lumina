@@ -664,24 +664,180 @@ fn tag_fade_region(region: &FilterRegion, quads: &mut [RawQuad], text: &mut [Pos
     }
 }
 
+/// State kept live across child recursion in [`generate_clipped_scene_recursive`].
+///
+/// Rare owned regions (clip shapes, alpha masks, filter layers) are boxed so the
+/// common path allocates nothing and keeps the recursive frame under ~1 KiB in
+/// unoptimized builds.
+struct EnteredSceneNode<'a> {
+    scoped_ancestor: bool,
+    child_scope: Option<&'a ScopedTarget>,
+    quads_start: usize,
+    text_start: usize,
+    scroll_start: usize,
+    x: f32,
+    y: f32,
+    base_width: f32,
+    base_height: f32,
+    accumulated_scale: f32,
+    accumulated_opacity: f32,
+    child_pos: TraversalPosition,
+    child_clip: Option<[f32; 4]>,
+    #[expect(clippy::box_collection)]
+    child_clip_shapes_owned: Option<Box<Vec<ClipRegion>>>,
+    child_alpha_mask_owned: Option<Box<AlphaMaskRegion>>,
+    effective_filter_owned: Option<Box<FilterRegion>>,
+    child_text_color: Option<Color>,
+    paper: Option<[f32; 3]>,
+    child_scroll_key: Option<&'a str>,
+    child_opacity: f32,
+    child_dynamic: bool,
+}
+
+enum EnterOutcome<'a> {
+    Done,
+    FadeCapture(f32),
+    Descend(EnteredSceneNode<'a>),
+}
+
 /// Recursive scene generation producing both quads and text in one walk.
 ///
-/// For keyed views, checks the scene fragment cache before doing any work.
-/// If the view's key is not dirty (no style, interaction, or descendant changes),
-/// the cached quads/text are emitted directly and the entire subtree is skipped.
-fn generate_clipped_scene_recursive(
+/// The per-node emission and cache writeback live in out-of-line helpers
+/// ([`enter_scene_node`] and [`exit_scene_node`]) so each recursive frame only
+/// carries the compact [`EnteredSceneNode`] across children.
+fn generate_clipped_scene_recursive<'a>(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
-    view: &View,
-    ctx: TraversalContext,
+    view: &'a View,
+    ctx: TraversalContext<'_>,
     cached_scroll_keys: &std::collections::HashSet<String>,
     quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
     drops: &mut SceneDrops,
     mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
-    mut scope: Option<&ScopedTarget>,
+    scope: Option<&'a ScopedTarget>,
 ) {
+    let entered = match enter_scene_node(
+        tree,
+        state,
+        view,
+        &ctx,
+        cached_scroll_keys,
+        quads,
+        text_items,
+        scroll_containers,
+        drops,
+        scene_cache.as_deref(),
+        scope,
+    ) {
+        EnterOutcome::Done => return,
+        EnterOutcome::FadeCapture(opacity) => {
+            capture_fade_subtree(
+                tree,
+                state,
+                view,
+                ctx,
+                cached_scroll_keys,
+                quads,
+                text_items,
+                scroll_containers,
+                drops,
+                scene_cache,
+                opacity,
+                scope,
+            );
+            return;
+        }
+        EnterOutcome::Descend(entered) => entered,
+    };
+
+    let child_clip_shapes_ref: &[ClipRegion] = entered
+        .child_clip_shapes_owned
+        .as_deref()
+        .map_or(ctx.clip_shapes, Vec::as_slice);
+    let child_alpha_mask: Option<&AlphaMaskRegion> =
+        entered.child_alpha_mask_owned.as_deref().or(ctx.alpha_mask);
+    let effective_filter: Option<&FilterRegion> =
+        entered.effective_filter_owned.as_deref().or(ctx.filter);
+    let child_fade_capture = match ctx.fade_capture {
+        FadeCapture::None => FadeCapture::None,
+        FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,
+    };
+
+    let cull = CullContext {
+        state,
+        alpha: ctx.alpha,
+        apply_transform: ctx.apply_transform,
+    };
+    let frame = PaintFrame {
+        x: entered.child_pos.parent_x,
+        y: entered.child_pos.parent_y,
+        scale: entered.child_pos.accumulated_scale,
+    };
+    for child in &view.children {
+        if entered.child_pos.camera.is_none()
+            && is_child_outside_clip(tree, cull, child, frame, entered.child_clip)
+        {
+            continue;
+        }
+        generate_clipped_scene_recursive(
+            tree,
+            state,
+            child,
+            TraversalContext {
+                pos: entered.child_pos,
+                clip: entered.child_clip,
+                clip_shapes: child_clip_shapes_ref,
+                alpha_mask: child_alpha_mask,
+                filter: effective_filter,
+                inherited_text_color: entered.child_text_color,
+                paper: entered.paper,
+                scroll_key: entered.child_scroll_key.or(ctx.scroll_key),
+                apply_transform: ctx.apply_transform,
+                alpha: ctx.alpha,
+                accumulated_opacity: entered.child_opacity,
+                fade_capture: child_fade_capture,
+                dynamic: entered.child_dynamic,
+                flat: ctx.flat,
+                scroll_content: ctx.scroll_content,
+            },
+            cached_scroll_keys,
+            quads,
+            text_items,
+            scroll_containers,
+            drops,
+            scene_cache.as_deref_mut(),
+            entered.child_scope,
+        );
+    }
+
+    exit_scene_node(
+        view,
+        &ctx,
+        &entered,
+        state,
+        quads,
+        text_items,
+        scroll_containers,
+        scene_cache,
+    );
+}
+
+#[inline(never)]
+fn enter_scene_node<'a>(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    view: &'a View,
+    ctx: &TraversalContext<'_>,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    quads: &mut Vec<RawQuad>,
+    text_items: &mut Vec<PositionedText>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
+    drops: &mut SceneDrops,
+    scene_cache: Option<&super::scene_cache::SceneCache>,
+    mut scope: Option<&'a ScopedTarget>,
+) -> EnterOutcome<'a> {
     // Scoped generation (see [`generate_scoped_fragment`]): at the target the
     // scope lifts and the subtree runs the normal walk; on the ancestor chain
     // the walk accumulates context but must not touch the cache; everywhere
@@ -693,7 +849,7 @@ fn generate_clipped_scene_recursive(
         }
         Some(s) => {
             if !s.path.contains(&view.id()) {
-                return;
+                return EnterOutcome::Done;
             }
             true
         }
@@ -719,10 +875,10 @@ fn generate_clipped_scene_recursive(
     let fade_capture = ctx.fade_capture;
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
-        return;
+        return EnterOutcome::Done;
     };
     let Ok(layout) = tree.get_layout(node) else {
-        return;
+        return EnterOutcome::Done;
     };
 
     // --- Base coordinates (ONCE, was 2x) ---
@@ -743,21 +899,7 @@ fn generate_clipped_scene_recursive(
         && let Some(nt) = tree.render_node_transform(view)
         && nt.opacity < FADE_OPACITY_MAX
     {
-        capture_fade_subtree(
-            tree,
-            state,
-            view,
-            ctx,
-            cached_scroll_keys,
-            quads,
-            text_items,
-            scroll_containers,
-            drops,
-            scene_cache,
-            nt.opacity,
-            scope,
-        );
-        return;
+        return EnterOutcome::FadeCapture(nt.opacity);
     }
 
     // --- Per-node render transform (offset + scale + opacity, no rebuild) ---
@@ -800,7 +942,7 @@ fn generate_clipped_scene_recursive(
     // (`fade_region`); a flat walk folds the fade in, so it leaves the
     // subtree out here — a morph's hidden destination among it.
     if ctx.flat && accumulated_opacity <= FADE_OPACITY_MIN {
-        return;
+        return EnterOutcome::Done;
     }
 
     let base_width = layout.size.width * accumulated_scale;
@@ -811,7 +953,7 @@ fn generate_clipped_scene_recursive(
     // ===================================================================
     if let Some(ref key) = view.key
         && !scoped_ancestor
-        && let Some(cache) = scene_cache.as_deref()
+        && let Some(cache) = scene_cache
         && !cache.is_dirty(key)
         && let Some(cached) = cache.get(key)
     {
@@ -936,7 +1078,7 @@ fn generate_clipped_scene_recursive(
                 text_items.push(text);
             }
             scroll_containers.extend(cached.scroll_containers.clone());
-            return; // Skip entire subtree
+            return EnterOutcome::Done; // Skip entire subtree
         }
     }
 
@@ -1070,9 +1212,13 @@ fn generate_clipped_scene_recursive(
     if ctx.flat && !effective_style.filter.is_empty() {
         drops.flat_filters += 1;
     }
-    let effective_filter_owned: Option<FilterRegion> = (!ctx.flat
-        && !effective_style.filter.is_empty())
-    .then(|| FilterRegion::new(effective_style.filter.clone(), [x, y, width, height]));
+    let effective_filter_owned: Option<Box<FilterRegion>> =
+        (!ctx.flat && !effective_style.filter.is_empty()).then(|| {
+            Box::new(FilterRegion::new(
+                effective_style.filter.clone(),
+                [x, y, width, height],
+            ))
+        });
     if effective_filter_owned.is_some() && current_filter.is_some() {
         // An element's own filter replaces the inherited tag, so this subtree
         // becomes its own isolation layer beside the ancestor's — the ancestor's
@@ -1083,7 +1229,7 @@ fn generate_clipped_scene_recursive(
         drops.nested_filters += 1;
     }
     let effective_filter: Option<&FilterRegion> =
-        effective_filter_owned.as_ref().or(current_filter);
+        effective_filter_owned.as_deref().or(current_filter);
 
     // ===================================================================
     // QUADS: interaction effects, main quad, per-edge borders, outline
@@ -1410,15 +1556,15 @@ fn generate_clipped_scene_recursive(
                         scroll_containers,
                     );
                 }
-                return;
+                return EnterOutcome::Done;
             }
 
             Some(key.as_ref())
         } else {
-            current_scroll_key
+            None
         }
     } else {
-        current_scroll_key
+        None
     };
 
     // Clip rect for children.
@@ -1441,48 +1587,41 @@ fn generate_clipped_scene_recursive(
     // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
     let clip_shape_for_children = view.style.clip_shape.filter(|_| !ctx.flat);
 
-    let child_clip_shapes: Vec<ClipRegion>;
-    let child_clip_shapes_ref = if let Some(ref clip_shape) = clip_shape_for_children {
+    let child_clip_shapes_owned = clip_shape_for_children.map(|clip_shape| {
         let depth = (current_clip_shapes.len() as u8) + 1;
         let mut shapes = current_clip_shapes.to_vec();
         shapes.push(ClipRegion {
-            shape: *clip_shape,
+            shape: clip_shape,
             bounds: [x, y, width, height],
             corner_radii: clip_corner_radii,
             depth,
         });
-        child_clip_shapes = shapes;
-        child_clip_shapes.as_slice()
-    } else {
-        current_clip_shapes
-    };
+        Box::new(shapes)
+    });
 
     // Alpha mask: explicit alpha_mask takes priority, then auto-promote
     // overflow:hidden + corner_radius for antialiased rounded clipping.
-    let child_alpha_mask_owned: Option<AlphaMaskRegion>;
-    let child_alpha_mask = if ctx.flat {
-        current_alpha_mask
+    let child_alpha_mask_owned = if ctx.flat {
+        None
     } else if let Some(ref mask_shape) = view.style.alpha_mask {
-        child_alpha_mask_owned = Some(AlphaMaskRegion {
+        Some(Box::new(AlphaMaskRegion {
             shape: *mask_shape,
             bounds: [x, y, width, height],
             corner_radii: clip_corner_radii,
             feather: view.style.alpha_mask_feather,
-        });
-        child_alpha_mask_owned.as_ref()
+        }))
     } else if view.style.clip_shape.is_none()
         && view.style.overflow.clips()
         && padding_corner_radii.iter().any(|&r| r > 0.0)
     {
-        child_alpha_mask_owned = Some(AlphaMaskRegion {
+        Some(Box::new(AlphaMaskRegion {
             shape: Shape::RoundedRect,
             bounds: padding_box,
             corner_radii: padding_corner_radii,
             feather: 0.0,
-        });
-        child_alpha_mask_owned.as_ref()
+        }))
     } else {
-        current_alpha_mask
+        None
     };
 
     // Inherited text color for children
@@ -1514,67 +1653,53 @@ fn generate_clipped_scene_recursive(
         || child_camera.is_some()
         || (child_scale - 1.0).abs() > 1e-4;
 
-    // Recurse with visibility culling. Under a perspective camera the
-    // children's paint is projected, which no placement bounds.
-    let cull = CullContext {
-        state,
-        alpha,
-        apply_transform,
-    };
-    let frame = PaintFrame {
-        x: child_x,
-        y: child_y,
-        scale: child_scale,
-    };
-    for child in &view.children {
-        if child_camera.is_none() && is_child_outside_clip(tree, cull, child, frame, child_clip) {
-            continue;
-        }
-        generate_clipped_scene_recursive(
-            tree,
-            state,
-            child,
-            TraversalContext {
-                pos: TraversalPosition {
-                    parent_x: child_x,
-                    parent_y: child_y,
-                    parent_z: effective_z,
-                    accumulated_scale: child_scale,
-                    camera: child_camera,
-                },
-                clip: child_clip,
-                clip_shapes: child_clip_shapes_ref,
-                alpha_mask: child_alpha_mask,
-                filter: effective_filter,
-                inherited_text_color: child_text_color,
-                paper,
-                scroll_key: child_scroll_key,
-                apply_transform,
-                alpha,
-                accumulated_opacity: child_opacity,
-                fade_capture: match fade_capture {
-                    FadeCapture::None => FadeCapture::None,
-                    FadeCapture::LiftRoot | FadeCapture::Inside => FadeCapture::Inside,
-                },
-                dynamic: child_dynamic,
-                flat: ctx.flat,
-                scroll_content: ctx.scroll_content,
-            },
-            cached_scroll_keys,
-            quads,
-            text_items,
-            scroll_containers,
-            drops,
-            scene_cache.as_deref_mut(),
-            scope,
-        );
-    }
+    EnterOutcome::Descend(EnteredSceneNode {
+        scoped_ancestor,
+        child_scope: scope,
+        quads_start,
+        text_start,
+        scroll_start,
+        x,
+        y,
+        base_width,
+        base_height,
+        accumulated_scale,
+        accumulated_opacity,
+        child_pos: TraversalPosition {
+            parent_x: child_x,
+            parent_y: child_y,
+            parent_z: effective_z,
+            accumulated_scale: child_scale,
+            camera: child_camera,
+        },
+        child_clip,
+        child_clip_shapes_owned,
+        child_alpha_mask_owned,
+        effective_filter_owned,
+        child_text_color,
+        paper,
+        child_scroll_key,
+        child_opacity,
+        child_dynamic,
+    })
+}
 
-    if let Some(region) = &effective_filter_owned {
+#[inline(never)]
+fn exit_scene_node(
+    view: &View,
+    ctx: &TraversalContext<'_>,
+    entered: &EnteredSceneNode<'_>,
+    state: Option<&InteractionContext>,
+    quads: &mut [RawQuad],
+    text_items: &mut [PositionedText],
+    scroll_containers: &[ScrollContainerInfo],
+    scene_cache: Option<&mut super::scene_cache::SceneCache>,
+) {
+    if let Some(region) = entered.effective_filter_owned.as_deref() {
         grow_filter_layer(
             region,
-            &mut quads[quads_start..],
-            &mut text_items[text_start..],
+            &mut quads[entered.quads_start..],
+            &mut text_items[entered.text_start..],
         );
     }
 
@@ -1582,11 +1707,11 @@ fn generate_clipped_scene_recursive(
     // SCENE FRAGMENT CACHE: Store output for this keyed subtree
     // ===================================================================
     if let Some(ref key) = view.key
-        && !scoped_ancestor
+        && !entered.scoped_ancestor
         && let Some(cache) = scene_cache
         && let Some(state) = state
     {
-        let raw_quads: Vec<_> = quads[quads_start..]
+        let raw_quads: Vec<_> = quads[entered.quads_start..]
             .iter()
             .map(
                 |(z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key)| {
@@ -1602,20 +1727,20 @@ fn generate_clipped_scene_recursive(
                 },
             )
             .collect();
-        let text = text_items[text_start..].to_vec();
-        let scroll_containers_cached = scroll_containers[scroll_start..].to_vec();
+        let text = text_items[entered.text_start..].to_vec();
+        let scroll_containers_cached = scroll_containers[entered.scroll_start..].to_vec();
 
         let interaction_hash = super::scene_cache::compute_interaction_hash(key, state);
         let context_hash = super::scene_cache::hash_traversal_context(
-            current_clip,
-            current_clip_shapes,
-            current_alpha_mask,
-            current_filter,
-            accumulated_scale,
-            accumulated_opacity,
+            ctx.clip,
+            ctx.clip_shapes,
+            ctx.alpha_mask,
+            ctx.filter,
+            entered.accumulated_scale,
+            entered.accumulated_opacity,
             ctx.pos.camera,
             ctx.scroll_content,
-            paper_beneath,
+            ctx.paper,
         );
 
         cache.insert(
@@ -1624,15 +1749,15 @@ fn generate_clipped_scene_recursive(
                 raw_quads,
                 text,
                 scroll_containers: scroll_containers_cached,
-                position: (x, y),
-                size: (base_width, base_height),
+                position: (entered.x, entered.y),
+                size: (entered.base_width, entered.base_height),
                 context_hash,
                 interaction_hash,
                 inherited: super::scene_cache::InheritedRegions {
-                    clip: current_clip,
-                    clip_shapes: current_clip_shapes.len(),
-                    alpha_mask: current_alpha_mask.cloned(),
-                    filter: current_filter.cloned(),
+                    clip: ctx.clip,
+                    clip_shapes: ctx.clip_shapes.len(),
+                    alpha_mask: ctx.alpha_mask.cloned(),
+                    filter: ctx.filter.cloned(),
                 },
                 generation: 0,
             },

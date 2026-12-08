@@ -15228,3 +15228,56 @@ fn overflow_hidden_clips_children_to_padding_box_inside_borders() {
     assert_eq!(mask.bounds, [3.0, 3.0, 54.0, 44.0]);
     assert_eq!(mask.corner_radii, [7.0; 4]);
 }
+
+#[inline(never)]
+fn build_deep_view_chain(depth: usize) -> View {
+    let mut view = View::new()
+        .style(
+            Style::new()
+                .width(120.0)
+                .height(24.0)
+                .background(Color::BLUE),
+        )
+        .text("deep leaf");
+    for _ in 1..depth {
+        view = View::new()
+            .style(Style::new().column().width_percent(100.0))
+            .child(view);
+    }
+    View::new()
+        .style(Style::new().width(800.0).height(600.0).column())
+        .child(view)
+}
+
+/// A 128-level view chain (two views per widget at `lumina-builder`'s 61-level
+/// limit, plus chrome) must build its layout tree, lay out with text, emit a
+/// visible scene, and drop inside Windows' 1 MiB main-thread stack even in an
+/// unoptimized build.
+#[test]
+fn deep_tree_layout_and_scene_fit_within_one_mebibyte_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let root = build_deep_view_chain(128);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(800.0, 600.0).expect("layout");
+            let mut measurer = MockMeasurer;
+            tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+                .expect("text layout");
+            let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 1.0);
+            assert!(
+                scene
+                    .quad_groups
+                    .iter()
+                    .flat_map(|g| g.quads.iter())
+                    .any(|q| q.style.background == Color::BLUE),
+                "deepest leaf quad must be emitted, not culled"
+            );
+            assert_eq!(scene.text.len(), 1);
+            assert_eq!(scene.text[0].text, "deep leaf");
+            drop(tree);
+        })
+        .expect("thread starts")
+        .join()
+        .expect("deep tree must not overflow a 1 MiB stack");
+}

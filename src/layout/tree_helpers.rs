@@ -271,7 +271,70 @@ pub(super) fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
 /// This build sizes no text, so it gives no view a text leaf; a reused node
 /// that had one lets it go with its old child list.
 pub fn build_node_recursive_with_reuse(
+    root: &View,
+    layout: &mut Layout,
+    view_to_node: &mut HashMap<ViewId, NodeId>,
+    old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
+    new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
+    stats: &mut DiffStats,
+    root_parent_overflow: Overflow,
+) -> Result<NodeId, LayoutError> {
+    struct Frame<'a> {
+        view: &'a View,
+        parent_overflow: Overflow,
+        next_child: usize,
+        child_nodes: Vec<NodeId>,
+    }
+
+    let mut current = Frame {
+        view: root,
+        parent_overflow: root_parent_overflow,
+        next_child: 0,
+        child_nodes: Vec::with_capacity(root.children.len()),
+    };
+    let mut parents = Vec::new();
+
+    loop {
+        if current.next_child < current.view.children.len() {
+            let child = &current.view.children[current.next_child];
+            let child_overflow = current.view.style.overflow;
+            current.next_child += 1;
+            let next = Frame {
+                view: child,
+                parent_overflow: child_overflow,
+                next_child: 0,
+                child_nodes: Vec::with_capacity(child.children.len()),
+            };
+            parents.push(std::mem::replace(&mut current, next));
+            continue;
+        }
+
+        let node = finish_node_with_reuse(
+            current.view,
+            current.child_nodes,
+            layout,
+            view_to_node,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            current.parent_overflow,
+        )?;
+        if let Some(mut parent) = parents.pop() {
+            parent.child_nodes.push(node);
+            current = parent;
+        } else {
+            return Ok(node);
+        }
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_node_with_reuse(
     view: &View,
+    child_nodes: Vec<NodeId>,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
@@ -280,22 +343,6 @@ pub fn build_node_recursive_with_reuse(
     stats: &mut DiffStats,
     parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
-    // Recurse children first — need child NodeIds before creating/updating parent
-    let child_overflow = view.style.overflow;
-    let mut child_nodes = Vec::with_capacity(view.children.len());
-    for child in &view.children {
-        child_nodes.push(build_node_recursive_with_reuse(
-            child,
-            layout,
-            view_to_node,
-            old_key_to_node,
-            old_persistent,
-            new_persistent,
-            stats,
-            child_overflow,
-        )?);
-    }
-
     let style_hash = view.style.layout_hash();
 
     // Check for reusable node
@@ -380,15 +427,83 @@ pub fn build_node_recursive_with_reuse(
     Ok(node)
 }
 
-/// Recursively builds Taffy nodes with keyed subtree reuse, text measurements,
-/// and incremental layout.
+/// Builds Taffy nodes with keyed subtree reuse, text measurements, and
+/// incremental layout (iterative post-order so deep trees stay O(1) on the
+/// call stack).
 ///
 /// Same as [`build_node_recursive_with_reuse`] but also sizes text: see
 /// [`text_node_context`], [`text_taffy_style`] and [`text_leaf_style`]. A
 /// view with both text and children gets an anonymous text leaf as its first
 /// layout child, recorded in `view_to_text_node`.
 pub(super) fn build_node_with_text_recursive_with_reuse(
+    root: &View,
+    layout: &mut Layout,
+    view_to_node: &mut HashMap<ViewId, NodeId>,
+    view_to_text_node: &mut HashMap<ViewId, NodeId>,
+    text_measurements: &HashMap<ViewId, TextRunSize>,
+    old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
+    old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
+    new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
+    stats: &mut DiffStats,
+    root_parent_overflow: Overflow,
+) -> Result<NodeId, LayoutError> {
+    struct Frame<'a> {
+        view: &'a View,
+        parent_overflow: Overflow,
+        next_child: usize,
+        child_nodes: Vec<NodeId>,
+    }
+
+    let mut current = Frame {
+        view: root,
+        parent_overflow: root_parent_overflow,
+        next_child: 0,
+        child_nodes: Vec::with_capacity(root.children.len()),
+    };
+    let mut parents = Vec::new();
+
+    loop {
+        if current.next_child < current.view.children.len() {
+            let child = &current.view.children[current.next_child];
+            let child_overflow = current.view.style.overflow;
+            current.next_child += 1;
+            let next = Frame {
+                view: child,
+                parent_overflow: child_overflow,
+                next_child: 0,
+                child_nodes: Vec::with_capacity(child.children.len()),
+            };
+            parents.push(std::mem::replace(&mut current, next));
+            continue;
+        }
+
+        let node = finish_node_with_text_with_reuse(
+            current.view,
+            current.child_nodes,
+            layout,
+            view_to_node,
+            view_to_text_node,
+            text_measurements,
+            old_key_to_node,
+            old_persistent,
+            new_persistent,
+            stats,
+            current.parent_overflow,
+        )?;
+        if let Some(mut parent) = parents.pop() {
+            parent.child_nodes.push(node);
+            current = parent;
+        } else {
+            return Ok(node);
+        }
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_node_with_text_with_reuse(
     view: &View,
+    child_nodes: Vec<NodeId>,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     view_to_text_node: &mut HashMap<ViewId, NodeId>,
@@ -400,24 +515,6 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     parent_overflow: Overflow,
 ) -> Result<NodeId, LayoutError> {
     let context = text_node_context(view, text_measurements);
-
-    // Recurse children first
-    let child_overflow = view.style.overflow;
-    let mut child_nodes = Vec::with_capacity(view.children.len());
-    for child in &view.children {
-        child_nodes.push(build_node_with_text_recursive_with_reuse(
-            child,
-            layout,
-            view_to_node,
-            view_to_text_node,
-            text_measurements,
-            old_key_to_node,
-            old_persistent,
-            new_persistent,
-            stats,
-            child_overflow,
-        )?);
-    }
 
     let reused = view
         .key
