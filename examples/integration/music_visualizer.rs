@@ -24,6 +24,7 @@
 //!   G          - Toggle harmonic core & radial spectrum geometry
 //!   T          - Toggle flow ribbons
 //!   H          - Toggle HUD visibility
+//!   P          - Toggle live profiler overlay (`--features profiler`)
 //!   Space      - Pause / resume
 //!   Q/Escape   - Quit
 
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
+use lumina::backend::gradients::Gradient;
 use lumina::compositor::{BackdropConfig, FeedbackConfig, WarpMode};
 use lumina::math::spring_step;
 use lumina::{
@@ -46,18 +48,18 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 // ============================================================================
 
 const SPECTRUM_BINS: usize = 48;
-const RIBBON_POINTS: usize = 14;
+const RIBBON_POINTS: usize = 10;
 /// Minimum travel distance in logical pixels before recording a new ribbon vertex.
-const RIBBON_MIN_STEP_PX: f32 = 7.0;
+const RIBBON_MIN_STEP_PX: f32 = 10.0;
 const FPS_WINDOW_SECS: f32 = 0.5;
 
-/// Complexity levels: (far_clouds, flow_particles, sparkle_particles).
+/// Complexity levels: (nebula_clouds, bg_flow_particles, fg_flow_particles).
 const COMPLEXITY_LEVELS: [(usize, usize, usize); 5] = [
-    (6, 36, 18),   // 1: Minimal
-    (8, 64, 32),   // 2: Light
-    (10, 96, 48),  // 3: Medium (default)
-    (12, 140, 72), // 4: Heavy
-    (14, 190, 96), // 5: Intense
+    (3, 32, 16),  // 1: Minimal
+    (3, 56, 28),  // 2: Light
+    (4, 84, 42),  // 3: Medium (default)
+    (4, 120, 60), // 4: Heavy
+    (4, 160, 80), // 5: Intense
 ];
 
 // ============================================================================
@@ -642,9 +644,11 @@ impl FlowParticle {
 
 /// Expanding harmonic shockwave ring emitted on bass kick transients.
 struct Shockwave {
+    start_radius: f32,
     radius: f32,
     max_radius: f32,
-    speed: f32,
+    age: f32,
+    duration: f32,
     life: f32,
     palette_t: f32,
 }
@@ -652,23 +656,27 @@ struct Shockwave {
 impl Shockwave {
     fn new(start_radius: f32, max_radius: f32, intensity: f32, palette_t: f32) -> Self {
         Self {
+            start_radius,
             radius: start_radius,
             max_radius,
-            speed: 260.0 + intensity * 240.0,
+            age: 0.0,
+            duration: (1.25 - intensity * 0.25).clamp(0.85, 1.30),
             life: 1.0,
             palette_t,
         }
     }
 
     fn update(&mut self, dt: f32) {
-        self.radius += self.speed * dt;
-        // Exponential ease-out deceleration so rings glide outward gracefully
-        self.speed *= (-dt * 1.4).exp();
-        self.life = (1.0 - (self.radius / self.max_radius.max(1.0))).clamp(0.0, 1.0);
+        self.age += dt;
+        let t = (self.age / self.duration.max(0.01)).clamp(0.0, 1.0);
+        // Analytic ease-out expansion so rings glide smoothly to max_radius and expire cleanly
+        let eased = 1.0 - (1.0 - t).powf(2.4);
+        self.radius = self.start_radius + (self.max_radius - self.start_radius) * eased;
+        self.life = 1.0 - t;
     }
 
     fn is_alive(&self) -> bool {
-        self.life > 0.01
+        self.age < self.duration
     }
 }
 
@@ -731,6 +739,10 @@ struct VisualizerApp {
     enable_geometry: bool,
     enable_glass_lens: bool,
     show_hud: bool,
+    #[cfg(feature = "profiler")]
+    show_profiler: bool,
+    #[cfg(all(feature = "profiler", feature = "text"))]
+    log_profiler: bool,
     feedback_mode: FeedbackMode,
     paused: bool,
     anim_time: f64,
@@ -743,6 +755,11 @@ struct VisualizerApp {
 
 impl VisualizerApp {
     fn new() -> Self {
+        let complexity_level = std::env::var("LUMINA_VIZ_COMPLEXITY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.saturating_sub(1).min(COMPLEXITY_LEVELS.len() - 1))
+            .unwrap_or(2);
         Self {
             audio: AudioSpectrum::new(),
             clouds: Vec::new(),
@@ -751,11 +768,15 @@ impl VisualizerApp {
             sparks: Vec::new(),
             spark_seed: 0,
             palette: ColorPalette::Nebula,
-            complexity_level: 2,
+            complexity_level,
             enable_trails: true,
             enable_geometry: true,
             enable_glass_lens: true,
             show_hud: true,
+            #[cfg(feature = "profiler")]
+            show_profiler: std::env::var("LUMINA_VIZ_PROFILER").is_ok_and(|v| v == "1"),
+            #[cfg(all(feature = "profiler", feature = "text"))]
+            log_profiler: std::env::var("LUMINA_VIZ_PROFILER").is_ok_and(|v| v == "1"),
             feedback_mode: FeedbackMode::from_env(),
             paused: false,
             anim_time: 0.0,
@@ -816,6 +837,9 @@ impl VisualizerApp {
             let min_dim = width.min(height);
             let start_r = min_dim * 0.14;
             let max_r = width.hypot(height) * 0.48;
+            if self.shockwaves.len() >= 4 {
+                self.shockwaves.remove(0);
+            }
             self.shockwaves.push(Shockwave::new(
                 start_r,
                 max_r,
@@ -825,6 +849,9 @@ impl VisualizerApp {
 
             let spark_count = 6 + self.complexity_level * 3;
             for _ in 0..spark_count {
+                if self.sparks.len() >= 96 {
+                    self.sparks.remove(0);
+                }
                 self.spark_seed = self.spark_seed.wrapping_add(1);
                 self.sparks.push(LightSpark::new(
                     cx,
@@ -848,31 +875,33 @@ impl VisualizerApp {
         let mut quads = Vec::with_capacity(2048);
 
         // ====================================================================
-        // Layer 0 (Background): Volumetric nebula clouds & background flow ribbons
+        // Layer 0 (Background): Volumetric radial-gradient nebula clouds & flow ribbons
         // ====================================================================
+        // Radial gradients give smooth volumetric falloff with a single distance
+        // evaluation per pixel — avoiding the heavy multi-tap analytic box-shadow
+        // quadrature loop across overlapping full-screen clouds.
         for c in &self.clouds {
             let x = cx + c.angle.cos() * c.orbit_radius;
             let y = cy + c.angle.sin() * c.orbit_radius * 0.68;
             let breath = 1.0 + ((t * 0.7 + f64::from(c.phase)).sin() as f32) * 0.12 + energy * 0.16;
-            let r = c.base_size * breath;
-            let col = self.palette.sample(c.palette_t, 0.25 + energy * 0.35, t);
-            // Soft outer atmospheric bloom + dimmer inner core (no hard disc edge)
-            let outer_alpha = if self.feedback_mode.is_additive() {
-                0.018 + energy * 0.014
-            } else {
+            let r = c.base_size * 1.32 * breath;
+            let col = self.palette.sample(c.palette_t, 0.30 + energy * 0.38, t);
+            let peak_alpha = if self.feedback_mode.is_additive() {
                 0.045 + energy * 0.030
+            } else {
+                0.15 + energy * 0.08
             };
+            let grad = Gradient::radial()
+                .stop(col.with_alpha(peak_alpha), 0.0)
+                .stop(col.with_alpha(peak_alpha * 0.42), 0.48)
+                .stop(col.with_alpha(0.0), 1.0)
+                .build();
             quads.push(
                 Quad::new()
                     .at(x - r, y - r)
                     .size(r * 2.0, r * 2.0)
                     .z(0.0)
-                    .with_style(
-                        Style::new()
-                            .shape(Shape::Ellipse)
-                            .background(col.with_alpha(outer_alpha))
-                            .shadow(r * 0.65, col.with_alpha(outer_alpha * 1.4), [0.0, 0.0]),
-                    ),
+                    .with_style(Style::new().shape(Shape::Ellipse).inline_gradient(grad)),
             );
         }
 
@@ -915,8 +944,7 @@ impl VisualizerApp {
                                         0.10,
                                         1.45,
                                     )
-                                    .border(1.25, rim_col.with_alpha(0.32 + energy * 0.22))
-                                    .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.35), [0.0, 8.0]),
+                                    .border(1.4, rim_col.with_alpha(0.38 + energy * 0.24)),
                             ),
                     ),
             );
@@ -957,34 +985,52 @@ impl VisualizerApp {
                 1.0
             };
 
-            // Multi-layered soft volumetric core halo (smooth radial falloff, no hard edge)
+            // Seamless volumetric radial-gradient core glow (replaces 6 stacked shadowed quads)
+            let halo_r = core_r * 2.45;
+            let core_white = self
+                .palette
+                .sample(0.5, 0.94 + self.audio.beat_pulse * 0.06, t);
+            let mid_col = self
+                .palette
+                .sample(0.55, 0.80 + self.audio.beat_pulse * 0.20, t);
             let halo_col = self
                 .palette
-                .sample(0.35, 0.65 + self.audio.beat_pulse * 0.35, t);
-            for (mult, alpha) in [(2.15, 0.03), (1.45, 0.055), (0.98, 0.09)] {
-                let r = core_r * mult;
-                let a = alpha * (0.75 + energy * 0.45 + self.audio.beat_pulse * 0.35) * add_atten;
-                quads.push(
-                    Quad::new()
-                        .at(cx - r, cy - r)
-                        .size(r * 2.0, r * 2.0)
-                        .z(14.0)
-                        .layer(fg_layer)
-                        .with_style(
-                            Style::new()
-                                .shape(Shape::Ellipse)
-                                .background(halo_col.with_alpha(a * 0.55))
-                                .shadow(r * 0.65, halo_col.with_alpha(a * 1.15), [0.0, 0.0]),
-                        ),
-                );
-            }
+                .sample(0.35, 0.62 + self.audio.beat_pulse * 0.32, t);
+            let pulse_boost = 0.82 + energy * 0.35 + self.audio.beat_pulse * 0.30;
+            let core_grad = Gradient::radial()
+                .stop(
+                    core_white.with_alpha((0.82 * pulse_boost * add_atten).min(0.95)),
+                    0.0,
+                )
+                .stop(
+                    mid_col.with_alpha((0.46 * pulse_boost * add_atten).min(0.85)),
+                    0.16,
+                )
+                .stop(
+                    halo_col.with_alpha((0.18 * pulse_boost * add_atten).min(0.45)),
+                    0.44,
+                )
+                .stop(halo_col.with_alpha(0.0), 1.0)
+                .build();
+            quads.push(
+                Quad::new()
+                    .at(cx - halo_r, cy - halo_r)
+                    .size(halo_r * 2.0, halo_r * 2.0)
+                    .z(14.0)
+                    .layer(fg_layer)
+                    .with_style(
+                        Style::new()
+                            .shape(Shape::Ellipse)
+                            .inline_gradient(core_grad),
+                    ),
+            );
 
-            // Counter-rotating Shape::Arc orbital filigree rings
+            // Counter-rotating Shape::Arc orbital filigree rings (pure SDF, no heavy shadows)
             let arc_specs: [(f32, f32, f32, f32, f32, f32); 4] = [
                 // (radius_mult, speed, sweep_frac, thickness_ratio, palette_t, band_val)
-                (1.16, 0.35, 0.32, 0.022, 0.15, self.audio.bass),
-                (1.16, 0.35, 0.24, 0.022, 0.85, self.audio.highs),
-                (1.30, -0.24, 0.42, 0.015, 0.50, self.audio.mids),
+                (1.16, 0.35, 0.32, 0.024, 0.15, self.audio.bass),
+                (1.16, 0.35, 0.24, 0.024, 0.85, self.audio.highs),
+                (1.30, -0.24, 0.42, 0.016, 0.50, self.audio.mids),
                 (0.76, -0.52, 0.36, 0.028, 0.68, self.audio.energy),
             ];
             for (idx, (r_mult, speed, sweep_frac, thick, pal_t, band)) in
@@ -994,8 +1040,8 @@ impl VisualizerApp {
                 let start = ((t as f32) * *speed + idx as f32 * 2.1).rem_euclid(TAU);
                 let sweep = (*sweep_frac + *band * 0.18).min(0.85) * TAU;
                 let inner = (1.0 - *thick - *band * 0.012).clamp(0.75, 0.99);
-                let col = self.palette.sample(*pal_t, 0.55 + *band * 0.45, t);
-                let alpha = 0.38 + *band * 0.52;
+                let col = self.palette.sample(*pal_t, 0.58 + *band * 0.42, t);
+                let alpha = 0.45 + *band * 0.50;
                 quads.push(
                     Quad::new()
                         .at(cx - r, cy - r)
@@ -1005,8 +1051,7 @@ impl VisualizerApp {
                         .with_style(
                             Style::new()
                                 .shape(Shape::arc(start, sweep, inner, 1.0))
-                                .background(col.with_alpha(alpha))
-                                .shadow(8.0, col.with_alpha(alpha * 0.45), [0.0, 0.0]),
+                                .background(col.with_alpha(alpha)),
                         ),
                 );
             }
@@ -1018,7 +1063,6 @@ impl VisualizerApp {
             let bar_thickness = (min_dim * 0.0055).clamp(2.4, 4.4);
 
             for i in 0..SPECTRUM_BINS {
-                // Mirror bins symmetrically around the ring so bass anchors both poles cleanly
                 let sym = if i < SPECTRUM_BINS / 2 {
                     i * 2
                 } else {
@@ -1085,12 +1129,9 @@ impl VisualizerApp {
                 }
             }
 
-            // Luminous Volumetric Core: soft nested gradient bloom + thin harmonic ring
-            // + incandescent center point (avoids flat hard-edged bullseye look)
+            // Crisp thin harmonic inner ring framing the volumetric core
             let orb_r = core_r * (0.62 + self.audio.bass * 0.16 + self.audio.beat_pulse * 0.08);
-            let orb_start = self.palette.sample(0.14, 0.62 + energy * 0.25, t);
-            let orb_end = self.palette.sample(0.84, 0.58 + energy * 0.32, t);
-            let orb_angle = (t * 28.0).rem_euclid(360.0) as f32;
+            let ring_col = self.palette.sample(0.84, 0.65 + energy * 0.30, t);
             quads.push(
                 Quad::new()
                     .at(cx - orb_r, cy - orb_r)
@@ -1100,65 +1141,10 @@ impl VisualizerApp {
                     .with_style(
                         Style::new()
                             .shape(Shape::Ellipse)
-                            .gradient(
-                                orb_start.with_alpha(0.30 * add_atten),
-                                orb_end.with_alpha(0.30 * add_atten),
-                            )
-                            .gradient_angle_degrees(orb_angle)
-                            .border(1.4, orb_end.with_alpha(0.55 + self.audio.beat_pulse * 0.35))
-                            .shadow(
-                                orb_r * 0.85,
-                                orb_start.with_alpha(0.42 * add_atten),
-                                [0.0, 0.0],
-                            ),
-                    ),
-            );
-
-            // Soft incandescent heart
-            let mid_r = orb_r * (0.48 + self.audio.beat_pulse * 0.14);
-            let mid_col = self
-                .palette
-                .sample(0.55, 0.82 + self.audio.beat_pulse * 0.18, t);
-            quads.push(
-                Quad::new()
-                    .at(cx - mid_r, cy - mid_r)
-                    .size(mid_r * 2.0, mid_r * 2.0)
-                    .z(20.5)
-                    .layer(fg_layer)
-                    .with_style(
-                        Style::new()
-                            .shape(Shape::Ellipse)
-                            .background(mid_col.with_alpha(0.28 * add_atten))
-                            .shadow(
-                                mid_r * 1.1,
-                                mid_col.with_alpha(0.55 * add_atten),
-                                [0.0, 0.0],
-                            ),
-                    ),
-            );
-
-            // Crisp bright inner core star-point on kick beats
-            let inner_r = orb_r * (0.18 + self.audio.beat_pulse * 0.14);
-            let core_white = self
-                .palette
-                .sample(0.5, 0.94 + self.audio.beat_pulse * 0.06, t);
-            quads.push(
-                Quad::new()
-                    .at(cx - inner_r, cy - inner_r)
-                    .size(inner_r * 2.0, inner_r * 2.0)
-                    .z(21.0)
-                    .layer(fg_layer)
-                    .with_style(
-                        Style::new()
-                            .shape(Shape::Ellipse)
-                            .background(
-                                core_white
-                                    .with_alpha((0.68 + self.audio.beat_pulse * 0.30) * add_atten),
-                            )
-                            .shadow(
-                                inner_r * 1.8,
-                                core_white.with_alpha(0.75 * add_atten),
-                                [0.0, 0.0],
+                            .background(Color::TRANSPARENT)
+                            .border(
+                                1.4,
+                                ring_col.with_alpha(0.52 + self.audio.beat_pulse * 0.38),
                             ),
                     ),
             );
@@ -1200,7 +1186,7 @@ impl VisualizerApp {
         if self.show_hud {
             let hud_h = 52.0;
             let hud_y = (height - hud_h - 16.0).max(16.0);
-            let hud_w = (width - 32.0).clamp(240.0, 980.0);
+            let hud_w = (width - 32.0).clamp(240.0, 1100.0);
             let hud_x = (width - hud_w) * 0.5;
             quads.push(
                 Quad::new()
@@ -1224,19 +1210,32 @@ impl VisualizerApp {
             RenderLayer::Background
         };
         let t = self.anim_time;
+        let energy = self.audio.energy;
+
+        // Quantize particle colors into a 16-entry palette LUT per frame so
+        // StyleBuffer deduplicates ribbon segments across particles instead of
+        // allocating thousands of unique InstanceStyle rows every frame.
+        let lut_intensity = if foreground {
+            0.55 + energy * 0.40
+        } else {
+            0.40 + energy * 0.35
+        };
+        let palette_lut: [Color; 16] =
+            std::array::from_fn(|i| self.palette.sample(i as f32 / 15.0, lut_intensity, t));
+        let base_alpha = if foreground {
+            0.65 + energy * 0.30
+        } else {
+            0.38 + energy * 0.28
+        };
 
         for p in &self.particles {
             if p.foreground != foreground {
                 continue;
             }
             let band = self.audio.bins[p.bin_index];
-            let head_size = p.base_size * (0.85 + band * 0.75);
-            let col = self.palette.sample(p.palette_t, 0.42 + band * 0.58, t);
-            let base_alpha = if foreground {
-                0.55 + band * 0.42
-            } else {
-                0.32 + band * 0.35
-            };
+            let head_size = p.base_size * (0.85 + band * 0.70);
+            let lut_idx = ((p.palette_t * 15.0).round() as usize).min(15);
+            let col = palette_lut[lut_idx];
 
             // Connected tapered capsule segments along the distance-sampled trail
             if self.enable_trails && p.trail.len() >= 2 {
@@ -1248,11 +1247,13 @@ impl VisualizerApp {
                     let dist = dx.hypot(dy);
                     if dist > 0.5 && dist < 140.0 {
                         let fade = (1.0 - idx as f32 / (seg_count as f32 + 1.0)).powf(1.5);
-                        let thick = (head_size * 0.65 * fade).max(0.8);
+                        // Quantize radius to 0.5px steps so StyleBuffer shares rows across ribbons
+                        let thick = ((head_size * 0.65 * fade).max(0.8) * 2.0).round() * 0.5;
                         let seg_len = dist + thick;
                         let mx = (prev.0 + pt.0) * 0.5;
                         let my = (prev.1 + pt.1) * 0.5;
                         let angle_deg = dy.atan2(dx).to_degrees();
+                        let seg_alpha = ((base_alpha * fade * 0.58) * 16.0).round() / 16.0;
                         quads.push(
                             Quad::new()
                                 .at(mx - seg_len * 0.5, my - thick * 0.5)
@@ -1261,7 +1262,7 @@ impl VisualizerApp {
                                 .layer(layer)
                                 .with_style(
                                     Style::new()
-                                        .background(col.with_alpha(base_alpha * fade * 0.55))
+                                        .background(col.with_alpha(seg_alpha))
                                         .corner_radius(Radius::Px(thick * 0.5))
                                         .rotate_degrees(angle_deg)
                                         .transform_origin(0.5, 0.5),
@@ -1341,6 +1342,8 @@ impl App for VisualizerApp {
         println!("  G          Toggle core & radial spectrum");
         println!("  T          Toggle flow ribbons");
         println!("  H          Toggle HUD");
+        #[cfg(feature = "profiler")]
+        println!("  P          Toggle profiler overlay");
         println!("  Space      Pause / resume");
         println!("  Q/Esc      Quit");
         self.print_status();
@@ -1424,6 +1427,11 @@ impl App for VisualizerApp {
                         self.show_hud = !self.show_hud;
                         cx.request_frame();
                     }
+                    #[cfg(feature = "profiler")]
+                    PhysicalKey::Code(KeyCode::KeyP) => {
+                        self.show_profiler = !self.show_profiler;
+                        cx.request_frame();
+                    }
                     PhysicalKey::Code(KeyCode::KeyF) => {
                         self.feedback_mode = self.feedback_mode.next();
                         self.apply_feedback(cx.renderer, 1.0 / 60.0);
@@ -1452,6 +1460,18 @@ impl App for VisualizerApp {
                 self.current_fps = self.fps_frames as f32 / self.fps_accum;
                 self.fps_frames = 0;
                 self.fps_accum = 0.0;
+                #[cfg(all(feature = "profiler", feature = "text"))]
+                if self.log_profiler {
+                    let profiler = frame.renderer.compositor().profiler();
+                    if let Some((fps_line, detail_line)) =
+                        lumina::compositor::profiler::overlay::text_lines(profiler)
+                    {
+                        println!(
+                            "[profiler] hud={:.0}fps | {fps_line} | {detail_line}",
+                            self.current_fps
+                        );
+                    }
+                }
             }
         }
 
@@ -1463,13 +1483,48 @@ impl App for VisualizerApp {
             frame.renderer.update_feedback(cfg);
         }
 
-        let quads = self.build_quads(frame.width, frame.height);
+        #[cfg_attr(not(feature = "profiler"), allow(unused_mut))]
+        let mut quads = self.build_quads(frame.width, frame.height);
+
+        #[cfg(feature = "profiler")]
+        if self.show_profiler {
+            use lumina::compositor::profiler::overlay;
+
+            let profiler = frame.renderer.compositor().profiler();
+            let overlay_w = overlay::overlay_width(profiler.history().capacity());
+            let origin = [frame.width - overlay_w - 16.0, 16.0];
+            let z = 10.0;
+            quads.extend(overlay::render_quads(profiler, origin, 60.0, z));
+
+            #[cfg(feature = "text")]
+            if let Some((fps_line, detail_line)) = overlay::text_lines(profiler) {
+                let tl = overlay::text_layout(origin, z);
+                frame
+                    .renderer
+                    .text(&fps_line)
+                    .at(tl.fps_origin[0], tl.fps_origin[1])
+                    .z(tl.z_index)
+                    .size(tl.font_size)
+                    .color(tl.color)
+                    .layer(tl.layer)
+                    .queue();
+                frame
+                    .renderer
+                    .text(&detail_line)
+                    .at(tl.detail_origin[0], tl.detail_origin[1])
+                    .z(tl.z_index)
+                    .size(tl.font_size)
+                    .color(tl.color)
+                    .layer(tl.layer)
+                    .queue();
+            }
+        }
 
         #[cfg(feature = "text")]
         if self.show_hud {
             let hud_h = 52.0;
             let hud_y = (frame.height - hud_h - 16.0).max(16.0);
-            let hud_w = (frame.width - 32.0).clamp(240.0, 980.0);
+            let hud_w = (frame.width - 32.0).clamp(240.0, 1100.0);
             let hud_x = (frame.width - hud_w) * 0.5;
             let paused_tag = if self.paused { "  ·  PAUSED" } else { "" };
             let status_line = format!(
@@ -1490,9 +1545,13 @@ impl App for VisualizerApp {
                 .color(Color::srgba(0.95, 0.96, 1.0, 0.96))
                 .layer(RenderLayer::Overlay)
                 .queue();
+            #[cfg(feature = "profiler")]
+            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  P: Profiler  |  Space: Pause  |  Q/Esc: Quit";
+            #[cfg(not(feature = "profiler"))]
+            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  Space: Pause  |  Q/Esc: Quit";
             frame
                 .renderer
-                .text("1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  Space: Pause  |  Q/Esc: Quit")
+                .text(hint_line)
                 .at(hud_x + 16.0, hud_y + 29.0)
                 .size(11.5)
                 .color(Color::srgba(0.70, 0.76, 0.86, 0.90))
