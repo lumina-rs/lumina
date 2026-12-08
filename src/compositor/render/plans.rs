@@ -80,6 +80,13 @@ impl Compositor {
         let previous = self.state.feedback_buffer_index as u8;
         let target = 1 - previous;
 
+        let has_overlay = sorted_data.has_overlay();
+        let content_selector = if has_overlay {
+            ContentSelector::NonOverlay
+        } else {
+            ContentSelector::All
+        };
+
         let transform = (!self.state.feedback_needs_clear).then_some(RenderStep {
             label: "Feedback: Previous frame",
             target: RenderTarget::Feedback(target),
@@ -93,7 +100,7 @@ impl Compositor {
         let content = Some(RenderStep {
             label: "Feedback: Content",
             target: RenderTarget::Feedback(target),
-            content: Some(ContentSelector::All),
+            content: Some(content_selector),
             effect: None,
             load_op: LoadOp::Load,
         });
@@ -117,6 +124,15 @@ impl Compositor {
             }),
             load_op: LoadOp::Load,
         });
+        if has_overlay {
+            steps.push(RenderStep {
+                label: "Feedback: Overlay",
+                target: RenderTarget::Output,
+                content: Some(ContentSelector::Overlay),
+                effect: None,
+                load_op: LoadOp::Load,
+            });
+        }
 
         Some(RenderPlan {
             steps,
@@ -516,6 +532,37 @@ mod tests {
         } else {
             panic!("Expected Blit effect");
         }
+    }
+
+    #[test]
+    fn test_plan_feedback_draws_overlay_on_output_after_blit() {
+        use crate::RenderLayer;
+        use crate::backend::buffers::QuadInstance;
+
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+        compositor.state.feedback_config = Some(FeedbackConfig::tunnel());
+        compositor.state.feedback_buffer_index = 0;
+        compositor.state.feedback_needs_clear = false;
+
+        let quads = [
+            QuadInstance::new().at(0.0, 0.0).size(100.0, 100.0).z(0.0),
+            QuadInstance::new()
+                .at(10.0, 10.0)
+                .size(200.0, 40.0)
+                .z(0.0)
+                .layer(RenderLayer::Overlay),
+        ];
+        let data = SortedRenderData::from_quads(&quads);
+        assert!(data.has_overlay());
+
+        let plan = compositor.plan_feedback(wgpu::Color::BLACK, &data).unwrap();
+        assert_eq!(plan.steps.len(), 4);
+        assert_eq!(plan.steps[1].target, RenderTarget::Feedback(1));
+        assert_eq!(plan.steps[1].content, Some(ContentSelector::NonOverlay));
+        assert_eq!(plan.steps[2].target, RenderTarget::Output);
+        assert!(matches!(plan.steps[2].effect, Some(Effect::Blit { .. })));
+        assert_eq!(plan.steps[3].target, RenderTarget::Output);
+        assert_eq!(plan.steps[3].content, Some(ContentSelector::Overlay));
     }
 
     fn feedback_plan(config: FeedbackConfig, fresh_start: bool) -> RenderPlan {

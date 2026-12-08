@@ -70,31 +70,34 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-// Apply radial (barrel/pincushion) distortion
+// Apply radial (barrel/pincushion) distortion in pixel proportions so circles
+// stay circular on non-square viewports.
 fn apply_radial_warp(uv: vec2<f32>, strength: f32) -> vec2<f32> {
-    // Center-relative coordinates
     let centered = uv - vec2<f32>(0.5);
-    let dist = length(centered);
+    let p = vec2<f32>(centered.x * uniforms.aspect, centered.y);
+    let dist = length(p);
 
     // Radial distortion: r' = r * (1 + k * r^2)
     let factor = 1.0 + strength * dist * dist;
     return centered * factor + vec2<f32>(0.5);
 }
 
-// Apply swirl distortion
+// Apply swirl distortion in pixel proportions so swirls stay circular instead
+// of shearing into ellipses on wide viewports.
 fn apply_swirl_warp(uv: vec2<f32>, strength: f32, center: vec2<f32>) -> vec2<f32> {
     let centered = uv - center;
-    let dist = length(centered);
+    let p = vec2<f32>(centered.x * uniforms.aspect, centered.y);
+    let dist = length(p);
 
     // Rotation angle increases with distance from center
     let angle = strength * dist;
     let cos_a = cos(angle);
     let sin_a = sin(angle);
 
-    // Rotate around center
+    // Rotate in isotropic pixel space, then map x back to UV
     let rotated = vec2<f32>(
-        centered.x * cos_a - centered.y * sin_a,
-        centered.x * sin_a + centered.y * cos_a
+        (p.x * cos_a - p.y * sin_a) / uniforms.aspect,
+        p.x * sin_a + p.y * cos_a
     );
 
     return rotated + center;

@@ -558,6 +558,30 @@ impl SortedRenderData {
         }
     }
 
+    /// Returns the uniform [`RenderLayer`] of the batch at `batch_idx`.
+    ///
+    /// Batch formation splits whenever `render_layer()` changes, so the first
+    /// item's layer applies to the whole batch.
+    fn batch_layer(&self, batch_idx: usize) -> RenderLayer {
+        match &self.batches[batch_idx] {
+            RenderBatch::Quads { start, .. } => self
+                .sorted_quads
+                .get(*start as usize)
+                .map(|q| q.render_layer())
+                .unwrap_or(RenderLayer::Background),
+            #[cfg(feature = "text")]
+            RenderBatch::Text { texts, .. } | RenderBatch::VibrantText { texts, .. } => texts
+                .first()
+                .map(|t| t.render_layer)
+                .unwrap_or(RenderLayer::Background),
+        }
+    }
+
+    /// Whether any batch in this frame belongs to [`RenderLayer::Overlay`].
+    pub(crate) fn has_overlay(&self) -> bool {
+        (0..self.batches.len()).any(|idx| self.batch_layer(idx) == RenderLayer::Overlay)
+    }
+
     /// Selects batches matching a content selector.
     ///
     /// Requires the `text` feature — text batches need `TextBatchRange` for
@@ -611,6 +635,8 @@ impl SortedRenderData {
             ContentSelector::AtOrAboveContentBoundary => {
                 batch_min_z >= dynamic_threshold.unwrap_or(0.0)
             }
+            ContentSelector::NonOverlay => self.batch_layer(idx) != RenderLayer::Overlay,
+            ContentSelector::Overlay => self.batch_layer(idx) == RenderLayer::Overlay,
             ContentSelector::ZBelow(threshold) => batch_min_z < *threshold,
             ContentSelector::ZAboveOrEqual(threshold) => batch_min_z >= *threshold,
             ContentSelector::BatchRange { start, end } => idx >= *start && idx < *end,

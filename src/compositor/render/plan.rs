@@ -134,6 +134,12 @@ pub enum ContentSelector {
     ///
     /// [`SortedRenderData::layer_z_threshold()`]: crate::compositor::state::SortedRenderData::layer_z_threshold
     AtOrAboveContentBoundary,
+    /// Batches below [`RenderLayer::Overlay`] (Background and Foreground),
+    /// selected by each batch's explicit layer rather than a raw z-cutoff.
+    NonOverlay,
+    /// Batches on [`RenderLayer::Overlay`] only, rendered crisp above temporal
+    /// effects such as feedback buffers.
+    Overlay,
     /// Batches with min z-index below threshold (custom threshold).
     ///
     /// A batch is included if its minimum z-index is strictly less than the threshold.
@@ -205,7 +211,10 @@ impl ContentSelector {
             Self::All => None,
             Self::BelowLayer(layer) => Some(layer.z_threshold()),
             Self::AtOrAboveLayer(layer) => Some(layer.z_threshold()),
-            Self::BelowContentBoundary | Self::AtOrAboveContentBoundary => None,
+            Self::BelowContentBoundary
+            | Self::AtOrAboveContentBoundary
+            | Self::NonOverlay
+            | Self::Overlay => None,
             Self::ZBelow(z) | Self::ZAboveOrEqual(z) => Some(*z),
             Self::BatchRange { .. } | Self::SolidRegions { .. } => None,
         }
@@ -542,6 +551,8 @@ mod tests {
         assert!(ContentSelector::AtOrAboveContentBoundary.is_dynamic());
 
         // All other selectors are not dynamic
+        assert!(!ContentSelector::NonOverlay.is_dynamic());
+        assert!(!ContentSelector::Overlay.is_dynamic());
         assert!(!ContentSelector::All.is_dynamic());
         assert!(!ContentSelector::BelowLayer(crate::RenderLayer::Foreground).is_dynamic());
         assert!(!ContentSelector::AtOrAboveLayer(crate::RenderLayer::Foreground).is_dynamic());
