@@ -1592,6 +1592,31 @@ impl Compositor {
             })
     }
 
+    /// Records a render phase into the active [`FrameCaptureTracker`], if any.
+    #[inline]
+    pub(crate) fn record_capture_phase(
+        &mut self,
+        name: &'static str,
+        draw_calls: u32,
+        instances: u32,
+        render_target_size: (u32, u32),
+    ) {
+        if draw_calls > 0
+            && let Some(ref mut tracker) = self.frame_tracker
+        {
+            tracker.record_phase(name, draw_calls, instances, render_target_size);
+        }
+    }
+
+    /// Counts an additional offscreen render target in the active
+    /// [`FrameCaptureTracker`], if any.
+    #[inline]
+    pub(crate) fn add_capture_render_target(&mut self) {
+        if let Some(ref mut tracker) = self.frame_tracker {
+            tracker.add_render_target();
+        }
+    }
+
     /// Finalizes the active frame capture tracker.
     ///
     /// Takes the tracker, attaches GPU timing, produces a [`FrameCapture`],

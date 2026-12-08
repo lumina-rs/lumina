@@ -24,7 +24,7 @@
 //!   G          - Toggle harmonic core & radial spectrum geometry
 //!   T          - Toggle flow ribbons
 //!   H          - Toggle HUD visibility
-//!   P          - Toggle live profiler overlay (`--features profiler`)
+//!   F9         - Toggle live profiler overlay (`--features profiler`)
 //!   Space      - Pause / resume
 //!   Q/Escape   - Quit
 
@@ -739,8 +739,6 @@ struct VisualizerApp {
     enable_geometry: bool,
     enable_glass_lens: bool,
     show_hud: bool,
-    #[cfg(feature = "profiler")]
-    show_profiler: bool,
     #[cfg(all(feature = "profiler", feature = "text"))]
     log_profiler: bool,
     feedback_mode: FeedbackMode,
@@ -773,8 +771,6 @@ impl VisualizerApp {
             enable_geometry: true,
             enable_glass_lens: true,
             show_hud: true,
-            #[cfg(feature = "profiler")]
-            show_profiler: std::env::var("LUMINA_VIZ_PROFILER").is_ok_and(|v| v == "1"),
             #[cfg(all(feature = "profiler", feature = "text"))]
             log_profiler: std::env::var("LUMINA_VIZ_PROFILER").is_ok_and(|v| v == "1"),
             feedback_mode: FeedbackMode::from_env(),
@@ -1343,7 +1339,7 @@ impl App for VisualizerApp {
         println!("  T          Toggle flow ribbons");
         println!("  H          Toggle HUD");
         #[cfg(feature = "profiler")]
-        println!("  P          Toggle profiler overlay");
+        println!("  F9         Toggle profiler overlay");
         println!("  Space      Pause / resume");
         println!("  Q/Esc      Quit");
         self.print_status();
@@ -1427,11 +1423,6 @@ impl App for VisualizerApp {
                         self.show_hud = !self.show_hud;
                         cx.request_frame();
                     }
-                    #[cfg(feature = "profiler")]
-                    PhysicalKey::Code(KeyCode::KeyP) => {
-                        self.show_profiler = !self.show_profiler;
-                        cx.request_frame();
-                    }
                     PhysicalKey::Code(KeyCode::KeyF) => {
                         self.feedback_mode = self.feedback_mode.next();
                         self.apply_feedback(cx.renderer, 1.0 / 60.0);
@@ -1483,42 +1474,7 @@ impl App for VisualizerApp {
             frame.renderer.update_feedback(cfg);
         }
 
-        #[cfg_attr(not(feature = "profiler"), allow(unused_mut))]
-        let mut quads = self.build_quads(frame.width, frame.height);
-
-        #[cfg(feature = "profiler")]
-        if self.show_profiler {
-            use lumina::compositor::profiler::overlay;
-
-            let profiler = frame.renderer.compositor().profiler();
-            let overlay_w = overlay::overlay_width(profiler.history().capacity());
-            let origin = [frame.width - overlay_w - 16.0, 16.0];
-            let z = 10.0;
-            quads.extend(overlay::render_quads(profiler, origin, 60.0, z));
-
-            #[cfg(feature = "text")]
-            if let Some((fps_line, detail_line)) = overlay::text_lines(profiler) {
-                let tl = overlay::text_layout(origin, z);
-                frame
-                    .renderer
-                    .text(&fps_line)
-                    .at(tl.fps_origin[0], tl.fps_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
-                frame
-                    .renderer
-                    .text(&detail_line)
-                    .at(tl.detail_origin[0], tl.detail_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
-            }
-        }
+        let quads = self.build_quads(frame.width, frame.height);
 
         #[cfg(feature = "text")]
         if self.show_hud {
@@ -1546,7 +1502,7 @@ impl App for VisualizerApp {
                 .layer(RenderLayer::Overlay)
                 .queue();
             #[cfg(feature = "profiler")]
-            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  P: Profiler  |  Space: Pause  |  Q/Esc: Quit";
+            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  F9: Profiler  |  Space: Pause  |  Q/Esc: Quit";
             #[cfg(not(feature = "profiler"))]
             let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  Space: Pause  |  Q/Esc: Quit";
             frame

@@ -281,6 +281,7 @@ impl Compositor {
         let mut tracker =
             crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
         tracker.add_quads(total_quads);
+        tracker.set_render_target_count(1);
         #[cfg(feature = "text")]
         tracker.add_text_regions(self.state.queued_text.len() as u32);
         self.frame_tracker = Some(tracker);
@@ -2011,7 +2012,7 @@ impl Compositor {
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                    crate::compositor::texture_batching::draw_textured_instances(
+                    let draws = crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
                         &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
@@ -2021,6 +2022,13 @@ impl Compositor {
                         textures,
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                    drop(render_pass);
+                    self.record_capture_phase(
+                        "span_background",
+                        draws,
+                        under_quad_count,
+                        self.state.physical_size,
                     );
                 }
             }
@@ -2131,7 +2139,7 @@ impl Compositor {
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                    crate::compositor::texture_batching::draw_textured_instances(
+                    let draws = crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
                         &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
@@ -2141,6 +2149,13 @@ impl Compositor {
                         textures,
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                    drop(render_pass);
+                    self.record_capture_phase(
+                        "edit_decoration",
+                        draws,
+                        edit_quad_count,
+                        self.state.physical_size,
                     );
                 }
             }

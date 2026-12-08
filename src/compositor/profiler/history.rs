@@ -10,6 +10,15 @@ use super::frame_profile::FrameProfile;
 /// Default ring buffer capacity: 300 frames (5 seconds at 60fps).
 const DEFAULT_CAPACITY: usize = 300;
 
+/// Inter-frame gap above which a demand-driven app is considered to have been
+/// sleeping rather than rendering slowly (unless the frame's own wall time
+/// exceeded this threshold).
+const IDLE_GAP_SECS: f64 = 0.25;
+
+/// Recent active window over which FPS is averaged so frame-rate changes
+/// settle within ~1 second rather than lagging across the full ring buffer.
+const FPS_WINDOW_SECS: f64 = 1.0;
+
 /// Rolling statistics for a single metric.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RollingStat {
@@ -127,18 +136,7 @@ impl ProfileHistory {
         #[cfg(not(feature = "gpu-profiler"))]
         let gpu_time = RollingStat::default();
 
-        let fps = if self.frames.len() >= 2 {
-            let first = &self.frames[0];
-            let last = self.frames.back()?;
-            let elapsed = last.timestamp.duration_since(first.timestamp).as_secs_f64();
-            if elapsed > 0.0 {
-                (self.frames.len() - 1) as f64 / elapsed
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        };
+        let fps = self.compute_active_fps();
 
         // Collect unique phase labels across all frames
         let mut phase_labels: Vec<&'static str> = Vec::new();
@@ -174,6 +172,50 @@ impl ProfileHistory {
             cpu_phases,
             frame_count: self.frames.len(),
         })
+    }
+
+    /// Computes FPS over the most recent contiguous burst of active frames.
+    ///
+    /// Walks backwards from the newest frame, stopping at any idle sleep gap
+    /// (`dt > IDLE_GAP_SECS` when the frame itself took `<= IDLE_GAP_SECS`) or
+    /// once `FPS_WINDOW_SECS` of active rendering have been accumulated. This
+    /// keeps demand-driven apps from reporting bogus low FPS after waking from
+    /// sleep while still reporting real low FPS when frames genuinely stall.
+    fn compute_active_fps(&self) -> f64 {
+        let len = self.frames.len();
+        if len < 2 {
+            return 0.0;
+        }
+
+        let mut total_elapsed = 0.0_f64;
+        let mut steps = 0usize;
+
+        for idx in (1..len).rev() {
+            let prev = &self.frames[idx - 1];
+            let curr = &self.frames[idx];
+            let dt = curr.timestamp.duration_since(prev.timestamp).as_secs_f64();
+
+            // A long gap between two fast frames is pacer idle sleep, not
+            // slow rendering; break so pre-sleep frames don't poison FPS.
+            let is_idle_gap =
+                dt > IDLE_GAP_SECS && curr.wall_time_us <= IDLE_GAP_SECS * 1_000_000.0;
+            if is_idle_gap {
+                break;
+            }
+
+            total_elapsed += dt;
+            steps += 1;
+
+            if total_elapsed >= FPS_WINDOW_SECS {
+                break;
+            }
+        }
+
+        if steps >= 1 && total_elapsed > 0.0 {
+            steps as f64 / total_elapsed
+        } else {
+            0.0
+        }
     }
 
     /// Computes a [`RollingStat`] from a per-frame extractor function.
@@ -344,5 +386,77 @@ mod tests {
 
         let numbers: Vec<u64> = history.iter().map(|f| f.frame_number).collect();
         assert_eq!(numbers, vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn summary_fps_ignores_idle_sleep_gap() {
+        use std::time::Duration;
+
+        let mut history = ProfileHistory::with_capacity(64);
+        let base = web_time::Instant::now();
+
+        // One pre-sleep frame, then a 5-second idle sleep, then 16 frames at 60 fps.
+        let mut pre_sleep = make_profile(0, 2000.0);
+        pre_sleep.timestamp = base;
+        history.push(pre_sleep);
+
+        let after_sleep = base + Duration::from_secs(5);
+        for i in 0..16u64 {
+            let mut f = make_profile(i + 1, 2000.0);
+            f.timestamp = after_sleep + Duration::from_micros(i * 16_667);
+            history.push(f);
+        }
+
+        let summary = history.summary().unwrap();
+        assert!(
+            (summary.fps - 60.0).abs() < 1.0,
+            "idle gap should not drag 60fps burst down; got {:.2}",
+            summary.fps,
+        );
+    }
+
+    #[test]
+    fn summary_fps_preserves_genuine_slow_frames() {
+        use std::time::Duration;
+
+        let mut history = ProfileHistory::with_capacity(16);
+        let base = web_time::Instant::now();
+
+        // Frames that genuinely take 300ms each (~3.33 fps).
+        for i in 0..4u64 {
+            let mut f = make_profile(i, 300_000.0);
+            f.timestamp = base + Duration::from_millis(i * 300);
+            history.push(f);
+        }
+
+        let summary = history.summary().unwrap();
+        assert!(
+            (summary.fps - (1000.0 / 300.0)).abs() < 0.2,
+            "genuine 300ms frames should report ~3.33 fps; got {:.2}",
+            summary.fps,
+        );
+    }
+
+    #[test]
+    fn summary_fps_is_zero_on_single_frame_after_idle() {
+        use std::time::Duration;
+
+        let mut history = ProfileHistory::with_capacity(16);
+        let base = web_time::Instant::now();
+
+        let mut f0 = make_profile(0, 2000.0);
+        f0.timestamp = base;
+        history.push(f0);
+
+        let mut f1 = make_profile(1, 2000.0);
+        f1.timestamp = base + Duration::from_secs(3);
+        history.push(f1);
+
+        let summary = history.summary().unwrap();
+        assert!(
+            summary.fps.abs() < f64::EPSILON,
+            "single frame after idle gap should report 0 fps; got {:.2}",
+            summary.fps,
+        );
     }
 }

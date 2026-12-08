@@ -29,6 +29,18 @@
 //! cargo run --release --features devtools --example backdrop_demo
 //! ```
 //!
+//! # Profiler Overlay
+//!
+//! Built with the `profiler` feature, the runner owns an F9 performance
+//! overlay (frame-time bar chart, FPS, CPU/GPU summary) drawn in the
+//! top-right corner above the app's content. Every `AppLoop` app gets it
+//! automatically with zero boilerplate; set `LUMINA_PROFILER=1` to open it
+//! at startup.
+//!
+//! ```bash
+//! cargo run --release --features profiler --example backdrop_demo
+//! ```
+//!
 //! # Platform scope
 //!
 //! Native only. The web target does not drive a winit event loop — it runs
@@ -432,6 +444,10 @@ impl AppLoop {
             inspector: Inspector::new(),
             #[cfg(feature = "devtools")]
             devtools_held: devtools::HeldPresses::default(),
+            #[cfg(feature = "profiler")]
+            profiler_visible: profiler_env_enabled(),
+            #[cfg(feature = "profiler")]
+            profiler_key_held: false,
         };
         event_loop.run_app(&mut runner)?;
         match runner.error {
@@ -486,6 +502,17 @@ struct Runner<A: App> {
     inspector: Inspector,
     #[cfg(feature = "devtools")]
     devtools_held: devtools::HeldPresses,
+    /// The F9 profiler overlay. Active for every `AppLoop` app when built
+    /// with the `profiler` feature.
+    #[cfg(feature = "profiler")]
+    profiler_visible: bool,
+    #[cfg(feature = "profiler")]
+    profiler_key_held: bool,
+}
+
+#[cfg(feature = "profiler")]
+fn profiler_env_enabled() -> bool {
+    std::env::var("LUMINA_PROFILER").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 impl<A: App> Runner<A> {
@@ -588,8 +615,27 @@ impl<A: App> ApplicationHandler for Runner<A> {
             return;
         };
 
-        // Developer tooling sees input first: it owns its toggle key, and
-        // while it is enabled a click selects rather than clicks through.
+        // Developer tooling sees input first: it owns its toggle keys, and
+        // while the inspector is enabled a click selects rather than clicks through.
+        #[cfg(feature = "profiler")]
+        if let WindowEvent::KeyboardInput {
+            event: key_event, ..
+        } = &event
+            && key_event.physical_key
+                == winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::F9)
+        {
+            if key_event.state.is_pressed() {
+                if !self.profiler_key_held {
+                    self.profiler_key_held = true;
+                    self.profiler_visible = !self.profiler_visible;
+                    pacer.activity().request_frame();
+                }
+            } else {
+                self.profiler_key_held = false;
+            }
+            return;
+        }
+
         #[cfg(feature = "devtools")]
         if let Some(input) = devtools::decode(&event, renderer)
             && devtools::apply(
@@ -684,6 +730,29 @@ impl<A: App> Runner<A> {
         }
 
         let (width, height) = renderer.size();
+        #[cfg(feature = "profiler")]
+        {
+            if self.profiler_visible {
+                const PROFILER_MARGIN: f32 = 12.0;
+                let target_fps = self
+                    .window
+                    .as_ref()
+                    .and_then(|win| win.current_monitor())
+                    .and_then(|mon| mon.refresh_rate_millihertz())
+                    .map(|mh| mh as f32 / 1000.0)
+                    .filter(|&fps| fps >= 1.0)
+                    .unwrap_or(60.0);
+                let cap = renderer.compositor().profiler().history().capacity();
+                let overlay_w = crate::compositor::profiler::overlay::overlay_width(cap);
+                let x = if width > overlay_w + PROFILER_MARGIN * 2.0 {
+                    width - overlay_w - PROFILER_MARGIN
+                } else {
+                    PROFILER_MARGIN
+                };
+                renderer.push_profiler_overlay([x, PROFILER_MARGIN], target_fps, 1000.0);
+            }
+            renderer.begin_profiler_frame();
+        }
         let mut frame = FrameCx {
             renderer,
             time,

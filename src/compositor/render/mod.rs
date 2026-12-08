@@ -568,12 +568,16 @@ impl Compositor {
         }
 
         // Partition queued text by z relative to backdrop threshold.
-        // Text above the backdrop must render sharp on top (Foreground layer),
-        // while text below gets blurred with the background.
+        // Background-layer text above the backdrop renders sharp on top
+        // (Foreground layer), while text below gets blurred with the
+        // background. Overlay-layer text stays on Overlay so it is never
+        // demoted behind Overlay-layer quads (such as the profiler overlay).
         #[cfg(feature = "text")]
         if min_backdrop_z < f32::MAX {
             for text in &mut self.state.queued_text {
-                if text.z_index > min_backdrop_z {
+                if text.z_index > min_backdrop_z
+                    && text.render_layer == crate::backend::buffers::RenderLayer::Background
+                {
                     text.render_layer = crate::backend::buffers::RenderLayer::Foreground;
                 }
             }

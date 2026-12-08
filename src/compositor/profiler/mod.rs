@@ -57,6 +57,7 @@ pub struct Profiler {
     spans: RefCell<SpanCollector>,
     history: ProfileHistory,
     frame_start: Option<web_time::Instant>,
+    excluded_wait_us: f64,
     current_frame_number: u64,
 }
 
@@ -73,6 +74,7 @@ impl Profiler {
             spans: RefCell::new(SpanCollector::new()),
             history: ProfileHistory::new(),
             frame_start: None,
+            excluded_wait_us: 0.0,
             current_frame_number: 0,
         }
     }
@@ -83,6 +85,7 @@ impl Profiler {
             spans: RefCell::new(SpanCollector::new()),
             history: ProfileHistory::with_capacity(capacity),
             frame_start: None,
+            excluded_wait_us: 0.0,
             current_frame_number: 0,
         }
     }
@@ -90,9 +93,43 @@ impl Profiler {
     /// Marks the beginning of a new frame.
     ///
     /// Must be called before any `profile_scope!` calls for this frame.
+    /// Drains any uncollected spans from an aborted previous frame so
+    /// stale timings never leak across frames.
     pub fn begin_frame(&mut self, frame_number: u64) {
+        let _ = self.spans.borrow_mut().drain();
         self.frame_start = Some(web_time::Instant::now());
+        self.excluded_wait_us = 0.0;
         self.current_frame_number = frame_number;
+    }
+
+    /// Subtracts passive wait time (such as vsync blocking inside
+    /// `Surface::get_current_texture`) from the active frame's wall time so
+    /// frame budgets reflect actual CPU work rather than display-scanout sleep.
+    #[inline]
+    pub fn exclude_wait(&mut self, duration: std::time::Duration) {
+        if self.frame_start.is_some() {
+            self.excluded_wait_us += duration.as_secs_f64() * 1_000_000.0;
+        }
+    }
+
+    /// Returns `true` if [`begin_frame`](Self::begin_frame) has been called
+    /// and [`end_frame`](Self::end_frame) has not yet completed for it.
+    ///
+    /// Outer runners (such as `lumina-ui`) begin the frame before rebuild and
+    /// layout so `wall_time_us` captures the full frame; `Frame::present`
+    /// checks this flag so it only starts a frame when the caller has not.
+    #[inline]
+    pub fn is_frame_active(&self) -> bool {
+        self.frame_start.is_some()
+    }
+
+    /// Cancels an in-progress frame without pushing a [`FrameProfile`].
+    ///
+    /// Clears any spans recorded since [`begin_frame`](Self::begin_frame).
+    pub fn cancel_frame(&mut self) {
+        self.frame_start = None;
+        self.excluded_wait_us = 0.0;
+        let _ = self.spans.borrow_mut().drain();
     }
 
     /// Finalizes the current frame and stores the profile in history.
@@ -100,10 +137,11 @@ impl Profiler {
     /// Aggregates CPU spans, GPU timing, and compositor statistics into
     /// a single [`FrameProfile`].
     pub fn end_frame(&mut self, snapshot: FrameSnapshot) {
-        let wall_time_us = self
+        let raw_wall_us = self
             .frame_start
             .map(|start| start.elapsed().as_secs_f64() * 1_000_000.0)
             .unwrap_or(0.0);
+        let wall_time_us = (raw_wall_us - self.excluded_wait_us).max(0.0);
 
         let cpu_phases = self.spans.borrow_mut().drain();
 
@@ -127,6 +165,7 @@ impl Profiler {
 
         self.history.push(profile);
         self.frame_start = None;
+        self.excluded_wait_us = 0.0;
     }
 
     /// Returns a reference to the span collector for use by [`profile_scope!`].
@@ -299,6 +338,7 @@ pub(crate) mod test_helpers {
             spans: std::cell::RefCell::new(SpanCollector::new()),
             history,
             frame_start: None,
+            excluded_wait_us: 0.0,
             current_frame_number: wall_times_us.len() as u64,
         }
     }
@@ -448,5 +488,32 @@ mod tests {
     fn with_capacity() {
         let profiler = Profiler::with_capacity(50);
         assert_eq!(profiler.history().capacity(), 50);
+    }
+
+    #[test]
+    fn frame_active_and_cancel_clears_stale_spans() {
+        let mut profiler = Profiler::new();
+        assert!(!profiler.is_frame_active());
+
+        profiler.begin_frame(1);
+        assert!(profiler.is_frame_active());
+        profiler.record_phase("aborted", std::time::Duration::from_micros(500));
+        profiler.cancel_frame();
+        assert!(!profiler.is_frame_active());
+        assert!(profiler.latest().is_none());
+
+        // Starting a fresh frame after a cancel or an unended frame must not
+        // inherit spans from the aborted frame.
+        profiler.begin_frame(2);
+        profiler.record_phase("stale", std::time::Duration::from_micros(300));
+        profiler.begin_frame(3);
+        profiler.record_phase("fresh", std::time::Duration::from_micros(100));
+        profiler.end_frame(make_snapshot());
+
+        assert!(!profiler.is_frame_active());
+        let latest = profiler.latest().unwrap();
+        assert_eq!(latest.frame_number, 3);
+        assert_eq!(latest.cpu_phases.len(), 1);
+        assert_eq!(latest.cpu_phases[0].label, "fresh");
     }
 }

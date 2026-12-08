@@ -126,6 +126,11 @@ impl FrameCaptureTracker {
         self.render_target_count = count;
     }
 
+    /// Increments the render target count (e.g. for an offscreen RTT pass).
+    pub fn add_render_target(&mut self) {
+        self.render_target_count += 1;
+    }
+
     /// Attaches GPU timing data from the previous frame.
     ///
     /// Call this before `finish()` to include GPU timing in the capture.

@@ -515,6 +515,8 @@ impl Compositor {
             rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
             rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
+            let mut rtt_draws = 0u32;
+            let mut rtt_instances = 0u32;
             for &content_gi in group_indices {
                 let content_gr = &group_ranges[content_gi];
                 if let Some(clip) = content_gr.clip_rect {
@@ -527,7 +529,7 @@ impl Compositor {
                     rtt_pass.set_scissor_rect(0, 0, tex_w, tex_h);
                 }
 
-                crate::compositor::texture_batching::draw_textured_instances(
+                rtt_draws += crate::compositor::texture_batching::draw_textured_instances(
                     &mut rtt_pass,
                     &resources.background_buffer,
                     &self.state.scaled_quad_buffer,
@@ -538,7 +540,16 @@ impl Compositor {
                     None,
                     resources.sdf_pipeline.dummy_texture_bind_group(),
                 );
+                rtt_instances += content_gr.content_count();
             }
+            drop(rtt_pass);
+            self.add_capture_render_target();
+            self.record_capture_phase(
+                "alpha_mask_content",
+                rtt_draws,
+                rtt_instances,
+                (tex_w, tex_h),
+            );
         }
 
         // --- Pass 2: Render mask shape (once) ---
@@ -593,6 +604,9 @@ impl Compositor {
                 &mut mask_pass,
                 mask_instance_start..mask_instance_start + mask_instance_count,
             );
+            drop(mask_pass);
+            self.add_capture_render_target();
+            self.record_capture_phase("alpha_mask_write", 1, mask_instance_count, (tex_w, tex_h));
         }
 
         // --- Pass 3: Masked blit into target surface ---

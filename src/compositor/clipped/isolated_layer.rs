@@ -239,7 +239,7 @@ impl Compositor {
             layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
             layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
             layer_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            if gr.content_count() > 0 {
+            let draws = if gr.content_count() > 0 {
                 crate::compositor::texture_batching::draw_textured_instances(
                     &mut layer_pass,
                     &resources.background_buffer,
@@ -250,8 +250,18 @@ impl Compositor {
                     textures,
                     None,
                     resources.sdf_pipeline.dummy_texture_bind_group(),
-                );
-            }
+                )
+            } else {
+                0
+            };
+            drop(layer_pass);
+            self.add_capture_render_target();
+            self.record_capture_phase(
+                "isolated_layer_rtt",
+                draws,
+                gr.content_count(),
+                (layer_w, layer_h),
+            );
         }
 
         #[cfg(feature = "text")]

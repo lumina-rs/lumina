@@ -58,8 +58,8 @@ const TEXT_LINE_HEIGHT: f32 = 13.0;
 
 // ── Colors ──────────────────────────────────────────────────────────
 
-/// Semi-transparent dark background.
-const BG_COLOR: Color = Color::linear(0.05, 0.05, 0.08, 0.85);
+/// Semi-transparent dark charcoal background (linear values ≈ sRGB #101018).
+const BG_COLOR: Color = Color::linear(0.005, 0.005, 0.009, 0.88);
 
 /// Bar color: under 50% of frame budget.
 const BAR_GREEN: Color = Color::hex(0x22C55E);
@@ -73,9 +73,9 @@ const BAR_RED: Color = Color::hex(0xEF4444);
 /// Horizontal budget line.
 const BUDGET_LINE_COLOR: Color = Color::linear(1.0, 1.0, 1.0, 0.4);
 
-/// Label text color.
+/// Label text color (crisp off-white).
 #[cfg(feature = "text")]
-const TEXT_COLOR: Color = Color::linear(0.9, 0.9, 0.9, 1.0);
+const TEXT_COLOR: Color = Color::linear(0.90, 0.92, 0.96, 1.0);
 
 // ── Dimension helpers ───────────────────────────────────────────────
 
@@ -323,7 +323,11 @@ pub fn text_lines(profiler: &Profiler) -> Option<(String, String)> {
     // Quantize values to discrete steps so the formatted strings stay stable
     // across frames, reducing text measurement cache misses.
     let frame_ms = quantize_ms(summary.frame_time.avg / 1000.0);
-    let fps_line = format!("{:.0} fps / {:.1}ms", summary.fps.round(), frame_ms,);
+    let fps_line = if summary.fps >= 0.5 || summary.frame_count < 2 {
+        format!("{:.0} fps / {:.1}ms", summary.fps.round(), frame_ms)
+    } else {
+        format!("-- fps / {:.1}ms", frame_ms)
+    };
 
     let cpu_us: f64 = summary.cpu_phases.iter().map(|(_, stat)| stat.avg).sum();
     let cpu_ms = quantize_ms(cpu_us / 1000.0);

@@ -42,7 +42,8 @@ pub struct GpuPassTiming {
 pub struct GpuFrameTiming {
     /// Per-pass timing results.
     pub passes: Vec<GpuPassTiming>,
-    /// Total GPU frame time in microseconds (sum of all passes).
+    /// Total GPU busy time in microseconds (union of pass intervals so
+    /// overlapping passes on TBDR / async GPUs are not double-counted).
     pub gpu_total_us: f64,
 }
 
@@ -56,7 +57,7 @@ pub struct GpuTimestamps {
     timestamp_period_ns: f32,
     /// Results from the most recently completed frame.
     /// `None` until the first readback finishes.
-    previous_frame_results: Option<Vec<GpuPassTiming>>,
+    previous_frame_timing: Option<GpuFrameTiming>,
     /// The previous frame recorded queries that need resolving.
     /// Set by [`after_submit`](Self::after_submit), cleared by
     /// [`begin_frame`](Self::begin_frame).
@@ -89,7 +90,7 @@ impl GpuTimestamps {
         Ok(Self {
             profiler,
             timestamp_period_ns: timestamp_period,
-            previous_frame_results: None,
+            previous_frame_timing: None,
             needs_resolve: false,
         })
     }
@@ -135,15 +136,36 @@ impl GpuTimestamps {
             .profiler
             .process_finished_frame(self.timestamp_period_ns)
         {
-            let flat = Self::flatten_results(&results);
-            if !flat.is_empty() {
+            let mut passes = Vec::new();
+            let mut intervals = Vec::new();
+            Self::flatten_results(&results, &mut passes, &mut intervals);
+            if !passes.is_empty() {
+                let gpu_total_us = merged_interval_duration_us(&intervals);
+                let origin_s = intervals
+                    .iter()
+                    .map(|&(s, _)| s)
+                    .fold(f64::INFINITY, f64::min);
                 tracing::trace!(
-                    pass_count = flat.len(),
-                    total_us = flat.iter().map(|p| p.gpu_us).sum::<f64>(),
+                    period_ns = self.timestamp_period_ns,
+                    pass_count = passes.len(),
+                    total_us = gpu_total_us,
+                    sum_us = passes.iter().map(|p| p.gpu_us).sum::<f64>(),
                     "GPU timestamp readback"
                 );
+                for (pass, &(start, end)) in passes.iter().zip(&intervals) {
+                    tracing::trace!(
+                        label = pass.label.as_str(),
+                        start_ms = (start - origin_s) * 1_000.0,
+                        end_ms = (end - origin_s) * 1_000.0,
+                        dur_ms = pass.gpu_us / 1_000.0,
+                        "  gpu pass"
+                    );
+                }
+                self.previous_frame_timing = Some(GpuFrameTiming {
+                    passes,
+                    gpu_total_us,
+                });
             }
-            self.previous_frame_results = Some(flat);
         }
     }
 
@@ -198,26 +220,24 @@ impl GpuTimestamps {
     /// Returns `None` if no readback has completed yet (first few frames)
     /// or if the profiler recorded no queries.
     pub fn previous_frame_timing(&self) -> Option<GpuFrameTiming> {
-        let results = self.previous_frame_results.as_ref()?;
-        if results.is_empty() {
+        let timing = self.previous_frame_timing.as_ref()?;
+        if timing.passes.is_empty() {
             return None;
         }
-
-        let gpu_total_us: f64 = results.iter().map(|r| r.gpu_us).sum();
-
-        Some(GpuFrameTiming {
-            passes: results.clone(),
-            gpu_total_us,
-        })
+        Some(timing.clone())
     }
 
     /// Flattens the tree of [`GpuTimerQueryResult`](wgpu_profiler::GpuTimerQueryResult)
-    /// into a flat list of [`GpuPassTiming`].
+    /// into a flat list of [`GpuPassTiming`] and matching `(start_s, end_s)`
+    /// intervals.
     ///
     /// wgpu-profiler returns a tree (scopes can nest). Lumina currently uses
     /// flat per-step timing, so we flatten by visiting depth-first.
-    fn flatten_results(results: &[wgpu_profiler::GpuTimerQueryResult]) -> Vec<GpuPassTiming> {
-        let mut timings = Vec::new();
+    fn flatten_results(
+        results: &[wgpu_profiler::GpuTimerQueryResult],
+        timings: &mut Vec<GpuPassTiming>,
+        intervals: &mut Vec<(f64, f64)>,
+    ) {
         for result in results {
             if let Some(ref time) = result.time {
                 let duration_s = time.end - time.start;
@@ -229,20 +249,51 @@ impl GpuTimestamps {
                         label: result.label.clone(),
                         gpu_us: duration_s * 1_000_000.0,
                     });
+                    intervals.push((time.start, time.end));
                 }
             }
-            // Recurse into nested scopes
-            timings.extend(Self::flatten_results(&result.nested_queries));
+            Self::flatten_results(&result.nested_queries, timings, intervals);
         }
-        timings
     }
+}
+
+/// Computes the total busy GPU duration in microseconds as the union of
+/// `[start_s, end_s]` intervals.
+///
+/// Disjoint passes sum identically to adding their durations; overlapping
+/// passes (common on Apple Silicon TBDR Metal where multiple render passes
+/// pipeline vertex and fragment stages concurrently) are merged so total GPU
+/// time never exceeds the actual busy span.
+fn merged_interval_duration_us(intervals: &[(f64, f64)]) -> f64 {
+    if intervals.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<(f64, f64)> = intervals.iter().copied().filter(|&(s, e)| e > s).collect();
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut total_s = 0.0_f64;
+    let (mut cur_start, mut cur_end) = sorted[0];
+    for &(start, end) in &sorted[1..] {
+        if start <= cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            total_s += cur_end - cur_start;
+            cur_start = start;
+            cur_end = end;
+        }
+    }
+    total_s += cur_end - cur_start;
+    total_s * 1_000_000.0
 }
 
 impl std::fmt::Debug for GpuTimestamps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuTimestamps")
             .field("timestamp_period_ns", &self.timestamp_period_ns)
-            .field("has_results", &self.previous_frame_results.is_some())
+            .field("has_results", &self.previous_frame_timing.is_some())
             .field("needs_resolve", &self.needs_resolve)
             .finish()
     }
@@ -386,12 +437,15 @@ mod tests {
             },
         ];
 
-        let flat = GpuTimestamps::flatten_results(&results);
+        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
+        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
         assert_eq!(flat.len(), 2);
+        assert_eq!(intervals.len(), 2);
         assert_eq!(flat[0].label, "sdf");
         assert!((flat[0].gpu_us - 1000.0).abs() < 0.01);
         assert_eq!(flat[1].label, "text");
         assert!((flat[1].gpu_us - 500.0).abs() < 0.01);
+        assert!((merged_interval_duration_us(&intervals) - 1500.0).abs() < 0.01);
     }
 
     #[test]
@@ -410,12 +464,15 @@ mod tests {
             }],
         }];
 
-        let flat = GpuTimestamps::flatten_results(&results);
+        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
+        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
         assert_eq!(flat.len(), 2);
         assert_eq!(flat[0].label, "frame");
         assert!((flat[0].gpu_us - 5000.0).abs() < 0.01);
         assert_eq!(flat[1].label, "sdf");
         assert!((flat[1].gpu_us - 2000.0).abs() < 0.01);
+        // Nested pass is contained inside outer pass: union is 5ms, not 7ms.
+        assert!((merged_interval_duration_us(&intervals) - 5000.0).abs() < 0.01);
     }
 
     #[test]
@@ -428,14 +485,18 @@ mod tests {
             nested_queries: vec![],
         }];
 
-        let flat = GpuTimestamps::flatten_results(&results);
+        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
+        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
         assert!(flat.is_empty());
+        assert!(intervals.is_empty());
     }
 
     #[test]
     fn flatten_results_empty() {
-        let flat = GpuTimestamps::flatten_results(&[]);
+        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
+        GpuTimestamps::flatten_results(&[], &mut flat, &mut intervals);
         assert!(flat.is_empty());
+        assert!(intervals.is_empty());
     }
 
     #[test]
@@ -466,8 +527,24 @@ mod tests {
             },
         ];
 
-        let flat = GpuTimestamps::flatten_results(&results);
+        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
+        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[0].label, "valid");
+        assert_eq!(intervals.len(), 1);
+    }
+
+    #[test]
+    fn merged_intervals_merges_overlapping_and_sums_disjoint() {
+        assert!((merged_interval_duration_us(&[]) - 0.0).abs() < f64::EPSILON);
+
+        // Overlapping passes (e.g. Metal TBDR pipelining):
+        // [0, 5ms], [0.1ms, 8ms], [0.2ms, 12ms] -> union is 12ms, not 24.7ms
+        let overlapping = [(0.0, 0.005), (0.0001, 0.008), (0.0002, 0.012)];
+        assert!((merged_interval_duration_us(&overlapping) - 12_000.0).abs() < 0.1);
+
+        // Two disjoint bursts: [0, 1ms] and [3ms, 5ms] -> 3ms total
+        let disjoint = [(0.003, 0.005), (0.0, 0.001)];
+        assert!((merged_interval_duration_us(&disjoint) - 3_000.0).abs() < 0.1);
     }
 }

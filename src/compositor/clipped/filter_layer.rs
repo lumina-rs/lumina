@@ -299,7 +299,7 @@ impl Compositor {
                     rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                     rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
                     rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    crate::compositor::texture_batching::draw_textured_instances(
+                    let draws = crate::compositor::texture_batching::draw_textured_instances(
                         &mut rtt_pass,
                         &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
@@ -309,6 +309,14 @@ impl Compositor {
                         textures,
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                    drop(rtt_pass);
+                    self.add_capture_render_target();
+                    self.record_capture_phase(
+                        "filter_layer_rtt",
+                        draws,
+                        stratum.count,
+                        (rtt_w, rtt_h),
                     );
                 }
 

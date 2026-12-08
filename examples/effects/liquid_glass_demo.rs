@@ -16,7 +16,7 @@
 //! - **e/E**: Increase/decrease edge refraction strength
 //! - **←/→**: Rotate glass shape
 //! - **C**: Toggle convex/concave lens
-//! - **P**: Toggle profiler overlay (requires `profiler` feature)
+//! - **F9**: Toggle profiler overlay (automatic in `AppLoop` with `--features profiler`)
 //! - **Q/Escape**: Quit
 
 use std::time::Instant;
@@ -132,10 +132,6 @@ struct LiquidGlassApp {
     frame_count: u32,
     fps_timer: Instant,
     current_fps: f32,
-
-    // Profiler overlay
-    #[cfg(feature = "profiler")]
-    show_profiler: bool,
 }
 
 impl LiquidGlassApp {
@@ -161,9 +157,6 @@ impl LiquidGlassApp {
             frame_count: 0,
             fps_timer: Instant::now(),
             current_fps: 0.0,
-
-            #[cfg(feature = "profiler")]
-            show_profiler: false,
         }
     }
 
@@ -297,7 +290,7 @@ impl App for LiquidGlassApp {
         println!("  Left/Right - Rotate glass shape");
         println!("  C          - Toggle convex/concave lens");
         #[cfg(feature = "profiler")]
-        println!("  P          - Toggle profiler overlay");
+        println!("  F9         - Toggle profiler overlay");
         println!("  Q/Esc      - Quit");
         Ok(())
     }
@@ -387,14 +380,6 @@ impl App for LiquidGlassApp {
                             self.edge_strength = (self.edge_strength + 0.02).min(0.5);
                         }
                         println!("Edge strength: {:.2}", self.edge_strength);
-                    }
-                    #[cfg(feature = "profiler")]
-                    PhysicalKey::Code(KeyCode::KeyP) => {
-                        self.show_profiler = !self.show_profiler;
-                        println!(
-                            "Profiler: {}",
-                            if self.show_profiler { "ON" } else { "off" }
-                        );
                     }
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         // Blur radius is now controlled by glass preset (Regular/Clear)
@@ -544,42 +529,6 @@ impl App for LiquidGlassApp {
         let mut extra_quads = vec![glass_quad];
         extra_quads.extend(ui_quads);
 
-        // === Profiler overlay (requires `profiler` feature) ===
-        #[cfg(feature = "profiler")]
-        if self.show_profiler {
-            use lumina::compositor::profiler::overlay;
-
-            let profiler = frame.renderer.compositor().profiler();
-            let overlay_w = overlay::overlay_width(profiler.history().capacity());
-            let origin = [w - overlay_w - 10.0, 50.0];
-            let z = 4.0;
-
-            extra_quads.extend(overlay::render_quads(profiler, origin, 60.0, z));
-
-            #[cfg(feature = "text")]
-            if let Some((fps_line, detail_line)) = overlay::text_lines(profiler) {
-                let tl = overlay::text_layout(origin, z);
-                frame
-                    .renderer
-                    .text(&fps_line)
-                    .at(tl.fps_origin[0], tl.fps_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
-                frame
-                    .renderer
-                    .text(&detail_line)
-                    .at(tl.detail_origin[0], tl.detail_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
-            }
-        }
-
         // === Render ===
         let clear_color = wgpu::Color {
             r: 1.0,
@@ -615,7 +564,7 @@ impl App for LiquidGlassApp {
                 .queue();
 
             #[cfg(feature = "profiler")]
-            let prof_hint = "  [P] prof";
+            let prof_hint = "  [F9] prof";
             #[cfg(not(feature = "profiler"))]
             let prof_hint = "";
 

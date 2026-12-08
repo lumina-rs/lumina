@@ -173,7 +173,7 @@ pub(crate) fn draw_textured_instances(
     textures: Option<&TextureManager>,
     fallback_texture: Option<&wgpu::BindGroup>,
     dummy: &wgpu::BindGroup,
-) {
+) -> u32 {
     draw_appended_textured_instances(
         render_pass,
         buffer,
@@ -185,12 +185,14 @@ pub(crate) fn draw_textured_instances(
         textures,
         fallback_texture,
         dummy,
-    );
+    )
 }
 
 /// [`draw_textured_instances`] for a slice that was appended to the vertex
 /// buffer at `instance_base` (an `AppendWriter` cursor), so slice index `i`
 /// is buffer instance `instance_base + i`.
+///
+/// Returns the number of GPU draw calls issued.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_appended_textured_instances(
     render_pass: &mut wgpu::RenderPass<'_>,
@@ -203,7 +205,10 @@ pub(crate) fn draw_appended_textured_instances(
     textures: Option<&TextureManager>,
     fallback_texture: Option<&wgpu::BindGroup>,
     dummy: &wgpu::BindGroup,
-) {
+) -> u32 {
+    if count == 0 {
+        return 0;
+    }
     if textures.is_some() && any_instance_has_texture(instances, offset, count, materials) {
         let batches = build_texture_batches(instances, offset, count, materials);
         tracing::trace!(
@@ -219,6 +224,7 @@ pub(crate) fn draw_appended_textured_instances(
                 (instance_base + batch.start)..(instance_base + batch.end),
             );
         }
+        batches.len() as u32
     } else {
         // Fast path: single texture for all quads
         let tex_bind_group = fallback_texture.unwrap_or(dummy);
@@ -227,6 +233,7 @@ pub(crate) fn draw_appended_textured_instances(
             render_pass,
             (instance_base + offset)..(instance_base + offset + count),
         );
+        1
     }
 }
 

@@ -555,6 +555,11 @@ pub struct Renderer<'window> {
     /// the frame chain the app owns through `present()`.
     #[cfg(feature = "devtools")]
     devtools_overlay: Option<DevtoolsOverlay>,
+    /// One-frame profiler overlay pushed via [`Renderer::push_profiler_overlay`],
+    /// kept separate from `devtools_overlay` so the F9 profiler and F12
+    /// inspector coexist cleanly.
+    #[cfg(feature = "profiler")]
+    profiler_overlay: Option<ProfilerOverlay>,
     /// What the last presented frame dropped or drew approximately.
     last_fidelity: crate::compositor::FidelityReport,
 }
@@ -567,6 +572,16 @@ struct DevtoolsOverlay {
     quads: Vec<Quad>,
     #[cfg(feature = "text")]
     text: Vec<crate::layout::PositionedText>,
+}
+
+/// One frame's pushed profiler overlay: quads plus pre-formatted label lines.
+#[cfg(feature = "profiler")]
+struct ProfilerOverlay {
+    quads: Vec<Quad>,
+    #[cfg(feature = "text")]
+    lines: Option<(String, String)>,
+    #[cfg(feature = "text")]
+    text_layout: crate::compositor::profiler::overlay::OverlayTextLayout,
 }
 
 /// The first size of the renderer's quad and text instance buffers, in
@@ -988,6 +1003,8 @@ impl<'window> Renderer<'window> {
             pre_render_callbacks: Vec::new(),
             #[cfg(feature = "devtools")]
             devtools_overlay: None,
+            #[cfg(feature = "profiler")]
+            profiler_overlay: None,
             last_fidelity: crate::compositor::FidelityReport::default(),
         })
     }
@@ -1620,6 +1637,42 @@ impl<'window> Renderer<'window> {
             quads,
             #[cfg(feature = "text")]
             text,
+        });
+    }
+
+    /// Starts profiling wall-clock timing for the upcoming frame.
+    ///
+    /// Call at the top of an outer frame loop (before rebuild, tick, and
+    /// layout) so [`FrameProfile::wall_time_us`](crate::FrameProfile::wall_time_us)
+    /// and budget calculations include application phases alongside rendering.
+    /// [`Frame::present`] sees the active frame and skips restarting the clock.
+    #[cfg(feature = "profiler")]
+    pub fn begin_profiler_frame(&mut self) {
+        let frame_number = self.compositor.frame_number;
+        self.compositor.profiler.begin_frame(frame_number);
+    }
+
+    /// Queues the built-in profiler overlay (frame-time bar chart and text
+    /// readout) to draw above the next frame's content.
+    ///
+    /// Consumed by the next [`Frame::present`], so callers push it each frame
+    /// the overlay should stay visible. Avoids overlapping borrows between
+    /// `compositor.profiler()` and `renderer.text()`.
+    #[cfg(feature = "profiler")]
+    pub fn push_profiler_overlay(&mut self, origin: [f32; 2], target_fps: f32, z_index: f32) {
+        use crate::compositor::profiler::overlay;
+        let profiler = self.compositor.profiler();
+        let quads = overlay::render_quads(profiler, origin, target_fps, z_index);
+        #[cfg(feature = "text")]
+        let lines = overlay::text_lines(profiler);
+        #[cfg(feature = "text")]
+        let text_layout = overlay::text_layout(origin, z_index);
+        self.profiler_overlay = Some(ProfilerOverlay {
+            quads,
+            #[cfg(feature = "text")]
+            lines,
+            #[cfg(feature = "text")]
+            text_layout,
         });
     }
 
@@ -2657,26 +2710,46 @@ impl<'window> Renderer<'window> {
         if let Some(reading) = self.preference_source.changed_reading() {
             self.observe_preferences(reading);
         }
-        // Acquire surface texture upfront
-        let output = match self.surface.get_current_texture() {
+        // Acquire surface texture upfront. Under FIFO vsync this blocks until
+        // the next display refresh; exclude that passive sleep from the
+        // profiler's active wall time so budgets measure real CPU work.
+        #[cfg(feature = "profiler")]
+        let acquire_start = web_time::Instant::now();
+        let surface_result = self.surface.get_current_texture();
+        #[cfg(feature = "profiler")]
+        self.compositor
+            .profiler
+            .exclude_wait(acquire_start.elapsed());
+
+        let output = match surface_result {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout => {
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
                 return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 // Reconfigure the surface so the next get_current_texture()
                 // returns a texture matching the current config dimensions.
                 self.surface.configure(&self.device, &self.surface_config);
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
                 return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
                 return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
                 return Err(RenderError::SurfaceOccluded);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
                 return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
             }
         };
@@ -3551,9 +3624,10 @@ impl<'r, 'window> Frame<'r, 'window> {
             window.request_redraw();
         }
 
-        // Begin profiler frame
+        // Begin profiler frame unless an outer runner (such as lumina-ui)
+        // already started it before rebuild/tick/layout.
         #[cfg(feature = "profiler")]
-        {
+        if !self.renderer.compositor.profiler.is_frame_active() {
             let frame_number = self.renderer.compositor.frame_number;
             self.renderer.compositor.profiler.begin_frame(frame_number);
         }
@@ -3595,6 +3669,35 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
         }
 
+        #[cfg(feature = "profiler")]
+        if let Some(overlay) = self.renderer.profiler_overlay.take() {
+            if !overlay.quads.is_empty() {
+                self.scene.extend(overlay.quads);
+            }
+            #[cfg(feature = "text")]
+            if let Some((fps_line, detail_line)) = overlay.lines {
+                let tl = overlay.text_layout;
+                self.renderer
+                    .compositor
+                    .text(&fps_line)
+                    .at(tl.fps_origin[0], tl.fps_origin[1])
+                    .z(tl.z_index)
+                    .size(tl.font_size)
+                    .color(tl.color)
+                    .layer(tl.layer)
+                    .queue();
+                self.renderer
+                    .compositor
+                    .text(&detail_line)
+                    .at(tl.detail_origin[0], tl.detail_origin[1])
+                    .z(tl.z_index)
+                    .size(tl.font_size)
+                    .color(tl.color)
+                    .layer(tl.layer)
+                    .queue();
+            }
+        }
+
         let mut scene = std::mem::take(&mut self.scene);
         let platform_cursor = scene.cursor();
         let ime = scene.take_ime();
@@ -3630,6 +3733,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             }
         }
         if let Err(error) = drawn {
+            #[cfg(feature = "profiler")]
+            self.renderer.compositor.profiler.cancel_frame();
             release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
             return Err(error.into());
         }
@@ -3643,6 +3748,8 @@ impl<'r, 'window> Frame<'r, 'window> {
             &self.renderer.hdr_intermediate,
             &self.view,
         ) {
+            #[cfg(feature = "profiler")]
+            self.renderer.compositor.profiler.cancel_frame();
             release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
             return Err(CompositorError::from(refusal).into());
         }

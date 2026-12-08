@@ -137,6 +137,7 @@ impl Compositor {
             if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                 ts.end_query(encoder, query);
             }
+            self.record_capture_phase("clipped_stencil_write", 1, gr.stencil_count, surface.dims());
         }
 
         // Pass 2: Content with stencil test.
@@ -194,7 +195,7 @@ impl Compositor {
                     content_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                    crate::compositor::texture_batching::draw_textured_instances(
+                    let draws = crate::compositor::texture_batching::draw_textured_instances(
                         &mut content_pass,
                         &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
@@ -204,6 +205,13 @@ impl Compositor {
                         textures,
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
+                    );
+                    drop(content_pass);
+                    self.record_capture_phase(
+                        "clipped_stencil_backdrop_stratum",
+                        draws,
+                        stratum.count,
+                        surface.dims(),
                     );
                 }
 
@@ -328,7 +336,7 @@ impl Compositor {
             content_pass.set_bind_group(2, frame_bind_group, &[]);
             content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-            crate::compositor::texture_batching::draw_textured_instances(
+            let draws = crate::compositor::texture_batching::draw_textured_instances(
                 &mut content_pass,
                 &resources.background_buffer,
                 &self.state.scaled_quad_buffer,
@@ -345,6 +353,12 @@ impl Compositor {
             if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                 ts.end_query(encoder, query);
             }
+            self.record_capture_phase(
+                "clipped_stencil_test",
+                draws,
+                gr.content_count(),
+                surface.dims(),
+            );
         }
 
         Ok(())

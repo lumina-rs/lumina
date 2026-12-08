@@ -691,7 +691,6 @@ impl Compositor {
             [0.0, 0.0],
             scissor_rect,
         )?;
-        self.finalize_frame_tracker();
         Ok(())
     }
 
@@ -748,6 +747,12 @@ impl Compositor {
                     if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                         ts.end_query(encoder, query);
                     }
+                    self.record_capture_phase(
+                        glyphs.lane.label(),
+                        1,
+                        glyphs.count,
+                        (width, height),
+                    );
                 }
                 TextRun::Vibrant(lines) => {
                     for &(start, count, ref config) in lines {

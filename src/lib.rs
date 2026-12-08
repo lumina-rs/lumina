@@ -307,6 +307,7 @@ pub use web::{
 // Compositor re-exports (always available)
 #[cfg(feature = "debug-overlay")]
 pub use compositor::DebugOverlayMode;
+pub use compositor::profiler::overlay as profiler_overlay;
 pub use compositor::{
     AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
     BlurAlgorithm, CapturePhase, ClipShape, Compositor, CompositorBuilder, CompositorError,

@@ -404,7 +404,7 @@ impl Compositor {
                 render_pass.set_bind_group(2, frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                crate::compositor::texture_batching::draw_textured_instances(
+                let draws = crate::compositor::texture_batching::draw_textured_instances(
                     &mut render_pass,
                     &resources.background_buffer,
                     &self.state.scaled_quad_buffer,
@@ -416,6 +416,12 @@ impl Compositor {
                     resources.sdf_pipeline.dummy_texture_bind_group(),
                 );
                 drop(render_pass);
+                self.record_capture_phase(
+                    "clipped_backdrop_stratum",
+                    draws,
+                    stratum.count,
+                    surface.dims(),
+                );
                 *pending_load = wgpu::LoadOp::Load;
             }
 
@@ -652,6 +658,8 @@ impl Compositor {
                     render_pass.set_scissor_rect(cx, cy, cw, ch);
                 }
 
+                let mut batch_draws = 0u32;
+                let mut batch_instances = 0u32;
                 for batch_gr in &group_ranges[run_start..gi] {
                     if !filter(batch_gr)
                         || batch_gr.has_stencil
@@ -667,7 +675,7 @@ impl Compositor {
                     render_pass
                         .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                    crate::compositor::texture_batching::draw_textured_instances(
+                    batch_draws += crate::compositor::texture_batching::draw_textured_instances(
                         &mut render_pass,
                         &resources.background_buffer,
                         &self.state.scaled_quad_buffer,
@@ -678,6 +686,7 @@ impl Compositor {
                         None,
                         resources.sdf_pipeline.dummy_texture_bind_group(),
                     );
+                    batch_instances += batch_gr.content_count();
                 }
                 drop(render_pass);
 
@@ -685,6 +694,13 @@ impl Compositor {
                 if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
                     ts.end_query(encoder, query);
                 }
+
+                self.record_capture_phase(
+                    "clipped_quad_batch",
+                    batch_draws,
+                    batch_instances,
+                    self.state.physical_size,
+                );
             } else {
                 // Stencil group with needs_stencil=false or stencil_count=0: skip
                 gi += 1;
@@ -844,7 +860,7 @@ impl Compositor {
                 render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
                 render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                crate::compositor::texture_batching::draw_textured_instances(
+                let draws = crate::compositor::texture_batching::draw_textured_instances(
                     &mut render_pass,
                     &resources.background_buffer,
                     &self.state.scaled_quad_buffer,
@@ -856,6 +872,13 @@ impl Compositor {
                     resources.sdf_pipeline.dummy_texture_bind_group(),
                 );
                 drop(render_pass);
+                self.add_capture_render_target();
+                self.record_capture_phase(
+                    "content_layer_rtt",
+                    draws,
+                    gr.content_count(),
+                    (target.width, target.height),
+                );
                 pending_load = wgpu::LoadOp::Load;
             }
         }
