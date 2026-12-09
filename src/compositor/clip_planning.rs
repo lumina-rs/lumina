@@ -376,6 +376,13 @@ pub(super) fn layer_filter_cache_key(
     let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
     group.quads.len().hash(&mut hasher);
     for q in &group.quads {
+        if q.style
+            .inline_material
+            .as_deref()
+            .is_some_and(|m| m.is_cursor_reactive() || m.is_time_animated())
+        {
+            return None;
+        }
         if q.style.shows_texture() {
             match texture_stamp(q.style.texture) {
                 TextureStamp::Dynamic => return None,
@@ -1371,6 +1378,52 @@ mod tests {
 
         let image = group(Quad::new().size(40.0, 20.0).with_texture(TextureId(9), 1.0));
         assert!(key(&image).is_some(), "an owned image keeps its key");
+    }
+
+    /// Cursor-reactive and time-animated materials cannot reuse a frozen filter
+    /// layer texture across frames; static specular still caches.
+    #[test]
+    fn layer_filter_cache_skips_cursor_and_time_dynamic_materials() {
+        use crate::api::Quad;
+        use crate::backend::materials::{LightingMode, Material, SurfaceEffect};
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        let group = |mat: Material| ClippedQuadGroup {
+            filter: Some(FilterRegion::fade([0.0, 0.0, 80.0, 40.0], 0.5)),
+            quads: vec![
+                Quad::new()
+                    .size(80.0, 40.0)
+                    .with_style(crate::api::Style::new().with_material(mat)),
+            ],
+            ..Default::default()
+        };
+        let key = |mat: Material| {
+            super::FilterLayer::plan(&group(mat), 1.0, (400, 300), 8192, u64::MAX, |_| {
+                crate::backend::textures::TextureStamp::None
+            })
+            .and_then(|layer| layer.cache_key)
+        };
+
+        assert_eq!(
+            key(Material::new()
+                .specular(0.6, 16.0)
+                .dynamic_lighting(LightingMode::Cursor, 0.5)),
+            None
+        );
+        assert_eq!(
+            key(Material::new()
+                .specular(0.6, 16.0)
+                .dynamic_lighting(LightingMode::Animated, 0.5)),
+            None
+        );
+        assert_eq!(
+            key(Material::new().surface_effect(SurfaceEffect::Shimmer, 0.3)),
+            None
+        );
+        assert!(
+            key(Material::new().specular(0.6, 16.0)).is_some(),
+            "static specular keeps its filter cache key"
+        );
     }
 }
 

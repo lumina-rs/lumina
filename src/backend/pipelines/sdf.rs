@@ -141,6 +141,17 @@ impl SdfFrameUniforms {
         self
     }
 
+    /// Derives uniforms for an offscreen RTT pass of this frame, preserving
+    /// time, cursor, scale, blend space, and debug mode while switching to the
+    /// offscreen target's physical dimensions and world-space origin offset.
+    #[inline]
+    #[must_use]
+    pub fn for_rtt(mut self, viewport_size: [f32; 2], viewport_offset: [f32; 2]) -> Self {
+        self.viewport_size = viewport_size;
+        self.viewport_offset = viewport_offset;
+        self
+    }
+
     /// Returns the uniforms as a byte slice.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
@@ -1487,5 +1498,24 @@ mod tests {
         let offset_y = f32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
         assert_eq!(offset_x, 1.0);
         assert_eq!(offset_y, 2.0);
+    }
+
+    #[test]
+    fn frame_uniforms_for_rtt_preserves_cursor_time_and_scale() {
+        let cursor = CursorPosition::new();
+        cursor.update_with_pressure(240.0, 180.0, 0.75);
+        let base = SdfFrameUniforms::new([1600.0, 1200.0], 4.25, Some(&cursor))
+            .with_debug_mode(2)
+            .with_scale(2.0);
+        let rtt = base.for_rtt([320.0, 240.0], [100.0, 50.0]);
+        assert_eq!(rtt.viewport_size, [320.0, 240.0]);
+        assert_eq!(rtt.viewport_offset, [100.0, 50.0]);
+        assert_eq!(rtt.cursor_x, 240.0);
+        assert_eq!(rtt.cursor_y, 180.0);
+        assert_eq!(rtt.cursor_pressure, 0.75);
+        assert_eq!(rtt.time, base.time);
+        assert_eq!(rtt.scale, 2.0);
+        assert_eq!(rtt.debug_mode, 2);
+        assert_eq!(rtt.blend_space, base.blend_space);
     }
 }

@@ -16,6 +16,7 @@ mod text;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::ClippedGroupRange;
@@ -468,7 +469,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scale: f32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         needs_stencil: bool,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
@@ -514,7 +515,7 @@ impl Compositor {
                     width,
                     height,
                     scale,
-                    time,
+                    frame_uniforms,
                     textures,
                     scene_scissor,
                 )?;
@@ -529,7 +530,7 @@ impl Compositor {
                     width,
                     height,
                     scale,
-                    time,
+                    frame_uniforms,
                     textures,
                     backdrop_cache,
                 )?;
@@ -562,7 +563,7 @@ impl Compositor {
                         coalesced.mask_instance_start,
                         coalesced.mask_instance_count,
                         scale,
-                        time,
+                        frame_uniforms,
                         textures,
                         backdrop_cache,
                     )?;
@@ -735,7 +736,7 @@ impl Compositor {
         origin: [f32; 2],
         needs_stencil: bool,
         textures: Option<&crate::backend::textures::TextureManager>,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         scale: f32,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
@@ -820,7 +821,7 @@ impl Compositor {
                     group_ranges,
                     gi,
                     scale,
-                    time,
+                    frame_uniforms,
                     textures,
                     backdrop_cache,
                 )?;

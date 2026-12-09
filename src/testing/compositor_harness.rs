@@ -430,6 +430,7 @@ impl CompositorTestHarness {
             &[],   // test harness: no scroll container caching
             &[],   // test harness: no screen transition
             false, // test harness: no caching, nothing may validate
+            None,
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -486,6 +487,7 @@ impl CompositorTestHarness {
             scroll_containers,
             &[], // test harness: no screen transition
             quiescent,
+            None,
         )?;
 
         queue.submit(std::iter::once(encoder.finish()));

@@ -136,6 +136,7 @@ impl OverlayCompositor {
             Some(Color::TRANSPARENT),
             time,
             None,
+            None,
         )?;
         Ok(&self.ui_view)
     }

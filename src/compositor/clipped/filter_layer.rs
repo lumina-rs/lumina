@@ -73,7 +73,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scale: f32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
@@ -252,12 +252,8 @@ impl Compositor {
             // --- Pass 1: render the subtree content into the RTT, stratum by stratum ---
             // A backdrop quad splits the group into strata so frost resolves
             // before Pass 2 runs the ancestor filter chain over it.
-            let mut rtt_uniforms =
-                SdfFrameUniforms::without_cursor([rtt_w as f32, rtt_h as f32], time)
-                    .with_blend_space(self.blend_space())
-                    .with_debug_mode(self.state.debug_mode)
-                    .with_scale(self.state.scale_factor);
-            rtt_uniforms.viewport_offset = [origin_x, origin_y];
+            let rtt_uniforms =
+                frame_uniforms.for_rtt([rtt_w as f32, rtt_h as f32], [origin_x, origin_y]);
             let rtt_frame_bind_group = {
                 let resources = self
                     .resources

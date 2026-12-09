@@ -75,6 +75,7 @@ impl Compositor {
     /// # Errors
     ///
     /// [`CompositorError::NotInitialized`] without GPU resources.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transformed_tree_quad(
         &mut self,
         device: &wgpu::Device,
@@ -82,6 +83,8 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         textures: &mut TextureManager,
         tree: &TransformedTree,
+        time: f64,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<Quad, CompositorError> {
         let target_index = self.render_quads_and_text_to_texture(
             device,
@@ -91,6 +94,8 @@ impl Compositor {
             &tree.text,
             tree.bounds,
             Some(textures),
+            time,
+            cursor,
         )?;
         let layout = self
             .texture_bind_group_layout()

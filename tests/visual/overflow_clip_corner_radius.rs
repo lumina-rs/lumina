@@ -285,6 +285,7 @@ fn overflow_hidden_corner_radius_live_at_scale_2() {
                 &scene.scroll_containers,
                 &[],
                 false,
+                None,
             )
             .expect("render_clipped_quads at scale 2.0");
 
@@ -376,6 +377,7 @@ fn overflow_hidden_corner_radius_live_at_scale_2() {
                 &scene.scroll_containers,
                 &[],
                 false,
+                None,
             )
             .expect("render_clipped_quads");
 

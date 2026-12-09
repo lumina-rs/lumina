@@ -191,7 +191,7 @@ fn text_drawn_over_a_kept_target_keeps_it() {
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     ctx.compositor_mut()
-        .render_to_view(&mut encoder, &view, &[], None, 0.0, None)
+        .render_to_view(&mut encoder, &view, &[], None, 0.0, None, None)
         .expect("frame renders");
     ctx.queue().submit([encoder.finish()]);
     let frame = Frame::new(

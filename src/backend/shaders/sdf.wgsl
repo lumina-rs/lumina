@@ -239,6 +239,9 @@ struct VertexOutput {
     // Opacity of everything the instance paints; multiplied into the final
     // alpha at every exit of shade_quad, after the texture and gradient mix.
     @location(14) opacity: f32,
+    // Cursor position projected onto the quad's normalized [0, 1]^2 surface
+    // (clamped radially onto the boundary when outside), used by LIGHTING_CURSOR.
+    @location(15) @interpolate(flat) cursor_local: vec2<f32>,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -575,6 +578,37 @@ fn aa_margin_offset(
     return select(vec2<f32>(0.0), offset, ok);
 }
 
+// Projects a window-space physical cursor position onto the quad's normalized
+// [0, 1]^2 surface through `plane` (exact inverse of rotation, scale, and
+// perspective). Inside the quad this tracks the pointer 1:1; outside, it
+// clamps radially from the quad center onto the [0, 1]^2 perimeter so the
+// highlight and bevel stay anchored on the edge facing the cursor.
+fn project_cursor_to_quad(
+    plane: mat3x3<f32>,
+    origin_2d: vec2<f32>,
+    quad_size: vec2<f32>,
+    cursor_phys: vec2<f32>,
+) -> vec2<f32> {
+    let det = determinant(plane);
+    if abs(det) <= 1e-6 {
+        return vec2<f32>(0.5);
+    }
+    let inv = transpose(mat3x3<f32>(
+        cross(plane[1], plane[2]),
+        cross(plane[2], plane[0]),
+        cross(plane[0], plane[1]),
+    )) * (1.0 / det);
+    let h = inv * vec3<f32>(cursor_phys, 1.0);
+    if h.z <= 1e-6 {
+        return vec2<f32>(0.5);
+    }
+    let local_from_top_left = h.xy / h.z + origin_2d * quad_size;
+    let raw_local = local_from_top_left / max(quad_size, vec2<f32>(1e-5));
+    let d = raw_local - vec2<f32>(0.5);
+    let max_abs = max(abs(d.x), abs(d.y));
+    return vec2<f32>(0.5) + d / max(max_abs * 2.0, 1.0);
+}
+
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
@@ -709,6 +743,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         select(0.0, 1.0, outline_only),
         0.0,
     );
+    if mat.lighting_mode == LIGHTING_CURSOR {
+        let cursor_phys = vec2<f32>(frame.cursor_x, frame.cursor_y) * frame.scale;
+        out.cursor_local = project_cursor_to_quad(plane, origin_2d, instance.quad_size, cursor_phys);
+    } else {
+        out.cursor_local = vec2<f32>(0.5);
+    }
 
     return out;
 }
@@ -2133,9 +2173,14 @@ fn calculate_specular(
     // Directional Fresnel: weight rim brightness by alignment with light.
     // Use position-based direction (smooth) instead of SDF gradient (faceted).
     // Same approach as inset's wall_dir — no Voronoi boundary artifacts.
+    // Blend smoothly to a symmetric rim when the light sits near the center so
+    // normalizing a zero offset never produces NaN or snaps as the cursor crosses it.
     let wall_dir = normalize(frag_pos + vec2<f32>(0.0001, 0.0001));
-    let light_dir = normalize(light_pos - vec2<f32>(0.5));
-    let directional_weight = dot(wall_dir, light_dir) * 0.5 + 0.5;
+    let light_offset = light_pos - vec2<f32>(0.5);
+    let light_dist = length(light_offset);
+    let light_dir = light_offset / max(light_dist, 1e-5);
+    let dir_strength = smoothstep(0.0, 0.05, light_dist);
+    let directional_weight = mix(0.5, dot(wall_dir, light_dir) * 0.5 + 0.5, dir_strength);
     let weighted_fresnel = fresnel * mix(0.3, 1.0, directional_weight);
 
     // When fresnel_weight_override > 0, use it; otherwise default 0.3
@@ -2148,17 +2193,13 @@ fn calculate_specular(
 fn get_effective_light_position(
     base_light_pos: vec2<f32>,
     lighting_mode: u32,
-    lighting_strength: f32
+    lighting_strength: f32,
+    cursor_local: vec2<f32>,
 ) -> vec2<f32> {
     if lighting_mode == LIGHTING_STATIC {
         return base_light_pos;
     } else if lighting_mode == LIGHTING_CURSOR {
-        // Cursor-relative mode: light follows cursor
-        let norm_cursor = vec2<f32>(
-            frame.cursor_x / frame.viewport_size.x,
-            frame.cursor_y / frame.viewport_size.y
-        );
-        return mix(base_light_pos, norm_cursor, lighting_strength);
+        return mix(base_light_pos, cursor_local, lighting_strength);
     } else {
         // Animated mode: subtle circular motion
         let t = frame.time * 0.5;
@@ -2662,7 +2703,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         effective_light_pos = get_effective_light_position(
             vec2<f32>(mat.light_position_x, mat.light_position_y),
             mat.lighting_mode,
-            mat.lighting_strength
+            mat.lighting_strength,
+            in.cursor_local,
         );
     }
 
@@ -2674,9 +2716,12 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         // Smooth angular variation (no SDF faceting artifacts).
         let wall_dir = normalize(in.local_pos + vec2<f32>(0.001, 0.001));
 
-        // Light direction in normalized [0,1] space
+        // Light direction in normalized [0,1] space (guarded against zero vector
+        // when the cursor sits directly on the fragment).
         let norm_pos = (in.local_pos / in.size) + vec2<f32>(0.5);
-        let light_dir = normalize(effective_light_pos - norm_pos);
+        let to_light = effective_light_pos - norm_pos;
+        let to_light_len = length(to_light);
+        let light_dir = select(vec2<f32>(0.0), to_light / max(to_light_len, 1e-5), to_light_len > 1e-5);
 
         let bevel = calculate_bevel(
             dist,

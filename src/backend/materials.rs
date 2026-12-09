@@ -1280,6 +1280,21 @@ impl QuadMaterial {
 
         hasher.finish()
     }
+
+    /// Returns true when the material's lighting reacts to cursor position.
+    #[inline]
+    pub fn is_cursor_reactive(&self) -> bool {
+        self.lighting_mode == LightingMode::Cursor as u32 && self.lighting_strength > 0.0
+    }
+
+    /// Returns true when the material's lighting or surface effect animates with time.
+    #[inline]
+    pub fn is_time_animated(&self) -> bool {
+        (self.lighting_mode == LightingMode::Animated as u32 && self.lighting_strength > 0.0)
+            || (self.surface_effect_intensity > 0.0
+                && self.surface_effect != 0
+                && self.surface_effect_speed != 0.0)
+    }
 }
 
 /// Builder for creating materials with composable effects.
@@ -2389,6 +2404,18 @@ impl Material {
     /// so quads with displacement need the backdrop flag set.
     pub fn has_displacement(&self) -> bool {
         self.inner.displacement_shape != 0
+    }
+
+    /// Returns true when this material's lighting reacts to cursor position.
+    #[inline]
+    pub fn is_cursor_reactive(&self) -> bool {
+        self.inner.is_cursor_reactive()
+    }
+
+    /// Returns true when this material's lighting or surface effect animates with time.
+    #[inline]
+    pub fn is_time_animated(&self) -> bool {
+        self.inner.is_time_animated()
     }
 
     /// Returns the backdrop blur radius in pixels, or `0.0` when backdrop

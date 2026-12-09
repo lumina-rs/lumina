@@ -55,8 +55,9 @@ impl Compositor {
         text: &[crate::layout::PositionedText],
         bounds: crate::layout::Rect,
         textures: Option<&crate::backend::textures::TextureManager>,
+        time: f64,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<usize, CompositorError> {
-        use crate::backend::pipelines::SdfFrameUniforms;
         #[cfg(feature = "text")]
         use crate::compositor::state::QueuedText;
         use crate::compositor::state::SortedRenderData;
@@ -235,11 +236,12 @@ impl Compositor {
             resources.sync_tables(device, queue, true)?;
         }
 
-        // Frame uniforms for the offscreen target size
-        let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], 0.0)
-            .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode)
-            .with_scale(self.state.scale_factor);
+        // Frame uniforms for the offscreen target size. Quads above were
+        // shifted by (-offset_x, -offset_y) in logical space, so shift the
+        // cursor by the same offset to keep cursor projection aligned.
+        let mut frame_uniforms = self.frame_uniforms([width as f32, height as f32], time, cursor);
+        frame_uniforms.cursor_x -= offset_x;
+        frame_uniforms.cursor_y -= offset_y;
         let frame_bind_group = {
             let resources = self
                 .resources

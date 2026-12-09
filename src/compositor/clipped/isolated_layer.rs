@@ -60,7 +60,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scale: f32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         scene_scissor: Option<PhysicalDamage>,
     ) -> Result<Option<OpenSum>, CompositorError> {
@@ -199,12 +199,8 @@ impl Compositor {
         // Flatten this layer: quads source-over into a cleared target, then its
         // glyphs over them. The clear runs even with no quads — a text-only
         // layer must not inherit the previous one's pixels.
-        let mut layer_uniforms =
-            SdfFrameUniforms::without_cursor([layer_w as f32, layer_h as f32], time)
-                .with_blend_space(self.blend_space())
-                .with_debug_mode(self.state.debug_mode)
-                .with_scale(self.state.scale_factor);
-        layer_uniforms.viewport_offset = [origin_x, origin_y];
+        let layer_uniforms =
+            frame_uniforms.for_rtt([layer_w as f32, layer_h as f32], [origin_x, origin_y]);
         let layer_frame_bind_group = {
             let resources = self
                 .resources

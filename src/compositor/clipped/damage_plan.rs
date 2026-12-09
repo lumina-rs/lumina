@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use crate::backend::pipelines::shader_time;
+use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::textures::TextureManager;
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{
@@ -100,7 +100,7 @@ impl Compositor {
     pub(super) fn plan_clipped_damage(
         &mut self,
         clear_color: Option<wgpu::Color>,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
@@ -121,7 +121,11 @@ impl Compositor {
     ) -> Result<ClippedDamagePlan, CompositorError> {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
-        let shader_time_bits = shader_time(time).to_bits();
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
 
         // `clear_color: None` overlays directly onto whatever `clipped_scene_target`
         // already holds (`LoadOp::Load`), so run all passes un-scissored and mark
@@ -142,7 +146,7 @@ impl Compositor {
         // Update scroll container RTT item lists and compute sub-container dirty
         // rects for containers re-rendering in place at unchanged scroll offsets.
         let scroll_in_place_damage = self.plan_scroll_rtt_damage(
-            shader_time_bits,
+            frame_uniforms,
             textures,
             group_ranges,
             text_plan,
@@ -171,7 +175,7 @@ impl Compositor {
 
         // Phase 0a: band-0 main tree quads.
         self.push_clipped_group_items(
-            shader_time_bits,
+            frame_uniforms,
             textures,
             group_ranges,
             needs_stencil,
@@ -202,7 +206,7 @@ impl Compositor {
 
         self.push_scroll_container_items(
             scroll_keys.iter().filter(|k| container_band(k) == 0),
-            shader_time_bits,
+            frame_uniforms,
             textures,
             group_ranges,
             text_plan,
@@ -221,7 +225,7 @@ impl Compositor {
         // Main z-bands above 0.
         for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
             self.push_clipped_group_items(
-                shader_time_bits,
+                frame_uniforms,
                 textures,
                 group_ranges,
                 needs_stencil,
@@ -240,7 +244,7 @@ impl Compositor {
                 scroll_keys
                     .iter()
                     .filter(|k| container_band(k) == band_marker),
-                shader_time_bits,
+                frame_uniforms,
                 textures,
                 group_ranges,
                 text_plan,
@@ -266,7 +270,7 @@ impl Compositor {
                     viewport: (width, height),
                     scale_factor: scale,
                     debug_mode: self.state.debug_mode,
-                    cursor_xy_bits: None,
+                    cursor_xy_bits,
                     shader_time_bits,
                     frame_number: self.frame_number,
                 };
@@ -294,7 +298,7 @@ impl Compositor {
                 viewport: (width, height),
                 scale_factor: scale,
                 debug_mode: self.state.debug_mode,
-                cursor_xy_bits: None,
+                cursor_xy_bits,
                 shader_time_bits,
                 frame_number: self.frame_number,
             };
@@ -335,7 +339,7 @@ impl Compositor {
             let phase = 1 + num_screen_layers;
             for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.push_clipped_group_items(
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     group_ranges,
                     needs_stencil,
@@ -353,7 +357,7 @@ impl Compositor {
             let phase = 1 + num_screen_layers + usize::from(has_shared_phase) + overlay_idx;
             for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
                 self.push_clipped_group_items(
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     group_ranges,
                     needs_stencil,
@@ -388,7 +392,7 @@ impl Compositor {
     #[allow(clippy::too_many_arguments)]
     fn plan_scroll_rtt_damage(
         &mut self,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
@@ -405,6 +409,11 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
         let frame_number = self.frame_number;
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
 
         for (key, target, origin) in scroll_rtt_targets {
             let mut new_items: Vec<PaintedItem> = Vec::new();
@@ -441,7 +450,7 @@ impl Compositor {
                     viewport: (width, height),
                     scale_factor: scale,
                     debug_mode: self.state.debug_mode,
-                    cursor_xy_bits: None,
+                    cursor_xy_bits,
                     shader_time_bits,
                     frame_number,
                 };
@@ -544,7 +553,7 @@ impl Compositor {
     fn push_scroll_container_items<'k>(
         &mut self,
         keys: impl Iterator<Item = &'k String>,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
@@ -575,7 +584,7 @@ impl Compositor {
                 for band in 0..num_container_bands {
                     let band_marker = band as u32;
                     self.push_clipped_group_items(
-                        shader_time_bits,
+                        frame_uniforms,
                         textures,
                         group_ranges,
                         needs_stencil,
@@ -657,7 +666,7 @@ impl Compositor {
     #[allow(clippy::too_many_arguments)]
     fn push_clipped_group_items(
         &mut self,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         needs_stencil: bool,
@@ -668,6 +677,11 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
         let mut open_sum: Option<(u64, FastHasher)> = None;
 
         for gr in group_ranges {
@@ -683,7 +697,7 @@ impl Compositor {
                 self.hash_isolated_layer_member(
                     gr,
                     layer,
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     &mut sum_hasher,
                 )?;
@@ -709,7 +723,7 @@ impl Compositor {
                 self.push_filter_layer_item(
                     gr,
                     filter_layer,
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     placement,
                     walk,
@@ -733,7 +747,7 @@ impl Compositor {
                         viewport: (width, height),
                         scale_factor: scale,
                         debug_mode: self.state.debug_mode,
-                        cursor_xy_bits: None,
+                        cursor_xy_bits,
                         shader_time_bits,
                         frame_number: self.frame_number,
                     };
@@ -743,7 +757,7 @@ impl Compositor {
                     &gr.strata,
                     gr.clip_rect,
                     Some((stencil_fp, stencil_bounds)),
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     placement,
                     walk,
@@ -774,7 +788,7 @@ impl Compositor {
                     &gr.strata,
                     gr.clip_rect,
                     Some((mask_fp, mask_bounds)),
-                    shader_time_bits,
+                    frame_uniforms,
                     textures,
                     placement,
                     walk,
@@ -787,7 +801,7 @@ impl Compositor {
                 &gr.strata,
                 gr.clip_rect,
                 None,
-                shader_time_bits,
+                frame_uniforms,
                 textures,
                 placement,
                 walk,
@@ -803,7 +817,7 @@ impl Compositor {
         strata: &[Stratum],
         clip_rect: Option<[f32; 4]>,
         extra_clip: Option<(u64, DamageRegion)>,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         placement: Option<SlotPlacement>,
         walk: &mut PlanWalkState,
@@ -811,6 +825,11 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
         let logical_dims = (width as f32 / scale, height as f32 / scale);
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
 
         let group_scissor_phys = clip_rect.map(|[x, y, w, h]| {
             [
@@ -834,7 +853,7 @@ impl Compositor {
                     viewport: (width, height),
                     scale_factor: scale,
                     debug_mode: self.state.debug_mode,
-                    cursor_xy_bits: None,
+                    cursor_xy_bits,
                     shader_time_bits,
                     frame_number: self.frame_number,
                 };
@@ -925,7 +944,7 @@ impl Compositor {
         &mut self,
         gr: &ClippedGroupRange,
         filter_layer: &FilterLayer,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         placement: Option<SlotPlacement>,
         walk: &mut PlanWalkState,
@@ -937,6 +956,11 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
         let logical_dims = (width as f32 / scale, height as f32 / scale);
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
         let (origin_x, origin_y) = filter_layer.target.origin;
         let (rtt_w, rtt_h) = filter_layer.target.target_dims;
 
@@ -1036,7 +1060,7 @@ impl Compositor {
                 viewport: (rtt_w, rtt_h),
                 scale_factor: scale,
                 debug_mode: self.state.debug_mode,
-                cursor_xy_bits: None,
+                cursor_xy_bits,
                 shader_time_bits,
                 frame_number: self.frame_number,
             };
@@ -1166,12 +1190,17 @@ impl Compositor {
         &self,
         gr: &ClippedGroupRange,
         layer: &crate::layout::IsolatedLayer,
-        shader_time_bits: u32,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         hasher: &mut FastHasher,
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
+        let cursor_xy_bits = Some([
+            frame_uniforms.cursor_x.to_bits(),
+            frame_uniforms.cursor_y.to_bits(),
+        ]);
+        let shader_time_bits = frame_uniforms.time.to_bits();
         layer.id.hash(hasher);
         layer.last.hash(hasher);
         hash_f32_slice(hasher, &layer.bounds);
@@ -1189,7 +1218,7 @@ impl Compositor {
             viewport: (width, height),
             scale_factor: scale,
             debug_mode: self.state.debug_mode,
-            cursor_xy_bits: None,
+            cursor_xy_bits,
             shader_time_bits,
             frame_number: self.frame_number,
         };

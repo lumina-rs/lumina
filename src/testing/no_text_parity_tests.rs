@@ -321,6 +321,7 @@ fn clipped_scene_renders_with_a_fade_region() {
             &[],
             &[],
             false,
+            None,
         )
         .expect("clipped render succeeds");
     queue.submit(std::iter::once(encoder.finish()));

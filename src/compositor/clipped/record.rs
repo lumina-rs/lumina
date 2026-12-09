@@ -138,7 +138,7 @@ impl Compositor {
         scale: f32,
         width: u32,
         height: u32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         needs_stencil: bool,
         scene_backdrop_cache: ClippedBackdropCache<'_>,
@@ -167,7 +167,7 @@ impl Compositor {
                         width,
                         height,
                         scale,
-                        time,
+                        frame_uniforms,
                         textures,
                         needs_stencil,
                         Some(scene_backdrop_cache),
@@ -223,6 +223,8 @@ impl Compositor {
     ///   this frame — i.e. `!ViewTree::should_bypass_content_caches(..)`.
     ///   Content-layer RTTs rendered this frame are only eligible for reuse
     ///   when quiescent; in-motion renders are one-frame snapshots.
+    /// * `cursor` - Optional late-latched cursor position for cursor-relative
+    ///   material lighting (`LightingMode::Cursor`).
     ///
     /// # Errors
     ///
@@ -241,6 +243,7 @@ impl Compositor {
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         screen_composites: &[ScreenComposite],
         quiescent: bool,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
         let recorded = self.record_clipped_quads(
             encoder,
@@ -253,6 +256,7 @@ impl Compositor {
             scroll_containers,
             screen_composites,
             quiescent,
+            cursor,
         );
         self.end_render_call();
         recorded
@@ -272,6 +276,7 @@ impl Compositor {
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         screen_composites: &[ScreenComposite],
         quiescent: bool,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
         let _span = tracing::trace_span!("Compositor::render_clipped_quads", groups = groups.len())
             .entered();
@@ -1067,7 +1072,8 @@ impl Compositor {
             }
         }
 
-        // Prepare frame uniforms
+        // Prepare frame uniforms (steps cursor smoothing at most once per frame timestamp).
+        let frame_uniforms = self.frame_uniforms([width as f32, height as f32], time, cursor);
         let device = self
             .state
             .stored_device
@@ -1077,10 +1083,6 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
-            .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode)
-            .with_scale(self.state.scale_factor);
         let frame_bind_group =
             resources
                 .sdf_pipeline
@@ -1099,7 +1101,9 @@ impl Compositor {
         // Each texture is first fitted to the device (`fit_to_device`). The
         // geometry here, the coverage each render records and the blit all
         // read the fitted containers, so they agree on what a texture holds.
-        // A container cut to what shows is recorded as not reusable.
+        // A container cut to what shows, or holding cursor/time-reactive
+        // materials, is recorded as not reusable so subsequent cursor/time
+        // frames re-render its RTT instead of serving a frozen snapshot.
         let unfitted_scroll_containers = scroll_containers;
         let fitted_scroll: Vec<crate::compositor::content_layer::FittedContainer> =
             scroll_containers
@@ -1113,11 +1117,35 @@ impl Compositor {
                     )
                 })
                 .collect();
-        let single_use_scroll: std::collections::HashSet<String> = fitted_scroll
+        let mut single_use_scroll: std::collections::HashSet<String> = fitted_scroll
             .iter()
             .filter(|fitted| !fitted.reusable)
             .map(|fitted| fitted.info.key.clone())
             .collect();
+        for gr in &group_ranges {
+            let Some(key) = gr.scroll_container_key.as_deref() else {
+                continue;
+            };
+            if single_use_scroll.contains(key) {
+                continue;
+            }
+            let start = gr.content_start() as usize;
+            let end =
+                (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+            let has_dynamic_material =
+                self.state.scaled_quad_buffer[start..end]
+                    .iter()
+                    .any(|inst| {
+                        inst.material_id != 0
+                            && resources
+                                .materials
+                                .get(inst.material_id)
+                                .is_some_and(|m| m.is_cursor_reactive() || m.is_time_animated())
+                    });
+            if has_dynamic_material {
+                single_use_scroll.insert(key.to_string());
+            }
+        }
         let fitted_scroll_infos: Vec<crate::layout::ScrollContainerInfo> = fitted_scroll
             .into_iter()
             .map(|fitted| fitted.info)
@@ -1636,7 +1664,7 @@ impl Compositor {
 
         let damage_plan = self.plan_clipped_damage(
             wgpu_clear_color,
-            time,
+            &frame_uniforms,
             textures,
             &group_ranges,
             &text_plan,
@@ -1732,7 +1760,7 @@ impl Compositor {
                 width,
                 height,
                 scale,
-                time,
+                &frame_uniforms,
                 textures,
                 needs_stencil,
                 Some(scene_backdrop_cache),
@@ -1761,14 +1789,8 @@ impl Compositor {
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                let mut rtt_uniforms = SdfFrameUniforms::without_cursor(
-                    [target.width as f32, target.height as f32],
-                    time,
-                )
-                .with_blend_space(self.blend_space())
-                .with_debug_mode(self.state.debug_mode)
-                .with_scale(self.state.scale_factor);
-                rtt_uniforms.viewport_offset = *origin;
+                let rtt_uniforms =
+                    frame_uniforms.for_rtt([target.width as f32, target.height as f32], *origin);
                 resources
                     .sdf_pipeline
                     .create_frame_bind_group(&device, &rtt_uniforms, None)
@@ -1814,7 +1836,7 @@ impl Compositor {
                         *origin,
                         needs_stencil,
                         textures,
-                        time,
+                        &frame_uniforms,
                         scale,
                         Some(layer_backdrop_cache),
                     )?;
@@ -1969,7 +1991,7 @@ impl Compositor {
                 scale,
                 width,
                 height,
-                time,
+                &frame_uniforms,
                 textures,
                 needs_stencil,
                 scene_backdrop_cache,
@@ -2056,7 +2078,7 @@ impl Compositor {
                     width,
                     height,
                     scale,
-                    time,
+                    &frame_uniforms,
                     textures,
                     needs_stencil,
                     Some(scene_backdrop_cache),
@@ -2084,7 +2106,7 @@ impl Compositor {
                     scale,
                     width,
                     height,
-                    time,
+                    &frame_uniforms,
                     textures,
                     needs_stencil,
                     scene_backdrop_cache,
@@ -2195,12 +2217,7 @@ impl Compositor {
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                let mut uniforms =
-                    SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
-                        .with_blend_space(self.blend_space())
-                        .with_debug_mode(self.state.debug_mode)
-                        .with_scale(self.state.scale_factor);
-                uniforms.viewport_offset = origin;
+                let uniforms = frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], origin);
                 resources
                     .sdf_pipeline
                     .create_frame_bind_group(&device, &uniforms, None)
@@ -2229,7 +2246,7 @@ impl Compositor {
                         origin,
                         needs_stencil,
                         textures,
-                        time,
+                        &frame_uniforms,
                         scale,
                         Some(layer_backdrop_cache),
                     )?;
@@ -2308,7 +2325,7 @@ impl Compositor {
                         width,
                         height,
                         scale,
-                        time,
+                        &frame_uniforms,
                         textures,
                         needs_stencil,
                         Some(scene_backdrop_cache),
@@ -2340,7 +2357,7 @@ impl Compositor {
                         width,
                         height,
                         scale,
-                        time,
+                        &frame_uniforms,
                         textures,
                         needs_stencil,
                         Some(scene_backdrop_cache),

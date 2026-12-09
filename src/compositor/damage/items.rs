@@ -252,14 +252,10 @@ fn quad_fingerprint(
                         }
                     }
                 }
-                if mat.lighting_mode == 1 && mat.lighting_strength > 0.0 {
+                if mat.is_cursor_reactive() {
                     ctx.cursor_xy_bits.hash(&mut h);
                 }
-                let time_animated = (mat.lighting_mode == 2 && mat.lighting_strength > 0.0)
-                    || (mat.surface_effect_intensity > 0.0
-                        && mat.surface_effect != 0
-                        && mat.surface_effect_speed != 0.0);
-                if time_animated {
+                if mat.is_time_animated() {
                     ctx.shader_time_bits.hash(&mut h);
                 }
             }

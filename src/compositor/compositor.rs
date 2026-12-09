@@ -28,7 +28,7 @@ use crate::backend::pipelines::TextUniforms;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, ColorTextPipeline,
     DualFilterPipeline, FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet,
-    SdfFrameUniforms, SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
+    SdfPipeline, StyledTextPipeline, TextPipeline, VibrantTextPipeline,
 };
 use crate::backend::render_targets::RenderTargetManager;
 use crate::compositor::backdrop::{BackdropNeed, BackdropRegion, with_fallbacks};
@@ -2653,6 +2653,7 @@ impl Compositor {
     ///     time,
     /// )?;
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn render_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2661,14 +2662,17 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
-        let recorded = self.record_to_view(encoder, target, quads, clear_color, time, textures);
+        let recorded =
+            self.record_to_view(encoder, target, quads, clear_color, time, textures, cursor);
         self.end_render_call();
         recorded
     }
 
     /// [`render_to_view`](Self::render_to_view), short of ending the render call.
     // `textures` and `scale` feed the text passes, gated inside.
+    #[allow(clippy::too_many_arguments)]
     #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn record_to_view(
         &mut self,
@@ -2678,6 +2682,7 @@ impl Compositor {
         clear_color: Option<Color>,
         time: f64,
         textures: Option<&crate::backend::textures::TextureManager>,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
         let _span =
             tracing::trace_span!("Compositor::render_to_view", quads = quads.len()).entered();
@@ -2749,10 +2754,7 @@ impl Compositor {
         }
 
         // Prepare frame uniforms
-        let frame_uniforms = SdfFrameUniforms::without_cursor([width as f32, height as f32], time)
-            .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode)
-            .with_scale(self.state.scale_factor);
+        let frame_uniforms = self.frame_uniforms([width as f32, height as f32], time, cursor);
         let frame_bind_group = {
             let device = self
                 .state
@@ -3962,7 +3964,7 @@ impl Compositor {
             timestamps.begin_frame(&device, &queue);
         }
 
-        self.render_to_view(&mut encoder, target, quads, clear_color, time, None)?;
+        self.render_to_view(&mut encoder, target, quads, clear_color, time, None, None)?;
 
         queue.submit(std::iter::once(encoder.finish()));
 

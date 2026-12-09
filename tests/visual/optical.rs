@@ -548,6 +548,197 @@ fn check_animated_lighting(scene: &mut Scene) {
     );
 }
 
+/// Cursor-driven specular lighting (`LightingMode::Cursor`) tracks the pointer
+/// across the card on both the clipped (`render_clipped_quads` + damage
+/// tracker) and non-clipped paths, handles the card center without NaN, scales
+/// accurately at 2× HiDPI, and updates inside cached scroll containers.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cursor_lighting_tracks_pointer_across_paths() {
+    use lumina::Style;
+    use lumina::backend::CursorPosition;
+    use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
+
+    let card = Card::standard(24.0);
+    let fill = Color::srgb(0.3, 0.5, 0.7);
+    let base = linear_rgb(fill);
+
+    let make_quad = |strength: f32| {
+        let mat = Material::new()
+            .specular(0.8, 32.0)
+            .light_position(0.5, 0.0)
+            .bevel(0.2, 12.0)
+            .dynamic_lighting(LightingMode::Cursor, strength);
+        Quad::new()
+            .at(card.x, card.y)
+            .size(card.width, card.height)
+            .with_style(
+                Style::new()
+                    .background(fill)
+                    .corner_radius(lumina::Radius::Px(card.radii[0]))
+                    .with_material(mat),
+            )
+    };
+    let unclipped_group = |quad: Quad| ClippedQuadGroup {
+        quads: vec![quad],
+        ..Default::default()
+    };
+
+    // 1. Clipped path across consecutive frames on one context (exercises
+    //    `render_clipped_quads` + `plan_clipped_damage` cursor invalidation).
+    let mut clipped_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(400, 300)))
+        .expect("headless context");
+    let full_quad = make_quad(1.0);
+    let cases = [
+        ("optical/cursor_lighting_left", [110.0, 90.0], [0.2, 0.2]),
+        ("optical/cursor_lighting_center", [200.0, 150.0], [0.5, 0.5]),
+        ("optical/cursor_lighting_right", [290.0, 210.0], [0.8, 0.8]),
+    ];
+    for (name, [cx, cy], expected_norm) in cases {
+        let cursor = CursorPosition::at(cx, cy);
+        let pixels = clipped_ctx
+            .frame(wgpu::Color::WHITE)
+            .clipped_groups(vec![unclipped_group(full_quad.clone())])
+            .cursor(&cursor)
+            .render()
+            .expect("clipped cursor render");
+        let frame = Frame::new(pixels, 400, 300);
+        frame.capture(name);
+
+        let (centre, peak) = highlight(&frame, card, base);
+        let got = card.normalised(centre);
+        assert!(
+            peak > 0.35,
+            "{name}: highlight peak too faint ({peak:.3}) at {got:?}"
+        );
+        assert!(
+            (got[0] - expected_norm[0]).abs() < 0.03 && (got[1] - expected_norm[1]).abs() < 0.03,
+            "{name}: clipped highlight landed at {got:?}, expected {expected_norm:?}"
+        );
+    }
+
+    // Half-strength blends halfway between base light (0.5, 0.0) and cursor (0.2, 0.8) → (0.35, 0.40).
+    let half_cursor = CursorPosition::at(110.0, 210.0);
+    let half_pixels = clipped_ctx
+        .frame(wgpu::Color::WHITE)
+        .clipped_groups(vec![unclipped_group(make_quad(0.5))])
+        .cursor(&half_cursor)
+        .render()
+        .expect("half strength render");
+    let half_frame = Frame::new(half_pixels, 400, 300);
+    let (half_centre, _) = highlight(&half_frame, card, base);
+    let half_norm = card.normalised(half_centre);
+    assert!(
+        (half_norm[0] - 0.35).abs() < 0.03 && (half_norm[1] - 0.40).abs() < 0.03,
+        "half strength landed at {half_norm:?}, expected [0.35, 0.40]"
+    );
+
+    // 2. Non-clipped path (`render_with_auto_backdrop`) agrees with the clipped path.
+    let mut flat_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(400, 300)))
+        .expect("headless context");
+    let right_cursor = CursorPosition::at(290.0, 210.0);
+    let flat_pixels = flat_ctx
+        .frame(wgpu::Color::WHITE)
+        .quads(std::slice::from_ref(&full_quad))
+        .cursor(&right_cursor)
+        .render()
+        .expect("non-clipped cursor render");
+    let flat_frame = Frame::new(flat_pixels, 400, 300);
+    let (flat_centre, _) = highlight(&flat_frame, card, base);
+    let flat_norm = card.normalised(flat_centre);
+    assert!(
+        (flat_norm[0] - 0.8).abs() < 0.03 && (flat_norm[1] - 0.8).abs() < 0.03,
+        "non-clipped highlight landed at {flat_norm:?}, expected [0.8, 0.8]"
+    );
+
+    // 3. 2× HiDPI: logical cursor (290, 210) lands at physical (580, 420), not (290, 210).
+    let mut hidpi_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(800, 600)))
+        .expect("hidpi headless context");
+    hidpi_ctx.compositor_mut().set_scale_factor(2.0);
+    let hidpi_pixels = hidpi_ctx
+        .frame(wgpu::Color::WHITE)
+        .clipped_groups(vec![unclipped_group(full_quad.clone())])
+        .cursor(&right_cursor)
+        .render()
+        .expect("hidpi cursor render");
+    let hidpi_frame = Frame::new(hidpi_pixels, 800, 600);
+    let card_2x = Card::at(
+        card.x * 2.0,
+        card.y * 2.0,
+        card.width * 2.0,
+        card.height * 2.0,
+        card.radii[0] * 2.0,
+    );
+    let (hidpi_centre, _) = highlight(&hidpi_frame, card_2x, base);
+    let hidpi_norm = card_2x.normalised(hidpi_centre);
+    assert!(
+        (hidpi_norm[0] - 0.8).abs() < 0.03 && (hidpi_norm[1] - 0.8).abs() < 0.03,
+        "2× HiDPI highlight landed at {hidpi_norm:?}, expected [0.8, 0.8]"
+    );
+
+    // 4. Cached scroll container RTT (`content_layer_cache`): a scroll container
+    //    holding a cursor-lit card must stay non-quiescent and update its RTT
+    //    when the cursor moves.
+    let mut scroll_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(400, 300)))
+        .expect("scroll headless context");
+    let scroll_group = ClippedQuadGroup {
+        clip_rect: Some([0.0, 0.0, 400.0, 300.0]),
+        quads: vec![full_quad],
+        scroll_container_key: Some("scroller".into()),
+        ..Default::default()
+    };
+    let scroll_info = ScrollContainerInfo {
+        key: "scroller".into(),
+        bounds: [0.0, 0.0, 400.0, 300.0],
+        clip: [0.0, 0.0, 400.0, 300.0],
+        offset: (0.0, 0.0),
+        overscan: [0.0; 4],
+        z: 0.0,
+    };
+    let render_scroll = |ctx: &mut HeadlessContext, cursor: &CursorPosition| {
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let view = ctx.render_target().view.clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cursor scroll test"),
+        });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &view,
+                std::slice::from_ref(&scroll_group),
+                Some(Color::WHITE),
+                0.0,
+                None,
+                1,
+                std::slice::from_ref(&scroll_info),
+                &[],
+                true,
+                Some(cursor),
+            )
+            .expect("scroll cursor render");
+        queue.submit(std::iter::once(encoder.finish()));
+        Frame::new(ctx.read_pixels().expect("read pixels"), 400, 300)
+    };
+    let s1 = render_scroll(&mut scroll_ctx, &CursorPosition::at(110.0, 90.0));
+    assert!(
+        !scroll_ctx
+            .compositor()
+            .valid_content_layer_keys(1)
+            .contains("scroller"),
+        "scroll container with a cursor-lit card must not mark itself reusable"
+    );
+    let s2 = render_scroll(&mut scroll_ctx, &CursorPosition::at(290.0, 210.0));
+    let (c1, _) = highlight(&s1, card, base);
+    let (c2, _) = highlight(&s2, card, base);
+    let n1 = card.normalised(c1);
+    let n2 = card.normalised(c2);
+    assert!(
+        (n1[0] - 0.2).abs() < 0.03 && (n2[0] - 0.8).abs() < 0.03,
+        "scroll RTT cursor lighting did not track: frame1={n1:?}, frame2={n2:?}"
+    );
+}
+
 // =============================================================================
 // Backdrop reporting
 // =============================================================================

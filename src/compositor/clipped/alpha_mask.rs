@@ -263,7 +263,7 @@ impl Compositor {
         group_ranges: &[ClippedGroupRange],
         gi: usize,
         scale: f32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
@@ -298,7 +298,7 @@ impl Compositor {
             mask_instance_start,
             mask_instance_count,
             scale,
-            time,
+            frame_uniforms,
             textures,
             backdrop_cache,
         )
@@ -317,7 +317,7 @@ impl Compositor {
         mask_instance_start: u32,
         mask_instance_count: u32,
         scale: f32,
-        time: f64,
+        frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
@@ -368,11 +368,10 @@ impl Compositor {
         // The uniforms' viewport is the whole pool texture, which the pass
         // covers, so content lands 1:1 in its top-left corner rather than
         // stretched over it.
-        let mut rtt_uniforms = SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
-            .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode)
-            .with_scale(self.state.scale_factor);
-        rtt_uniforms.viewport_offset = [window.origin.0, window.origin.1];
+        let rtt_uniforms = frame_uniforms.for_rtt(
+            [tex_w as f32, tex_h as f32],
+            [window.origin.0, window.origin.1],
+        );
         let rtt_frame_bind_group = {
             let resources = self
                 .resources
@@ -555,10 +554,7 @@ impl Compositor {
         // --- Pass 2: Render mask shape (once) ---
         // Over the whole texture too, so the mask's pixels line up with the
         // content's.
-        let mask_uniforms = SdfFrameUniforms::without_cursor([tex_w as f32, tex_h as f32], time)
-            .with_blend_space(self.blend_space())
-            .with_debug_mode(self.state.debug_mode)
-            .with_scale(self.state.scale_factor);
+        let mask_uniforms = frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], [0.0, 0.0]);
         let mask_frame_bind_group = {
             let resources = self
                 .resources

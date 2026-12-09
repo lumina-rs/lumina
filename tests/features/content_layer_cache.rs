@@ -1256,6 +1256,7 @@ fn vibrant_text_renders_inside_cached_container() {
             &infos,
             &[],
             true,
+            None,
         )
         .expect("render");
     queue.submit(std::iter::once(encoder.finish()));
@@ -1506,6 +1507,7 @@ fn text_renders_inside_cached_container() {
                 &infos,
                 &[],
                 true,
+                None,
             )
             .expect("render");
         queue.submit(std::iter::once(encoder.finish()));

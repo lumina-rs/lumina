@@ -475,7 +475,8 @@ impl<'r> FrameScene<'r> {
             .into_iter()
             .enumerate()
         {
-            let quad = compositor.transformed_tree_quad(device, queue, encoder, textures, &tree)?;
+            let quad = compositor
+                .transformed_tree_quad(device, queue, encoder, textures, &tree, time, cursor)?;
             let accumulated = self.accumulated_mut();
             let index = (quads_before + inserted).min(accumulated.len());
             accumulated.insert(index, quad);
@@ -509,6 +510,7 @@ impl<'r> FrameScene<'r> {
                 &clipped.scroll_containers,
                 &clipped.screen_composites,
                 clipped.content_quiescent,
+                cursor,
             );
             #[cfg(feature = "profiler")]
             compositor

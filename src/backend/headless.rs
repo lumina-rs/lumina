@@ -823,6 +823,7 @@ impl HeadlessContext {
             clear,
             time,
             Some(&self.textures),
+            None,
         );
 
         #[cfg(feature = "profiler")]
@@ -1316,6 +1317,7 @@ impl HeadlessContext {
             ctx: self,
             scene: FrameScene::default(),
             clear_color,
+            cursor: None,
         }
     }
 
@@ -1384,6 +1386,7 @@ pub struct HeadlessFrame<'c> {
     ctx: &'c mut HeadlessContext,
     scene: FrameScene<'c>,
     clear_color: wgpu::Color,
+    cursor: Option<&'c crate::backend::CursorPosition>,
 }
 
 impl<'c> HeadlessFrame<'c> {
@@ -1460,6 +1463,12 @@ impl<'c> HeadlessFrame<'c> {
         self
     }
 
+    /// Sets the cursor position for cursor-relative material lighting.
+    pub fn cursor(mut self, cursor: &'c crate::backend::CursorPosition) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
+
     /// Draws the frame into the context's target and reads it back as RGBA
     /// bytes.
     ///
@@ -1473,6 +1482,7 @@ impl<'c> HeadlessFrame<'c> {
             ctx,
             scene,
             clear_color,
+            cursor,
         } = self;
         let mut encoder = ctx
             .device
@@ -1490,7 +1500,7 @@ impl<'c> HeadlessFrame<'c> {
             time: 0.0,
             texture: None,
             texture_id: None,
-            cursor: None,
+            cursor,
         });
         if drawn.is_ok() {
             ctx.queue.submit(std::iter::once(encoder.finish()));
