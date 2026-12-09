@@ -327,6 +327,7 @@ pub(crate) fn linear_to_srgb_f32(c: f32) -> f32 {
 /// for automatic sRGB-to-linear conversion. Use [`linear`](Self::linear) only for
 /// values already in linear space (GPU readback, physical light, interpolation results).
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
 pub struct Color {
     /// Red component in linear space (0.0 - 1.0+)

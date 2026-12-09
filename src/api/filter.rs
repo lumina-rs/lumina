@@ -108,6 +108,8 @@ pub const MAX_PROGRESSIVE_SIGMA: f32 = 64.0;
 /// the ramp and clamps it, so blur that spills past the edge keeps the edge's
 /// value.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum BlurRamp {
     /// Ramp value = the pixel's projection onto the `from → to` segment,
     /// clamped to `[0, 1]`: 0 at `from` and everything behind it, 1 at `to` and

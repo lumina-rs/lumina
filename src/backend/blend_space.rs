@@ -20,6 +20,8 @@
 /// layer filters via
 /// [`FilterChain::filter_space`](crate::api::FilterChain::filter_space).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum BlendSpace {
     /// Operate on linear-light values (the default).

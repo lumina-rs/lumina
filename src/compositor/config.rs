@@ -26,6 +26,8 @@ pub(crate) const SOLID_FALLBACK_DARK: Color = Color::rgb(51, 51, 51);
 /// specific discriminant should use `algo as u32` and match on the
 /// explicit values below.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum BlurAlgorithm {
     /// Classic Gaussian blur with separable passes: exact, O(σ) taps per
@@ -81,6 +83,8 @@ pub enum MaterialQuality {
 /// Most users should use `Auto`, which selects the appropriate mode
 /// based on backdrop luminance for stable results.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum VibrancyBlendMode {
     /// Select lighten/darken based on neighborhood average luminance.
     ///
@@ -161,6 +165,8 @@ impl VibrancyBlendMode {
 ///
 /// Quality scaling automatically reduces sample count on lower-end hardware.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct AdaptiveVibrancyConfig {
     // === Sampling ===
     /// Sample radius for neighborhood analysis.
@@ -292,6 +298,8 @@ impl AdaptiveVibrancyConfig {
 /// similar to CSS `backdrop-filter: blur()` but with additional material
 /// properties for high-quality Apple-style visual effects.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct BackdropConfig {
     // === Blur Settings ===
     /// Gaussian-equivalent σ of the blur in logical pixels, whichever

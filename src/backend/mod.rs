@@ -94,6 +94,7 @@ pub mod gradients;
 pub mod hdr_resolve;
 pub mod headless;
 mod image_resolve;
+pub mod material_config;
 pub mod materials;
 pub mod pipelines;
 pub mod polygon_buffer;
@@ -130,6 +131,7 @@ pub use hdr_resolve::HdrResolve;
 pub use headless::{
     HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
 };
+pub use material_config::{MaterialBorder, MaterialConfig};
 pub use materials::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
     QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,

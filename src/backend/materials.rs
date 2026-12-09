@@ -51,6 +51,8 @@ use crate::api::Color;
 ///
 /// Controls how specular highlights respond to cursor position or time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum LightingMode {
     /// Highlights are static, based on `light_position`.
     #[default]
@@ -61,6 +63,17 @@ pub enum LightingMode {
     /// Highlights animate over time with subtle circular motion.
     /// Creates living, dynamic surfaces without user interaction.
     Animated = 2,
+}
+
+impl LightingMode {
+    /// Decodes a `QuadMaterial::lighting_mode` discriminant into a [`LightingMode`].
+    pub const fn from_u32(value: u32) -> Self {
+        match value {
+            1 => Self::Cursor,
+            2 => Self::Animated,
+            _ => Self::Static,
+        }
+    }
 }
 
 /// Animated procedural surface effects.
@@ -75,6 +88,8 @@ pub enum LightingMode {
 /// - `Pulse`: Radial energy pulse from center outward (sci-fi force fields)
 /// - `Ripple`: Caustic light patterns, like light through water
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum SurfaceEffect {
     /// Static refraction pattern - subtle glass/ice look.
     #[default]
@@ -85,6 +100,18 @@ pub enum SurfaceEffect {
     Pulse = 2,
     /// Caustic light patterns, like light through water.
     Ripple = 3,
+}
+
+impl SurfaceEffect {
+    /// Decodes a `QuadMaterial::surface_effect` discriminant into a [`SurfaceEffect`].
+    pub const fn from_u32(value: u32) -> Self {
+        match value {
+            1 => Self::Shimmer,
+            2 => Self::Pulse,
+            3 => Self::Ripple,
+            _ => Self::Static,
+        }
+    }
 }
 
 /// Shape of UV displacement for true optical refraction.
@@ -123,6 +150,8 @@ pub enum SurfaceEffect {
 ///     .displacement(DisplacementShape::Ripple, 0.1, 0.0, 1.0)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum DisplacementShape {
     /// No UV displacement (default). Backdrop sampled at original coordinates.
@@ -191,9 +220,26 @@ pub enum DisplacementShape {
     Swirl = 5,
 }
 
+impl DisplacementShape {
+    /// Decodes a `QuadMaterial::displacement_shape` discriminant into a [`DisplacementShape`].
+    pub const fn from_u32(value: u32) -> Self {
+        match value {
+            1 => Self::ConvexLens,
+            2 => Self::ConcaveLens,
+            3 => Self::Ripple,
+            4 => Self::HeatHaze,
+            5 => Self::Swirl,
+            6 => Self::EdgeBand,
+            _ => Self::None,
+        }
+    }
+}
+
 /// Which of the reference's measured glass surfaces a [`Material::glass`]
 /// draws. Each variant has a light and a dark fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum GlassVariant {
     /// Heavy frosted glass: content behind it is unreadable, its colours
     /// bleed through. Panels, sidebars, cards.
@@ -851,16 +897,21 @@ const _QUAD_MATERIAL_SIZE_CHECK: () = {
 /// standard deviation σ = `blur` / 2 at upload (the browser convention), so you
 /// write the same number you would in CSS.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Shadow {
     /// Shadow offset `[x, y]` in pixels.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub offset: [f32; 2],
     /// CSS blur radius in pixels (`>= 0`). σ = `blur` / 2.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub blur: f32,
     /// Spread in pixels: grows the box (outer) or shrinks it (inset) before blur.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub spread: f32,
     /// Shadow colour.
     pub color: Color,
     /// `true` = inset shadow (painted inside the shape), `false` = outer.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub inset: bool,
 }
 
@@ -869,6 +920,8 @@ pub struct Shadow {
 /// Set via [`Material::shadow_mode`]. Applies to every outer shadow of the
 /// material; inset shadows are always solid.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ShadowMode {
     /// Standard solid-color shadow (default). The shadow renders in the
     /// color given to [`Material::shadow`] / [`Material::box_shadow`].
@@ -1245,12 +1298,12 @@ impl QuadMaterial {
 ///     .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
 ///     .build();
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Material {
-    inner: QuadMaterial,
+    pub(super) inner: QuadMaterial,
     /// Box-shadow list, which a [`MaterialCache`] keeps beside the material
     /// and lays out in its shadow table. Empty = no shadows.
-    shadows: Vec<Shadow>,
+    pub(super) shadows: Vec<Shadow>,
 }
 
 impl Default for Material {
