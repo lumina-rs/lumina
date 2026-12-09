@@ -776,6 +776,48 @@ impl HeadlessContext {
         (self.width as f32 / scale, self.height as f32 / scale)
     }
 
+    /// Resizes the headless render target and compositor to `width × height`
+    /// physical pixels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HeadlessError::OverDeviceLimit`] if either dimension exceeds
+    /// the device's maximum 2D texture size, leaving the context unchanged.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), HeadlessError> {
+        let width = width.max(1);
+        let height = height.max(1);
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+        let render_target = RenderTarget::new(
+            &self.device,
+            width,
+            height,
+            self.format,
+            Some("Headless Render Target"),
+        )?;
+        #[cfg(feature = "hdr")]
+        let hdr_target = match &self.hdr {
+            Some(hdr) => Some(RenderTarget::new(
+                &self.device,
+                width,
+                height,
+                hdr.target.format,
+                Some("Headless HDR Display Target"),
+            )?),
+            None => None,
+        };
+        self.compositor.resize(&self.device, width, height)?;
+        self.render_target = render_target;
+        #[cfg(feature = "hdr")]
+        if let (Some(hdr), Some(target)) = (&mut self.hdr, hdr_target) {
+            hdr.target = target;
+        }
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
     /// Returns the blend space implied by this context's render target format.
     pub fn blend_space(&self) -> crate::backend::BlendSpace {
         crate::backend::BlendSpace::of_format(self.format)
@@ -1892,13 +1934,13 @@ mod compositor_config_tests {
         assert_eq!(ctx.logical_size(), (80.0, 60.0));
         assert_eq!(ctx.blend_space(), crate::backend::BlendSpace::Srgb);
 
-        let quad = Quad::new()
+        let quads = [Quad::new()
             .at(10.0, 10.0)
             .size(40.0, 30.0)
-            .color(crate::Color::srgb(0.2, 0.6, 0.9));
+            .color(crate::Color::srgb(0.2, 0.6, 0.9))];
         ctx.frame(wgpu::Color::BLACK)
             .time(1.25)
-            .quads(&[quad])
+            .quads(&quads)
             .submit()
             .expect("submit");
 
@@ -1913,6 +1955,16 @@ mod compositor_config_tests {
         assert!(!partial_path.exists(), "partial sibling cleaned up");
         let disk = std::fs::read(&out_path).expect("read png");
         assert_eq!(disk, bytes);
+
+        ctx.resize(240, 180).expect("resize");
+        assert_eq!(ctx.dimensions(), (240, 180));
+        assert_eq!(ctx.logical_size(), (120.0, 90.0));
+        let resized = ctx
+            .frame(wgpu::Color::BLACK)
+            .quads(&quads)
+            .render()
+            .expect("render resized");
+        assert_eq!(resized.len(), 240 * 180 * 4);
     }
 }
 
