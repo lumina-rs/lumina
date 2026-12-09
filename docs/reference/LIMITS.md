@@ -421,7 +421,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   and the capacity is kept. The table grows to what one storage binding holds (a million rows in
   the 128 MiB lumina asks for); a quad whose appearance is past that is not drawn and counts as
   `Dropped::TableFull`, keeping its place so the draw ranges hold
-- **Tested by:** `many_translucent_quads_accumulate_in_draw_order`,
+- **Tested by:** `flat_quad_edge_cases_render_correctly`,
   `a_full_table_drops_new_appearances_and_keeps_their_place`,
   `quads_past_a_full_table_are_dropped_and_reported`
 
@@ -458,7 +458,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   frame's. The table grows to what one storage binding holds (two million records in 128 MiB); a
   new gradient past that gets `NO_ROW`, as does a material reading it, and its quad counts as
   `Dropped::TableFull`
-- **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
+- **Tested by:** `gradient_tables_and_brightness_parity`,
   `gradients_live_while_registered_read_or_pinned`,
   `gradients_past_what_the_device_binds_have_no_row`
 
@@ -477,8 +477,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   gradients, so the table holds their stops; it grows to what one storage binding holds (four
   million stops in 128 MiB), and a gradient whose stops are past that gets `NO_ROW` and its quad
   counts as `Dropped::TableFull`
-- **Tested by:** `gradients_past_the_tables_first_size_all_draw`,
-  `every_stop_of_a_many_stop_gradient_draws`,
+- **Tested by:** `gradient_tables_and_brightness_parity`,
   `a_gradient_keeps_its_stops_as_the_stop_table_is_laid_out_again`,
   `quads_past_a_full_table_are_dropped_and_reported`
 
