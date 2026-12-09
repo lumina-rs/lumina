@@ -40,10 +40,10 @@
 >   backdrop filter emitted no quad and the example's transparent toolbar drew nothing. A
 >   backdrop now counts as painting, matching CSS `backdrop-filter` on a transparent box.
 **Consumer:** the fold-transition blur in the lumina-ui iPhone-Duo capability demo (a live UI
-subtree whose blur ramps from sharp to soft across a moving line), and the iOS-style
+subtree whose blur ramps from sharp to soft across a moving line), and the progressive
 progressive blur under toolbars and tab bars that sit over scrolling content.
 
-> Reference being matched: Apple's iPhone Duo product viewer renders the phone's UI to a
+> Reference being matched: a split-surface product viewer renders the phone's UI to a
 > mipmapped offscreen texture and, per pixel, samples it at a level of detail proportional
 > to the pixel's distance from the fold line, with bicubic reconstruction between the two
 > nearest levels. The blur radius therefore varies continuously across the surface. CSS has

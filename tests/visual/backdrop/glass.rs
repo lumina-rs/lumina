@@ -485,7 +485,7 @@ fn check_blur_only_material_draws_its_explicit_region(harness: &mut CompositorTe
             .material(id),
     );
     let auto = render_auto(harness, &quads, wgpu::Color::WHITE);
-    auto.capture("backdrop/liquid_glass_no_displacement");
+    auto.capture("backdrop/refractive_glass_no_displacement");
 
     let background: Vec<QuadInstance> = squares
         .iter()
@@ -493,7 +493,7 @@ fn check_blur_only_material_draws_its_explicit_region(harness: &mut CompositorTe
         .collect();
     let explicit = render(harness, &background, &[PANEL.region(config)], &[]);
     compare_renders(
-        "backdrop/liquid_glass_no_displacement",
+        "backdrop/refractive_glass_no_displacement",
         &explicit.pixels,
         &auto.pixels,
         W,

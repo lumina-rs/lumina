@@ -59,7 +59,7 @@ the A count:
 Only 10 goldens have no oracle short of a picture:
 - `gel/gel_button` and `gel/gel_button_srgb`
 - six `backdrop` glass and haze scenes (`glass_clear_circle`, `glass_regular_circle`, `heat_haze`,
-  `liquid_glass`, `liquid_glass_v2_static`, `liquid_glass_demo_replica`)
+  `refractive_glass`, `refractive_glass_static`, `refractive_glass_demo_replica`)
 - `styled_text/blurred_shadow`
 - `starter/screen`
 
@@ -102,7 +102,7 @@ the X cases show how a wrong image becomes the baseline:
    `clipped_backdrop_scroll/single_panel`'s panel reads a uniform 72, where the same scene drawn
    directly reads 172. The baseline went flat at `d8909762`, a bulk regeneration.
 7. **Glass on the plain render path draws as a plain translucent rect, unreported.** *Verified.*
-   `optical/preset_liquid_glass` is two flat colours: `Material::glass` carries only backdrop
+   `optical/preset_refractive_glass` is two flat colours: `Material::glass` carries only backdrop
    settings, and that path has no backdrop pass. The glass card in `optical/material_gallery`
    has the same flaw.
 

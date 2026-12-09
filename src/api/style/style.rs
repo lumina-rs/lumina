@@ -1963,7 +1963,7 @@ impl Style {
     }
 
     /// Ramps the backdrop blur from sharp to the [`backdrop`](Self::backdrop)
-    /// radius across the element — `BlurRamp::vertical()` is the iOS-style
+    /// radius across the element — `BlurRamp::vertical()` creates a progressive
     /// scrim under a toolbar, sharp at its bottom edge and soft at its top.
     /// Has no effect without `backdrop`.
     pub const fn backdrop_ramp(mut self, ramp: BlurRamp) -> Self {

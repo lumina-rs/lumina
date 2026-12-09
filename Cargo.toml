@@ -611,8 +611,8 @@ name = "displacement_demo"
 path = "examples/effects/displacement_demo.rs"
 
 [[example]]
-name = "liquid_glass_demo"
-path = "examples/effects/liquid_glass_demo.rs"
+name = "refractive_glass_demo"
+path = "examples/effects/refractive_glass_demo.rs"
 
 [[example]]
 name = "per_edge_border_demo"

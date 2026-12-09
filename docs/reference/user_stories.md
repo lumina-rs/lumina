@@ -259,14 +259,14 @@ graph TD
 
 * **Codegen Tool:** A CLI tool that reads Figma JSON (via API) and generates Rust `structs` implementing the `Style` trait.
 * **Token Sync:** It automatically generates a `Theme` struct containing your color palette and typography settings.
-* **Benefit:** Keeps the "Liquid Glass" aesthetic consistent. If the designer changes the "Glass Blur" value in Figma, a quick `cargo run gen-styles` updates the app.
+* **Benefit:** Keeps the refractive glass aesthetic consistent. If the designer changes the "Glass Blur" value in Figma, a quick `cargo run gen-styles` updates the app.
 
 ####4. The "Physics Recorder"**The Pain:** Tuning spring animations (duration and bounce) is hard. It usually involves changing a number, compiling, watching the animation, and repeating.
 **The Lumina Solution:**
 
 * **Timeline Scrubber:** A built-in dev-tool that records the last 10 seconds of UI interaction.
 * **Replay:** You can scrub back and forth to see exactly how a "User Swipe" interacted with the "Scroll View." You can adjust the friction coefficient in real-time and replay the exact same interaction to feel the difference.
-* **Benefit:** Essential for Ravi (Embedded) and Marcus (Desktop) to get that "Premium Apple Feel."
+* **Benefit:** Essential for Ravi (Embedded) and Marcus (Desktop) to get polished, responsive materials on any platform.
 
 ####5. "Strict" vs. "Loose" View Building**The Pain:** Rust's type system can be verbose for simple UI trees.
 **The Lumina Solution:**

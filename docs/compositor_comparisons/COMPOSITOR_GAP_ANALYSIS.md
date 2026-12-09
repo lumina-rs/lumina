@@ -12,7 +12,7 @@ Based on comparative analysis against macOS Core Animation, Windows.UI.Compositi
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Backdrop blur (Gaussian/Kawase/DualFilter) | Complete | Three algorithms for quality/performance tradeoff |
-| Apple-style material presets | Complete | frosted_glass, vibrant_dark, ultra_thin, thick |
+| Translucent material presets | Complete | frosted_glass, vibrant_dark, ultra_thin, thick |
 | Quality presets | Complete | Performance, Balanced, Quality, Ultra |
 | Vibrancy (selective saturation boost) | Complete | Boosts muted colors more than saturated |
 | Noise dithering | Complete | Anti-banding for smooth gradients (blue noise) |

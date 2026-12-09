@@ -1,6 +1,5 @@
 //! Vibrant (backdrop-adaptive) text: it draws in its config's primary colour
-//! over a dark backdrop and its secondary over a light one, like Apple's
-//! vibrancy.
+//! over a dark backdrop and its secondary over a light one.
 //!
 //! Each scene is predicted from simpler renders in the same run: the backdrop
 //! drawn alone, and the text drawn plain, whose coverage the vibrant shader

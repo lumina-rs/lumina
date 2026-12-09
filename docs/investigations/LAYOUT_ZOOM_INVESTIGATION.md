@@ -274,7 +274,7 @@ impl TextStyle {
 
 ### 3. Touch Target Minimums
 
-Apple HIG: 44×44pt minimum touch target
+Standard touch target guideline: 44×44pt minimum
 At 3x zoom, a 44pt target becomes 132pt (good - easier to hit)
 
 But what about the *logical* touch target for accessibility?

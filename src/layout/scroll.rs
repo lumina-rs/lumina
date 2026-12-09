@@ -2,7 +2,7 @@
 //!
 //! [`Scroller`] is the engine-level state machine that turns scroll *input* (a
 //! [`ScrollEvent`], or a raw delta) into a scroll *offset*: momentum decay,
-//! velocity estimation, iOS-style rubber-band overscroll, and the bounce spring.
+//! velocity estimation, rubber-band overscroll, and the bounce spring.
 //! It sits between the winit translation that produces [`ScrollEvent`]s and the
 //! `ViewTree` offset application that consumes the result — the "how things move"
 //! middle of the scroll loop, alongside [`spring_step`](crate::math::spring_step)
@@ -51,19 +51,19 @@ pub enum OverscrollMode {
 }
 
 // =============================================================================
-// Scroll Physics Constants (Apple-derived)
+// Scroll Physics Constants
 // =============================================================================
 
-/// Apple's normal deceleration rate (per millisecond).
+/// Standard momentum deceleration rate (per millisecond).
 /// After 1 second: 0.998^1000 ≈ 0.135 (13.5% velocity remaining).
 pub const DECELERATION_NORMAL: f32 = 0.998;
 
-/// Apple's fast deceleration rate (per millisecond).
+/// Fast momentum deceleration rate (per millisecond).
 /// After 1 second: 0.99^1000 ≈ 0.000043 (essentially stopped).
 pub const DECELERATION_FAST: f32 = 0.99;
 
 /// Coefficient for rubber-band overscroll resistance during active input.
-/// From Apple's UIScrollView implementation.
+/// Standard rubber-band resistance coefficient.
 pub const RUBBER_BAND_COEFFICIENT: f32 = 0.55;
 
 /// The spring an animated scroll-to rides to its target.
@@ -222,7 +222,7 @@ impl AxisState {
         }
     }
 
-    /// Apple's rubber-band position formula.
+    /// Hyperbolic rubber-band overscroll position formula.
     ///
     /// Maps an overscroll distance to a displayed distance. The result is
     /// asymptotic to `viewport` — no matter how far you overscroll, the
@@ -285,7 +285,7 @@ impl AxisState {
     /// Records a scroll delta sample and applies it directly to position.
     ///
     /// When overscrolling (past bounds), behavior depends on `overscroll_mode`:
-    /// - **Bounce**: iOS-style rubber-band resistance
+    /// - **Bounce**: rubber-band overscroll resistance
     /// - **Clamp**: Hard stop at boundaries
     /// - **Glow**: Hard stop + tracks glow intensity for edge overlay
     ///
@@ -552,7 +552,7 @@ impl AxisState {
                         // so springing raw_offset gives depth-dependent return times
                         // (deeper overscroll = slower return). Springing the display
                         // offset directly gives the same snap-back at any depth,
-                        // matching Apple's UIScrollView.
+                        // matching standard momentum scroll behavior.
                         let display_target = self.offset.clamp(0.0, max_scroll);
                         (self.offset, self.velocity) = spring_step(
                             self.offset,
@@ -636,12 +636,12 @@ impl AxisState {
 // Scroller
 // =============================================================================
 
-/// Scroll physics state with velocity estimation and Apple-style momentum.
+/// Scroll physics state with velocity estimation and spring momentum.
 ///
 /// Turns scroll input into a scroll offset:
 /// - Deltas are applied directly to position
 /// - Velocity is estimated from the rate of incoming deltas
-/// - When input stops, momentum is simulated using Apple's deceleration constants
+/// - When input stops, momentum is simulated using exponential deceleration constants
 /// - Overscroll behavior depends on the mode (bounce, clamp, or glow)
 ///
 /// Supports both vertical and horizontal scrolling. The primary entry point is
@@ -1119,7 +1119,7 @@ impl Scroller {
     /// Scrolls to ensure an item is visible, optionally with smooth animation.
     ///
     /// When `animated` is true, the scroll uses spring physics for a smooth
-    /// transition (Apple-style). When false, the scroll is instant.
+    /// transition (spring-damped). When false, the scroll is instant.
     pub fn scroll_to_item_ex(
         &mut self,
         index: usize,

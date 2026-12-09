@@ -140,7 +140,7 @@ impl SurfaceEffect {
 ///
 /// ```ignore
 /// // Thick optical glass with convex lens displacement
-/// Material::liquid_glass_v2()
+/// Material::refractive_glass()
 ///     .displacement(DisplacementShape::ConvexLens, 0.15, 0.08, 1.5)
 ///     .corner_smoothing(0.6)
 ///
@@ -1968,7 +1968,7 @@ impl Material {
     /// # Example
     /// ```ignore
     /// // Squircle optical glass
-    /// Material::liquid_glass_v2()
+    /// Material::refractive_glass()
     ///     .corner_smoothing(0.6)
     ///
     /// // Full superellipse for softer look
@@ -2004,12 +2004,12 @@ impl Material {
     /// discontinuities that cause visible "pinch" patterns in the refraction.
     ///
     /// Use `.corner_smoothing(0.6)` for squircle corners, or use the
-    /// [`Material::liquid_glass_v2()`] preset which includes this automatically.
+    /// [`Material::refractive_glass()`] preset which includes this automatically.
     ///
     /// # Example
     /// ```ignore
     /// // Optical glass with convex lens (includes corner smoothing)
-    /// Material::liquid_glass_v2()
+    /// Material::refractive_glass()
     ///
     /// // Manual setup: strong center magnification, subtle edge refraction
     /// Material::new()
@@ -2119,7 +2119,7 @@ impl Material {
     /// instead of rigid tracking.
     ///
     /// Best for: Premium floating panels, modals, system UI.
-    pub fn liquid_glass_v2() -> Self {
+    pub fn refractive_glass() -> Self {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
@@ -2212,7 +2212,7 @@ impl Material {
     /// Use for special effects, hero elements, or playful UI.
     ///
     /// Best for: Featured cards, interactive elements, game UI
-    pub fn liquid_glass_lens() -> Self {
+    pub fn glass_lens() -> Self {
         use crate::compositor::BackdropConfig;
 
         let mut backdrop = BackdropConfig::default()
@@ -2238,7 +2238,7 @@ impl Material {
     /// Subtle optical glass for smaller UI elements.
     ///
     /// Even more minimal for buttons, chips, and compact controls.
-    pub fn liquid_glass_subtle() -> Self {
+    pub fn glass_subtle() -> Self {
         use crate::compositor::BackdropConfig;
         Self::new()
             .backdrop_blur(BackdropConfig::frosted_glass())
@@ -3744,8 +3744,8 @@ mod tests {
     }
 
     #[test]
-    fn liquid_glass_v2_composes_all_optical_features() {
-        let mat = Material::liquid_glass_v2();
+    fn refractive_glass_composes_all_optical_features() {
+        let mat = Material::refractive_glass();
         // One caustic outer shadow…
         assert_eq!(mat.shadows().len(), 1);
         assert!(!mat.shadows()[0].inset);

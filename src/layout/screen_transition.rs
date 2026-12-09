@@ -1,7 +1,7 @@
 //! Screen transitions: a transient cross-animation between two whole screens.
 //!
 //! A [`ScreenTransition`] animates from one full screen to another — the
-//! iOS-style push where the incoming screen slides in over the trailing edge
+//! Slide-over push where the incoming screen slides in over the trailing edge
 //! while the outgoing screen parallaxes out beneath it, and its time-reverse for
 //! pop. It is the primitive a navigation stack emits on a route change.
 //!
@@ -117,7 +117,7 @@ pub enum NavDirection {
 /// identity at progress `1`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScreenTransitionStyle {
-    /// iOS-style: the on-top screen slides along the trailing edge; the screen
+    /// Slide-over: the on-top screen slides along the trailing edge; the screen
     /// beneath parallaxes by `parallax` of the region width toward the leading
     /// edge and dims by `dim`.
     Slide {
@@ -151,7 +151,7 @@ impl Default for ScreenTransitionStyle {
 }
 
 impl ScreenTransitionStyle {
-    /// The default iOS-style slide: 30% parallax, 8% dim on the beneath screen.
+    /// The default slide-over transition: 30% parallax, 8% dim on the beneath screen.
     pub fn slide() -> Self {
         Self::Slide {
             parallax: 0.30,

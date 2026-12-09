@@ -130,7 +130,7 @@ use". Each needs a derivation, or a documented reason for the value.
 
 | ID | Limit | Where | Past it | Origin | Checked |
 |---|---|---|---|---|---|
-| L29 | backdrop regions: `DEFAULT_MAX_REGIONS` 8, `MAX_REGIONS_LIMIT` 16, and a literal 16 | `compositor/region_blur_pool.rs:32`, `:35`, `:160` | Regions past the budget lose their blur (warned once; tested by `over_budget_backdrop_regions_still_render_a_frame`). Each region costs a whole-scene slot, so the resource is texels. 16 is clamped silently, and the literal 16 in `round_capacity_to_bucket` would cap a raised limit. "Matches Apple's typical maximum." | `f4291dac` | agent |
+| L29 | backdrop regions: `DEFAULT_MAX_REGIONS` 8, `MAX_REGIONS_LIMIT` 16, and a literal 16 | `compositor/region_blur_pool.rs:32`, `:35`, `:160` | Regions past the budget lose their blur (warned once; tested by `over_budget_backdrop_regions_still_render_a_frame`). Each region costs a whole-scene slot, so the resource is texels. 16 is clamped silently, and the literal 16 in `round_capacity_to_bucket` would cap a raised limit. "Matches typical desktop UI maximum." | `f4291dac` | agent |
 | L30 | `MAX_PROGRESSIVE_LEVELS` 8 | `backend/pipelines/mip_pyramid.rs:29` | Caps progressive blur at σ ≈ 97 physical px, while the API allows σ 64 logical: 128 px at 2×, 192 at 3×. Past ~48 logical px at 2× the blur stops growing, silently. Its doc says it reaches `MAX_PROGRESSIVE_SIGMA` "at any scale a display uses", which is false past ~1.5×. | `2f0b9faa` | agent |
 | L31 | 24 polygon vertices | `api/shape.rs:43`; `backend/polygon_buffer.rs:54`; `sdf.wgsl:1169`; `material.wgsl:1099` | Custom polygons get `TooManyVertices` (tested); `regular_polygon` and `star` clamp silently (documented). "Covers most practical UI shapes." | `c90b93e8` | agent |
 | L32 | 3 ripple slots; `MAX_RIPPLES_PER_VIEW` 3 | `backend/materials.rs:670`, `:1910`; `ripple.rs:22`, `:138` | The oldest ripple is removed mid-animation: a visible snap at about four taps a second. The real bound is the three material slots, which the comment does not say. | `f866bf03` | agent |
@@ -207,7 +207,7 @@ Not one lapse but a handful of mechanisms, each seen several times:
 4. **Copy-paste.** The 512 and 512, the atlases' 300 and 300, the bucket constants twice, the
    uniform ring in five pipelines (L7, L11, L22, L23, L26, L27).
 5. **"Typical use" stands in for a derivation**, and nobody checks it: "99% of use cases",
-   "Apple's typical maximum", "typical modals", "well above any realistic pass count". Two stated
+   "typical desktop UI maximum", "typical modals", "well above any realistic pass count". Two stated
    reasons are simply false (L5's ten morphs, L30's "any scale"), and one is wrong arithmetic
    (L1). When a limit was hit, it was raised (L7, 16 → 64), which moves the cliff.
 6. **The overflow path is untested and invisible.** Overflow logs a warning that no harness

@@ -39,7 +39,7 @@ struct QuadMaterial {
     shadow_count: u32,
     _pad1a: u32, _pad1b: u32,
 
-    // Caustic shadows (Liquid Glass): outer shadows tint from the backdrop
+    // Caustic shadows (refractive glass): outer shadows tint from the backdrop
     // scene behind the shape, as if light focused through the glass.
     shadow_mode: u32,             // 0 = solid, 1 = caustic
     shadow_saturation_boost: f32, // 1.0 = neutral
@@ -104,17 +104,17 @@ struct QuadMaterial {
     lighting_strength: f32,   // how much mode affects highlights
     _pad_lighting_a: f32, _pad_lighting_b: f32,
 
-    // Corner smoothing for squircle geometry (Liquid Glass)
+    // Corner smoothing for squircle geometry (refractive glass)
     corner_smoothing: f32,    // 0.0=standard, 0.6=squircle, 1.0=superellipse
     _pad_corner_a: f32, _pad_corner_b: f32, _pad_corner_c: f32,
 
-    // UV Displacement (Liquid Glass lens effect)
+    // UV Displacement (refractive lens effect)
     displacement_shape: u32,          // 0=none, 1=convex_lens
     displacement_strength: f32,       // center magnification (0.0-1.0)
     displacement_ior: f32,            // index of refraction (1.0-3.0)
     displacement_edge_strength: f32,  // edge refraction (0.0 = use center)
     displacement_edge_band: vec4<f32>, // EdgeBand: x = width, y = pull (logical px)
-    // Glass fill & tint (Liquid Glass presets)
+    // Glass fill & tint (glass material presets)
     backdrop_glass_fill_color: vec4<f32>,  // blended over blur before processing
     backdrop_effect: vec4<f32>,            // x = effect strength (flags bit 6)
 
@@ -856,11 +856,11 @@ fn sdf_corner_cubic(uv: vec2<f32>) -> f32 {
 // p: point relative to rectangle center
 // b: half-size of rectangle
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = circular arc, 0.6 = Apple iOS .continuous, 1.0 = max smoothness.
+// smoothing: 0.0 = circular arc, 0.6 = continuous squircle, 1.0 = max smoothness.
 //
 // Uses Iñigo Quilez's cubic smooth-corner SDF (G2-continuous) with an edge
 // extension factor K(s) = 1 + 0.88·s that moves the tangent points further
-// along the edges as smoothing grows. K(0.6) = 1.528 matches Apple's
+// along the edges as smoothing grows. K(0.6) = 1.528 gives continuous G2+
 // empirical iOS squircle. This gives the "uses more edge length" behavior
 // that the plain Lp-norm superellipse lacks — that substitution kept the
 // tangent points fixed and compressed the curve inward, so higher smoothing
@@ -897,7 +897,7 @@ fn sd_rounded_box_smooth(
     }
 
     // Edge extension factor. K=1 at s=0+ places tangents at ±r (same as the
-    // circular case). K=1.528 at s=0.6 matches Apple iOS .continuous.
+    // circular case). K=1.528 at s=0.6 gives continuous G2+ squircle curvature.
     let edge_extension = 1.0 + smoothing * 0.88;
     let half_min = min(b.x, b.y);
     let R = min(radius * edge_extension, max(half_min, 1e-4));

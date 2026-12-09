@@ -281,7 +281,7 @@ Enums are self-documenting, prevent invalid states (can't set both `capture` and
 
 When designing types that represent configurations or feature sets, always ask:
 
-1. **"What does the reference implementation do?"** - Apple (CALayer, SwiftUI), CSS, or the dominant framework in the domain. If they use a flat structure, there's usually a reason.
+1. **"What do established standards do?"** - CSS, Core Animation, WinUI, Flutter, or the dominant framework in the domain. If they use a flat structure, there's usually a reason.
 
 2. **"What user workflows does this block?"** - If your structure prevents valid combinations, it's the wrong structure.
 
@@ -312,7 +312,7 @@ let glass_card = Material::new()
     .shadow(20.0, Color::BLACK);
 ```
 
-This matches Apple's CALayer, which has independent properties for backgroundColor, borderWidth, contents (texture), and backgroundFilters (blur) - all combinable.
+This matches modern compositor layers (such as CSS / Core Animation), which have independent properties for background color, border width, texture contents, and backdrop filters - all combinable.
 
 **Don't:**
 ```rust
@@ -423,7 +423,7 @@ Use this checklist when reviewing new or modified APIs:
 - [ ] Enums used instead of boolean flags where appropriate
 
 ### Structure Selection
-- [ ] Reference implementations examined (Apple, CSS, dominant frameworks)
+- [ ] Reference implementations examined (CSS, platform compositors, dominant frameworks)
 - [ ] No artificial mutual exclusivity blocking valid feature combinations
 - [ ] Enums only used for genuinely exclusive choices (algorithms, representations)
 - [ ] Flat structures used for orthogonal/composable features

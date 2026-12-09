@@ -72,7 +72,7 @@ pub struct CaretInfo {
     pub byte_offset: usize,
     /// Caret color. Alpha channel controls visibility — animate it
     /// with a spring or eased signal for smooth fade-in/fade-out
-    /// (e.g., Apple Spotlight-style pulse). No separate `visible`
+    /// (e.g., search-bar caret pulse). No separate `visible`
     /// bool; `color.a = 0.0` means invisible.
     pub color: Color,
     /// Caret width in logical pixels (default: 2.0).
@@ -83,7 +83,7 @@ pub struct CaretInfo {
     /// Extra logical pixels added above and below the line height.
     /// The caret's total height = line_height + 2 * height_padding.
     /// Use this to make the caret taller than the text glyphs
-    /// (e.g., 2.0 for Spotlight-style overshoot).
+    /// (e.g., 2.0 for caret-pulse overshoot).
     pub height_padding: f32,
 }
 

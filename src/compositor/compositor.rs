@@ -1673,7 +1673,7 @@ impl Compositor {
             .unwrap_or_default()
     }
 
-    /// Enables spring-damped cursor smoothing for Liquid Glass effects.
+    /// Enables spring-damped cursor smoothing for refractive glass effects.
     ///
     /// When enabled, the cursor position that reaches shaders (for
     /// [`LightingMode::Cursor`](crate::LightingMode::Cursor) highlights and
@@ -1686,7 +1686,7 @@ impl Compositor {
     ///
     /// # Example
     /// ```ignore
-    /// // Liquid Glass: gentle trailing highlight
+    /// // Refractive glass: gentle trailing highlight
     /// compositor.enable_cursor_smoothing(Transition::GENTLE);
     ///
     /// // Underdamped: highlight "sloshes" past the pointer

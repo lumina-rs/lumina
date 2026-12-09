@@ -1,10 +1,10 @@
 # G2/G3 Continuous Corners Implementation Plan
 
-> **Status:** Phase 1 + Phase 2 (Iquilez cubic) COMPLETE. The shader now uses Iñigo Quilez's cubic smooth-corner SDF with an Apple-style edge extension. Remaining phases (per-corner superellipse, Apple-exact Bézier) are deferred — not currently needed.
+> **Status:** Phase 1 + Phase 2 (Iquilez cubic) COMPLETE. The shader now uses Iñigo Quilez's cubic smooth-corner SDF with an continuous-curvature edge extension. Remaining phases (per-corner superellipse, cubic-Bézier Bézier) are deferred — not currently needed.
 
 ## Status
 
-**Phase 1 + Phase 2 Complete** - Iñigo Quilez cubic smooth-corner SDF with Apple-style edge extension.
+**Phase 1 + Phase 2 Complete** - Iñigo Quilez cubic smooth-corner SDF with continuous-curvature edge extension.
 
 ### Completed (2024-01)
 - ✅ Fixed `corner_smoothing` not being copied from BackdropConfig → Material
@@ -16,8 +16,8 @@
 - ✅ Replaced Lp-norm superellipse with Iñigo Quilez's cubic smooth-corner SDF
   (`sdf_corner_cubic` in `src/backend/shaders/sdf.wgsl`, mirrored in
   `src/math/sdf.rs` and `src/backend/shaders/material.wgsl`).
-- ✅ Added Apple-style edge extension factor `K(s) = 1 + 0.88·s`. At
-  `smoothing = 0.6` this gives `K = 1.528`, matching Apple's empirical iOS
+- ✅ Added continuous-curvature edge extension factor `K(s) = 1 + 0.88·s`. At
+  `smoothing = 0.6` this gives `K = 1.528`, matching platform empirical iOS
   `.continuous` squircle. The Lp substitution kept tangent points fixed at
   radius `r`, so higher smoothing just pulled the curve *inward* and made
   corners look sharper — visual corner depth dropped from `0.414·r` at `s=0`
@@ -36,7 +36,7 @@
 
 ## Problem Statement
 
-The current Liquid Glass lens effect exhibits diagonal "pinch" artifacts near corners. These artifacts occur because:
+The current Refractive Glass lens effect exhibits diagonal "pinch" artifacts near corners. These artifacts occur because:
 
 1. **Standard rounded rectangles are NOT G2 continuous** - they have instantaneous curvature jumps at the junction between straight edges (curvature=0) and circular arcs (curvature=1/r)
 
@@ -59,14 +59,14 @@ A superellipse `|x/a|^n + |y/b|^n = 1` is C∞ (infinitely differentiable), prov
 
 ## Research Summary
 
-### Apple's Approach
+### platform Approach
 - Uses **empirically-tuned Bézier control points**, not a mathematical formula
 - Constants like `1.52866483 × cornerRadius` reverse-engineered from `UIBezierPath`
 - Source: [Liam Rosenfeld's Apple Icon Quest](https://liamrosenfeld.com/posts/apple_icon_quest/)
 
 ### Superellipse Approximation
 - Formula: `n(s) = 2 + 8s²` where s is smoothing (0-1)
-- At s=0.6: n ≈ 5 (quintic superellipse = iOS style)
+- At s=0.6: n ≈ 5 (quintic superellipse = continuous squircle)
 - Source: [Grida Superellipse Reference](https://grida.co/docs/math/superellipse)
 
 ### Figma's Approach
@@ -94,7 +94,7 @@ Replace the blend approach with a pure superellipse SDF when smoothing > 0.
 **Cons:**
 - Superellipse shape differs from standard rounded rect
 - At n=5, corners are "softer" than circular arcs
-- May not match Apple's exact Bézier curves
+- May not match exact cubic Bézier curves
 
 **Implementation:**
 
@@ -149,9 +149,9 @@ fn corner_cosine(p: vec2<f32>, r: f32) -> f32 {
 - May need per-corner adaptation
 - Less well-known than superellipse
 
-### Option 3: Bézier-Based SDF (Apple-Exact)
+### Option 3: Bézier-Based SDF (Cubic-Bézier)
 
-Implement SDF evaluation for cubic Bézier curves using Apple's exact control points.
+Implement SDF evaluation for cubic Bézier curves using cubic Bézier control points.
 
 **Control points (relative to corner radius r):**
 ```
@@ -222,7 +222,7 @@ fn compute_normal_from_height(p: vec2<f32>, ...) -> vec3<f32> {
    (cubic `c(t) = (t³ − 3t² + 2) / 3`, bisection-refined closest-point distance)
 2. ✅ Chose cubic over cosine — cubic avoids transcendentals in the bisection
    inner loop and produces cleaner gradients for `sdf_to_normal`
-3. ✅ Paired with Apple-style edge extension `K(s) = 1 + 0.88·s` so `s = 0.6`
+3. ✅ Paired with continuous-curvature edge extension `K(s) = 1 + 0.88·s` so `s = 0.6`
    matches iOS `.continuous`
 
 ### Phase 3: Per-Corner Superellipse (Medium-term)
@@ -233,13 +233,13 @@ fn compute_normal_from_height(p: vec2<f32>, ...) -> vec3<f32> {
 
 3. Allow different smoothing per corner (advanced API)
 
-### Phase 4: Apple-Exact Bézier (Long-term, Optional)
+### Phase 4: Cubic-Bézier Bézier (Long-term, Optional)
 
 1. Implement cubic Bézier SDF evaluation
 
-2. Use Apple's exact control points
+2. Use cubic Bézier control points
 
-3. Offer as `CornerStyle::AppleExact` for users who need pixel-perfect match
+3. Offer as `CornerStyle::BezierExact` for users who need pixel-perfect match
 
 ## Testing Strategy
 
@@ -272,7 +272,7 @@ fn compute_normal_from_height(p: vec2<f32>, ...) -> vec3<f32> {
 pub enum CornerStyle {
     /// Standard rounded corners (circular arcs, G1 continuous)
     Circular,
-    /// iOS-style squircle (superellipse n≈5, G2+ continuous)
+    /// continuous-curvature squircle (superellipse n≈5, G2+ continuous)
     /// Eliminates diagonal artifacts in lens effects
     Squircle,
     /// Custom superellipse with explicit exponent
@@ -293,7 +293,7 @@ let quad = Quad::new()
 
 ## References
 
-- [Apple Icon Shape Quest](https://liamrosenfeld.com/posts/apple_icon_quest/)
+- [Squircle Icon Shape Geometry](https://liamrosenfeld.com/posts/apple_icon_quest/)
 - [Grida Superellipse Math](https://grida.co/docs/math/superellipse)
 - [Figma: Desperately Seeking Squircles](https://www.figma.com/blog/desperately-seeking-squircles/)
 - [Iquilez: Rounded Boxes](https://iquilezles.org/articles/roundedboxes/)

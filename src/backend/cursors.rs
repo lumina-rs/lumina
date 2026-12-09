@@ -168,7 +168,7 @@ impl CursorPosition {
 /// Spring-damped smoothing over the raw cursor position.
 ///
 /// Cursor-driven lighting (`LightingMode::Cursor`) normally tracks the pointer
-/// rigidly. For Liquid Glass surfaces the highlight should trail the pointer
+/// rigidly. For refractive glass surfaces the highlight should trail the pointer
 /// slightly, reading as fluid mass and surface tension. `SmoothedCursor` runs
 /// the raw position through a spring once per frame; every
 /// render pass in that frame sees the same smoothed position.

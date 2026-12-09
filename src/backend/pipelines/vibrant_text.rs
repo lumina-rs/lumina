@@ -1,7 +1,7 @@
 //! Vibrant text pipeline for backdrop-aware text rendering.
 //!
 //! This pipeline renders text that adapts its color based on the
-//! luminance of the backdrop behind it, similar to Apple's vibrancy
+//! luminance of the backdrop behind it for automatic contrast adaptation
 //! text effects.
 //!
 //! # Features

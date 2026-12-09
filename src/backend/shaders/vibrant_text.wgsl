@@ -1,7 +1,7 @@
 // Vibrant Text Shader
 //
 // Renders text that adapts to the backdrop behind it, similar to
-// Apple's vibrancy text effects. The text color and appearance
+// Backdrop-adaptive vibrancy text effects. The text color and appearance
 // adjust based on the luminance of the background.
 //
 // Features:
@@ -9,7 +9,7 @@
 // - Luminance-based color adaptation
 // - Optional secondary color for high-contrast readability
 //
-// Reference: Apple Human Interface Guidelines - Vibrancy
+// Reference: Luminance-adaptive text contrast over translucent backdrops
 
 struct VibrantTextUniforms {
     // Viewport size for coordinate transformation

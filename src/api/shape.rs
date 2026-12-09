@@ -18,7 +18,7 @@
 //!     .shape(Shape::Ellipse)
 //!     .size(48.0, 48.0);
 //!
-//! // macOS-style tooltip with pointer
+//! // Tooltip callout with pointer
 //! let (w, h) = (200.0, 100.0);
 //! Style::new()
 //!     .shape(CalloutConfig::new(Edge::Bottom).build(w, h))

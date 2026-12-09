@@ -1,4 +1,4 @@
-//! Material composite pipeline for Apple-style backdrop effects.
+//! Material composite pipeline for translucent backdrop effects.
 //!
 //! This pipeline handles the final composite pass with material properties:
 //! - Vibrancy: Selective saturation boost (muted colors boosted more)
@@ -72,12 +72,12 @@ pub struct MaterialUniforms {
     /// Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left].
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
-    /// Corner smoothing for squircle geometry (Liquid Glass):
+    /// Corner smoothing for squircle geometry (refractive glass):
     /// x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
     /// y: displacement_edge_strength (0.0 = use center strength for both)
     /// z, w: reserved/padding
     pub corner_smoothing: [f32; 4],
-    /// UV Displacement (Liquid Glass lens effect):
+    /// UV Displacement (refractive lens effect):
     /// x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     /// y: displacement_strength (0.0-1.0)
     /// z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
@@ -258,7 +258,7 @@ impl MaterialUniforms {
         self
     }
 
-    /// Sets the UV displacement parameters for Liquid Glass lens effect.
+    /// Sets the UV displacement parameters for refractive lens effects.
     ///
     /// # Arguments
     ///

@@ -323,7 +323,7 @@ Each phase compiles and passes on its own; each is one PR.
   and it fails on a stale entry as well as a missing one. Three files are
   listed, all specimens: `scalable_text_demo` (the sample's size is what
   animates), `vibrant_view_demo` (graded sizes over two backdrops) and
-  `liquid_glass_demo` (pangrams sized for the lens). No glyph-geometry
+  `refractive_glass_demo` (pangrams sized for the lens). No glyph-geometry
   case remained once the kiosk was converted.
 - The examples' `font_size` literals, which Phase 3 listed and left in
   place, are tiers now (17 files, 89 sites): page title `Title`, page lead

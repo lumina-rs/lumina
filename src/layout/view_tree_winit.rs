@@ -878,7 +878,7 @@ impl ViewTree {
     ///
     /// While the scroller consumes, the pan's origin tracks the finger, so the
     /// scrolled distance never counts toward its threshold. The move the
-    /// scroller declines is the first the pan measures: an iOS-style sheet
+    /// scroller declines is the first the pan measures: a pull-to-dismiss sheet
     /// picks up the drag exactly where the list stopped, in one continuous
     /// gesture, and starts moving only once the finger travels the pan's
     /// threshold *past* that point. Reversing back into content the scroller

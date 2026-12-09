@@ -39,7 +39,7 @@ This is the most significant differentiator. It determines application size, sta
     *   **Result:** Infinite resolution. You can zoom in indefinitely without pixelation. Shadows, borders, and corners are calculated mathematically per pixel.
 *   **Physics:** **Decoupled 240Hz Loop.** Lumina runs UI logic/physics at a fixed 240Hz, regardless of the monitor's refresh rate. It interpolates the state for the render pass. This ensures consistent physics behavior on everything from a 60Hz laptop to a 144Hz gaming monitor.
 
-## 4. Visual Aesthetics & "Liquid Glass"
+## 4. Visual Aesthetics & Refractive Glass
 
 ### Flutter
 *   **Standard:** Supports standard rounded corners (circular arcs) and Gaussian blurs.

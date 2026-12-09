@@ -109,6 +109,6 @@ Fix: call `device.poll(wgpu::PollType::Poll)` in `GpuTimestamps::begin_frame()` 
 
 ```bash
 cargo test --features "profiler,text,testing" --lib
-cargo run --release --features "profiler,text" --example liquid_glass_demo
+cargo run --release --features "profiler,text" --example refractive_glass_demo
 # Press P — should show "CPU X.Xms  GPU X.Xms" with no flickering
 ```

@@ -59,10 +59,10 @@ sit there; 107 of the 196 animation frames are bit-identical.
 | `backdrop/multiple_regions` | 9865 | 8.221 | 853 | 0 | 32 | 0.46 | 2377 | mean |
 | `backdrop/single_region` | 5181 | 4.317 | 77 | 0 | 17 | 0.35 | 1822 | mean |
 | `backdrop/with_foreground` | 4849 | 4.041 | 11 | 0 | 11 | 0.38 | 91 | mean |
-| `backdrop/liquid_glass_v2_static` | 3193 | 2.661 | 0 | 0 | 5 | 0.36 | 2257 | pixels |
+| `backdrop/refractive_glass_static` | 3193 | 2.661 | 0 | 0 | 5 | 0.36 | 2257 | pixels |
 | `backdrop/vibrant_dark` | 2821 | 2.351 | 37 | 0 | 15 | 0.36 | 348 | mean |
 | `bloom/text_over_glow` | 341 | 2.081 | 258 | 49 | 78 | 0.31 | 109 | pixels |
-| `backdrop/liquid_glass_no_displacement` | 416 | 0.347 | 0 | 0 | 3 | 0.10 | 97 | pixels |
+| `backdrop/refractive_glass_no_displacement` | 416 | 0.347 | 0 | 0 | 3 | 0.10 | 97 | pixels |
 | `premultiplied_blur/premult_vs_straight` | 232 | 0.295 | 148 | 0 | 13 | 0.01 | 4 | pixels |
 | `interactive/outline_over_glass` | 105 | 0.263 | 0 | 0 | 4 | 0.41 | 78 | pixels |
 | `gel/gel_button` | 24 | 0.046 | 0 | 0 | 5 | 0.13 | 1 | pixels |
@@ -106,7 +106,7 @@ sit there; 107 of the 196 animation frames are bit-identical.
 - **Everything else** moves no pixel by more than 7 levels, and at most 40 pixels past 2, each
   patch one to seven pixels across: scattered edge pixels.
 - **Under the 1% budget**, six of the eight goldens past it are judged by mean error and pass.
-  Two fail. `backdrop/liquid_glass_v2_static` (2.66%, max 5 levels, one 2,257-pixel patch, mean
+  Two fail. `backdrop/refractive_glass_static` (2.66%, max 5 levels, one 2,257-pixel patch, mean
   0.36) behaves exactly like blur drift but is judged by pixel count. `bloom/text_over_glow` moves
   49 pixels by more than 32 levels and one by 78, past anything else here; its baseline is
   already known to be stale (it renders only with `hdr`), so this run cannot separate staleness
@@ -123,7 +123,7 @@ corner, by up to 255 levels — roughly 55 pixels for one element, 0.05% of a 40
 On these two GPUs, a criterion of the shape the data suggests separates the two: goldens that
 blur judged by mean error as now, the rest by their largest move — no pixel past 8 levels —
 rather than a pixel count. Every golden here passes it except `bloom/text_over_glow`, provided two
-blur goldens judged by pixel count today, `liquid_glass_v2_static` and `premult_vs_straight`
+blur goldens judged by pixel count today, `refractive_glass_static` and `premult_vs_straight`
 (148 pixels at up to 13 levels, mean 0.01), move to the mean criterion. A single defective pixel
 past 8 levels fails it.
 

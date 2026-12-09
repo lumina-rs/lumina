@@ -2,7 +2,7 @@
 //!
 //! Showcases Lumina's UV displacement effects for optical distortion:
 //!
-//! - **ConvexLens**: Center magnifies, edges compress (Liquid Glass)
+//! - **ConvexLens**: Center magnifies, edges compress (refractive lens)
 //! - **ConcaveLens**: Center shrinks, edges expand (fisheye)
 //! - **Ripple**: Animated concentric waves (water surface)
 //! - **HeatHaze**: Animated noise shimmer (heat distortion)
@@ -340,7 +340,7 @@ impl App {
             backdrop_config.displacement_shape = config.shape as u32;
             backdrop_config.displacement_strength = config.strength;
             backdrop_config.displacement_ior = config.ior;
-            // Use iOS-style squircle corners (0.6) for lens effects
+            // Use continuous-curvature squircle corners (0.6) for lens effects
             // This provides G2+ continuous curvature, eliminating diagonal artifacts
             if config.shape == DisplacementShape::ConvexLens
                 || config.shape == DisplacementShape::ConcaveLens

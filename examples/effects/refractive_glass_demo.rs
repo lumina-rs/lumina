@@ -1,12 +1,12 @@
-//! Liquid Glass Interactive Demo
+//! Refractive Glass Interactive Demo
 //!
-//! Interactive demo for testing and verifying liquid glass lens effects.
+//! Interactive demo for testing and verifying refractive glass lens effects.
 //! Drag the glass shape around to observe distortion behavior in real-time.
 //!
 //! Controls:
 //! - **Mouse drag**: Move the glass shape
 //! - **1**: Circle
-//! - **2**: Squircle (iOS-style)
+//! - **2**: Squircle (continuous curvature)
 //! - **3**: Horizontal squircle (3:1 ratio)
 //! - **4**: Pentagon
 //! - **5**: Vertical capsule (thick line with rounded ends)
@@ -108,7 +108,7 @@ impl Preset {
     }
 }
 
-struct LiquidGlassApp {
+struct RefractiveGlassApp {
     // Glass shape state
     glass_shape: GlassShape,
     glass_variant: Preset,
@@ -134,7 +134,7 @@ struct LiquidGlassApp {
     current_fps: f32,
 }
 
-impl LiquidGlassApp {
+impl RefractiveGlassApp {
     fn new() -> Self {
         Self {
             glass_shape: GlassShape::Squircle,
@@ -241,7 +241,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
         .map(|(text, size, color)| View::new().text(*text).font_size(*size).text_color(*color))
         .collect();
 
-    // Root with white background (matches Apple's LiquidGlassPlayground)
+    // Root with white background for optical contrast testing
     let root = View::new()
         .with_style(|mut s| {
             s.width = Dimension::Px(width);
@@ -265,7 +265,7 @@ fn create_background_view_tree(width: f32, height: f32) -> ViewTree {
 // Application
 // ============================================================================
 
-impl App for LiquidGlassApp {
+impl App for RefractiveGlassApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         // Build background tree
         self.rebuild_background_tree(renderer);
@@ -275,7 +275,7 @@ impl App for LiquidGlassApp {
         let (gw, gh) = self.glass_shape.size();
         self.glass_pos = ((w - gw) / 2.0, (h - gh) / 2.0);
 
-        println!("Liquid Glass Interactive Demo");
+        println!("Refractive Glass Interactive Demo");
         println!("==============================");
         println!();
         println!("Drag the glass shape over text to see distortion.");
@@ -545,7 +545,7 @@ impl App for LiquidGlassApp {
             frame
                 .renderer
                 .text(&format!(
-                    "Liquid Glass Demo — {} variant",
+                    "Refractive Glass Demo — {} variant",
                     self.glass_variant.name()
                 ))
                 .at(15.0, 15.0)
@@ -604,8 +604,8 @@ impl App for LiquidGlassApp {
 fn main() {
     tracing_subscriber::fmt::init();
 
-    AppLoop::new("Lumina - Liquid Glass Demo")
+    AppLoop::new("Lumina - Refractive Glass Demo")
         .size(WINDOW_WIDTH, WINDOW_HEIGHT)
-        .run(LiquidGlassApp::new())
+        .run(RefractiveGlassApp::new())
         .expect("event loop failed");
 }

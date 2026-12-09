@@ -276,7 +276,7 @@ impl CompositorBuilder {
     /// # Limits
     ///
     /// Clamped to `1..=`[`MAX_REGIONS_LIMIT`](crate::compositor::MAX_REGIONS_LIMIT) (16).
-    /// Default: 8 (matches Apple's typical maximum).
+    /// Default: 8 (covers a typical desktop screen of simultaneous blur surfaces).
     ///
     /// # Memory Usage
     ///

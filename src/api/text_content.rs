@@ -271,7 +271,7 @@ impl TextOutline {
 ///
 /// Vibrant text picks its color per pixel from the luminance of whatever is
 /// behind it — light on dark, dark on light — so one label stays readable
-/// across a photo, a gradient, or a glass panel, like Apple's vibrancy
+/// across a photo, a gradient, or a glass panel with adaptive vibrancy
 /// effects. The adaptation happens on the GPU every frame from the live
 /// backdrop; nothing needs re-layout when the content behind the text
 /// moves.
@@ -1201,7 +1201,7 @@ pub struct TextContent {
     pub outline: Option<TextOutline>,
     /// Optional backdrop-adaptive coloring; overrides `color` per pixel.
     pub vibrant: Option<VibrantTextConfig>,
-    /// Font family name (e.g. "SF Pro", "Segoe UI", "Inter").
+    /// Font family name (e.g. "Inter", "Segoe UI", "DejaVu Sans").
     ///
     /// When `None`, the system default font is used. The font name is passed
     /// to cosmic-text's fontdb which handles fallback if the font is not found.
@@ -1286,7 +1286,7 @@ pub struct CaretInfo {
     pub byte_offset: usize,
     /// Caret color. Alpha channel controls visibility — animate it
     /// with a spring or eased signal for smooth fade-in/fade-out
-    /// (e.g., Apple Spotlight-style pulse). No separate `visible`
+    /// (e.g., a search-bar caret pulse). No separate `visible`
     /// bool; `color.a = 0.0` means invisible.
     pub color: Color,
     /// Caret width in logical pixels (default: 2.0).
@@ -2193,13 +2193,13 @@ mod tests {
         let content = TextContent::new("Styled")
             .font_size(18.0)
             .color(Color::WHITE)
-            .font_family("SF Pro")
+            .font_family("Inter")
             .centered();
 
         assert_eq!(content.text, "Styled");
         assert_eq!(content.font_size, 18.0);
         assert_eq!(content.color, Some(Color::WHITE));
-        assert_eq!(content.font_family, Some("SF Pro".to_string()));
+        assert_eq!(content.font_family, Some("Inter".to_string()));
         assert_eq!(content.align, TextAlign::Center);
     }
 

@@ -244,7 +244,7 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         // =====================================================================
         MaterialDef::glass(
             "Frosted Glass",
-            "Classic Apple-style translucent blur with vibrancy",
+            "Classic translucent blur with adaptive vibrancy",
             BackdropConfig::frosted_glass(),
         ),
         MaterialDef::glass(

@@ -46,7 +46,7 @@ Build on it and rendering stops being your problem. You build your application.
 
 ## Features
 
-### Visual Quality That Matches macOS
+### Compositor-Level Visual Effects
 
 - **Real-time background blur** with multi-pass Gaussian
 - **High-quality soft shadows** using a 32-tap Vogel Disk blur for smooth, Gaussian-like falloff
@@ -66,17 +66,17 @@ Lumina targets Linux/Vulkan as its *primary* platform:
 
 ### Consistent Visual Effects Everywhere
 
-macOS has beautiful materials—frosted glass, vibrancy, layered translucency that adapts to content. Why don't Windows and Linux have the same thing?
+Frosted glass, adaptive vibrancy, and layered translucency are standard in modern OS compositors, yet cross-platform desktop apps rarely get them consistently.
 
 It's not patents. The techniques are well-understood. It's not capability—modern GPUs can handle it easily. The challenge is structural:
 
-**Apple controls everything.** Hardware, OS, compositor, frameworks, and most apps. When they shipped vibrancy in 2014, they could mandate Metal-capable GPUs, optimize for specific hardware, and update every first-party app simultaneously. They treat visual polish as a product differentiator worth significant GPU budget.
+**Tightly integrated platforms** control hardware, OS, compositor, and UI frameworks together, so first-party apps can rely on system backdrop services out of the box.
 
-**Windows has improved** (Acrylic, Mica), but APIs have changed across Vista → 7 → 10 → 11. Apps need version-specific code paths, so many just don't bother.
+**Windows** offers Acrylic and Mica, but the APIs have evolved across releases, so apps often need version-specific code paths.
 
-**Linux has no standard.** Wayland deliberately doesn't specify visual effects. KWin, Mutter, Sway, and every wlroots-based compositor each do their own thing—or nothing at all. There's no `NSVisualEffectView` equivalent that "just works" across the ecosystem.
+**Linux** has no single standard: Wayland deliberately leaves visual effects up to individual compositors—KWin, Mutter, Sway, and wlroots compositors each handle blur differently or not at all.
 
-This isn't anyone's fault. It's the natural result of open, decentralized systems optimizing for different goals: compatibility, flexibility, battery life, running on everything from Raspberry Pis to supercomputers.
+This isn't anyone's fault. It's the natural result of open, decentralized systems optimizing for different goals: compatibility, flexibility, battery life, and wide hardware support.
 
 **But it doesn't have to stay this way.**
 
@@ -205,7 +205,7 @@ fn main() {
 ### Backdrop Blur Effect Example
 
 ```rust
-// macOS-style frosted panel with backdrop blur
+// Frosted panel with backdrop blur
 let frosted_panel = View::new()
     .style(
         Style::new()

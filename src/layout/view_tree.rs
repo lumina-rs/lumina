@@ -2411,7 +2411,7 @@ impl ViewTree {
     ///
     /// The `force_rtt` flag is set automatically when `set_transform()` is
     /// called with a transform that needs RTT. This locks the rendering mode
-    /// for the entire animation, matching Apple/browser behavior.
+    /// for the entire animation, matching standard compositor/browser behavior.
     pub fn needs_rtt(&self) -> bool {
         self.render_transform
             .as_ref()

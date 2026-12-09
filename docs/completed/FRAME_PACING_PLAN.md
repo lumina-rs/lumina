@@ -306,7 +306,7 @@ extinct, not endangered:
 
 1. Migrate all Poll-based examples to `AppLoop` (audit list: materials
    showcase/comparison/gallery, optical_materials, high_refresh, state
-   demos, hdr, liquid_glass, ripple, breakout, desktop_compositor, text
+   demos, hdr, refractive_glass, ripple, breakout, desktop_compositor, text
    demos, …). Examples whose point is showing manual Compositor integration
    (`desktop_compositor`, foreign-texture) may keep hand-rolled loops but
    gain `FramePacer` + occlusion handling directly — the primitive is the

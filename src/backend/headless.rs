@@ -260,7 +260,7 @@ impl HeadlessConfig {
     /// Enables vibrant (backdrop-adaptive) text rendering.
     ///
     /// This also enables the standard text API. Vibrant text adapts its color
-    /// based on the background luminance, similar to Apple's vibrancy effects.
+    /// based on the background luminance for adaptive contrast.
     pub fn with_vibrant_text(mut self) -> Self {
         self.with_text = true;
         self.with_vibrant_text = true;

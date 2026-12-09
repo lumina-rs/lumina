@@ -124,7 +124,7 @@ impl ButtonSettings {
     fn displacement_name(&self) -> &'static str {
         match self.displacement_shape {
             DisplacementShape::None => "None",
-            DisplacementShape::ConvexLens => "ConvexLens (Liquid Glass)",
+            DisplacementShape::ConvexLens => "ConvexLens (Refractive Glass)",
             DisplacementShape::ConcaveLens => "ConcaveLens (Fisheye)",
             DisplacementShape::Ripple => "Ripple (Animated)",
             DisplacementShape::HeatHaze => "HeatHaze (Animated)",
@@ -757,7 +757,7 @@ impl App for SquircleApp {
         println!("==========================================\n");
         println!("A showcase of squircle geometry with:");
         println!("  - Corner smoothing (standard to superellipse)");
-        println!("  - UV displacement effects (Liquid Glass)");
+        println!("  - UV displacement effects (refractive glass)");
         println!("  - Backdrop blur with vibrancy");
         println!("  - Dynamic specular lighting\n");
 

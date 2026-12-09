@@ -98,7 +98,7 @@ This work composes with — and corrects — material already in `docs/implement
 | Subtree → offscreen texture | ✅ exists | `render_quads_and_text_to_texture` (`compositor.rs:7725`), `ViewTreeTargetPool` |
 | Stable per-view identity + dirty tracking | ✅ exists | scene cache auto-keys; `DamageTracker` (`engine/damage.rs:226`) |
 | **Drop/box shadow** | ⚠️ **one, baked, approximate** | single `shadow_softness/color/offset` on `QuadMaterial` (`materials.rs:230–240`); quad **expanded** in VS by `softness+|offset|` (`sdf.wgsl:349`); painted as `1 - smoothstep(-softness, softness*0.5, d)` (`sdf.wgsl:1692`) — a linear ramp, **not** a Gaussian; no spread; no stacking |
-| `inset` material effect | ⚠️ **wrong tool** | `calculate_inset` (`sdf.wgsl:1337`) is a **directional light bevel** (depends on light dir) for Liquid Glass — *not* a CSS offset+blur+spread inset shadow |
+| `inset` material effect | ⚠️ **wrong tool** | `calculate_inset` (`sdf.wgsl:1337`) is a **directional light bevel** (depends on light dir) for Refractive Glass — *not* a CSS offset+blur+spread inset shadow |
 | **Content blur** (`filter: blur`) | ❌ **missing** | only *backdrop* blur exists; all three blur pipelines read the accumulated scene behind an element, never a layer's own output |
 | **Stacked / inset / spread shadows** | ❌ **missing** | material carries one shadow, outer-only, no spread |
 

@@ -1,7 +1,7 @@
 //! Visual Vibrancy Engine Demo
 //!
 //! Comprehensive showcase of Lumina's Phase 14 material system featuring:
-//! - Apple-style frosted glass, vibrant dark, ultra-thin, and thick materials
+//! - Translucent frosted glass, vibrant dark, ultra-thin, and thick materials
 //! - Three blur algorithms: Gaussian (quality), Kawase (balanced), DualFilter (fast)
 //! - Vibrancy, brightness, and noise adjustments
 //! - Linear color space blending (no dark halos)
@@ -454,7 +454,7 @@ impl App for VibrancyApp {
         println!("   Lumina Visual Vibrancy Demo");
         println!("========================================\n");
         println!("Showcasing Phase 14 Material System:\n");
-        println!("  - Apple-style materials (frosted glass, vibrant dark, ultra thin, thick)");
+        println!("  - Translucent materials (frosted glass, vibrant dark, ultra thin, thick)");
         println!("  - Three blur algorithms with different performance profiles");
         println!("  - Vibrancy: selective saturation boost for muted colors");
         println!("  - Linear color space blending (no dark halos)");

@@ -238,8 +238,8 @@ impl CubicBezier {
     /// Material Design accelerate easing.
     pub const MATERIAL_ACCELERATE: Self = Self::new(0.4, 0.0, 1.0, 1.0);
 
-    /// Apple iOS spring-like curve.
-    pub const APPLE_EASE: Self = Self::new(0.25, 0.1, 0.25, 1.0);
+    /// Smooth ease curve (same control points as standard `EASE`).
+    pub const SMOOTH_EASE: Self = Self::new(0.25, 0.1, 0.25, 1.0);
 
     /// Creates a new cubic bezier curve.
     ///

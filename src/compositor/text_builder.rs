@@ -272,7 +272,7 @@ impl<'c> TextBuilder<'c> {
     /// Enables vibrant (backdrop-adaptive) text rendering with custom configuration.
     ///
     /// Vibrant text automatically adjusts its color based on the luminance
-    /// of the backdrop behind it, similar to Apple's vibrancy effects.
+    /// of the backdrop behind it for legible contrast over translucent surfaces.
     ///
     /// # Arguments
     /// * `config` - The vibrant text configuration
@@ -302,7 +302,7 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
-    /// Enables vibrant text rendering with Apple-like default settings.
+    /// Enables vibrant text rendering with standard adaptive defaults.
     ///
     /// This is a convenience method that applies sensible defaults:
     /// - White text on dark backgrounds
@@ -316,7 +316,7 @@ impl<'c> TextBuilder<'c> {
     /// compositor.text("Menu Item")
     ///     .at(100.0, 50.0)
     ///     .size(14.0)
-    ///     .vibrant_auto()  // Apple-like defaults
+    ///     .vibrant_auto()  // Adaptive vibrancy defaults
     ///     .queue();
     /// ```
     #[inline]

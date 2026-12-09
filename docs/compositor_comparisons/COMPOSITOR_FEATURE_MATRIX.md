@@ -41,7 +41,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 | **Filters** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Blur complete; saturation/brightness/contrast planned |
 | **3D transforms** | :x: | :white_check_mark: | :white_check_mark: | Perspective, rotation, sublayerTransform |
 | **Reflections** | :x: | :white_check_mark: | :large_orange_diamond: | Mirror effects |
-| **Vibrancy/Materials** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Apple-style frosted glass, vibrant dark, ultra-thin, thick presets |
+| **Vibrancy/Materials** | :white_check_mark: | :white_check_mark: | :white_check_mark: | Frosted glass, vibrant dark, ultra-thin, thick presets |
 | **HDR content** | :large_orange_diamond: | :white_check_mark: | :white_check_mark: | Color type supports wide gamut, rendering pipeline needs work |
 | **SDF distortion** | :white_check_mark: | :x: | :x: | Unique to Lumina - wobbly/hand-painted edges |
 | **Texture overlays** | :white_check_mark: | :large_orange_diamond: | :large_orange_diamond: | Grunge/material textures |
@@ -54,7 +54,7 @@ Comprehensive comparison of Lumina's compositor capabilities against industry-st
 - **Distortion effects**: Built-in wobbly/hand-painted edge effects (unique feature)
 - **Texture overlays**: First-class grunge/material texture blending
 - **Three blur algorithms**: Gaussian (quality), Kawase (balanced), DualFilter (fast)
-- **Material presets**: Apple-style frosted glass, vibrant dark, ultra-thin, thick
+- **Material presets**: Frosted glass, vibrant dark, ultra-thin, thick
 - **Linear color space**: Proper blending without dark halos
 - **Noise dithering**: Anti-banding for smooth gradients
 
@@ -362,7 +362,7 @@ Deploy-target rows surveyed 2026-07-20. What each cell means:
 
 ### Lumina Differentiators
 1. **Backdrop blur**: No other Rust UI framework has this
-2. **Vibrancy/Materials**: Apple-style material effects (unique in Rust ecosystem)
+2. **Vibrancy/Materials**: Translucent material effects (unique in Rust ecosystem)
 3. **Per-region blur**: Up to 16 simultaneous blur regions with rounded corners
 4. **240Hz physics**: Decoupled simulation with interpolation
 5. **SDF effects**: Resolution-independent rendering with stylized effects
@@ -436,7 +436,7 @@ cosmic-text/COLRv1 plans.
 ### Lumina Strengths
 1. Modern SDF-based rendering with analytical shadows
 2. **Backdrop blur with vibrancy** (unique among Rust frameworks)
-3. **Apple-style material presets** (frosted glass, vibrant dark, ultra-thin, thick)
+3. **Translucent material presets** (frosted glass, vibrant dark, ultra-thin, thick)
 4. **Per-region blur with rounded corners** (up to 16 regions)
 5. **Three blur algorithms** (Gaussian, Kawase, DualFilter)
 6. **Vibrant text** with backdrop-aware color adaptation

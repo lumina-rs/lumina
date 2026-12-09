@@ -50,13 +50,13 @@ bright-dark boundaries.
 Three colours and one scalar shape the composite, in this order:
 
 1. `glass_fill_color` — the material's own semi-opaque base, mixed *under* the processing
-   (`glass_fill()`). Apple's material fill.
+   (`glass_fill()`). Uniform translucent material fill.
 2. `vibrancy`, `brightness`, `noise_intensity` — the processing.
 3. `effect_strength` — how much of that processing reaches the output: `1.0` fully, `0.0`
    the raw blur. It mixes against the raw blur, never the sharp scene, so a weak effect
    cannot let unblurred content through. Default `1.0`.
 4. `tint` — a colour laid *over* the finished blur; its alpha is the overlay's opacity.
-   `Color::TRANSPARENT` (default) is no tint. Apple's `.tint(...)`.
+   `Color::TRANSPARENT` (default) is no tint. Uniform glass surface tint.
 
 The default config is therefore a pure blur. Presets: `vibrant_dark()` (σ 20, strength
 0.85, black overlay at 0.72), `thick()` (σ 40, strength 0.9, faint blue overlay),

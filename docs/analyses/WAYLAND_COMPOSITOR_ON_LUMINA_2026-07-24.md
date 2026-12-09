@@ -34,7 +34,7 @@ protocol and policy half and letting Lumina be the render half.
 | Their crate + Smithay | Lumina |
 |---|---|
 | `wl_compositor`, `xdg-shell`, `wl_seat`, `wl_output` | Scene graph, layout, SDF shapes, text |
-| dmabuf / shm client buffer management | Effects: blur, layer filters, shadows, liquid glass |
+| dmabuf / shm client buffer management | Effects: blur, layer filters, shadows, refractive glass |
 | udev, libseat, VT switching, DRM session, plane assignment | Springs, transitions, damage tracking |
 | Focus policy, tiling rules, keybindings, xkb state | Window chrome and the entire look |
 

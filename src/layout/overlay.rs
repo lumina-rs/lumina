@@ -48,7 +48,7 @@ use super::view_tree::ViewTree;
 /// // Modal with dim background
 /// let dim = Backdrop::dim(0.5);
 ///
-/// // iOS-style blur
+/// // Translucent backdrop blur
 /// let blur = Backdrop::blur(20.0);
 ///
 /// // Combined dim and blur

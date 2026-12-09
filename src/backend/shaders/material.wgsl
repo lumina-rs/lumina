@@ -1,12 +1,12 @@
 // Material Composite Shader
 //
-// Composites blurred backdrop with Apple-style material properties:
+// Composites blurred backdrop with translucent material properties:
 // - Vibrancy: Selective saturation boost (muted colors boosted more)
 // - Brightness: Multiplicative gain applied to the composited backdrop
 // - Noise: Dithering for anti-banding
 // - Linear space: Proper color blending
 //
-// Reference: Apple Human Interface Guidelines - Materials
+// Reference: Physically motivated translucent materials and backdrop vibrancy
 //
 // ──────────────────────────────────────────────────────────────────────
 //  Coordinate spaces — read this before touching rotation code
@@ -76,12 +76,12 @@ struct MaterialUniforms {
     clip_rect: vec4<f32>,
     // Corner radii in pixels: [top-left, top-right, bottom-right, bottom-left]
     corner_radii: vec4<f32>,
-    // Corner smoothing for squircle geometry (Liquid Glass)
+    // Corner smoothing for squircle geometry (refractive glass)
     // x: corner_smoothing (0.0=standard rounded rect, 0.6=squircle, 1.0=superellipse)
     // y: displacement_edge_strength (0.0 = use center strength for both)
     // z, w: reserved/padding
     corner_smoothing: vec4<f32>,
-    // UV Displacement (Liquid Glass lens effect)
+    // UV Displacement (refractive lens effect)
     // x: displacement_shape (0=none, 1=convex_lens, 2=concave_lens, 3=ripple, 4=heat_haze, 5=swirl)
     // y: displacement_strength (0.0-1.0)
     // z: displacement_ior (1.0-3.0, also used as frequency/scale for animated effects)
@@ -330,10 +330,10 @@ fn apply_noise(color: vec3<f32>, screen_pos: vec2<f32>, intensity: f32, stable: 
 }
 
 // ============================================================================
-// UV Displacement Functions (Liquid Glass)
+// UV Displacement Functions (Refractive Glass)
 // ============================================================================
 //
-// Apple's Liquid Glass uses SDF-based refraction:
+// Refractive glass uses SDF-based refraction:
 // 1. Compute SDF gradient to get surface normal direction (X, Y)
 // 2. Z component of normal based on distance-to-edge (curvature)
 // 3. Apply Snell's law refraction using the computed 3D normal
@@ -423,7 +423,7 @@ fn compute_refraction_offset(normal: vec3<f32>, ior: f32, strength: f32) -> vec2
 }
 
 // Convex lens displacement - HYBRID: center magnification + edge refraction
-// Combines two effects for Apple Liquid Glass style:
+// Combines two effects for refractive glass lens distortion:
 //
 // 1. CENTER MAGNIFICATION: Parabolic profile pulls UVs inward at center
 //    (like a magnifying glass - rays converge)
@@ -995,7 +995,7 @@ fn sdf_corner_cubic(uv: vec2<f32>) -> f32 {
 // p: point relative to rectangle center
 // b: half-size of rectangle (width/2, height/2)
 // r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = circular arc, 0.6 = Apple iOS .continuous, 1.0 = max smoothness.
+// smoothing: 0.0 = circular arc, 0.6 = continuous squircle, 1.0 = max smoothness.
 //
 // Mirror of `sd_rounded_box_smooth` in sdf.wgsl. See that file for the full
 // explanation of the Iquilez cubic + edge-extension approach.
@@ -1663,7 +1663,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let displacement_strength = uniforms.displacement.y;
     let displacement_ior = uniforms.displacement.z;
 
-    // Apply UV displacement for Liquid Glass lens effect
+    // Apply UV displacement for refractive glass lens effect
     // We need to compute local coordinates within the backdrop region.
     // The clip_rect defines the region bounds in screen pixels.
     // in.position.xy is the current fragment position in screen pixels.

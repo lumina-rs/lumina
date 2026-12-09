@@ -3508,7 +3508,7 @@ impl View {
     /// ```ignore
     /// use lumina::{PanAxis, PanEdge, PanGesture, PanPhase, View};
     ///
-    /// // iOS-style edge back-swipe strip on a screen container.
+    /// // Edge back-swipe strip on a screen container.
     /// View::new().on_pan(
     ///     PanGesture::new(PanAxis::Horizontal).from_edge(PanEdge::Leading),
     ///     |phase| match phase {
@@ -4809,9 +4809,9 @@ mod tests {
 
     #[test]
     fn view_font_family_sets_text_content() {
-        let view = View::new().text("Hi").font_family("SF Pro");
+        let view = View::new().text("Hi").font_family("Inter");
         let tc = view.text_content().expect("should have text content");
-        assert_eq!(tc.font_family, Some("SF Pro".to_string()));
+        assert_eq!(tc.font_family, Some("Inter".to_string()));
     }
 
     #[test]

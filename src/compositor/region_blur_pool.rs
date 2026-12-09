@@ -29,7 +29,7 @@ use crate::backend::render_targets::round_to_bucket;
 // ============================================================================
 
 /// Default maximum number of backdrop regions.
-/// Matches Apple's typical maximum (menu bar, dock, sidebar, windows, popovers, etc.)
+/// Covers typical desktop UI needs (menu bar, dock, sidebar, windows, popovers, etc.)
 pub const DEFAULT_MAX_REGIONS: usize = 8;
 
 /// Absolute maximum regions supported (for validation).

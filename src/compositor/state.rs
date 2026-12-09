@@ -819,7 +819,7 @@ pub struct QueuedText {
     /// Optional vibrant text configuration for backdrop-adaptive rendering.
     ///
     /// When set, text color automatically adapts based on the luminance of
-    /// the backdrop behind it (Apple-style vibrancy). This requires the
+    /// the backdrop behind it (adaptive vibrancy). This requires the
     /// backdrop blur system to be enabled.
     pub vibrant: Option<VibrantTextConfig>,
     /// Render layer for backdrop blur partitioning.
@@ -1590,7 +1590,7 @@ pub struct CompositorState {
     /// Written into `SdfFrameUniforms::debug_mode` each frame.
     pub debug_mode: u32,
 
-    /// Spring-damped cursor smoothing for Liquid Glass highlight inertia.
+    /// Spring-damped cursor smoothing for refractive glass highlight inertia.
     /// `None` = disabled (raw cursor position reaches shaders unmodified).
     /// Set via [`Compositor::enable_cursor_smoothing`](crate::Compositor::enable_cursor_smoothing).
     pub cursor_smoothing: Option<crate::backend::cursors::SmoothedCursor>,

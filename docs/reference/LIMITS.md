@@ -237,7 +237,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** count (backdrop regions blurred per frame, per stratum on the clipped path)
 - **Bounds:** the default region budget: blur-pool layers, each a whole-scene slot, and material
   uniform slots (`backdrop_region_capacity` takes the smaller)
-- **Derived from:** none. "Matches Apple's typical maximum (menu bar, dock, sidebar, windows,
+- **Derived from:** none. "Covers typical desktop UI needs (menu bar, dock, sidebar, windows,
   popovers, etc.)" (audit L29)
 - **Past it:** the ninth region keeps its shape, border and lighting but loses its blur
   (`Dropped::BackdropBlur`, warned once per overflow); `max_backdrop_regions()` raises it

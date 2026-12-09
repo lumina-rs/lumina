@@ -175,7 +175,7 @@ fn sdf_corner_cubic(uv: [f32; 2]) -> f32 {
 ///
 /// Mirror of `sd_rounded_box_smooth` in `sdf.wgsl`. Uses the Iñigo Quilez
 /// cubic smooth-corner SDF combined with an edge-extension factor
-/// `K(s) = 1 + 0.88·s` — K(0.6) = 1.528 matches Apple's iOS `.continuous`
+/// `K(s) = 1 + 0.88·s` — K(0.6) = 1.528 gives continuous G2+ squircle
 /// squircle. The cubic curve has zero curvature at both tangent points, so
 /// the SDF is C² across the flat-to-corner junction.
 ///
@@ -183,7 +183,7 @@ fn sdf_corner_cubic(uv: [f32; 2]) -> f32 {
 /// - `p`: point relative to element center
 /// - `b`: half-extents (half width, half height)
 /// - `r`: corner radii `[top-left, top-right, bottom-right, bottom-left]`
-/// - `smoothing`: 0.0 = circular arc, 0.6 = Apple iOS `.continuous`, 1.0 = maximally smooth
+/// - `smoothing`: 0.0 = circular arc, 0.6 = continuous squircle, 1.0 = maximally smooth
 pub fn sd_rounded_box_smooth(p: [f32; 2], b: [f32; 2], r: [f32; 4], smoothing: f32) -> f32 {
     if smoothing <= 0.0 {
         return sd_rounded_box(p, b, r);

@@ -556,7 +556,7 @@ pub struct RenderTransform {
     /// opacity < 1.0, and prevents mid-animation switching between RTT and
     /// direct rendering (which causes visual glitches).
     ///
-    /// Matches Apple/browser behavior: commit to a rendering strategy at
+    /// Matches standard compositor/browser behavior: commit to a rendering strategy at
     /// animation start, don't re-evaluate every frame.
     pub force_rtt: bool,
 }

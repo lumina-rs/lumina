@@ -292,11 +292,11 @@ impl AdaptiveVibrancyConfig {
 // Backdrop Configuration
 // ============================================================================
 
-/// Configuration for backdrop blur effects with Apple-style vibrancy.
+/// Configuration for backdrop blur effects with adaptive vibrancy.
 ///
 /// This controls the multi-pass blur applied to content behind UI elements,
 /// similar to CSS `backdrop-filter: blur()` but with additional material
-/// properties for high-quality Apple-style visual effects.
+/// properties for translucent compositor visual effects.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -320,7 +320,7 @@ pub struct BackdropConfig {
     pub capture_scale: f32,
 
     /// Where across the region the blur ramps from sharp to `blur_radius`
-    /// (the iOS-style progressive scrim under a toolbar). When set, the
+    /// (such as a progressive scrim under a toolbar). When set, the
     /// region blurs through a mip pyramid resolved per pixel instead of
     /// `algorithm`, and `blur_radius` is the Gaussian-equivalent σ at ramp
     /// value 1. Default: `None` — a uniform blur.
@@ -429,11 +429,11 @@ pub struct BackdropConfig {
     /// ```
     pub adaptive: Option<AdaptiveVibrancyConfig>,
 
-    // === UV Displacement (Liquid Glass) ===
+    // === UV Displacement (Refractive Glass) ===
     /// Displacement shape for UV refraction.
     ///
     /// - 0 = none (disabled)
-    /// - 1 = convex lens (center magnifies) - Liquid Glass effect
+    /// - 1 = convex lens (center magnifies) - refractive lens effect
     /// - 2 = concave lens (center shrinks/fisheye)
     /// - 3 = ripple (animated concentric waves)
     /// - 4 = heat haze (animated noise shimmer)
@@ -483,12 +483,12 @@ pub struct BackdropConfig {
     /// Default: 1.5
     pub displacement_ior: f32,
 
-    /// Corner smoothing for squircle geometry (Liquid Glass).
+    /// Corner smoothing for squircle geometry (refractive glass).
     ///
     /// Controls how much to blend from standard rounded corners to
     /// superellipse (squircle) corners:
     /// - 0.0 = standard rounded rect (circular arcs)
-    /// - 0.6 = squircle (Apple-style continuous curvature)
+    /// - 0.6 = squircle (continuous curvature)
     /// - 1.0 = superellipse (more rectangular, softer corners)
     ///
     /// This affects the SDF mask used for clipping backdrop effects.
@@ -588,7 +588,7 @@ impl BackdropConfig {
         }
     }
 
-    /// Apple-style light frosted glass material.
+    /// Light frosted glass material.
     ///
     /// A bright, translucent material with enhanced vibrancy, similar to
     /// macOS window backgrounds and iOS control backgrounds.
@@ -604,7 +604,7 @@ impl BackdropConfig {
         }
     }
 
-    /// Apple-style dark vibrant material.
+    /// Dark vibrant glass material.
     ///
     /// A dark, translucent material that lets background colors show through
     /// while maintaining contrast, similar to macOS dark mode sidebars.

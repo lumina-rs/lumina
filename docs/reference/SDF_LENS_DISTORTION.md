@@ -2,7 +2,7 @@
 
 ## The Problem
 
-UI compositors that simulate glass or lens effects need to distort the content behind a shape — magnifying at the center, refracting at the edges. Apple's "Liquid Glass" is the most visible example: a rounded rectangle that bends light like a physical lens.
+UI compositors that simulate glass or lens effects need to distort the content behind a shape — magnifying at the center, refracting at the edges: a rounded rectangle that bends light like a physical lens.
 
 The standard approach uses radial distance from the element center to compute UV displacement. This works for circles but falls apart for anything else: rectangles get circular distortion patterns, corner radii are ignored, and the displacement has no relationship to the actual shape boundary.
 

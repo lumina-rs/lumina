@@ -1,7 +1,7 @@
 # Cover Flow 3D Gallery — Implementation Plan
 
 **Status:** PROPOSED (2026-09-15). Nothing started.
-**Probe:** Apple's Cover Flow photo/album browser — a row of image cards in 3D:
+**Probe:** a Cover Flow 3D photo/album browser — a row of image cards in 3D:
 the centre card faces the viewer, the cards on each side are rotated about Y
 and pushed back in depth, every card has a reflection fading into a dark
 floor, and a flick slides the row with the cards re-tilting as they pass
@@ -199,7 +199,7 @@ modes) carries over verbatim. Update that plan's status line to point here.
   gradient mask has no shape. Shadows ignore this mask; the shape mask
   keeps its own rule. State this in the doc comment.
 - Goldens: gradient-masked image over a checkerboard (mask correctness is
-  falsified with checkerboards, not theories — [[project_liquid_glass_status]]),
+  falsified with checkerboards, not theories — [[project_refractive_glass_status]]),
   luminance texture mask, inverted, and one masked quad under perspective.
 - Also closes: `mask-mode: luminance` (audit `:115`), gradient text
   groundwork (audit `:132` — a masked quad *is* render-then-mask).

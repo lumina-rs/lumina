@@ -239,13 +239,13 @@ fn check_single_panel(harness: &mut CompositorTestHarness, bare: &Frame) {
     }
 }
 
-/// The `liquid_glass_lens` preset over the checkerboard: every pixel past the
+/// The `glass_lens` preset over the checkerboard: every pixel past the
 /// panel is the bare checkerboard's, the panel changes what it covers, and the
 /// lens magnifies — along the row through its centre, the cell under the centre
 /// spans more than its own width. How the preset looks is for review.
-fn check_liquid_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Frame) {
-    let name = "clipped_backdrop/preset_liquid_glass_lens";
-    let preset = Material::liquid_glass_lens();
+fn check_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Frame) {
+    let name = "clipped_backdrop/preset_glass_lens";
+    let preset = Material::glass_lens();
     // Measured on the corners the preset draws, which smoothing fills out
     // past a circular arc.
     let smoothing = preset.quad().corner_smoothing;
@@ -286,7 +286,7 @@ fn check_liquid_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Fr
     assert_eq!(cell_span(bare), CELL, "the bare cell spans its width");
     // The same lens with its displacement off: the frost and the
     // rim alone, which shift the crossings a little on their own.
-    let lens = Material::liquid_glass_lens();
+    let lens = Material::glass_lens();
     let mut flat = BackdropConfig::from_material(lens.quad());
     flat.displacement_strength = 0.0;
     flat.displacement_edge_strength = 0.0;
@@ -497,7 +497,7 @@ fn clipped_backdrop_quad_paths() {
     let bare_frame = bare(&mut harness);
 
     check_single_panel(&mut harness, &bare_frame);
-    check_liquid_glass_lens_preset(&mut harness, &bare_frame);
+    check_glass_lens_preset(&mut harness, &bare_frame);
     crate::clipped_backdrop_alpha_mask::check_alpha_mask(&mut harness, &bare_frame);
     crate::clipped_backdrop_cascade_groups::check_cascade_groups(&mut harness, &bare_frame);
     crate::clipped_backdrop_nested::check_nested_strata(&mut harness);

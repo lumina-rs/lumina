@@ -5,7 +5,7 @@
 **Repos:** `lumina` (the TOML `style_format` + `Style`/`Material`), `lumina-ui` (the `Theme` trait)
 
 > The goal is **shareable plaintext themes**: a theme written in a text file that
-> anyone can drop in and apply — including the full iOS-style "liquid glass" look,
+> anyone can drop in and apply — including the full refractive glass look,
 > not just colors and spacing. We have the *foundation* (a TOML format) but it
 > reaches only part of the way. This doc states exactly where the wall is, why
 > it's architectural rather than a missing line of code, and the three paths
@@ -44,7 +44,7 @@ pub backdrop_blur: f32,                 // style.rs:195  — basic frosted blur 
 pub inline_material: Option<Material>,  // style.rs:258  — an escape hatch (see below)
 ```
 
-Everything that makes "liquid glass" actually glassy lives on **`QuadMaterial`**, and
+Everything that makes "refractive glass" actually glassy lives on **`QuadMaterial`**, and
 nowhere on `Style`:
 
 | Optic (on `QuadMaterial`) | On `Style`? | In TOML (`StyleDef`)? |
@@ -93,7 +93,7 @@ serializable data*, not a parser patch.
 
 ## 3. Two scopes of "the dream"
 
-It helps to separate what "shareable iOS liquid-glass theme" can mean:
+It helps to separate what "shareable refractive-glass theme" can mean:
 
 - **Scope A — shareable per-element *styles*.** "Here's a `card` style / `glassButton`
   style in a file." This is what `style_format` TOML already does for layout/shape/
@@ -155,7 +155,7 @@ box_shadow = "0 6px 12px #0000004d"
 Declare the boundary intentional: TOML themes cover layout/shape/color/shadow/basic
 blur; rich optics require the Rust `Material` presets / `Theme` trait. Just document it.
 - **+** Zero engineering; honest.
-- **−** Doesn't deliver the dream; "full liquid glass in a shared file" stays impossible.
+- **−** Doesn't deliver the dream; "full refractive glass in a shared file" stays impossible.
 
 ## 5. Recommendation
 

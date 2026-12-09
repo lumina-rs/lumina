@@ -171,7 +171,7 @@ follows the system with no further code.
      start of every `frame` and on `Focused(true)`, `Occluded(false)` and
      `ThemeChanged` where `POLLED` (macOS). A reading costs about 0.5 µs on an
      M4. Every change is logged at info.
-   - Checked on macOS 27.0.1 with `liquid_glass_demo` running: reduce
+   - Checked on macOS 27.0.1 with `refractive_glass_demo` running: reduce
      transparency (the glass went solid and came back), increase contrast,
      reduce motion and Light/Dark appearance each reached the renderer within
      a frame of the switch, once each, with nothing observing the change

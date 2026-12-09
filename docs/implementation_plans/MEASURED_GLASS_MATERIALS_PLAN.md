@@ -16,7 +16,7 @@
 ## Problem
 
 The glass presets in `backend/materials.rs` — `glass_regular()`, `glass_regular_dark()`,
-`glass_clear()`, `liquid_glass_v2()` — were tuned by eye. Every number in them (blur σ 48,
+`glass_clear()`, `refractive_glass()` — were tuned by eye. Every number in them (blur σ 48,
 a 72 % white fill, IOR 1.45, bevel 0.08, the shadow stack) is a guess that looked right on
 one screen on one day, and several are coupled: the fill opacity hides blur error, the
 bevel hides refraction error, the border hides shape error. Eye-tuning cannot separate
@@ -166,7 +166,7 @@ Material::glass(GlassVariant::Clear, ColorScheme::Light).glass_tint(accent)
 ```
 
 `glass_regular()`/`glass_regular_dark()`/`glass_clear()` are deleted, not kept as aliases.
-The project is pre-1.0 and callers move to the explicit form. `liquid_glass_v2()` is an
+The project is pre-1.0 and callers move to the explicit form. `refractive_glass()` is an
 effects showcase, not a measured material, and is left alone.
 
 **Preferences.** `SystemPreferences` and `web/preferences.rs` gain reduce-transparency and
@@ -444,12 +444,12 @@ the two paths to the same pixels. Nothing was missing from the primitive.
 
 `Material::glass(GlassVariant, ColorScheme)` is the one entry point; `GlassVariant` is
 `Regular`, `Clear` or `Menu`, `ColorScheme` is the crate's existing light/dark type. The
-six named constructors and the `liquid_glass()` alias are deleted and every caller in
+six named constructors and the `refractive_glass()` alias are deleted and every caller in
 lumina and lumina-ui moved. The fitted constants sit in one table (`GlassFit`) that the
 constructor assembles from, and a unit test round-trips every variant × scheme through
 `QuadMaterial` and back into a `BackdropConfig`. The rustdoc in `materials.rs` no longer
-names another vendor; `liquid_glass_v2()`, `liquid_glass_lens()` and
-`liquid_glass_subtle()` stay as the effects showcase they are. Goldens: `measured_glass`
+names another vendor; `refractive_glass()`, `glass_lens()` and
+`glass_subtle()` stay as the effects showcase they are. Goldens: `measured_glass`
 renders every variant × scheme over P1, P3 and P5 at a small and a large element (36
 baselines) through the probe renderer. Their baselines, and the goldens the HiDPI fix
 and the sRGB filter path move, are generated on the recorded GPU, not here.

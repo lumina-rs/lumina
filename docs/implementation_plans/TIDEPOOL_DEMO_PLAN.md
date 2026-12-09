@@ -39,7 +39,7 @@ An underwater tidepool, cursor as participant:
 - **Kelp** — 5–7 anchored chains of capsule `Line` segments, angles driven
   by `spring_step` toward a current field, deflected by passing fish.
   Physics that visibly converges at any framerate.
-- **Water light** — the surface as a liquid-glass band (`ShadowMode::
+- **Water light** — the surface as a refractive-glass band (`ShadowMode::
   Caustic` / `Ripple` surface effect) casting dappled light on the floor;
   click spawns a displacement ripple.
 - **Depth** — 3 parallax strata; farthest rocks behind a backdrop-blur haze

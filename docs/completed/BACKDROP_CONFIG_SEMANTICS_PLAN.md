@@ -43,8 +43,8 @@
 >   120-px and a 1000-px region alike; `blur(50)` at the viewport edge fits 49.2 (DualFilter)
 >   and 49.5 (Gaussian). Planner fits at the pipeline level: Kawase σ 1.5–11 within 1%,
 >   DualFilter σ 3–30 within 3.5%.
-> - **Goldens, per family.** *A (rename):* `vibrant_dark`, `liquid_glass`,
->   `liquid_glass_v2_static` — multiply → overlay remap, mean luminance kept.
+> - **Goldens, per family.** *A (rename):* `vibrant_dark`, `refractive_glass`,
+>   `refractive_glass_static` — multiply → overlay remap, mean luminance kept.
 >   *B (placement):* every backdrop golden — blur strength no longer depends on region
 >   size; 1-LSB frame-wide diffs from the 0.78 → 1.0 strength mix rounding. *C (sigma):*
 >   every Kawase/DualFilter golden gets the blur its radius names — old Kawase at radius 15
@@ -52,7 +52,7 @@
 >   alike; `blur_radii` is monotone (its second panel used to be sharper than its first);
 >   `zero_blur_radius` loses the single-pass haze it had at radius 0. *C (edge):*
 >   `backdrop_at_edge`, `blur_radii`, `multiple_regions`, `glass_regular*`,
->   `liquid_glass_*`, `filtered_*`, `progressive_toolbar` (right edge only) — no darkening
+>   `refractive_glass_*`, `filtered_*`, `progressive_toolbar` (right edge only) — no darkening
 >   toward the viewport edge.
 **Consumer:** every `Style::backdrop` and `BackdropConfig` user. Triggered by the progressive
 blur work (`docs/completed/PROGRESSIVE_BLUR_PLAN.md`): its sharp end exposed the capture
@@ -60,7 +60,7 @@ resolution, its calibration exposed that `blur_radius` means a different size pe
 and its tests were written against a `tint` field whose name does not describe what it does.
 
 > Model being matched: CSS `backdrop-filter: blur(<σ>)` names one radius that means the same
-> thing everywhere, and the element's own background supplies any colour. Apple's materials
+> thing everywhere, and the element's own background supplies any colour. system compositor materials
 > add a per-material tint and fill on top of the blur. Both agree that "tint" is a colour laid
 > over the blur, never an effect-strength scalar.
 
@@ -158,7 +158,7 @@ and keep their names. There is no serde on `BackdropConfig`; `THEME_SERIALIZATIO
 a proposal.
 
 Goldens that carry a non-default `tint`: `backdrop/vibrant_dark`, `blur_stripes` (a 1.0),
-`progressive_toolbar` (a 0), `glass_regular*`, `glass_clear*`, `liquid_glass*`, every
+`progressive_toolbar` (a 0), `glass_regular*`, `glass_clear*`, `refractive_glass*`, every
 `clipped_backdrop*/` directory and `filter_over_backdrop/` (via `glass_clear` /
 `glass_regular_dark`); lumina-ui `glass_workshop_*` and `vista_*`.
 
@@ -222,7 +222,7 @@ never a colour's alpha; it is the mix between the raw blur and the processed blu
 `effect_strength: f32` in `[0, 1]`. The rgb multiply is removed rather than renamed: a
 multiply darkens texture, an overlay flattens it, and the two presets that used a non-white
 multiply (`vibrant_dark`, `thick`) are rewritten as overlays (§4.1) and their goldens
-inspected. The overlay `glass_tint_color` takes the name `tint`, which is what Apple's
+inspected. The overlay `glass_tint_color` takes the name `tint`, which is what platform
 `.tint(.blue)` and every designer mean by the word. `glass_fill_color` keeps its name and gains
 a builder.
 

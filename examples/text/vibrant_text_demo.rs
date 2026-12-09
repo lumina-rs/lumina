@@ -1,8 +1,7 @@
 //! Vibrant (backdrop-adaptive) text demonstration.
 //!
 //! This example demonstrates Lumina's vibrant text API where text color
-//! automatically adapts based on the luminance of the backdrop behind it,
-//! similar to Apple's vibrancy effects.
+//! automatically adapts based on the luminance of the backdrop behind it.
 //!
 //! Uses the high-level `Renderer` API for simplicity.
 //!

@@ -1,6 +1,6 @@
-# Liquid Glass Implementation Plan
+# Refractive Glass Implementation Plan
 
-**Status: COMPLETE (2026-07-13, `liquid-glass` branch)**
+**Status: COMPLETE (2026-07-13, `refractive-glass` branch)**
 
 All five phases are implemented, unit-tested, and goldened. As-built notes below
 record where the implementation deviated from this plan — read them before the
@@ -53,10 +53,10 @@ per-phase sections, which are kept as originally written.
 ### Phase 5 — Preset
 
 - The plan's `.inset(0.12, 16.0)` maps to today's `.bevel(0.12, 16.0)` (the
-  inset concept was renamed before this phase). `Material::liquid_glass_v2()`
+  inset concept was renamed before this phase). `Material::refractive_glass()`
   otherwise matches the sketch: squircle 0.6, 24px blur, convex-lens
   displacement, cursor specular 0.75/8.0, caustic shadow 1.15/0.05, 1px border.
-- Note `liquid_glass()` itself now aliases `glass_regular()` (the Apple glass
+- Note `refractive_glass()` itself now aliases `glass_regular()` (the frosted glass
   preset family landed between this plan and Phase 5); v2 is the lighter,
   fully-optical variant.
 
@@ -76,21 +76,21 @@ decay, and blue-noise heat haze. No further action was needed.
 - Golden: `backdrop/caustic_shadow_solid` + `backdrop/caustic_shadow_tint`
   (same scene, both modes, plus a behavioral pixel assertion that the caustic
   core is brighter green than the solid one over a green field) and
-  `backdrop/liquid_glass_v2_static`. The plan's `highlight_inertia_frames`
+  `backdrop/refractive_glass_static`. The plan's `highlight_inertia_frames`
   golden was replaced by the deterministic unit tests — spring lag is data,
   not pixels.
 
 ---
 
-**Physics upgrade (consolidated from liquid_glass_physics_upgrade.md):** Current convex lens uses linear falloff (`1.0 - dist`). Should be replaced with spherical cap profile (`sqrt(1 - r²)`) plus Fresnel-based rim distortion for the "Apple" thick glass look. Same upgrade needed for concave lens (inverse spherical), ripple (geometric decay `1/r`), and heat haze (blue noise turbulence instead of trig noise). ~~Apply during Phase 3-4 work.~~ *(Already implemented — see as-built notes.)*
+**Physics upgrade (consolidated from refractive_glass_physics_upgrade.md):** Current convex lens uses linear falloff (`1.0 - dist`). Should be replaced with spherical cap profile (`sqrt(1 - r²)`) plus Fresnel-based rim distortion for a thick optical glass look. Same upgrade needed for concave lens (inverse spherical), ripple (geometric decay `1/r`), and heat haze (blue noise turbulence instead of trig noise). ~~Apply during Phase 3-4 work.~~ *(Already implemented — see as-built notes.)*
 
 ## Overview
 
-This plan implements the Liquid Glass design language in Lumina. Liquid Glass differs from traditional frosted glass by emphasizing **optical distortion** (refraction) and **surface fluidity** (responsive highlights) over blur.
+This plan implements the Refractive Glass design language in Lumina. Refractive Glass differs from traditional frosted glass by emphasizing **optical distortion** (refraction) and **surface fluidity** (responsive highlights) over blur.
 
 ### Key Differences from Frosted Glass
 
-| Aspect | Frosted Glass | Liquid Glass |
+| Aspect | Frosted Glass | Refractive Glass |
 |--------|---------------|--------------|
 | Primary effect | Heavy blur | Subtle blur + refraction |
 | Geometry | Standard rounded rect | G3-continuous squircle |
@@ -141,7 +141,7 @@ impl Material {
     ///
     /// # Example
     /// ```ignore
-    /// Material::liquid_glass_v2()
+    /// Material::refractive_glass()
     ///     .corner_smoothing(0.6)  // Squircle (recommended for UI)
     /// ```
     pub fn corner_smoothing(mut self, smoothing: f32) -> Self;
@@ -206,7 +206,7 @@ fn sd_rounded_box_smooth(
 
 ### Problem
 
-Liquid Glass needs **center magnification** - the center zooms in slightly while edges compress, like looking through a convex lens. This requires true UV displacement of the backdrop.
+Refractive Glass needs **center magnification** - the center zooms in slightly while edges compress, like looking through a convex lens. This requires true UV displacement of the backdrop.
 
 ### Design Decision
 
@@ -219,7 +219,7 @@ pub enum DisplacementShape {
     SurfaceNormal,
 
     /// Center magnification, edge compression (convex lens).
-    /// Good for: Liquid Glass, thick glass panels, water droplets.
+    /// Good for: Refractive Glass, thick glass panels, water droplets.
     ConvexLens,
 }
 ```
@@ -250,14 +250,14 @@ impl Material {
     ///
     /// Controls how displacement affects the backdrop:
     /// - `SurfaceNormal`: Edge-focused, based on shape gradient
-    /// - `ConvexLens`: Center magnifies, edges compress (Liquid Glass effect)
+    /// - `ConvexLens`: Center magnifies, edges compress (Refractive Glass effect)
     pub fn displacement_shape(mut self, shape: DisplacementShape) -> Self;
 }
 ```
 
 ### Architecture: True UV Displacement
 
-True Liquid Glass needs **UV displacement** - sampling the backdrop at offset coordinates. This requires compositor integration:
+True Refractive Glass needs **UV displacement** - sampling the backdrop at offset coordinates. This requires compositor integration:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -418,7 +418,7 @@ pub enum DisplacementShape {
 
 ### Problem
 
-Current `LightingMode::Cursor` tracks the cursor instantly. Liquid Glass highlights should "lag" slightly, giving a sense of fluid mass and surface tension.
+Current `LightingMode::Cursor` tracks the cursor instantly. Refractive Glass highlights should "lag" slightly, giving a sense of fluid mass and surface tension.
 
 ### Design Decision
 
@@ -458,13 +458,13 @@ impl SmoothedInput {
 
 ```rust
 impl Compositor {
-    /// Enables spring-damped cursor tracking for Liquid Glass effects.
+    /// Enables spring-damped cursor tracking for Refractive Glass effects.
     ///
     /// When enabled, cursor position passed to shaders is smoothed
     /// using spring physics, creating fluid highlight movement.
     ///
     /// # Arguments
-    /// * `config` - Spring configuration (use `SpringConfig::smooth()` for Liquid Glass)
+    /// * `config` - Spring configuration (use `SpringConfig::smooth()` for Refractive Glass)
     pub fn enable_cursor_smoothing(&mut self, config: SpringConfig);
 
     /// Disables cursor smoothing (instant tracking).
@@ -492,7 +492,7 @@ impl Compositor {
 
 ### Problem
 
-Standard shadows are solid black/gray. Liquid Glass casts **caustic shadows** - light passes through the glass, picking up color from refraction and focusing on the backdrop.
+Standard shadows are solid black/gray. Refractive Glass casts **caustic shadows** - light passes through the glass, picking up color from refraction and focusing on the backdrop.
 
 ### Design Decision
 
@@ -570,11 +570,11 @@ impl Material {
     ///
     /// # Arguments
     /// * `mode` - `ShadowMode::Solid` for standard shadows,
-    ///            `ShadowMode::Caustic { .. }` for Liquid Glass caustic shadows
+    ///            `ShadowMode::Caustic { .. }` for Refractive Glass caustic shadows
     ///
     /// # Example
     /// ```ignore
-    /// Material::liquid_glass_v2()
+    /// Material::refractive_glass()
     ///     .shadow(16.0, Color::BLACK.with_alpha(0.3), [0.0, 8.0])
     ///     .shadow_mode(ShadowMode::Caustic {
     ///         saturation_boost: 1.2,
@@ -605,13 +605,13 @@ impl Material {
 
 ---
 
-## Phase 5: Liquid Glass v2 Preset
+## Phase 5: Refractive Glass v2 Preset
 
 ### Complete API
 
 ```rust
 impl Material {
-    /// Full Liquid Glass effect with all optical features.
+    /// Full Refractive Glass effect with all optical features.
     ///
     /// Complete implementation with:
     /// - G3-continuous squircle geometry
@@ -623,7 +623,7 @@ impl Material {
     ///
     /// # Note
     /// Requires `Compositor::enable_cursor_smoothing()` for full effect.
-    pub fn liquid_glass_v2() -> Self {
+    pub fn refractive_glass() -> Self {
         use crate::compositor::BackdropConfig;
 
         Self::new()
@@ -709,7 +709,7 @@ Low priority - can be approximated with existing gradient overlay.
 
 | Test | Validates |
 |------|-----------|
-| `liquid_glass_v2_static.png` | Full effect without animation |
+| `refractive_glass_static.png` | Full effect without animation |
 | `corner_smoothing_comparison.png` | Side-by-side 0.0 vs 0.6 vs 1.0 |
 | `convex_lens_displacement.png` | Center magnification visible |
 | `caustic_shadow_tint.png` | Shadow picks up backdrop color |
@@ -717,20 +717,20 @@ Low priority - can be approximated with existing gradient overlay.
 
 ### Performance Benchmarks
 
-- Measure frame time with/without Liquid Glass v2
+- Measure frame time with/without Refractive Glass v2
 - Target: <0.5ms overhead at 1080p
-- Verify no regression for non-Liquid-Glass materials
+- Verify no regression for non-refractive-glass materials
 
 ---
 
 ## Summary
 
-This plan adds four remaining phases to enable full Liquid Glass:
+This plan adds four remaining phases to enable full Refractive Glass:
 
 1. **Corner Smoothing** - G3-continuous squircle geometry
 2. **Convex Lens Displacement** - True UV offset with center magnification
 3. **Highlight Inertia** - Spring-damped cursor tracking
 4. **Caustic Shadows** - Backdrop-tinted shadows
 
-Total overhead: ~0.2-0.5ms at 1080p when Liquid Glass features active.
+Total overhead: ~0.2-0.5ms at 1080p when Refractive Glass features active.
 No overhead when features disabled (conditional rendering).

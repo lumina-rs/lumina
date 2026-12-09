@@ -843,7 +843,7 @@ fn render_bordered(scene: &mut Scene, cards: &[Bordered]) -> Frame {
 fn corner_smoothing_follows_the_distance_field() {
     let mut scene = Scene::new(500, 350);
 
-    // Smoothing from a circular arc (0) through Apple's continuous corner (0.6)
+    // Smoothing from a circular arc (0) through continuous squircle curvature (0.6)
     // to the smoothest (1).
     for (smoothing, name) in [
         (0.0, "optical/corner_smoothing_0"),

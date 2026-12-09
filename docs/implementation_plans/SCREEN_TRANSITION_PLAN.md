@@ -9,7 +9,7 @@
 >
 > **Problem:** lumina-ui is adding `NavigationStack<R>` (see lumina-ui
 > `docs/NAVIGATION_PLAN.md`). Its default `NavTransition::SlidePush` — the
-> iOS-style push where the *incoming* screen slides in over the trailing edge
+> slide-over push where the *incoming* screen slides in over the trailing edge
 > while the *outgoing* screen parallaxes out beneath it, then becomes the live
 > content — **cannot be expressed with today's overlay animation model.** That
 > model animates a *single* tree by a *single* progress, always renders above
@@ -191,7 +191,7 @@ pub enum NavDirection { Push, Pop }
 /// which `interpolate(progress)` then animates per frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScreenTransitionStyle {
-    /// iOS-style: on-top screen slides along the trailing edge; the screen
+    /// Slide-over: on-top screen slides along the trailing edge; the screen
     /// beneath parallaxes by `parallax` of the viewport and dims by `dim`.
     Slide { parallax: f32, dim: f32 },   // defaults: parallax 0.30, dim 0.08
     /// Direction-agnostic cross-dissolve.

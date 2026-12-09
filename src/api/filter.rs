@@ -81,7 +81,7 @@ pub enum Filter {
     },
     /// Blur whose radius varies across the element: sharp where the
     /// [`BlurRamp`] reads 0, a Gaussian-equivalent σ of `sigma` px where it
-    /// reads 1, continuous in between. The iOS-style "progressive blur" under a
+    /// reads 1, continuous in between. Enables a progressive blur scrim under a
     /// toolbar, or the fold-transition blur that softens toward a moving line.
     /// Spatial; runs as a mip pyramid over the layer plus a per-pixel
     /// level-of-detail resolve, so its cost does not depend on `sigma`.
