@@ -308,8 +308,7 @@ mod tests {
                 s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
                 s.width = 50.0.into();
                 s.height = 50.0.into();
-                s = s.padding(Space::Px(5.0));
-                s.margin = [2.0, 2.0, 2.0, 2.0];
+                s = s.padding(Space::Px(5.0)).margin(2.0);
                 s
             })
             .child(grandchild);

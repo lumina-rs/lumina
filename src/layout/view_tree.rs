@@ -2919,7 +2919,7 @@ impl ViewTree {
 
     /// Gets the margin values for a view by its ID.
     pub fn get_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style(view_id).map(|style| style.margin)
+        self.get_style(view_id).map(|style| style.margin_px())
     }
 
     /// Gets the computed padding from Taffy's layout for a view.

@@ -478,10 +478,10 @@ impl StyleDef {
             style = style.column_gap(g);
         }
         if let Some(m) = self.margin {
-            style.margin = [m; 4];
+            style = style.margin(m);
         }
-        if let Some(m) = self.margin_trbl {
-            style.margin = m;
+        if let Some([top, right, bottom, left]) = self.margin_trbl {
+            style = style.margin_edges(top, right, bottom, left);
         }
 
         // Grid properties. Container fields switch the display to grid,
@@ -545,17 +545,8 @@ impl StyleDef {
         } else if let Some(bc) = &self.border_color {
             // Color without width: update color on existing borders
             let color = resolve_color(bc, palette);
-            for (_, c) in [
-                &mut style.border_top,
-                &mut style.border_right,
-                &mut style.border_bottom,
-                &mut style.border_left,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                *c = color;
-            }
+            let edges = style.border_edges().map(|e| e.map(|(w, _)| (w, color)));
+            style.set_border_edges(edges);
         }
         // Shadows: the `box_shadow` list (full, stacked) wins; otherwise fall
         // back to the single-shadow `shadow_*` shorthand.

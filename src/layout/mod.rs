@@ -256,10 +256,7 @@ mod tests {
 
     #[test]
     fn view_tree_get_margin_returns_values() {
-        let view = View::new().with_style(|mut s| {
-            s.margin = [5.0, 10.0, 15.0, 20.0];
-            s
-        });
+        let view = View::new().with_style(|s| s.margin_edges(5.0, 10.0, 15.0, 20.0));
         let view_id = view.id();
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
         tree.compute_layout(800.0, 600.0).unwrap();

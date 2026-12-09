@@ -131,7 +131,7 @@ pub struct Style {
     /// # Format
     ///
     /// `[top, right, bottom, left]` in pixels.
-    pub margin: [f32; 4],
+    margin: [f32; 4],
 
     // === Position Properties ===
     /// Position mode for this element.
@@ -146,25 +146,25 @@ pub struct Style {
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
     /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    pub inset_top: Dimension,
+    inset_top: Dimension,
 
     /// Distance from the right edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
     /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    pub inset_right: Dimension,
+    inset_right: Dimension,
 
     /// Distance from the bottom edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
     /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    pub inset_bottom: Dimension,
+    inset_bottom: Dimension,
 
     /// Distance from the left edge of the positioned ancestor.
     ///
     /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
     /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    pub inset_left: Dimension,
+    inset_left: Dimension,
 
     // === Visual Properties ===
     /// Shape primitive for this element.
@@ -195,13 +195,13 @@ pub struct Style {
     /// Corner radii [top-left, top-right, bottom-right, bottom-left].
     pub(super) corner_radii: [Resolved<Radius>; 4],
     /// Per-edge border: top edge `(width, color)`.
-    pub border_top: Option<(f32, Color)>,
+    border_top: Option<(f32, Color)>,
     /// Per-edge border: right edge `(width, color)`.
-    pub border_right: Option<(f32, Color)>,
+    border_right: Option<(f32, Color)>,
     /// Per-edge border: bottom edge `(width, color)`.
-    pub border_bottom: Option<(f32, Color)>,
+    border_bottom: Option<(f32, Color)>,
     /// Per-edge border: left edge `(width, color)`.
-    pub border_left: Option<(f32, Color)>,
+    border_left: Option<(f32, Color)>,
     /// Gradient painted into the border annulus (CSS `border-image`).
     ///
     /// Spans the border box in the shape's local space and is clipped to the
@@ -1549,6 +1549,27 @@ impl Style {
         self
     }
 
+    /// Per-edge borders `[top, right, bottom, left]`, each `Some((width, color))`
+    /// when declared.
+    #[inline]
+    pub const fn border_edges(&self) -> [Option<(f32, Color)>; 4] {
+        [
+            self.border_top,
+            self.border_right,
+            self.border_bottom,
+            self.border_left,
+        ]
+    }
+
+    /// Overwrites all four border edges `[top, right, bottom, left]`.
+    #[inline]
+    pub(crate) const fn set_border_edges(&mut self, edges: [Option<(f32, Color)>; 4]) {
+        self.border_top = edges[0];
+        self.border_right = edges[1];
+        self.border_bottom = edges[2];
+        self.border_left = edges[3];
+    }
+
     /// Returns the layout border widths `[top, right, bottom, left]` in logical
     /// pixels (clamped non-negative).
     ///
@@ -1771,6 +1792,23 @@ impl Style {
     #[inline]
     pub const fn padding_px(&self) -> [f32; 4] {
         px4(&self.padding)
+    }
+
+    /// Margin in logical pixels, [top, right, bottom, left].
+    #[inline]
+    pub const fn margin_px(&self) -> [f32; 4] {
+        self.margin
+    }
+
+    /// Position insets `[top, right, bottom, left]`.
+    #[inline]
+    pub const fn insets(&self) -> [Dimension; 4] {
+        [
+            self.inset_top,
+            self.inset_right,
+            self.inset_bottom,
+            self.inset_left,
+        ]
     }
 
     /// Corner radii in logical pixels, [top-left, top-right, bottom-right,

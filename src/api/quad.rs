@@ -562,22 +562,23 @@ impl Quad {
         }
 
         // Add borders (uniform or per-edge — all handled in the SDF shader).
-        if let Some((width, color)) = self.style.border_top
+        let [top, right, bottom, left] = self.style.border_edges();
+        if let Some((width, color)) = top
             && width > 0.0
         {
             mat = mat.border_top(width, color);
         }
-        if let Some((width, color)) = self.style.border_right
+        if let Some((width, color)) = right
             && width > 0.0
         {
             mat = mat.border_right(width, color);
         }
-        if let Some((width, color)) = self.style.border_bottom
+        if let Some((width, color)) = bottom
             && width > 0.0
         {
             mat = mat.border_bottom(width, color);
         }
-        if let Some((width, color)) = self.style.border_left
+        if let Some((width, color)) = left
             && width > 0.0
         {
             mat = mat.border_left(width, color);

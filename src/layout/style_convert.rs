@@ -31,11 +31,14 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         display: convert_display(style.display),
         box_sizing: convert_box_sizing(style.box_sizing),
         position: convert_position(style.position),
-        inset: taffy::Rect {
-            top: convert_inset(style.inset_top),
-            right: convert_inset(style.inset_right),
-            bottom: convert_inset(style.inset_bottom),
-            left: convert_inset(style.inset_left),
+        inset: {
+            let [top, right, bottom, left] = style.insets();
+            taffy::Rect {
+                top: convert_inset(top),
+                right: convert_inset(right),
+                bottom: convert_inset(bottom),
+                left: convert_inset(left),
+            }
         },
         size: Size {
             width: convert_dimension(style.width),
@@ -87,11 +90,14 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
                 left: LengthPercentage::length(left),
             }
         },
-        margin: taffy::Rect {
-            top: LengthPercentageAuto::length(style.margin[0]),
-            right: LengthPercentageAuto::length(style.margin[1]),
-            bottom: LengthPercentageAuto::length(style.margin[2]),
-            left: LengthPercentageAuto::length(style.margin[3]),
+        margin: {
+            let [top, right, bottom, left] = style.margin_px();
+            taffy::Rect {
+                top: LengthPercentageAuto::length(top),
+                right: LengthPercentageAuto::length(right),
+                bottom: LengthPercentageAuto::length(bottom),
+                left: LengthPercentageAuto::length(left),
+            }
         },
         overflow: {
             let o = convert_overflow(style.overflow);

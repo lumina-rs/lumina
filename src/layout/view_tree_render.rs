@@ -944,22 +944,23 @@ pub(super) fn inject_interaction_effects(
         if !style.box_shadows.is_empty() {
             m = m.box_shadow(style.box_shadows.clone());
         }
-        if let Some((width, color)) = style.border_top
+        let [top, right, bottom, left] = style.border_edges();
+        if let Some((width, color)) = top
             && width > 0.0
         {
             m = m.border_top(width, color);
         }
-        if let Some((width, color)) = style.border_right
+        if let Some((width, color)) = right
             && width > 0.0
         {
             m = m.border_right(width, color);
         }
-        if let Some((width, color)) = style.border_bottom
+        if let Some((width, color)) = bottom
             && width > 0.0
         {
             m = m.border_bottom(width, color);
         }
-        if let Some((width, color)) = style.border_left
+        if let Some((width, color)) = left
             && width > 0.0
         {
             m = m.border_left(width, color);

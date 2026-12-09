@@ -47,9 +47,10 @@ impl Axis {
     }
 
     fn insets_of(self, style: &Style) -> (Dimension, Dimension) {
+        let [top, right, bottom, left] = style.insets();
         match self {
-            Axis::Width => (style.inset_left, style.inset_right),
-            Axis::Height => (style.inset_top, style.inset_bottom),
+            Axis::Width => (left, right),
+            Axis::Height => (top, bottom),
         }
     }
 

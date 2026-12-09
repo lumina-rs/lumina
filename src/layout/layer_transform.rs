@@ -470,7 +470,7 @@ mod tests {
         t.apply_quad(&mut q);
         assert!((q.style.opacity - 0.4).abs() < 1e-6);
         assert!((q.style.background.a - 0.8).abs() < 1e-6);
-        assert_eq!(q.style.border_top.unwrap().1.a, 1.0);
+        assert_eq!(q.style.border_edges()[0].unwrap().1.a, 1.0);
     }
 
     /// "hi" at (4, 6), 50×20, opaque white, clipped to its own box.

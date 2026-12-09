@@ -32,8 +32,7 @@ use lumina::backend::RenderError;
 
 // ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Position, Radius, Space, View,
-    ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Radius, Space, View, ViewTree,
 };
 
 use winit::event::WindowEvent;
@@ -179,17 +178,14 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             s.width = Dimension::Px(panel_width);
             s.height = Dimension::Px(panel_height);
             let bc = Color::srgba(1.0, 1.0, 1.0, 0.3);
-            s.border_top = Some((1.0, bc));
-            s.border_right = Some((1.0, bc));
-            s.border_bottom = Some((1.0, bc));
-            s.border_left = Some((1.0, bc));
             s.flex_direction = FlexDirection::Column;
             // Enable backdrop blur when blur_radius > 0
             if blur_radius > 0.0 {
                 s.backdrop = true;
                 s.backdrop_blur = blur_radius;
             }
-            s.padding(Space::Xxl)
+            s.border(1.0, bc)
+                .padding(Space::Xxl)
                 .gap(Space::Xl)
                 .corner_radius(Radius::Px(24.0))
         })
@@ -200,9 +196,6 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
     let blur_on = blur_radius > 0.0;
     let status_indicator = View::new()
         .with_style(|mut s| {
-            s.position = Position::Absolute;
-            s.inset_top = Dimension::Px(20.0);
-            s.inset_right = Dimension::Px(20.0);
             s.width = Dimension::Px(136.0);
             s.height = Dimension::Px(40.0);
             s.background = if blur_on {
@@ -215,11 +208,11 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             } else {
                 Color::srgba(0.9, 0.45, 0.48, 1.0)
             };
-            s.border_top = Some((2.0, bc));
-            s.border_right = Some((2.0, bc));
-            s.border_bottom = Some((2.0, bc));
-            s.border_left = Some((2.0, bc));
-            s.corner_radius(Radius::Lg)
+            s.absolute()
+                .top(20.0)
+                .right(20.0)
+                .border(2.0, bc)
+                .corner_radius(Radius::Lg)
         })
         .label("Status Indicator");
 

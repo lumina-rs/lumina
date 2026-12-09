@@ -1291,7 +1291,7 @@ fn scene_walks_keep_per_edge_borders_on_the_main_quad() {
             .find(|q| !q.style.outline_only)
             .expect("main quad");
         assert_eq!(
-            main.style.border_left,
+            main.style.border_edges()[3],
             Some((2.0, Color::WHITE)),
             "{walk}: left border stays on the main quad"
         );

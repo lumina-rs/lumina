@@ -292,12 +292,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let borders = [
-        style.border_top,
-        style.border_right,
-        style.border_bottom,
-        style.border_left,
-    ];
+    let borders = style.border_edges();
 
     // The inspector surfaces the first box-shadow's blur/colour/offset.
     let first_shadow = style.box_shadows.first();
@@ -1727,8 +1722,7 @@ mod tests {
             s.background = Color::linear(0.0, 1.0, 0.0, 1.0);
             s.width = 50.0.into();
             s.height = 50.0.into();
-            s = s.padding(Space::Px(5.0));
-            s.margin = [2.0, 2.0, 2.0, 2.0];
+            s = s.padding(Space::Px(5.0)).margin(2.0);
             s
         });
 

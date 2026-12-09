@@ -216,7 +216,7 @@ fn style_new_defaults() {
     assert_eq!(style.flex_grow, 0.0);
     assert_eq!(style.flex_shrink, 1.0);
     assert_eq!(style.position, Position::Relative);
-    assert_eq!(style.inset_top, Dimension::Auto);
+    assert_eq!(style.insets(), [Dimension::Auto; 4]);
     assert!(!style.gradient_enabled);
     assert!(!style.backdrop);
 }
@@ -424,19 +424,19 @@ fn style_gap() {
 #[test]
 fn style_margin_uniform() {
     let style = Style::new().margin(16.0);
-    assert_eq!(style.margin, [16.0; 4]);
+    assert_eq!(style.margin_px(), [16.0; 4]);
 }
 
 #[test]
 fn style_margin_edges() {
     let style = Style::new().margin_edges(1.0, 2.0, 3.0, 4.0);
-    assert_eq!(style.margin, [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(style.margin_px(), [1.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]
 fn style_margin_vh() {
     let style = Style::new().margin_vh(8.0, 16.0);
-    assert_eq!(style.margin, [8.0, 16.0, 8.0, 16.0]);
+    assert_eq!(style.margin_px(), [8.0, 16.0, 8.0, 16.0]);
 }
 
 // === Position Builder Tests ===
@@ -456,46 +456,51 @@ fn style_absolute() {
 #[test]
 fn style_top() {
     let style = Style::new().top(10.0);
-    assert_eq!(style.inset_top, Dimension::Px(10.0));
+    assert_eq!(style.insets()[0], Dimension::Px(10.0));
 }
 
 #[test]
 fn style_top_percent() {
     let style = Style::new().top_percent(50.0);
-    assert_eq!(style.inset_top, Dimension::Percent(50.0));
+    assert_eq!(style.insets()[0], Dimension::Percent(50.0));
 }
 
 #[test]
 fn style_right() {
     let style = Style::new().right(20.0);
-    assert_eq!(style.inset_right, Dimension::Px(20.0));
+    assert_eq!(style.insets()[1], Dimension::Px(20.0));
 }
 
 #[test]
 fn style_bottom() {
     let style = Style::new().bottom(30.0);
-    assert_eq!(style.inset_bottom, Dimension::Px(30.0));
+    assert_eq!(style.insets()[2], Dimension::Px(30.0));
 }
 
 #[test]
 fn style_left() {
     let style = Style::new().left(40.0);
-    assert_eq!(style.inset_left, Dimension::Px(40.0));
+    assert_eq!(style.insets()[3], Dimension::Px(40.0));
 }
 
 #[test]
 fn style_left_percent() {
     let style = Style::new().left_percent(25.0);
-    assert_eq!(style.inset_left, Dimension::Percent(25.0));
+    assert_eq!(style.insets()[3], Dimension::Percent(25.0));
 }
 
 #[test]
 fn style_inset() {
     let style = Style::new().inset(1.0, 2.0, 3.0, 4.0);
-    assert_eq!(style.inset_top, Dimension::Px(1.0));
-    assert_eq!(style.inset_right, Dimension::Px(2.0));
-    assert_eq!(style.inset_bottom, Dimension::Px(3.0));
-    assert_eq!(style.inset_left, Dimension::Px(4.0));
+    assert_eq!(
+        style.insets(),
+        [
+            Dimension::Px(1.0),
+            Dimension::Px(2.0),
+            Dimension::Px(3.0),
+            Dimension::Px(4.0),
+        ]
+    );
 }
 
 // === Visual Builder Tests ===
@@ -533,10 +538,10 @@ fn style_border() {
 #[test]
 fn style_border_per_edge() {
     let style = Style::new().border_bottom(1.0, Color::BLACK);
-    assert_eq!(style.border_bottom, Some((1.0, Color::BLACK)));
-    assert_eq!(style.border_top, None);
-    assert_eq!(style.border_right, None);
-    assert_eq!(style.border_left, None);
+    assert_eq!(
+        style.border_edges(),
+        [None, None, Some((1.0, Color::BLACK)), None]
+    );
     assert!(style.has_visible_border());
     assert!(style.uniform_border().is_none());
 }
@@ -544,7 +549,7 @@ fn style_border_per_edge() {
 #[test]
 fn style_border_top_only() {
     let style = Style::new().border_top(2.0, Color::RED);
-    assert_eq!(style.border_top, Some((2.0, Color::RED)));
+    assert_eq!(style.border_edges()[0], Some((2.0, Color::RED)));
     assert!(style.has_visible_border());
     assert!(style.uniform_border().is_none());
 }
@@ -838,8 +843,9 @@ fn style_absolute_positioning_chain() {
         .size(50.0, 50.0);
 
     assert_eq!(style.position, Position::Absolute);
-    assert_eq!(style.inset_top, Dimension::Px(10.0));
-    assert_eq!(style.inset_right, Dimension::Px(20.0));
+    let [top, right, _, _] = style.insets();
+    assert_eq!(top, Dimension::Px(10.0));
+    assert_eq!(right, Dimension::Px(20.0));
     assert_eq!(style.width, Dimension::Px(50.0));
 }
 

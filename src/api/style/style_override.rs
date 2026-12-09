@@ -469,7 +469,8 @@ impl StyleOverride {
     /// built value rather than replace it, so none of those are captured; nor
     /// is a gradient or text colour the built style lacks.
     pub fn from_style(style: &super::Style) -> Self {
-        let (border_width, border_color) = style.border_top.unwrap_or((0.0, Color::TRANSPARENT));
+        let (border_width, border_color) =
+            style.border_edges()[0].unwrap_or((0.0, Color::TRANSPARENT));
         Self {
             // A base style's cursor is not a state's override of it: the
             // cursor a view shows at rest already comes from that style.
@@ -908,10 +909,9 @@ mod tests {
         let so = StyleOverride::new().border_width(4.0);
         let result = base.apply_override(&so, 1.0);
         // All edges should have width 4.0
-        assert!((result.border_top.unwrap().0 - 4.0).abs() < 0.001);
-        assert!((result.border_right.unwrap().0 - 4.0).abs() < 0.001);
-        assert!((result.border_bottom.unwrap().0 - 4.0).abs() < 0.001);
-        assert!((result.border_left.unwrap().0 - 4.0).abs() < 0.001);
+        for edge in result.border_edges() {
+            assert!((edge.unwrap().0 - 4.0).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -920,8 +920,9 @@ mod tests {
         let so = StyleOverride::new().border_color(Color::RED);
         let result = base.apply_override(&so, 1.0);
         // Width preserved, color changed
-        assert!((result.border_top.unwrap().0 - 2.0).abs() < 0.001);
-        let c = result.border_top.unwrap().1;
+        let top = result.border_edges()[0].unwrap();
+        assert!((top.0 - 2.0).abs() < 0.001);
+        let c = top.1;
         assert!((c.r - Color::RED.r).abs() < 0.001);
     }
 

@@ -128,11 +128,12 @@ pub struct BorderSnapshot {
 impl BorderSnapshot {
     /// Captures the border edges off a style.
     pub(super) fn from_style(style: &crate::api::Style) -> Self {
+        let [top, right, bottom, left] = style.border_edges();
         Self {
-            top: style.border_top,
-            right: style.border_right,
-            bottom: style.border_bottom,
-            left: style.border_left,
+            top,
+            right,
+            bottom,
+            left,
         }
     }
 
@@ -159,10 +160,7 @@ impl BorderSnapshot {
 
     /// Writes the edges onto a style.
     fn apply_to(&self, style: &mut crate::api::Style) {
-        style.border_top = self.top;
-        style.border_right = self.right;
-        style.border_bottom = self.bottom;
-        style.border_left = self.left;
+        style.set_border_edges([self.top, self.right, self.bottom, self.left]);
     }
 }
 

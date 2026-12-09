@@ -33,8 +33,8 @@ use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::{BackdropConfig, BlurAlgorithm};
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Material, Position, Quad, Radius,
-    Space, View, ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Material, Quad, Radius, Space,
+    View, ViewTree,
 };
 
 use winit::event::WindowEvent;
@@ -302,15 +302,15 @@ fn create_panel_view_tree(
             View::new()
                 .label(preset.name)
                 .with_style(|mut s| {
-                    s.position = Position::Absolute;
-                    s.inset_left = Dimension::Px(*x);
-                    s.inset_top = Dimension::Px(*y);
                     s.width = Dimension::Px(layout.panel_w);
                     s.height = Dimension::Px(layout.panel_h);
                     s.background = Color::TRANSPARENT;
                     s.flex_direction = FlexDirection::Column;
                     // Leave room at the top for the preset title & parameter subtitle.
-                    s.padding_edges(Space::Px(64.0), Space::Lg, Space::Lg, Space::Lg)
+                    s.absolute()
+                        .left(*x)
+                        .top(*y)
+                        .padding_edges(Space::Px(64.0), Space::Lg, Space::Lg, Space::Lg)
                         .gap(Space::Sm)
                         .corner_radius(Radius::Px(24.0))
                         .with_material(
@@ -325,18 +325,19 @@ fn create_panel_view_tree(
         .collect();
 
     let info_panel = View::new().label("Algorithm Info").with_style(|mut s| {
-        s.position = Position::Absolute;
-        s.inset_left = Dimension::Px(layout.info_x);
-        s.inset_top = Dimension::Px(layout.info_y);
         s.width = Dimension::Px(layout.info_w);
         s.height = Dimension::Px(layout.info_h);
         s.background = Color::TRANSPARENT;
-        s.corner_radius(Radius::Px(20.0)).with_material(
-            Material::new()
-                .backdrop_blur(info_cfg)
-                .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.35))
-                .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 12.0]),
-        )
+        s.absolute()
+            .left(layout.info_x)
+            .top(layout.info_y)
+            .corner_radius(Radius::Px(20.0))
+            .with_material(
+                Material::new()
+                    .backdrop_blur(info_cfg)
+                    .border(2.0, Color::srgba(1.0, 1.0, 1.0, 0.35))
+                    .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.5), [0.0, 12.0]),
+            )
     });
 
     // Root view
