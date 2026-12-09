@@ -1968,15 +1968,7 @@ impl<'window> Renderer<'window> {
         let response = tree.handle_window_event(&mut self.interaction_state, event);
         if let Some(mut output) = response.output {
             self.attach_ime_caret(&mut output);
-            if let Some(window) = &self.window {
-                self.platform_state.apply(window, &output);
-            }
-            // On web, IME state applies to the hidden input, not the window.
-            // This runs synchronously inside the DOM event dispatch (winit
-            // calls us from its listeners), which is what lets `focus()`
-            // summon the keyboard on iOS: it stays in the user-gesture stack.
-            #[cfg(target_arch = "wasm32")]
-            self.apply_web_ime(&output);
+            self.apply_platform_output(&output);
         } else if matches!(event, winit::event::WindowEvent::RedrawRequested) {
             // Focus can change without an input event (programmatic
             // request_focus). Refreshing per frame closes that gap; every
@@ -1984,11 +1976,7 @@ impl<'window> Renderer<'window> {
             // nothing beyond computing the output.
             let mut output = tree.platform_output(&self.interaction_state);
             self.attach_ime_caret(&mut output);
-            if let Some(window) = &self.window {
-                self.platform_state.apply(window, &output);
-            }
-            #[cfg(target_arch = "wasm32")]
-            self.apply_web_ime(&output);
+            self.apply_platform_output(&output);
         }
         // Winit focused the canvas if this was a press; DOM focus goes back
         // to its owner before the browser can act on the change: the hidden
@@ -2056,11 +2044,7 @@ impl<'window> Renderer<'window> {
         // Text edits move the caret and can change focus-derived state.
         let mut output = tree.platform_output(&self.interaction_state);
         self.attach_ime_caret(&mut output);
-        if let Some(window) = &self.window {
-            self.platform_state.apply(window, &output);
-        }
-        #[cfg(target_arch = "wasm32")]
-        self.apply_web_ime(&output);
+        self.apply_platform_output(&output);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some(bridge) = &mut self.a11y_bridge {
@@ -2072,6 +2056,26 @@ impl<'window> Renderer<'window> {
         }
 
         consumed
+    }
+
+    /// Applies cursor and IME state from `output` to the window and, on web,
+    /// mirrors them to the hidden text-input driver and the accessibility
+    /// overlay container sitting above the canvas.
+    ///
+    /// On web this runs synchronously inside DOM event dispatch (winit invokes
+    /// us from its listeners), which keeps `focus()` inside the user-gesture
+    /// stack so iOS can summon the soft keyboard.
+    fn apply_platform_output(&mut self, output: &crate::api::PlatformOutput) {
+        if let Some(window) = &self.window {
+            self.platform_state.apply(window, output);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.apply_web_ime(output);
+            if let Some(bridge) = &mut self.web_a11y {
+                bridge.set_cursor(output.cursor.unwrap_or_default());
+            }
+        }
     }
 
     /// Drains the web text-input driver's queue into the tree.

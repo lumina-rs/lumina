@@ -52,7 +52,7 @@ use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement};
 use crate::a11y::action::AccessibilityAction;
 use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role, SortDirection};
 use crate::a11y::publish::{PublishedNode, PublishedNodeId, PublishedTrees, ResendGate};
-use crate::api::{Overflow, ViewId};
+use crate::api::{CursorStyle, Overflow, ViewId};
 use crate::hash::FastHashMap;
 use crate::layout::ViewTree;
 
@@ -326,6 +326,11 @@ pub struct WebAccessibilityBridge {
     /// The container's listeners, one per [`LISTENED_EVENTS`] entry that
     /// applies, kept alive until the bridge is dropped.
     listeners: Vec<Listener>,
+    /// Last cursor mirrored onto the container, to skip redundant DOM writes
+    /// and preserve it when the container is repositioned over the canvas.
+    cursor: CursorStyle,
+    /// Last canvas viewport rect written to the container style.
+    last_rect: Option<(f64, f64, f64, f64)>,
 }
 
 impl WebAccessibilityBridge {
@@ -400,7 +405,11 @@ impl WebAccessibilityBridge {
             .ok_or(WebA11yError::AppendChildFailed)?;
 
         let container = Self::create_application_container(&document)?;
-        set_attribute(&container, "style", &container_style(0.0, 0.0, 0.0, 0.0))?;
+        set_attribute(
+            &container,
+            "style",
+            &container_style(0.0, 0.0, 0.0, 0.0, CursorStyle::Default),
+        )?;
         parent
             .insert_before(&container, canvas.next_sibling().as_ref())
             .map_err(|_| WebA11yError::AppendChildFailed)?;
@@ -437,6 +446,8 @@ impl WebAccessibilityBridge {
             dom_focus: Cell::new(None),
             redraw: Rc::new(RefCell::new(None)),
             listeners: Vec::new(),
+            cursor: CursorStyle::Default,
+            last_rect: None,
         };
         bridge.attach_listeners()?;
         Ok(bridge)
@@ -450,6 +461,24 @@ impl WebAccessibilityBridge {
     /// Marks the tree as needing to be published again, as after input.
     pub fn mark_dirty(&mut self) {
         self.gate.mark_dirty();
+    }
+
+    /// Mirrors the app's active cursor onto the overlay container.
+    ///
+    /// Because the container sits above the canvas to receive pointer and
+    /// touch-exploration hits, the cursor winit applies to the canvas is hidden
+    /// underneath it. Setting `cursor` on the container lets every child element
+    /// (`all:unset` -> `cursor:inherit`) display the right cursor without
+    /// per-element writes, and prevents `cursor:auto` over text content from
+    /// turning buttons and labels into an I-beam.
+    pub fn set_cursor(&mut self, cursor: CursorStyle) {
+        if self.cursor == cursor {
+            return;
+        }
+        self.cursor = cursor;
+        if let Some(el) = self.container.dyn_ref::<HtmlElement>() {
+            let _ = el.style().set_property("cursor", cursor.to_css());
+        }
     }
 
     /// Publishes `tree` and its reachable overlay layers to the DOM, if they
@@ -626,13 +655,15 @@ impl WebAccessibilityBridge {
     }
 
     /// Places the container over the canvas, where there is one.
-    fn place_container(&self) -> WebA11yResult<()> {
+    fn place_container(&mut self) -> WebA11yResult<()> {
         let Some(canvas) = &self.canvas else {
             return Ok(());
         };
         let rect = canvas.get_bounding_client_rect();
-        let style = container_style(rect.left(), rect.top(), rect.width(), rect.height());
-        if self.container.get_attribute("style").as_deref() != Some(style.as_str()) {
+        let next = (rect.left(), rect.top(), rect.width(), rect.height());
+        if self.last_rect != Some(next) {
+            self.last_rect = Some(next);
+            let style = container_style(next.0, next.1, next.2, next.3, self.cursor);
             set_attribute(&self.container, "style", &style)?;
         }
         Ok(())
@@ -912,11 +943,14 @@ fn is_pointer_click(event: &web_sys::Event) -> bool {
 ///
 /// `touch-action:none` tells the browser no gesture of its own starts on the
 /// elements, so a drag reaches the app as pointer moves instead of scrolling
-/// the page, and a two-finger pinch is the app's too.
-fn container_style(left: f64, top: f64, width: f64, height: f64) -> String {
+/// the page, and a two-finger pinch is the app's too. Explicit `cursor`
+/// overrides `auto`, which would otherwise turn text inside buttons and labels
+/// into an I-beam above the canvas.
+fn container_style(left: f64, top: f64, width: f64, height: f64, cursor: CursorStyle) -> String {
+    let css_cursor = cursor.to_css();
     format!(
         "position:fixed;left:{left}px;top:{top}px;width:{width}px;height:{height}px;\
-         overflow:visible;opacity:0;touch-action:none;"
+         overflow:visible;opacity:0;touch-action:none;cursor:{css_cursor};"
     )
 }
 
@@ -2649,6 +2683,52 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(style.get_property_value("touch-action").unwrap(), "none");
+        harness.finish();
+    }
+
+    /// Child elements inside the overlay inherit the app's cursor from the
+    /// container instead of falling back to `cursor:auto` (which renders an
+    /// I-beam over button labels), and repositioning the container keeps it.
+    #[wasm_bindgen_test]
+    fn the_container_mirrors_cursor_to_published_elements() {
+        let mut harness = CanvasHarness::new();
+        let win = web_sys::window().unwrap();
+        let button = harness
+            .bridge
+            .element_for_key(None, "save")
+            .unwrap()
+            .clone();
+
+        let button_cursor = || {
+            win.get_computed_style(&button)
+                .unwrap()
+                .unwrap()
+                .get_property_value("cursor")
+                .unwrap()
+        };
+        assert_eq!(button_cursor(), "default");
+
+        harness.bridge.set_cursor(CursorStyle::Pointer);
+        assert_eq!(button_cursor(), "pointer");
+
+        // Resizing the canvas rewrites the container's style attribute and
+        // must preserve the active cursor.
+        harness
+            .canvas
+            .set_attribute(
+                "style",
+                "position:fixed;left:40px;top:30px;width:240px;height:140px;",
+            )
+            .unwrap();
+        harness.bridge.mark_dirty();
+        harness
+            .bridge
+            .update(&harness.tree, None, DomFocusOwner::Bridge)
+            .unwrap();
+        assert_eq!(button_cursor(), "pointer");
+
+        harness.bridge.set_cursor(CursorStyle::Text);
+        assert_eq!(button_cursor(), "text");
         harness.finish();
     }
 }
