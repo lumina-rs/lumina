@@ -137,8 +137,8 @@ pub use session::{
 pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop::{
-    FileDialog, FileDialogConfig, FileFilter, SystemTray, TrayConfig, TrayError, TrayMenuEntry,
-    TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, RevealError, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,
 };
 
 /// Whether the host follows Apple keyboard conventions: ⌘ as the primary

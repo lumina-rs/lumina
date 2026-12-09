@@ -395,8 +395,8 @@ pub use platform::GbmBuffer;
 pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use platform::{
-    FileDialog, FileDialogConfig, FileFilter, SystemTray, TrayConfig, TrayError, TrayMenuEntry,
-    TrayMenuItem,
+    FileDialog, FileDialogConfig, FileFilter, RevealError, SystemTray, TrayConfig, TrayError,
+    TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,
 };
 
 // Developer tooling re-exports (requires devtools feature)

@@ -4,6 +4,7 @@
 //! for standalone desktop applications:
 //!
 //! - **File Dialogs**: Native open/save file dialogs
+//! - **File Manager Reveal**: Highlight a file or directory in the OS file manager
 //! - **System Tray**: System tray icon with context menu
 //! - **Clipboard**: Text and image clipboard support
 //!
@@ -42,11 +43,15 @@ mod clipboard;
 #[cfg(feature = "desktop")]
 mod dialogs;
 #[cfg(feature = "desktop")]
+mod reveal;
+#[cfg(feature = "desktop")]
 mod tray;
 
 #[cfg(feature = "clipboard")]
 pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(feature = "desktop")]
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
+#[cfg(feature = "desktop")]
+pub use reveal::{RevealError, reveal_in_file_manager};
 #[cfg(feature = "desktop")]
 pub use tray::{SystemTray, TrayConfig, TrayError, TrayMenuEntry, TrayMenuItem};
