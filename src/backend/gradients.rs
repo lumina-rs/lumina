@@ -55,6 +55,8 @@ use crate::api::Color;
 
 /// Gradient type determines how the interpolation parameter (t) is computed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum GradientType {
     /// Linear gradient along a direction vector.
@@ -76,6 +78,8 @@ pub enum GradientType {
 
 /// Tiling mode for gradients that extend beyond [0, 1].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum GradientTile {
     /// Clamp to edge colors (no repeat).
@@ -92,6 +96,8 @@ pub enum GradientTile {
 
 /// Color interpolation space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
 pub enum ColorSpace {
     /// Linear-light sRGB interpolation (CSS `in srgb-linear`; the default, fast).
@@ -131,6 +137,7 @@ pub enum ColorSpace {
 /// Laid out as the GPU reads it (32 bytes): the stops of every gradient share
 /// one storage table, and each gradient's record names its run.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
 pub struct GradientStop {
     /// The stop's color: linear light, straight alpha.
@@ -141,6 +148,7 @@ pub struct GradientStop {
     /// 1 is linear, below 1 eases in, above 1 eases out. A first stop's
     /// easing is unused, since no span ends there.
     pub easing: f32,
+    #[cfg_attr(feature = "serde", serde(skip))]
     _padding: [f32; 2],
 }
 
@@ -167,6 +175,8 @@ impl GradientStop {
 /// set it on a style with [`Style::inline_gradient`](crate::Style::inline_gradient).
 /// Any number of stops draws: none is transparent, one is a solid fill.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct GradientDefinition {
     /// How the gradient's `t` is computed across the box.
     pub gradient_type: GradientType,

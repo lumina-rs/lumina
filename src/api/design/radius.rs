@@ -2,6 +2,8 @@
 
 /// A corner-radius scale in logical pixels, one value per [`Radius`] step.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct RadiusScale {
     /// No rounding.
     pub none: f32,
@@ -42,6 +44,8 @@ impl Default for RadiusScale {
 /// Like [`Space`](super::Space), there is no `From<f32>`: a measured radius
 /// is spelled `Radius::Px(30.0)` and greps as the exception it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Radius {
     /// Square corners.
     None,

@@ -22,6 +22,8 @@ use crate::api::{FontWeight, View};
 /// | `Caption` | Secondary description, tooltips, status text | 12 |
 /// | `Footnote` | Smallest legible label: badges, menu section headers | 11 |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum TextTier {
     /// Hero numbers, splash screens.
     Display,
@@ -82,6 +84,8 @@ impl TextTier {
 /// Tiers name a role rather than a number so a scale that only changes
 /// `heading_weight` still gets every heading tier it expects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum TextWeightRole {
     /// [`TypeScale::body_weight`].
     Body,
@@ -93,6 +97,7 @@ pub enum TextWeightRole {
 
 /// One tier of the ramp as a design writes it, before density is applied.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextTierStyle {
     /// Font size in logical pixels at standard text density.
     pub size: f32,
@@ -148,6 +153,7 @@ impl TextTierStyle {
 /// A tier resolved against a type scale's weights and a density: the values
 /// a text [`View`] is given.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextMetrics {
     /// Font size in logical pixels.
     pub size: f32,
@@ -190,7 +196,71 @@ impl TextMetrics {
 
 /// The ten tiers of a ramp, indexed by [`TextTier`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(from = "TypeRampSerde", into = "TypeRampSerde")
+)]
 pub struct TypeRamp([TextTierStyle; 10]);
+
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct TypeRampSerde {
+    display: TextTierStyle,
+    title: TextTierStyle,
+    subtitle: TextTierStyle,
+    heading: TextTierStyle,
+    subheading: TextTierStyle,
+    body: TextTierStyle,
+    control: TextTierStyle,
+    callout: TextTierStyle,
+    caption: TextTierStyle,
+    footnote: TextTierStyle,
+}
+
+#[cfg(feature = "serde")]
+impl Default for TypeRampSerde {
+    fn default() -> Self {
+        Self::from(TypeRamp::neutral())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<TypeRamp> for TypeRampSerde {
+    fn from(ramp: TypeRamp) -> Self {
+        Self {
+            display: ramp[TextTier::Display],
+            title: ramp[TextTier::Title],
+            subtitle: ramp[TextTier::Subtitle],
+            heading: ramp[TextTier::Heading],
+            subheading: ramp[TextTier::Subheading],
+            body: ramp[TextTier::Body],
+            control: ramp[TextTier::Control],
+            callout: ramp[TextTier::Callout],
+            caption: ramp[TextTier::Caption],
+            footnote: ramp[TextTier::Footnote],
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<TypeRampSerde> for TypeRamp {
+    fn from(s: TypeRampSerde) -> Self {
+        Self([
+            s.display,
+            s.title,
+            s.subtitle,
+            s.heading,
+            s.subheading,
+            s.body,
+            s.control,
+            s.callout,
+            s.caption,
+            s.footnote,
+        ])
+    }
+}
 
 impl TypeRamp {
     /// The neutral ramp: a design with no platform metrics of its own
@@ -282,6 +352,8 @@ impl std::ops::IndexMut<TextTier> for TypeRamp {
 /// [`TextTierStyle`] per [`TextTier`]; text asks for a tier and receives
 /// [`TextMetrics`] resolved against a [`Density`] via [`TypeScale::resolve`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct TypeScale {
     /// Font weight for body text (400 = regular, 500 = medium).
     pub body_weight: u16,

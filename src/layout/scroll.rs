@@ -38,6 +38,8 @@ use crate::math::spring_step;
 /// macOS/iOS use rubber-band bounce, Android shows an edge glow,
 /// and Windows clamps to a hard stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum OverscrollMode {
     /// Rubber-band bounce (macOS/iOS).
     Bounce,

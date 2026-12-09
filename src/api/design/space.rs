@@ -4,6 +4,8 @@ use super::Density;
 
 /// A spacing scale in logical pixels, one value per [`Space`] step.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SpacingScale {
     /// Extra small spacing (2px).
     pub xs: f32,
@@ -49,6 +51,8 @@ impl Default for SpacingScale {
 /// `Space::Px(3.0)`, so it is longer than the step it declines to use and it
 /// greps as an exception rather than hiding as ordinary arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Space {
     /// The `xs` step: separation inside a single control.
     Xs,

@@ -9,6 +9,8 @@ use crate::api::Transition;
 /// iOS uses responsive springs, Material uses emphasized easing,
 /// and some UIs need snappier or more restrained motion.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct MotionProfile {
     /// Spring duration (shorter = snappier).
     pub spring_duration: Duration,

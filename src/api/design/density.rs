@@ -20,6 +20,8 @@
 /// Each [`TextTier`](super::TextTier) declares how far it moves per step, so
 /// compact takes body 14 → 13 while a page title stays at 22.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Density {
     /// Multiplier applied to padding, gap, and min-height (1.0 = default).
     pub scale: f32,
@@ -49,6 +51,8 @@ impl Default for Density {
 /// A tier moves by its [`density_step`](super::TextTierStyle::density_step)
 /// per step, in the direction named here; pinned tiers do not move at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum TextDensity {
     /// One step smaller: dense tables, tool palettes, inspector panels.
     Compact,
