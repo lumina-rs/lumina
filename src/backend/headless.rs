@@ -88,10 +88,12 @@ impl HeadlessAdapter {
 /// Configuration for headless rendering.
 #[derive(Debug, Clone)]
 pub struct HeadlessConfig {
-    /// Width in pixels
+    /// Width in physical pixels.
     pub width: u32,
-    /// Height in pixels
+    /// Height in physical pixels.
     pub height: u32,
+    /// Display scale factor (logical-to-physical pixel ratio). Defaults to `1.0`.
+    pub scale_factor: f32,
     /// Which GPU to render on. Defaults to [`HeadlessAdapter::from_env`].
     pub adapter: HeadlessAdapter,
     /// Texture format (default: Rgba8UnormSrgb)
@@ -145,6 +147,7 @@ impl Default for HeadlessConfig {
         Self {
             width: 800,
             height: 600,
+            scale_factor: 1.0,
             adapter: HeadlessAdapter::from_env(),
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             with_text: false,
@@ -168,13 +171,65 @@ impl Default for HeadlessConfig {
 }
 
 impl HeadlessConfig {
-    /// Creates a new configuration with the given dimensions.
+    /// Creates a new configuration with the given dimensions in physical pixels.
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
             ..Default::default()
         }
+    }
+
+    /// Creates a configuration sized to `width × height` physical pixels and
+    /// carrying the headless-applicable settings of `config` (blend space,
+    /// glyph atlas sizing, backdrop region budget, and text hinting/dilation).
+    pub fn from_renderer_config(
+        width: u32,
+        height: u32,
+        config: &crate::backend::RendererConfig,
+    ) -> Self {
+        let mut headless = Self::new(width, height).blend_space(config.blend_space);
+        if config.glyph_atlas_size.is_some() || config.glyph_atlas_max_size.is_some() {
+            headless.glyph_atlas = Some((
+                config.glyph_atlas_size.unwrap_or(1024),
+                config
+                    .glyph_atlas_max_size
+                    .unwrap_or(crate::backend::PORTABLE_TEXTURE_LIMIT),
+            ));
+        }
+        if let Some(max_regions) = config.max_backdrop_regions {
+            headless.max_backdrop_regions = Some(max_regions);
+        }
+        #[cfg(feature = "text")]
+        {
+            headless.glyph_hinting = config
+                .glyph_hinting
+                .unwrap_or_else(crate::text::GlyphHinting::platform);
+            headless.glyph_dilation = config
+                .glyph_dilation
+                .unwrap_or_else(crate::text::GlyphDilation::platform);
+        }
+        headless
+    }
+
+    /// Sets the display scale factor (logical-to-physical pixel ratio).
+    ///
+    /// Clamped above zero to prevent division by zero when computing logical
+    /// dimensions.
+    pub fn scale_factor(mut self, scale: f32) -> Self {
+        self.scale_factor = scale.max(0.001);
+        self
+    }
+
+    /// Selects the target texture format that composites in `space`:
+    /// `Rgba8UnormSrgb` for [`BlendSpace::Linear`](crate::backend::BlendSpace::Linear),
+    /// `Rgba8Unorm` for [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb).
+    pub fn blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
+        self.format = match space {
+            crate::backend::BlendSpace::Linear => wgpu::TextureFormat::Rgba8UnormSrgb,
+            crate::backend::BlendSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        self
     }
 
     /// Pins the GPU this context renders on.
@@ -488,6 +543,10 @@ pub struct HeadlessContext {
     last_fidelity: FidelityReport,
     /// The display preferences the context renders under.
     preferences: crate::SystemPreferences,
+    /// Per-axis overrides applied on top of `preferences`.
+    preference_overrides: crate::PreferenceOverrides,
+    /// Optional design tokens applied to trees laid out by this context.
+    design_tokens: Option<crate::api::design::DesignTokens>,
 }
 
 /// A display target and the stage that resolves the HDR scene into it: an
@@ -605,6 +664,7 @@ impl HeadlessContext {
         }
 
         let mut compositor = builder.build(device.clone(), queue.clone(), config.format)?;
+        compositor.set_scale_factor(config.scale_factor.max(0.001));
         compositor.set_preferences(config.preferences);
         let textures = TextureManager::new(&device);
         tracing::debug!(
@@ -662,21 +722,88 @@ impl HeadlessContext {
             },
             last_fidelity: FidelityReport::default(),
             preferences: config.preferences,
+            preference_overrides: crate::PreferenceOverrides::default(),
+            design_tokens: None,
         })
     }
 
-    /// The display preferences this context renders under; see
-    /// [`HeadlessConfig::preferences`].
+    /// The effective display preferences this context renders under, with
+    /// [`set_preference_overrides`](Self::set_preference_overrides) applied over
+    /// the base [`system_preferences`](Self::system_preferences).
     pub fn preferences(&self) -> crate::SystemPreferences {
+        self.preferences.with_overrides(self.preference_overrides)
+    }
+
+    /// The base display preferences set via [`HeadlessConfig::preferences`] or
+    /// [`set_preferences`](Self::set_preferences), before any overrides.
+    pub fn system_preferences(&self) -> crate::SystemPreferences {
         self.preferences
     }
 
-    /// Renders under `preferences` from the next frame: a kiosk driving its
-    /// display through this context passes what it reads with
-    /// [`SystemPreferences::detect`](crate::SystemPreferences::detect).
+    /// Renders under `preferences` as the base system preferences from the next
+    /// frame: a kiosk driving its display through this context passes what it
+    /// reads with [`SystemPreferences::detect`](crate::SystemPreferences::detect).
     pub fn set_preferences(&mut self, preferences: crate::SystemPreferences) {
         self.preferences = preferences;
-        self.compositor.set_preferences(preferences);
+        self.compositor.set_preferences(self.preferences());
+    }
+
+    /// Sets per-axis overrides on top of [`system_preferences`](Self::system_preferences),
+    /// matching [`Renderer::set_preference_overrides`](crate::Renderer::set_preference_overrides).
+    pub fn set_preference_overrides(&mut self, overrides: crate::PreferenceOverrides) {
+        self.preference_overrides = overrides;
+        self.compositor.set_preferences(self.preferences());
+    }
+
+    /// The overrides set by [`set_preference_overrides`](Self::set_preference_overrides).
+    pub fn preference_overrides(&self) -> crate::PreferenceOverrides {
+        self.preference_overrides
+    }
+
+    /// Sets the display scale factor on the compositor and text renderer.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.compositor.set_scale_factor(scale);
+    }
+
+    /// Returns the current display scale factor.
+    pub fn scale_factor(&self) -> f32 {
+        self.compositor.scale_factor()
+    }
+
+    /// Returns the render target's logical dimensions (`physical / scale_factor`).
+    pub fn logical_size(&self) -> (f32, f32) {
+        let scale = self.scale_factor();
+        (self.width as f32 / scale, self.height as f32 / scale)
+    }
+
+    /// Returns the blend space implied by this context's render target format.
+    pub fn blend_space(&self) -> crate::backend::BlendSpace {
+        crate::backend::BlendSpace::of_format(self.format)
+    }
+
+    /// Sets the design tokens applied to trees laid out by
+    /// [`layout_view_tree`](Self::layout_view_tree).
+    pub fn set_design_tokens(&mut self, tokens: crate::api::design::DesignTokens) {
+        self.design_tokens = Some(tokens);
+    }
+
+    /// Returns the design tokens set via [`set_design_tokens`](Self::set_design_tokens),
+    /// if any.
+    pub fn design_tokens(&self) -> Option<&crate::api::design::DesignTokens> {
+        self.design_tokens.as_ref()
+    }
+
+    /// Sets the OpenType features every run in `family` is shaped with unless
+    /// the run overrides the same tag, matching
+    /// [`Renderer::set_family_default_features`](crate::Renderer::set_family_default_features).
+    #[cfg(feature = "text")]
+    pub fn set_family_default_features(
+        &mut self,
+        family: impl Into<String>,
+        features: crate::api::FontFeatures,
+    ) -> Result<(), crate::CompositorError> {
+        self.compositor
+            .set_family_default_features(family, features)
     }
 
     /// Lets frames that drop `kind` return their pixels; `reason` says why
@@ -899,17 +1026,40 @@ impl HeadlessContext {
             .map_err(|e| HeadlessError::GpuError(e.to_string()))
     }
 
-    /// Saves the current render target to a PNG file.
-    pub fn save_png(&self, path: &str) -> Result<(), HeadlessError> {
-        let pixels = self.read_pixels()?;
-        image::save_buffer(
-            path,
-            &pixels,
-            self.width,
-            self.height,
-            image::ColorType::Rgba8,
-        )
+    /// Reads back the current render target and encodes it as PNG bytes.
+    pub fn to_png(&self) -> Result<Vec<u8>, HeadlessError> {
+        let rgba = self.read_pixels()?;
+        crate::backend::Screenshot {
+            width: self.width,
+            height: self.height,
+            rgba,
+        }
+        .to_png()
         .map_err(|e| HeadlessError::ImageError(e.to_string()))
+    }
+
+    /// Saves the current render target to a PNG file.
+    ///
+    /// Writes through a sibling `.partial` file and renames into place so
+    /// external readers polling `path` never observe a half-written image.
+    pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), HeadlessError> {
+        let path = path.as_ref();
+        let Some(file_name) = path.file_name() else {
+            return Err(HeadlessError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("PNG output path has no file name: {}", path.display()),
+            )));
+        };
+        let png = self.to_png()?;
+        let mut partial_name = file_name.to_os_string();
+        partial_name.push(".partial");
+        let partial = path.with_file_name(partial_name);
+        std::fs::write(&partial, png)?;
+        if let Err(err) = std::fs::rename(&partial, path) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(HeadlessError::Io(err));
+        }
+        Ok(())
     }
 
     /// Renders an animation sequence and saves each frame as a PNG.
@@ -1269,11 +1419,15 @@ impl HeadlessContext {
         height: f32,
         dt: f32,
     ) -> Result<(), crate::layout::LayoutError> {
+        tree.set_scale_factor(self.scale_factor());
+        if let Some(tokens) = self.design_tokens {
+            tree.set_design_tokens(tokens);
+        }
+        tree.set_motion_preference(self.preferences().motion);
         let text_renderer = self
             .compositor
             .text_renderer_mut()
             .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
-        tree.set_motion_preference(self.preferences.motion);
         self.interaction_state
             .layout_frame(tree, width, height, dt, text_renderer)
     }
@@ -1317,6 +1471,7 @@ impl HeadlessContext {
             ctx: self,
             scene: FrameScene::default(),
             clear_color,
+            time: 0.0,
             cursor: None,
         }
     }
@@ -1377,19 +1532,25 @@ impl HeadlessContext {
 /// verbs, assembled and drawn by the code a window's frame runs.
 ///
 /// It differs from a window's frame in three ways: it does not lay trees out
-/// (lay them out first, with [`HeadlessContext::layout_view_tree`]), it
-/// renders at time zero, and it walks a clipped tree in full rather than
-/// through the tree's caches, which need the tree mutably — so scroll content
-/// draws inline, not from a content layer.
+/// (lay them out first, with [`HeadlessContext::layout_view_tree`]), its shader
+/// time defaults to zero unless set with [`time`](Self::time), and it walks a
+/// clipped tree in full rather than through the tree's caches, which need the
+/// tree mutably — so scroll content draws inline, not from a content layer.
 #[must_use = "a frame draws nothing until it is rendered"]
 pub struct HeadlessFrame<'c> {
     ctx: &'c mut HeadlessContext,
     scene: FrameScene<'c>,
     clear_color: wgpu::Color,
+    time: f64,
     cursor: Option<&'c crate::backend::CursorPosition>,
 }
 
 impl<'c> HeadlessFrame<'c> {
+    /// Sets the shader animation time passed to time-driven effects, in seconds.
+    pub fn time(mut self, time: f64) -> Self {
+        self.time = time;
+        self
+    }
     /// Adds a laid-out tree, as [`Frame::view_tree`](crate::Frame::view_tree)
     /// does: its content, then its screen transition, shared-element morphs
     /// and overlays above it — or, when its transform draws it as one image,
@@ -1469,6 +1630,22 @@ impl<'c> HeadlessFrame<'c> {
         self
     }
 
+    /// Submits the frame to the GPU and validates its fidelity without reading
+    /// pixels back to the CPU.
+    ///
+    /// Use this when stepping intermediate frames of a multi-frame render,
+    /// then call [`HeadlessContext::read_pixels`], [`HeadlessContext::to_png`],
+    /// or [`HeadlessContext::save_png`] once on the final frame.
+    ///
+    /// # Errors
+    ///
+    /// [`HeadlessError`] if the frame could not be drawn or dropped content
+    /// the context's policy does not allow
+    /// ([`HeadlessContext::allow_dropped`]).
+    pub fn submit(self) -> Result<(), HeadlessError> {
+        self.draw_and_settle().map(|_| ())
+    }
+
     /// Draws the frame into the context's target and reads it back as RGBA
     /// bytes.
     ///
@@ -1478,10 +1655,16 @@ impl<'c> HeadlessFrame<'c> {
     /// dropped content the context's policy does not allow
     /// ([`HeadlessContext::allow_dropped`]).
     pub fn render(self) -> Result<Vec<u8>, HeadlessError> {
+        let ctx = self.draw_and_settle()?;
+        ctx.read_pixels()
+    }
+
+    fn draw_and_settle(self) -> Result<&'c HeadlessContext, HeadlessError> {
         let Self {
             ctx,
             scene,
             clear_color,
+            time,
             cursor,
         } = self;
         let mut encoder = ctx
@@ -1497,7 +1680,7 @@ impl<'c> HeadlessFrame<'c> {
             encoder: &mut encoder,
             output: &ctx.render_target.view,
             clear_color,
-            time: 0.0,
+            time,
             texture: None,
             texture_id: None,
             cursor,
@@ -1509,7 +1692,7 @@ impl<'c> HeadlessFrame<'c> {
         let settled = ctx.settle_fidelity();
         drawn?;
         settled?;
-        ctx.read_pixels()
+        Ok(ctx)
     }
 }
 
@@ -1670,6 +1853,66 @@ mod compositor_config_tests {
             pipelines(&PipelineSet::standard())
         );
         assert_eq!(config.max_backdrop_regions, Some(3));
+    }
+
+    #[test]
+    fn from_renderer_config_forwards_blend_space_atlas_and_backdrop_budget() {
+        let rc = crate::backend::RendererConfig::default()
+            .with_blend_space(crate::backend::BlendSpace::Srgb)
+            .with_glyph_atlas_size(512)
+            .with_glyph_atlas_max_size(2048)
+            .with_max_backdrop_regions(4);
+        let config = HeadlessConfig::from_renderer_config(1600, 1200, &rc).scale_factor(2.0);
+        assert_eq!(config.width, 1600);
+        assert_eq!(config.height, 1200);
+        assert_eq!(config.scale_factor, 2.0);
+        assert_eq!(config.format, wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(config.glyph_atlas, Some((512, 2048)));
+        assert_eq!(config.max_backdrop_regions, Some(4));
+
+        let linear = HeadlessConfig::new(8, 8).blend_space(crate::backend::BlendSpace::Linear);
+        assert_eq!(linear.format, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+        let clamped = HeadlessConfig::new(8, 8).scale_factor(0.0);
+        assert!(clamped.scale_factor > 0.0);
+    }
+
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn headless_scale_factor_time_submit_and_atomic_save_png() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out_path = dir.path().join("snap.2x.png");
+        let partial_path = dir.path().join("snap.2x.png.partial");
+
+        let config = HeadlessConfig::new(160, 120)
+            .scale_factor(2.0)
+            .blend_space(crate::backend::BlendSpace::Srgb);
+        let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+        assert_eq!(ctx.scale_factor(), 2.0);
+        assert_eq!(ctx.logical_size(), (80.0, 60.0));
+        assert_eq!(ctx.blend_space(), crate::backend::BlendSpace::Srgb);
+
+        let quad = Quad::new()
+            .at(10.0, 10.0)
+            .size(40.0, 30.0)
+            .color(crate::Color::srgb(0.2, 0.6, 0.9));
+        ctx.frame(wgpu::Color::BLACK)
+            .time(1.25)
+            .quads(&[quad])
+            .submit()
+            .expect("submit");
+
+        let bytes = ctx.to_png().expect("to_png");
+        assert!(
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "valid PNG signature"
+        );
+
+        ctx.save_png(&out_path).expect("save_png");
+        assert!(out_path.exists(), "output PNG written");
+        assert!(!partial_path.exists(), "partial sibling cleaned up");
+        let disk = std::fs::read(&out_path).expect("read png");
+        assert_eq!(disk, bytes);
     }
 }
 
