@@ -962,141 +962,21 @@ fn enter_scene_node<'a>(
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
 
-    // ===================================================================
-    // SCENE FRAGMENT CACHE: Check if this keyed subtree can be skipped
-    // ===================================================================
-    if let Some(ref key) = view.key
-        && !scoped_ancestor
-        && let Some(cache) = scene_cache
-        && !cache.is_dirty(key)
-        && let Some(cached) = cache.get(key)
-    {
-        // A cached fragment is a pure function of (view_tree, traversal_context).
-        // Replay is safe iff every input matches its cached counterpart:
-        //
-        //   * Position — any shift of this subtree invalidates the absolute
-        //     coordinates baked into raw_quads and clip rects.
-        //   * Size — a Taffy reflow of this view changes descendant positions
-        //     and any `Overflow::Hidden` clip this view contributes.
-        //   * Incoming clip chain + accumulated scale — cached clips are
-        //     composed with ancestor clips at cache time; if the ancestor clip
-        //     shrank (or grew) without moving this view, the cached composition
-        //     is stale. Likewise, scale changes invalidate baked quad sizes.
-        //
-        // Missing any of these checks is how the "smear" bug surfaces: a flex
-        // sibling grows, this view's bounds shrink, its origin stays put, its
-        // visual hash is unchanged — and without size/context validation we'd
-        // replay quads whose clip rect is the old wider bounds.
-        // Mirror the emit path's snap gate (using base style — for a replayed,
-        // non-dirty fragment it agrees with the effective style) so the cached
-        // position matches the emitted quads and tracks DPR.
-        let cache_static = geometry_is_static(
-            ctx.dynamic,
-            node_transform_moves,
-            accumulated_scale,
-            parent_rot,
-            ctx.pos.camera.is_some(),
-            &view.style,
-        );
-        let cache_snap = {
-            let s = tree.scale_factor();
-            (cache_static && s > 0.0).then_some(s)
-        };
-        let (x, y) = compute_absolute_position(
-            tree,
-            base_x,
-            base_y,
-            base_width,
-            base_height,
-            accumulated_scale,
-            parent_rot,
-            apply_transform,
-            &view.style,
-            cache_snap,
-        );
-        let current_size = (base_width, base_height);
-        let current_ctx_hash = super::scene_cache::hash_traversal_context(
-            current_clip,
-            current_clip_shapes,
-            current_alpha_mask,
-            current_filter,
-            accumulated_scale,
-            parent_rot,
-            accumulated_opacity,
-            ctx.pos.camera,
-            ctx.scroll_content,
-            paper_beneath,
-        );
-
-        let context_matches = (x, y) == cached.position
-            && current_size == cached.size
-            && current_ctx_hash == cached.context_hash;
-
-        if !context_matches {
-            // Fall through to regeneration — one of the cache inputs
-            // differs from cache time, so clips/positions/sizes baked
-            // into the fragment may be stale.
-        } else {
-            // Every cache input matches — safe to replay.
-
-            // If this keyed view is a scroll container, determine its
-            // scroll key so we can re-tag cached items that were stored
-            // before text scroll key propagation was complete.
-            let replay_scroll_key =
-                if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
-                    view.key.as_deref()
-                } else {
-                    None
-                };
-
-            // Content belonging to a descendant container with a valid RTT is
-            // dropped, exactly as the live walk's skip would have done — the
-            // compositor blits that container's cached texture instead. Every
-            // view is keyed (auto-keys included), so on quiescent frames the
-            // replay of an ancestor — usually the root — is the path that
-            // serves cached containers; without this filter their quads leak
-            // through and force a pointless RTT re-render every frame. The
-            // container's own chrome (background, borders) carries the
-            // *enclosing* scroll key and is replayed normally.
-            for cq in &cached.raw_quads {
-                if cq
-                    .scroll_key
-                    .as_ref()
-                    .is_some_and(|sk| cached_scroll_keys.contains(sk))
-                {
-                    continue;
-                }
-                quads.push((
-                    cq.z,
-                    cq.clip,
-                    cq.clip_shapes.clone(),
-                    cq.alpha_mask.clone(),
-                    cq.filter.clone(),
-                    cq.quad.clone(),
-                    cq.scroll_key.clone(),
-                ));
-            }
-            for text in cached.text.iter() {
-                if text
-                    .scroll_container_key
-                    .as_ref()
-                    .is_some_and(|sk| cached_scroll_keys.contains(sk))
-                {
-                    continue;
-                }
-                let mut text = text.clone();
-                // Re-tag text missing a scroll key when replaying inside
-                // a scroll container — ensures text is routed to the RTT.
-                if text.scroll_container_key.is_none()
-                    && let Some(sk) = replay_scroll_key
-                {
-                    text.scroll_container_key = Some(sk.to_string());
-                }
-                text_items.push(text);
-            }
-            scroll_containers.extend(cached.scroll_containers.clone());
-            return EnterOutcome::Done; // Skip entire subtree
-        }
+    if try_replay_scene_fragment(
+        tree,
+        view,
+        ctx,
+        scoped_ancestor,
+        scene_cache,
+        cached_scroll_keys,
+        (base_x, base_y, base_width, base_height),
+        (accumulated_scale, parent_rot, accumulated_opacity),
+        node_transform_moves,
+        quads,
+        text_items,
+        scroll_containers,
+    ) {
+        return EnterOutcome::Done;
     }
 
     // Track output range for caching this subtree
@@ -1345,378 +1225,73 @@ fn enter_scene_node<'a>(
         ));
     }
 
-    // ===================================================================
-    // TEXT: positioned text generation (using already-computed values)
-    // ===================================================================
-
     if let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
-        // Text box insets in scaled space
-        let insets = tree.text_insets(view.id(), layout);
-        let insets_scaled = [
-            insets.top * accumulated_scale,
-            insets.right * accumulated_scale,
-            insets.bottom * accumulated_scale,
-            insets.left * accumulated_scale,
-        ];
-
-        let content_width = width - insets_scaled[1] - insets_scaled[3];
-        let content_height = height - insets_scaled[0] - insets_scaled[2];
-
-        // Base dimensions for cosmic-text shaping (unscaled)
-        let content_width_base = layout.size.width - insets.right - insets.left;
-        let content_height_base = layout.size.height - insets.top - insets.bottom;
-
-        // Text measurements
-        let (text_width_base, text_height_base) = tree
-            .get_text_measurement(view.id())
-            .unwrap_or((0.0, tc.line_height));
-        let intrinsic_width_base = tree
-            .get_intrinsic_text_measurement(view.id())
-            .map_or(text_width_base, |(w, _)| w);
-
-        let text_width = super::view_tree_text::aligned_width(
+        emit_node_text(
+            tree,
+            view,
             tc,
-            text_width_base,
-            intrinsic_width_base,
-            content_width_base,
-        ) * accumulated_scale;
-        let text_height = text_height_base * accumulated_scale;
-
-        // Text alignment relative to this view's local top-left corner.
-        let local_text_x = match tc.align {
-            TextAlign::Start => insets_scaled[3],
-            TextAlign::Center => insets_scaled[3] + (content_width - text_width) / 2.0,
-            TextAlign::End => insets_scaled[3] + content_width - text_width,
-        };
-
-        let local_text_y = match tc.valign {
-            TextValign::Top => insets_scaled[0],
-            TextValign::Center => insets_scaled[0] + (content_height - text_height) / 2.0,
-            TextValign::Bottom => insets_scaled[0] + content_height - text_height,
-        };
-
-        // Map text origin into render space, rotating with the view's frame
-        // when this view or an ancestor has a planar rotation.
-        let (final_text_x, final_text_y) = if total_rot != 0.0 {
-            let (rdx, rdy) = rotate_vec(local_text_x * scale, local_text_y * scale, total_rot);
-            (frame_x + rdx, frame_y + rdy)
-        } else {
-            let layout_text_x = base_x + local_text_x;
-            let layout_text_y = base_y + local_text_y;
-            if apply_transform {
-                if let Some(transform) = tree.effective_render_transform() {
-                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                        0.0,
-                        0.0,
-                        base_width,
-                        base_height,
-                    ));
-                    let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                    (rt_x + tx, rt_y + ty)
-                } else {
-                    (layout_text_x + tx, layout_text_y + ty)
-                }
-            } else {
-                (layout_text_x + tx, layout_text_y + ty)
-            }
-        };
-
-        // A single-line run is cut to its own content box, and an ancestor
-        // clip cuts it further. Under planar rotation, use the rotated AABB of
-        // the content box so an unrotated clip never chops rotated glyphs.
-        let own_clip = matches!(
-            tc.overflow,
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-        )
-        .then(|| {
-            if total_rot != 0.0 {
-                let cw = content_width * scale;
-                let ch = content_height * scale;
-                let (cdx, cdy) = rotate_vec(
-                    insets_scaled[3] * scale + cw * 0.5,
-                    insets_scaled[0] * scale + ch * 0.5,
-                    total_rot,
-                );
-                let cx = frame_x + cdx;
-                let cy = frame_y + cdy;
-                let r = rotated_aabb(
-                    &Rect::new(cx - cw * 0.5, cy - ch * 0.5, cw, ch),
-                    (cx, cy),
-                    total_rot,
-                );
-                [r.x, r.y, r.width, r.height]
-            } else {
-                let content_x = base_x + insets_scaled[3];
-                let content_y = base_y + insets_scaled[0];
-                match tree
-                    .effective_render_transform()
-                    .filter(|_| apply_transform)
-                {
-                    Some(transform) => {
-                        let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                            0.0,
-                            0.0,
-                            base_width,
-                            base_height,
-                        ));
-                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                        [
-                            clip_x + tx,
-                            clip_y + ty,
-                            content_width * scale,
-                            content_height * scale,
-                        ]
-                    }
-                    None => [
-                        content_x + tx,
-                        content_y + ty,
-                        content_width,
-                        content_height,
-                    ],
-                }
-            }
-        });
-        let clip_bounds = match own_clip {
-            Some(own) => Some(intersect_clip_rects(current_clip, own)),
-            None => current_clip,
-        };
-
-        let effective_width_base =
-            super::view_tree_text::shaping_width(tc, intrinsic_width_base, content_width_base);
-
-        // Resolve text color from already-computed effective_style (no extra compute_effective_style)
-        // Priority: effective_style.text_color > tc.color > inherited > BLACK
-        let resolved_color = effective_text_color
-            .or(tc.color)
-            .or(inherited_text_color)
-            .unwrap_or_else(|| {
-                #[cfg(debug_assertions)]
-                tree.warn_black_text_fallback(view);
-                Color::BLACK
-            });
-        let color = [
-            resolved_color.r,
-            resolved_color.g,
-            resolved_color.b,
-            resolved_color.a * opacity_mult,
-        ];
-
-        let spans = if tc.spans.is_empty() {
-            Vec::new()
-        } else {
-            tc.spans
-                .iter()
-                .map(|span| crate::api::StyledSpan {
-                    range: span.range.clone(),
-                    style: span.style.scaled_and_faded(scale, opacity_mult),
-                })
-                .collect()
-        };
-
-        text_items.push(PositionedText {
-            view_id: view.id(),
-            text: tc.text.clone(),
-            spans,
-            x: final_text_x,
-            y: final_text_y,
-            z_index: effective_z,
-            width: effective_width_base * scale,
-            height: text_height_base.min(content_height_base) * scale,
-            font_size: tc.font_size * scale,
-            line_height: tc.line_height * scale,
-            color,
+            layout,
+            &NodeTextFrame {
+                base_x,
+                base_y,
+                base_width,
+                base_height,
+                frame_x,
+                frame_y,
+                width,
+                height,
+                tx,
+                ty,
+                scale,
+                accumulated_scale,
+                total_rot,
+                effective_z,
+                opacity_mult,
+                apply_transform,
+            },
+            effective_text_color,
+            inherited_text_color,
             paper,
-            overflow: tc.overflow,
-            clip_bounds,
-            shadow: tc.shadow,
-            outline: tc.outline,
-            vibrant: tc.vibrant,
-            font_family: tc.font_family.clone(),
-            letter_spacing: tc.letter_spacing,
-            font_weight: tc.weight.map(|w| w.to_value()),
-            font_style: tc.style,
-            font_features: tc.font_features.clone(),
-            render_layer: Default::default(),
-            text_scale: accumulated_scale,
-            rotation: total_rot,
-            scroll_container_key: current_scroll_key.map(String::from),
-            // Tag this glyph with the filter layer isolating its subtree (this
-            // element's own filter, or an ancestor's inherited one — the same
-            // `effective_filter` the subtree's quads carry). The compositor routes
-            // it into that layer's RTT so it blurs with the quads. Survives the
-            // scene-fragment cache for free: `text` is replayed wholesale and
-            // `hash_traversal_context` already folds `current_filter`, so a replay
-            // only happens when the inherited filter still matches.
-            filter_layer: effective_filter.map(FilterRegion::identity),
-            // Isolation is applied by the shared-element collectors, which tag
-            // their fragments' glyphs after generation; tree walks never set it.
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: view.key.as_ref().map(|k| k.to_string()),
-            edit_info: tc.edit_info.clone(),
-            scalable: tc.scalable,
-        });
+            current_clip,
+            current_scroll_key,
+            effective_filter,
+            text_items,
+        );
     }
 
-    // ===================================================================
-    // CHILDREN: clip propagation, scroll offset, visibility culling
-    // ===================================================================
-
-    // Detect scroll containers: if this view has Overflow::Scroll and a key,
-    // its children belong to a cacheable scroll container.
-    //
-    // Only opt-in (`cache_scroll_content`) scroll containers participate in the
-    // RTT cache — otherwise scrolling works via hit-test/offset alone and we
-    // skip the offscreen-texture bookkeeping entirely.
-    let caches_scroll_content = !ctx.flat
-        && ctx.scroll_content == ScrollContent::Layered
-        && view.style.overflow == Overflow::Scroll
-        && view.style.cache_scroll_content;
-    let cached_container_overscan_margins =
-        (caches_scroll_content && view.key.is_some()).then(|| {
-            cached_container_overscan(
-                tree,
-                view,
-                (layout.size.width, layout.size.height),
-                (width, height),
-                alpha,
-            )
-        });
-
-    let child_scroll_key = if caches_scroll_content {
-        if let Some(ref key) = view.key {
-            let key_str = key.to_string();
-            // Record this scroll container for the compositor
-            scroll_containers.push(ScrollContainerInfo {
-                key: key_str.clone(),
-                bounds: [x, y, width, height],
-                clip: intersect_clip_rects(current_clip, padding_box),
-                offset: tree
-                    .get_scroll_offset_interpolated(view.id(), alpha)
-                    .unwrap_or((0.0, 0.0)),
-                overscan: cached_container_overscan_margins.unwrap_or([0.0; 4]),
-                z: effective_z,
-            });
-
-            // If this container has a valid cache, skip its entire subtree.
-            // The compositor will blit the cached RTT texture instead.
-            // Descendant cached containers still need their
-            // ScrollContainerInfos emitted — Phase 0c finds each inner
-            // blit rect there, and the fragment-replay skip provides them
-            // via the fragment's captured infos. Without this, a nested
-            // container loses its blit on exactly the frames that take
-            // the direct walk.
-            if cached_scroll_keys.contains(&key_str) {
-                let inner_clip = Some(intersect_clip_rects(current_clip, padding_box));
-                let inner_scale = accumulated_scale * view.style.subtree_scale;
-                let (inner_x, inner_y) = tree
-                    .get_scroll_offset_interpolated(view.id(), alpha)
-                    .map(|(sx, sy)| {
-                        let (sdx, sdy) =
-                            rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
-                        (tree_frame_x + sdx, tree_frame_y + sdy)
-                    })
-                    .unwrap_or((tree_frame_x, tree_frame_y));
-                let cull = CullContext {
-                    state,
-                    alpha,
-                    apply_transform,
-                };
-                let frame = PaintFrame {
-                    x: inner_x,
-                    y: inner_y,
-                    scale: inner_scale,
-                    rotation: total_rot,
-                };
-                for child in &view.children {
-                    if is_child_outside_clip(tree, cull, child, frame, inner_clip) {
-                        continue;
-                    }
-                    collect_descendant_scroll_containers(
-                        tree,
-                        state,
-                        child,
-                        inner_x,
-                        inner_y,
-                        inner_scale,
-                        total_rot,
-                        effective_z,
-                        inner_clip,
-                        apply_transform,
-                        alpha,
-                        cached_scroll_keys,
-                        scroll_containers,
-                    );
-                }
-                return EnterOutcome::Done;
-            }
-
-            Some(key.as_ref())
-        } else {
-            None
-        }
-    } else {
-        None
+    let (child_scroll_key, cached_container_overscan_margins) = match enter_cached_scroll_container(
+        tree,
+        state,
+        view,
+        ctx,
+        layout,
+        (x, y, width, height),
+        padding_box,
+        (tree_frame_x, tree_frame_y),
+        (accumulated_scale, total_rot, effective_z),
+        cached_scroll_keys,
+        scroll_containers,
+    ) {
+        ScrollEntryOutcome::SkippedCached => return EnterOutcome::Done,
+        ScrollEntryOutcome::Continue {
+            child_scroll_key,
+            overscan_margins,
+        } => (child_scroll_key, overscan_margins),
     };
 
-    // Clip rect for children.
-    //
-    // A cached scroll container clips its children to the *coverage window* —
-    // its bounds grown by the overscan margins — and deliberately not to the
-    // ancestor chain: overscanned content changes window position when a
-    // later frame blit-scrolls it, so window-space ancestor clips must not be
-    // baked into the RTT. Ancestor clipping is enforced at the blit
-    // destination instead (`ScrollContainerInfo::clip`).
-    let child_clip = if let Some([l, t, r, b]) = cached_container_overscan_margins {
-        Some([x - l, y - t, width + l + r, height + t + b])
-    } else if !ctx.flat && view.style.overflow.clips() {
-        Some(intersect_clip_rects(current_clip, padding_box))
-    } else {
-        current_clip
-    };
-
-    // Clip shape stack: explicit clip_shape goes through stencil;
-    // overflow:hidden + corner_radius auto-promotes to alpha mask (see below).
-    let clip_shape_for_children = view.style.clip_shape.as_ref().filter(|_| !ctx.flat);
-
-    let child_clip_shapes_owned = clip_shape_for_children.map(|clip_shape| {
-        let depth = (current_clip_shapes.len() as u8) + 1;
-        let mut shapes = current_clip_shapes.to_vec();
-        shapes.push(ClipRegion {
-            shape: clip_shape.clone(),
-            bounds: [x, y, width, height],
-            corner_radii: clip_corner_radii,
-            depth,
-        });
-        Box::new(shapes)
-    });
-
-    // Alpha mask: explicit alpha_mask takes priority, then auto-promote
-    // overflow:hidden + corner_radius for antialiased rounded clipping.
-    let child_alpha_mask_owned = if ctx.flat {
-        None
-    } else if let Some(ref mask_shape) = view.style.alpha_mask {
-        Some(Box::new(AlphaMaskRegion {
-            shape: mask_shape.clone(),
-            bounds: [x, y, width, height],
-            corner_radii: clip_corner_radii,
-            feather: view.style.alpha_mask_feather,
-        }))
-    } else if view.style.clip_shape.is_none()
-        && view.style.overflow.clips()
-        && padding_corner_radii.iter().any(|&r| r > 0.0)
-    {
-        Some(Box::new(AlphaMaskRegion {
-            shape: Shape::RoundedRect,
-            bounds: padding_box,
-            corner_radii: padding_corner_radii,
-            feather: 0.0,
-        }))
-    } else {
-        None
-    };
+    let (child_clip, child_clip_shapes_owned, child_alpha_mask_owned) = build_child_clip_and_mask(
+        view,
+        ctx.flat,
+        current_clip,
+        current_clip_shapes,
+        [x, y, width, height],
+        clip_corner_radii,
+        padding_box,
+        padding_corner_radii,
+        cached_container_overscan_margins,
+    );
 
     // Inherited text color for children
     // Priority: effective_style.text_color > view.style.text_color > parent inherited
@@ -1780,6 +1355,546 @@ fn enter_scene_node<'a>(
         child_opacity,
         child_dynamic,
     })
+}
+
+/// Geometry and transform state computed for a node before emitting its text.
+struct NodeTextFrame {
+    base_x: f32,
+    base_y: f32,
+    base_width: f32,
+    base_height: f32,
+    frame_x: f32,
+    frame_y: f32,
+    width: f32,
+    height: f32,
+    tx: f32,
+    ty: f32,
+    scale: f32,
+    accumulated_scale: f32,
+    total_rot: f32,
+    effective_z: f32,
+    opacity_mult: f32,
+    apply_transform: bool,
+}
+
+enum ScrollEntryOutcome<'a> {
+    SkippedCached,
+    Continue {
+        child_scroll_key: Option<&'a str>,
+        overscan_margins: Option<[f32; 4]>,
+    },
+}
+
+/// Replays a keyed subtree's cached scene fragment if position, size, and
+/// traversal context all still match. Returns `true` when replayed (caller
+/// should skip the subtree).
+#[allow(clippy::too_many_arguments)]
+fn try_replay_scene_fragment(
+    tree: &ViewTree,
+    view: &View,
+    ctx: &TraversalContext<'_>,
+    scoped_ancestor: bool,
+    scene_cache: Option<&super::scene_cache::SceneCache>,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    (base_x, base_y, base_width, base_height): (f32, f32, f32, f32),
+    (accumulated_scale, parent_rot, accumulated_opacity): (f32, f32, f32),
+    node_transform_moves: bool,
+    quads: &mut Vec<RawQuad>,
+    text_items: &mut Vec<PositionedText>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
+) -> bool {
+    let Some(ref key) = view.key else {
+        return false;
+    };
+    if scoped_ancestor {
+        return false;
+    }
+    let Some(cache) = scene_cache else {
+        return false;
+    };
+    if cache.is_dirty(key) {
+        return false;
+    }
+    let Some(cached) = cache.get(key) else {
+        return false;
+    };
+
+    // Replay is safe iff every traversal input matches its cached counterpart
+    // (position, size, clip chain, scale, rotation, opacity, camera, paper).
+    let cache_static = geometry_is_static(
+        ctx.dynamic,
+        node_transform_moves,
+        accumulated_scale,
+        parent_rot,
+        ctx.pos.camera.is_some(),
+        &view.style,
+    );
+    let cache_snap = {
+        let s = tree.scale_factor();
+        (cache_static && s > 0.0).then_some(s)
+    };
+    let (x, y) = compute_absolute_position(
+        tree,
+        base_x,
+        base_y,
+        base_width,
+        base_height,
+        accumulated_scale,
+        parent_rot,
+        ctx.apply_transform,
+        &view.style,
+        cache_snap,
+    );
+    let current_size = (base_width, base_height);
+    let current_ctx_hash = super::scene_cache::hash_traversal_context(
+        ctx.clip,
+        ctx.clip_shapes,
+        ctx.alpha_mask,
+        ctx.filter,
+        accumulated_scale,
+        parent_rot,
+        accumulated_opacity,
+        ctx.pos.camera,
+        ctx.scroll_content,
+        ctx.paper,
+    );
+
+    if (x, y) != cached.position
+        || current_size != cached.size
+        || current_ctx_hash != cached.context_hash
+    {
+        return false;
+    }
+
+    let replay_scroll_key =
+        if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
+            view.key.as_deref()
+        } else {
+            None
+        };
+
+    // Drop content belonging to a descendant container with a valid RTT so
+    // the compositor blits that container's cached texture instead.
+    for cq in &cached.raw_quads {
+        if cq
+            .scroll_key
+            .as_ref()
+            .is_some_and(|sk| cached_scroll_keys.contains(sk))
+        {
+            continue;
+        }
+        quads.push((
+            cq.z,
+            cq.clip,
+            cq.clip_shapes.clone(),
+            cq.alpha_mask.clone(),
+            cq.filter.clone(),
+            cq.quad.clone(),
+            cq.scroll_key.clone(),
+        ));
+    }
+    for text in cached.text.iter() {
+        if text
+            .scroll_container_key
+            .as_ref()
+            .is_some_and(|sk| cached_scroll_keys.contains(sk))
+        {
+            continue;
+        }
+        let mut text = text.clone();
+        if text.scroll_container_key.is_none()
+            && let Some(sk) = replay_scroll_key
+        {
+            text.scroll_container_key = Some(sk.to_string());
+        }
+        text_items.push(text);
+    }
+    scroll_containers.extend(cached.scroll_containers.clone());
+    true
+}
+
+/// Computes positioned text geometry, clipping, color, and spans for a view's
+/// laid-out [`TextContent`](crate::api::TextContent).
+#[allow(clippy::too_many_arguments)]
+fn emit_node_text(
+    tree: &ViewTree,
+    view: &View,
+    tc: &crate::api::TextContent,
+    layout: &taffy::Layout,
+    geom: &NodeTextFrame,
+    effective_text_color: Option<Color>,
+    inherited_text_color: Option<Color>,
+    paper: Option<[f32; 3]>,
+    current_clip: Option<[f32; 4]>,
+    current_scroll_key: Option<&str>,
+    effective_filter: Option<&FilterRegion>,
+    text_items: &mut Vec<PositionedText>,
+) {
+    let insets = tree.text_insets(view.id(), layout);
+    let insets_scaled = [
+        insets.top * geom.accumulated_scale,
+        insets.right * geom.accumulated_scale,
+        insets.bottom * geom.accumulated_scale,
+        insets.left * geom.accumulated_scale,
+    ];
+
+    let content_width = geom.width - insets_scaled[1] - insets_scaled[3];
+    let content_height = geom.height - insets_scaled[0] - insets_scaled[2];
+
+    let content_width_base = layout.size.width - insets.right - insets.left;
+    let content_height_base = layout.size.height - insets.top - insets.bottom;
+
+    let (text_width_base, text_height_base) = tree
+        .get_text_measurement(view.id())
+        .unwrap_or((0.0, tc.line_height));
+    let intrinsic_width_base = tree
+        .get_intrinsic_text_measurement(view.id())
+        .map_or(text_width_base, |(w, _)| w);
+
+    let text_width = super::view_tree_text::aligned_width(
+        tc,
+        text_width_base,
+        intrinsic_width_base,
+        content_width_base,
+    ) * geom.accumulated_scale;
+    let text_height = text_height_base * geom.accumulated_scale;
+
+    let local_text_x = match tc.align {
+        TextAlign::Start => insets_scaled[3],
+        TextAlign::Center => insets_scaled[3] + (content_width - text_width) / 2.0,
+        TextAlign::End => insets_scaled[3] + content_width - text_width,
+    };
+    let local_text_y = match tc.valign {
+        TextValign::Top => insets_scaled[0],
+        TextValign::Center => insets_scaled[0] + (content_height - text_height) / 2.0,
+        TextValign::Bottom => insets_scaled[0] + content_height - text_height,
+    };
+
+    let (final_text_x, final_text_y) = if geom.total_rot != 0.0 {
+        let (rdx, rdy) = rotate_vec(
+            local_text_x * geom.scale,
+            local_text_y * geom.scale,
+            geom.total_rot,
+        );
+        (geom.frame_x + rdx, geom.frame_y + rdy)
+    } else {
+        let layout_text_x = geom.base_x + local_text_x;
+        let layout_text_y = geom.base_y + local_text_y;
+        if geom.apply_transform {
+            if let Some(transform) = tree.effective_render_transform() {
+                let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                    0.0,
+                    0.0,
+                    geom.base_width,
+                    geom.base_height,
+                ));
+                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                (rt_x + geom.tx, rt_y + geom.ty)
+            } else {
+                (layout_text_x + geom.tx, layout_text_y + geom.ty)
+            }
+        } else {
+            (layout_text_x + geom.tx, layout_text_y + geom.ty)
+        }
+    };
+
+    let own_clip = matches!(
+        tc.overflow,
+        TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+    )
+    .then(|| {
+        if geom.total_rot != 0.0 {
+            let cw = content_width * geom.scale;
+            let ch = content_height * geom.scale;
+            let (cdx, cdy) = rotate_vec(
+                insets_scaled[3] * geom.scale + cw * 0.5,
+                insets_scaled[0] * geom.scale + ch * 0.5,
+                geom.total_rot,
+            );
+            let cx = geom.frame_x + cdx;
+            let cy = geom.frame_y + cdy;
+            let r = rotated_aabb(
+                &Rect::new(cx - cw * 0.5, cy - ch * 0.5, cw, ch),
+                (cx, cy),
+                geom.total_rot,
+            );
+            [r.x, r.y, r.width, r.height]
+        } else {
+            let content_x = geom.base_x + insets_scaled[3];
+            let content_y = geom.base_y + insets_scaled[0];
+            match tree
+                .effective_render_transform()
+                .filter(|_| geom.apply_transform)
+            {
+                Some(transform) => {
+                    let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                        0.0,
+                        0.0,
+                        geom.base_width,
+                        geom.base_height,
+                    ));
+                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                    [
+                        clip_x + geom.tx,
+                        clip_y + geom.ty,
+                        content_width * geom.scale,
+                        content_height * geom.scale,
+                    ]
+                }
+                None => [
+                    content_x + geom.tx,
+                    content_y + geom.ty,
+                    content_width,
+                    content_height,
+                ],
+            }
+        }
+    });
+    let clip_bounds = match own_clip {
+        Some(own) => Some(intersect_clip_rects(current_clip, own)),
+        None => current_clip,
+    };
+
+    let effective_width_base =
+        super::view_tree_text::shaping_width(tc, intrinsic_width_base, content_width_base);
+
+    let resolved_color = effective_text_color
+        .or(tc.color)
+        .or(inherited_text_color)
+        .unwrap_or_else(|| {
+            #[cfg(debug_assertions)]
+            tree.warn_black_text_fallback(view);
+            Color::BLACK
+        });
+    let color = [
+        resolved_color.r,
+        resolved_color.g,
+        resolved_color.b,
+        resolved_color.a * geom.opacity_mult,
+    ];
+
+    let spans = if tc.spans.is_empty() {
+        Vec::new()
+    } else {
+        tc.spans
+            .iter()
+            .map(|span| crate::api::StyledSpan {
+                range: span.range.clone(),
+                style: span.style.scaled_and_faded(geom.scale, geom.opacity_mult),
+            })
+            .collect()
+    };
+
+    text_items.push(PositionedText {
+        view_id: view.id(),
+        text: tc.text.clone(),
+        spans,
+        x: final_text_x,
+        y: final_text_y,
+        z_index: geom.effective_z,
+        width: effective_width_base * geom.scale,
+        height: text_height_base.min(content_height_base) * geom.scale,
+        font_size: tc.font_size * geom.scale,
+        line_height: tc.line_height * geom.scale,
+        color,
+        paper,
+        overflow: tc.overflow,
+        clip_bounds,
+        shadow: tc.shadow,
+        outline: tc.outline,
+        vibrant: tc.vibrant,
+        font_family: tc.font_family.clone(),
+        letter_spacing: tc.letter_spacing,
+        font_weight: tc.weight.map(|w| w.to_value()),
+        font_style: tc.style,
+        font_features: tc.font_features.clone(),
+        render_layer: Default::default(),
+        text_scale: geom.accumulated_scale,
+        rotation: geom.total_rot,
+        scroll_container_key: current_scroll_key.map(String::from),
+        filter_layer: effective_filter.map(FilterRegion::identity),
+        isolated_layer: None,
+        screen_layer: None,
+        view_key: view.key.as_ref().map(|k| k.to_string()),
+        edit_info: tc.edit_info.clone(),
+        scalable: tc.scalable,
+    });
+}
+
+/// Registers an opt-in cached scroll container (`cache_scroll_content`), and
+/// short-circuits the subtree walk when a valid cached RTT exists (still
+/// collecting nested descendant scroll containers so Phase 0c blits them).
+#[allow(clippy::too_many_arguments)]
+fn enter_cached_scroll_container<'a>(
+    tree: &ViewTree,
+    state: Option<&InteractionContext>,
+    view: &'a View,
+    ctx: &TraversalContext<'_>,
+    layout: &taffy::Layout,
+    (x, y, width, height): (f32, f32, f32, f32),
+    padding_box: [f32; 4],
+    (tree_frame_x, tree_frame_y): (f32, f32),
+    (accumulated_scale, total_rot, effective_z): (f32, f32, f32),
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
+) -> ScrollEntryOutcome<'a> {
+    let caches_scroll_content = !ctx.flat
+        && ctx.scroll_content == ScrollContent::Layered
+        && view.style.overflow == Overflow::Scroll
+        && view.style.cache_scroll_content;
+    if !caches_scroll_content {
+        return ScrollEntryOutcome::Continue {
+            child_scroll_key: None,
+            overscan_margins: None,
+        };
+    }
+    let Some(ref key) = view.key else {
+        return ScrollEntryOutcome::Continue {
+            child_scroll_key: None,
+            overscan_margins: None,
+        };
+    };
+
+    let overscan = cached_container_overscan(
+        tree,
+        view,
+        (layout.size.width, layout.size.height),
+        (width, height),
+        ctx.alpha,
+    );
+    let key_str = key.to_string();
+    scroll_containers.push(ScrollContainerInfo {
+        key: key_str.clone(),
+        bounds: [x, y, width, height],
+        clip: intersect_clip_rects(ctx.clip, padding_box),
+        offset: tree
+            .get_scroll_offset_interpolated(view.id(), ctx.alpha)
+            .unwrap_or((0.0, 0.0)),
+        overscan,
+        z: effective_z,
+    });
+
+    if cached_scroll_keys.contains(&key_str) {
+        let inner_clip = Some(intersect_clip_rects(ctx.clip, padding_box));
+        let inner_scale = accumulated_scale * view.style.subtree_scale;
+        let (inner_x, inner_y) = tree
+            .get_scroll_offset_interpolated(view.id(), ctx.alpha)
+            .map(|(sx, sy)| {
+                let (sdx, sdy) =
+                    rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
+                (tree_frame_x + sdx, tree_frame_y + sdy)
+            })
+            .unwrap_or((tree_frame_x, tree_frame_y));
+        let cull = CullContext {
+            state,
+            alpha: ctx.alpha,
+            apply_transform: ctx.apply_transform,
+        };
+        let frame = PaintFrame {
+            x: inner_x,
+            y: inner_y,
+            scale: inner_scale,
+            rotation: total_rot,
+        };
+        for child in &view.children {
+            if is_child_outside_clip(tree, cull, child, frame, inner_clip) {
+                continue;
+            }
+            collect_descendant_scroll_containers(
+                tree,
+                state,
+                child,
+                inner_x,
+                inner_y,
+                inner_scale,
+                total_rot,
+                effective_z,
+                inner_clip,
+                ctx.apply_transform,
+                ctx.alpha,
+                cached_scroll_keys,
+                scroll_containers,
+            );
+        }
+        return ScrollEntryOutcome::SkippedCached;
+    }
+
+    ScrollEntryOutcome::Continue {
+        child_scroll_key: Some(key.as_ref()),
+        overscan_margins: Some(overscan),
+    }
+}
+
+/// Derives the clip rect, stencil clip-shape stack, and alpha mask passed to
+/// a view's children.
+#[allow(clippy::too_many_arguments)]
+fn build_child_clip_and_mask(
+    view: &View,
+    flat: bool,
+    current_clip: Option<[f32; 4]>,
+    current_clip_shapes: &[ClipRegion],
+    bounds: [f32; 4],
+    clip_corner_radii: [f32; 4],
+    padding_box: [f32; 4],
+    padding_corner_radii: [f32; 4],
+    cached_container_overscan_margins: Option<[f32; 4]>,
+) -> (
+    Option<[f32; 4]>,
+    Option<Box<Vec<ClipRegion>>>,
+    Option<Box<AlphaMaskRegion>>,
+) {
+    let [x, y, width, height] = bounds;
+    // Cached scroll containers clip children to the overscan coverage window
+    // rather than ancestor clips (enforced at blit destination instead).
+    let child_clip = if let Some([l, t, r, b]) = cached_container_overscan_margins {
+        Some([x - l, y - t, width + l + r, height + t + b])
+    } else if !flat && view.style.overflow.clips() {
+        Some(intersect_clip_rects(current_clip, padding_box))
+    } else {
+        current_clip
+    };
+
+    let child_clip_shapes_owned =
+        view.style
+            .clip_shape
+            .as_ref()
+            .filter(|_| !flat)
+            .map(|clip_shape| {
+                let depth = (current_clip_shapes.len() as u8) + 1;
+                let mut shapes = current_clip_shapes.to_vec();
+                shapes.push(ClipRegion {
+                    shape: clip_shape.clone(),
+                    bounds,
+                    corner_radii: clip_corner_radii,
+                    depth,
+                });
+                Box::new(shapes)
+            });
+
+    let child_alpha_mask_owned = if flat {
+        None
+    } else if let Some(ref mask_shape) = view.style.alpha_mask {
+        Some(Box::new(AlphaMaskRegion {
+            shape: mask_shape.clone(),
+            bounds,
+            corner_radii: clip_corner_radii,
+            feather: view.style.alpha_mask_feather,
+        }))
+    } else if view.style.clip_shape.is_none()
+        && view.style.overflow.clips()
+        && padding_corner_radii.iter().any(|&r| r > 0.0)
+    {
+        Some(Box::new(AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: padding_box,
+            corner_radii: padding_corner_radii,
+            feather: 0.0,
+        }))
+    } else {
+        None
+    };
+
+    (child_clip, child_clip_shapes_owned, child_alpha_mask_owned)
 }
 
 #[inline(never)]
