@@ -399,6 +399,8 @@ impl Compositor {
                 t.texture_stamp(id)
             })
         };
+        let (width, height) = self.state.physical_size;
+        let scale = self.state.scale_factor;
         let max_texture_dim = self
             .state
             .stored_device
@@ -407,6 +409,81 @@ impl Compositor {
             .limits()
             .max_texture_dimension_2d;
         let layer_cache_budget = self.layer_cache_budget();
+
+        // Fit transition screens and scroll containers to the device up front so
+        // `FilterLayer::plan` sees the same offscreen target bounds that the
+        // layer passes render into (overscanned scroll targets and shifted
+        // transition screens can extend outside the window viewport).
+        let mut screens_cut_short = 0;
+        let fitted_screens: Vec<ScreenComposite> = screen_composites
+            .iter()
+            .filter_map(|composite| {
+                let (fitted, cut_short) = composite.fitted_to_device(
+                    scale,
+                    max_texture_dim,
+                    [width as f32 / scale, height as f32 / scale],
+                )?;
+                screens_cut_short += usize::from(cut_short);
+                Some(fitted)
+            })
+            .collect();
+        self.note_dropped(
+            crate::compositor::Dropped::OverDeviceLimit,
+            screens_cut_short,
+        );
+        let screen_composites = fitted_screens.as_slice();
+        let screen_rtt_geometry: std::collections::HashMap<u8, ([f32; 2], (u32, u32))> =
+            screen_composites
+                .iter()
+                .map(|sc| {
+                    let ox = (sc.bounds[0] * scale).floor();
+                    let oy = (sc.bounds[1] * scale).floor();
+                    let tw = (((sc.bounds[0] + sc.bounds[2]) * scale).ceil() - ox).max(1.0) as u32;
+                    let th = (((sc.bounds[1] + sc.bounds[3]) * scale).ceil() - oy).max(1.0) as u32;
+                    (sc.layer, ([ox, oy], (tw, th)))
+                })
+                .collect();
+
+        let unfitted_scroll_containers = scroll_containers;
+        let fitted_scroll: Vec<crate::compositor::content_layer::FittedContainer> =
+            scroll_containers
+                .iter()
+                .map(|sc| {
+                    crate::compositor::content_layer::fit_to_device(
+                        sc,
+                        scale,
+                        max_texture_dim,
+                        [width as f32 / scale, height as f32 / scale],
+                    )
+                })
+                .collect();
+        let mut single_use_scroll: std::collections::HashSet<String> = fitted_scroll
+            .iter()
+            .filter(|fitted| !fitted.reusable)
+            .map(|fitted| fitted.info.key.clone())
+            .collect();
+        let fitted_scroll_infos: Vec<crate::layout::ScrollContainerInfo> = fitted_scroll
+            .into_iter()
+            .map(|fitted| fitted.info)
+            .collect();
+        let scroll_containers = fitted_scroll_infos.as_slice();
+        let scroll_coverage_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
+            let mut geometry = std::collections::HashMap::new();
+            for sc in scroll_containers {
+                let [cx, cy, cw, ch] = sc.bounds;
+                let [ml, mt, mr, mb] = sc.overscan;
+                let (ex, ey) = (cx - ml, cy - mt);
+                let (ew, eh) = (cw + ml + mr, ch + mt + mb);
+                let ox = (ex * scale).floor();
+                let oy = (ey * scale).floor();
+                let tw = (((ex + ew) * scale).ceil() - ox).max(1.0) as u32;
+                let th = (((ey + eh) * scale).ceil() - oy).max(1.0) as u32;
+                geometry.insert(sc.key.clone(), ([ox, oy], (tw, th)));
+            }
+            geometry
+        };
+        let scene_target_bounds = [0.0, 0.0, width as f32, height as f32];
+
         for group in groups {
             let mut instances = self.convert_quads(&group.quads);
 
@@ -421,7 +498,6 @@ impl Compositor {
             // ancestor clip second"). Screen-space clips would otherwise work
             // in those RTTs too — the shader maps clip_position back to
             // content space via viewport_offset before testing.
-            let scale = self.state.scale_factor;
             let phys_clip = if group.alpha_mask.is_some()
                 || group.filter.is_some()
                 || group.isolated_layer.is_some()
@@ -433,10 +509,22 @@ impl Compositor {
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;
             }
+            let filter_target_bounds = group
+                .scroll_container_key
+                .as_deref()
+                .and_then(|k| scroll_coverage_geometry.get(k))
+                .or_else(|| {
+                    group
+                        .screen_layer
+                        .and_then(|layer| screen_rtt_geometry.get(&layer))
+                })
+                .map_or(scene_target_bounds, |&([ox, oy], (tw, th))| {
+                    [ox, oy, tw as f32, th as f32]
+                });
             let filter = FilterLayer::plan(
                 group,
                 scale,
-                self.state.physical_size,
+                filter_target_bounds,
                 max_texture_dim,
                 layer_cache_budget,
                 texture_stamp,
@@ -615,30 +703,7 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
         let queue = &queue_arc;
 
-        let (width, height) = self.state.physical_size;
-        let scale = self.state.scale_factor;
         let needs_scaling = (scale - 1.0).abs() >= 0.001;
-
-        // Each transition screen fitted to the device: one longer than the
-        // largest texture renders only what shows of it this frame.
-        let mut screens_cut_short = 0;
-        let fitted_screens: Vec<ScreenComposite> = screen_composites
-            .iter()
-            .filter_map(|composite| {
-                let (fitted, cut_short) = composite.fitted_to_device(
-                    scale,
-                    max_texture_dim,
-                    [width as f32 / scale, height as f32 / scale],
-                )?;
-                screens_cut_short += usize::from(cut_short);
-                Some(fitted)
-            })
-            .collect();
-        self.note_dropped(
-            crate::compositor::Dropped::OverDeviceLimit,
-            screens_cut_short,
-        );
-        let screen_composites = fitted_screens.as_slice();
 
         // Render the entire clipped path into a primary scene render target
         // instead of the caller's `target` parameter, then blit scene → target
@@ -1088,40 +1153,10 @@ impl Compositor {
                 .sdf_pipeline
                 .create_frame_bind_group(&device, &frame_uniforms, None);
 
-        // =========================================================================
-        // Scroll content-layer RTT geometry
-        // =========================================================================
-        // Each cached scroll container renders into a texture sized to its
-        // *clip rect* (not the window), positioned via the frame uniforms'
-        // viewport_offset. The texture origin snaps to whole physical pixels
-        // so RTT texels stay aligned with window texels — the Phase 0c blit
-        // then resamples exactly as the old full-window texture did, keeping
-        // fractional-DPI clip rects pixel-identical.
-        //
-        // Each texture is first fitted to the device (`fit_to_device`). The
-        // geometry here, the coverage each render records and the blit all
-        // read the fitted containers, so they agree on what a texture holds.
-        // A container cut to what shows, or holding cursor/time-reactive
-        // materials, is recorded as not reusable so subsequent cursor/time
-        // frames re-render its RTT instead of serving a frozen snapshot.
-        let unfitted_scroll_containers = scroll_containers;
-        let fitted_scroll: Vec<crate::compositor::content_layer::FittedContainer> =
-            scroll_containers
-                .iter()
-                .map(|sc| {
-                    crate::compositor::content_layer::fit_to_device(
-                        sc,
-                        scale,
-                        max_texture_dim,
-                        [width as f32 / scale, height as f32 / scale],
-                    )
-                })
-                .collect();
-        let mut single_use_scroll: std::collections::HashSet<String> = fitted_scroll
-            .iter()
-            .filter(|fitted| !fitted.reusable)
-            .map(|fitted| fitted.info.key.clone())
-            .collect();
+        // Scroll containers fitted to the device above can also become
+        // single-use when they hold cursor/time-reactive materials, so
+        // subsequent frames re-render their RTT instead of serving a frozen
+        // snapshot.
         for gr in &group_ranges {
             let Some(key) = gr.scroll_container_key.as_deref() else {
                 continue;
@@ -1146,50 +1181,14 @@ impl Compositor {
                 single_use_scroll.insert(key.to_string());
             }
         }
-        let fitted_scroll_infos: Vec<crate::layout::ScrollContainerInfo> = fitted_scroll
-            .into_iter()
-            .map(|fitted| fitted.info)
-            .collect();
-        let scroll_containers = fitted_scroll_infos.as_slice();
 
         // key → (texture origin in physical px, texture size in px).
         // Backdrop-bearing containers (`direct_scroll_keys`) are omitted so
         // their backdrop regions stay in window space and sample `scene_view`.
-        let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> = {
-            let mut geometry = std::collections::HashMap::new();
-            for sc in scroll_containers {
-                if direct_scroll_keys.contains(&sc.key) {
-                    continue;
-                }
-                // The texture covers the *coverage window*: the clip rect
-                // grown by the overscan margins on each side.
-                let [cx, cy, cw, ch] = sc.bounds;
-                let [ml, mt, mr, mb] = sc.overscan;
-                let (ex, ey) = (cx - ml, cy - mt);
-                let (ew, eh) = (cw + ml + mr, ch + mt + mb);
-                let ox = (ex * scale).floor();
-                let oy = (ey * scale).floor();
-                let tw = (((ex + ew) * scale).ceil() - ox).max(1.0) as u32;
-                let th = (((ey + eh) * scale).ceil() - oy).max(1.0) as u32;
-                geometry.insert(sc.key.clone(), ([ox, oy], (tw, th)));
-            }
-            geometry
-        };
-
-        // Each screen of a transition renders into a target covering its
-        // laid-out extent, in the screen's own coordinates. Physical-pixel
-        // aligned like the scroll geometry above, so target texels stay
-        // aligned with window texels through the composite.
-        let screen_rtt_geometry: std::collections::HashMap<u8, ([f32; 2], (u32, u32))> =
-            screen_composites
-                .iter()
-                .map(|sc| {
-                    let ox = (sc.bounds[0] * scale).floor();
-                    let oy = (sc.bounds[1] * scale).floor();
-                    let tw = (((sc.bounds[0] + sc.bounds[2]) * scale).ceil() - ox).max(1.0) as u32;
-                    let th = (((sc.bounds[1] + sc.bounds[3]) * scale).ceil() - oy).max(1.0) as u32;
-                    (sc.layer, ([ox, oy], (tw, th)))
-                })
+        let scroll_rtt_geometry: std::collections::HashMap<String, ([f32; 2], (u32, u32))> =
+            scroll_coverage_geometry
+                .into_iter()
+                .filter(|(key, _)| !direct_scroll_keys.contains(key))
                 .collect();
 
         // Which screens already have a rendered image. Decided once, here,
@@ -1356,14 +1355,14 @@ impl Compositor {
                             // regions composite into its layer RTT even when an
                             // ancestor alpha mask is inherited: the filter arm
                             // applies that clip at the composite, after the
-                            // chain. Inside a scroll or screen subtree the
-                            // filter arm drops backdrops (it has no blur
-                            // sub-pass yet), while an alpha mask's pool
-                            // texture is placed in the subtree's space,
-                            // exactly as its masked blit is.
+                            // chain. Inside a scroll or screen subtree, both a
+                            // filter RTT and an alpha mask's pool texture are
+                            // placed in the subtree's space via `in_layer_space`.
                             let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
                                 (Some(filter), _, None) => Some(filter.target),
-                                (Some(_), _, Some(_)) => None,
+                                (Some(filter), _, Some((layer_origin, _))) => {
+                                    Some(filter.target.in_layer_space(layer_origin))
+                                }
                                 (None, Some(mask), None) => {
                                     let window = crate::compositor::render::backdrop_subpass::MaskWindow::new(
                                         mask.bounds,

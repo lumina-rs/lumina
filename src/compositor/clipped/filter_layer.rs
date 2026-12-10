@@ -23,7 +23,7 @@ use crate::compositor::resources::{IdleLimit, ViewTreeTarget, ViewTreeTargetPool
 use crate::engine::DamageRegion;
 
 use super::damage_plan::ClippedBackdropCache;
-use super::{clear_to_transparent, ensure_surface_cleared};
+use super::{ClippedSurface, clear_to_transparent, ensure_surface_cleared};
 
 /// Targets a filter layer takes: its subtree RTT and two ping-pongs for the
 /// chain. A fade region, which only composites, takes one. They are scratch:
@@ -61,17 +61,15 @@ impl ScratchLayer {
 
 impl Compositor {
     /// Renders one filtered group (`subtree → RTT → filter chain → composite`)
-    /// into the main scene `target`.
+    /// into `surface` (either the main scene or an offscreen layer target).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_filter_layer_group(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        surface: ClippedSurface<'_>,
         gr: &ClippedGroupRange,
         filter_layer: &FilterLayer,
         pending_load: &mut wgpu::LoadOp<wgpu::Color>,
-        width: u32,
-        height: u32,
         scale: f32,
         frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -92,13 +90,19 @@ impl Compositor {
             return Ok(());
         }
 
+        let [surface_ox, surface_oy] = surface.origin();
+        let (width, height) = surface.dims();
         let (origin_x, origin_y) = layer.origin;
         let (rtt_w, rtt_h) = layer.target_dims;
-        let base_scissor = gr
-            .clip_rect
-            .map(|clip| crate::compositor::pixel_centre_scissor(clip, scale));
-        let effective_scissor = if let Some(dmg) =
-            backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
+        let base_scissor = gr.clip_rect.map(|clip| {
+            crate::compositor::pixel_centre_scissor_with_origin(
+                clip,
+                scale,
+                [surface_ox, surface_oy],
+            )
+        });
+        let effective_scissor = if surface.is_scene()
+            && let Some(dmg) = backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
             && !dmg.is_full_viewport(width, height)
         {
             let dest_bounds = DamageRegion::from_f32_bounds(
@@ -325,22 +329,32 @@ impl Compositor {
                         clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
                         rtt_cleared = true;
                     }
+                    ensure_surface_cleared(encoder, surface.view(), pending_load);
+                    let is_scene = surface.is_scene();
                     let resources = self
                         .resources
                         .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let source_view = resources
-                        .clipped_scene_target
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?
-                        .view
-                        .clone();
+                    let (source_view, source_dims) = match surface {
+                        ClippedSurface::Scene { .. } => {
+                            let source_view = resources
+                                .clipped_scene_target
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?
+                                .view
+                                .clone();
+                            (source_view, self.state.physical_size)
+                        }
+                        ClippedSurface::Layer { target, .. } => {
+                            (target.view.clone(), (target.width, target.height))
+                        }
+                    };
                     let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
                         blur_cache: &mut self.state.blur_cache,
                         precomputed_hits: bc.precomputed_hits,
                         scene_item_cuts: bc.scene_item_cuts,
                         frame_number,
-                        source_is_scene: true,
+                        source_is_scene: is_scene,
                         scene_damage_scissor: None,
                     });
                     run_backdrop_sub_pass(
@@ -351,10 +365,10 @@ impl Compositor {
                         &stratum.backdrop_regions,
                         &stratum.region_indices,
                         &source_view,
-                        self.state.physical_size,
+                        source_dims,
                         BackdropCompositeTarget::Rtt {
                             view: &rtt_view,
-                            transform: layer,
+                            transform: layer.in_layer_space(surface.origin()),
                             clip_scissor: None,
                         },
                         scale,
@@ -609,7 +623,7 @@ impl Compositor {
             }
         };
 
-        // --- Pass 3: composite the filtered layer back into the scene ---
+        // --- Pass 3: composite the filtered layer into the target surface ---
         // Inherited ancestor clip is applied here, after the chain: rounded
         // alpha mask → SDF clip_rect/radii; sharp clip_rect → scissor.
         {
@@ -623,8 +637,8 @@ impl Compositor {
             let (clip_rect, clip_corner_radii) = match gr.alpha_mask.as_ref() {
                 Some(m) => (
                     [
-                        m.bounds[0] * scale,
-                        m.bounds[1] * scale,
+                        m.bounds[0] * scale - surface_ox,
+                        m.bounds[1] * scale - surface_oy,
                         m.bounds[2] * scale,
                         m.bounds[3] * scale,
                     ],
@@ -637,15 +651,20 @@ impl Compositor {
                 ),
                 None => ([0.0; 4], [0.0; 4]),
             };
-            ensure_surface_cleared(encoder, target, pending_load);
+            ensure_surface_cleared(encoder, surface.view(), pending_load);
             composite.encode(
                 encoder,
                 &device,
                 &PremultCompositeParams {
                     source: &final_view,
-                    target,
+                    target: surface.view(),
                     source_rect: [0.0, 0.0, 1.0, 1.0],
-                    dest_rect: [origin_x, origin_y, rtt_w as f32, rtt_h as f32],
+                    dest_rect: [
+                        origin_x - surface_ox,
+                        origin_y - surface_oy,
+                        rtt_w as f32,
+                        rtt_h as f32,
+                    ],
                     viewport_size: [width as f32, height as f32],
                     opacity: filter_region.opacity,
                     clip_rect,

@@ -162,13 +162,24 @@ pub fn clamp_scissor_rect(
 /// the target's top-left keeps the pixels that exist. Clamp the result to the
 /// viewport with [`clamp_scissor_rect`].
 pub fn pixel_centre_scissor(clip: [f32; 4], scale: f32) -> [u32; 4] {
-    let span = |edge: f32, extent: f32| {
-        let first = (edge * scale - 0.5).ceil().max(0.0);
-        let end = ((edge + extent) * scale - 0.5).ceil().max(first);
+    pixel_centre_scissor_with_origin(clip, scale, [0.0, 0.0])
+}
+
+/// Like [`pixel_centre_scissor`], in the coordinate space of a render target
+/// whose pixel `(0, 0)` sits at `origin` in window physical pixels.
+///
+/// Shifting into target space before clamping to zero preserves overscanned
+/// scroll-target regions whose logical coordinates are negative in window space.
+pub fn pixel_centre_scissor_with_origin(clip: [f32; 4], scale: f32, origin: [f32; 2]) -> [u32; 4] {
+    let span = |edge: f32, extent: f32, axis_origin: f32| {
+        let first = (edge * scale - axis_origin - 0.5).ceil().max(0.0);
+        let end = ((edge + extent) * scale - axis_origin - 0.5)
+            .ceil()
+            .max(first);
         (first as u32, (end - first) as u32)
     };
-    let (x, w) = span(clip[0], clip[2]);
-    let (y, h) = span(clip[1], clip[3]);
+    let (x, w) = span(clip[0], clip[2], origin[0]);
+    let (y, h) = span(clip[1], clip[3], origin[1]);
     [x, y, w, h]
 }
 
@@ -197,7 +208,26 @@ pub(crate) fn note_dropped_text(count: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_scissor_rect, pixel_centre_scissor};
+    use super::{clamp_scissor_rect, pixel_centre_scissor, pixel_centre_scissor_with_origin};
+
+    #[test]
+    fn pixel_centre_scissor_with_origin_shifts_into_target_space() {
+        // Positive target origin (scroll container offset into window) at 2×.
+        assert_eq!(
+            pixel_centre_scissor_with_origin([110.0, 60.0, 80.0, 40.0], 2.0, [200.0, 100.0]),
+            [20, 20, 160, 80]
+        );
+        // Negative target origin (overscanned scroll RTT above the window top).
+        assert_eq!(
+            pixel_centre_scissor_with_origin([0.0, -50.0, 100.0, 120.0], 2.0, [0.0, -200.0]),
+            [0, 100, 200, 240]
+        );
+        // Clip starting before the target's own origin clamps to target 0.
+        assert_eq!(
+            pixel_centre_scissor_with_origin([95.0, 40.0, 20.0, 30.0], 2.0, [200.0, 100.0]),
+            [0, 0, 30, 40]
+        );
+    }
 
     #[test]
     fn pixel_centre_scissor_keeps_pixels_whose_centres_are_inside() {

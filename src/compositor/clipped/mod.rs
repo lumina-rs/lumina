@@ -1,9 +1,10 @@
 //! Clipped-path render arms shared between the main scene and offscreen layer targets.
 //!
 //! `render_clipped_quad_groups` (scene target) and `render_groups_to_layer_target`
-//! (cached scroll containers and transition screens) execute the same stencil,
-//! alpha-mask, and backdrop-stratum arms over a [`ClippedSurface`], keeping both
-//! paths structurally identical so fixes to one apply to the other automatically.
+//! (cached scroll containers and transition screens) execute the same filter,
+//! stencil, alpha-mask, and backdrop-stratum arms over a [`ClippedSurface`],
+//! keeping both paths structurally identical so fixes to one apply to the other
+//! automatically.
 
 mod alpha_mask;
 mod damage_plan;
@@ -30,13 +31,13 @@ use crate::compositor::resources::ViewTreeTarget;
 use self::damage_plan::ClippedBackdropCache;
 use self::isolated_layer::OpenSum;
 
-/// Destination surface for a clipped render arm (stencil, alpha-mask, or
-/// backdrop-stratum dispatch).
+/// Destination surface for a clipped render arm (filter, stencil, alpha-mask,
+/// or backdrop-stratum dispatch).
 ///
 /// The main scene and an offscreen layer target (a cached scroll container or
-/// a transition screen) run the same stencil, alpha-mask, and backdrop-stratum
-/// passes; they differ only in coordinate origin, backdrop sampling source, and
-/// composite target variant.
+/// a transition screen) run the same filter, stencil, alpha-mask, and
+/// backdrop-stratum passes; they differ only in coordinate origin, backdrop
+/// sampling source, and composite target variant.
 #[derive(Clone, Copy)]
 pub(super) enum ClippedSurface<'a> {
     /// The main scene target in window physical pixels (origin `[0.0, 0.0]`).
@@ -523,12 +524,10 @@ impl Compositor {
             } else if let Some(filter_layer) = gr.filter.clone() {
                 self.render_filter_layer_group(
                     encoder,
-                    target,
+                    surface,
                     gr,
                     &filter_layer,
                     &mut pending_load,
-                    width,
-                    height,
                     scale,
                     frame_uniforms,
                     textures,
@@ -780,13 +779,19 @@ impl Compositor {
             if !matches(gr) {
                 continue;
             }
-            // This renderer has no filter arm: a filtered group draws plain.
-            if gr.filter.is_some() {
-                self.state
-                    .fidelity
-                    .note_dropped(crate::compositor::Dropped::LayerTargetFilter, 1);
-            }
-            if gr.has_stencil {
+            if let Some(filter_layer) = gr.filter.clone() {
+                self.render_filter_layer_group(
+                    encoder,
+                    surface,
+                    gr,
+                    &filter_layer,
+                    &mut pending_load,
+                    scale,
+                    frame_uniforms,
+                    textures,
+                    backdrop_cache,
+                )?;
+            } else if gr.has_stencil {
                 // Stencil groups whose pipelines aren't available render
                 // nowhere on the main target either (needs_stencil gating);
                 // skip identically rather than draw unclipped.
@@ -808,7 +813,6 @@ impl Compositor {
                     backdrop_cache,
                 )?;
             } else if gr.has_alpha_mask
-                && gr.filter.is_none()
                 && gr.alpha_mask.as_ref().is_some_and(|m| {
                     (m.bounds[2] * scale).ceil() >= 1.0 && (m.bounds[3] * scale).ceil() >= 1.0
                 })

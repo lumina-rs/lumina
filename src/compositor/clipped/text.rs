@@ -311,21 +311,30 @@ impl Compositor {
         // handed to the matching group so the filter dispatch arm draws it between
         // the layer's quad pass and its blur.
         {
-            let mut by_layer: std::collections::HashMap<u64, Vec<_>> =
-                std::collections::HashMap::new();
+            // Key by (filter identity, screen layer, scroll container) in a
+            // BTreeMap so two transition screens or scroll containers with an
+            // identically placed filtered element never collide, and glyphs
+            // land in the shared atlas in deterministic order.
+            let mut by_layer: std::collections::BTreeMap<
+                (u64, Option<u8>, Option<String>),
+                Vec<_>,
+            > = std::collections::BTreeMap::new();
             for t in filtered_text {
                 if let Some(id) = t.filter_layer {
-                    by_layer.entry(id).or_default().push(t);
+                    let key = (id, t.screen_layer, t.scroll_container_key.clone());
+                    by_layer.entry(key).or_default().push(t);
                 }
             }
-            for (id, items) in by_layer {
-                // Match this glyph run to its group by filter identity. If the
-                // filtered element produced no quad group this frame, drop the text
-                // rather than mis-route it — it has no layer to blur into.
-                let Some(gi) = group_ranges
-                    .iter()
-                    .position(|gr| gr.filter.as_ref().map(|f| f.region.identity()) == Some(id))
-                else {
+            for ((id, screen_layer, scroll_key), items) in by_layer {
+                // Match this glyph run to its group by filter identity and
+                // owning layer target. If the filtered element produced no quad
+                // group this frame, drop the text rather than mis-route it — it
+                // has no layer to blur into.
+                let Some(gi) = group_ranges.iter().position(|gr| {
+                    gr.filter.as_ref().map(|f| f.region.identity()) == Some(id)
+                        && gr.screen_layer == screen_layer
+                        && gr.scroll_container_key == scroll_key
+                }) else {
                     continue;
                 };
                 // The layer's origin in LOGICAL px — the arm's, so glyphs land

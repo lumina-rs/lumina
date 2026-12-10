@@ -1658,3 +1658,157 @@ fn backdrop_scroll_container_bypasses_cache_and_blocks_ancestor_skip() {
         .expect("frame 2");
     assert_eq!(frame2.len(), (W * H * 4) as usize);
 }
+
+/// Two routes, one picture (and 2× offscreen-target invariant): a cached scroll
+/// container offset from `(0, 0)` holding a capsule-clipped blurred highlight
+/// (the Aqua gel button shape) and blurred text must match the uncached direct
+/// render at both 1× and 2× scale, on both cache-miss and cache-hit frames.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cached_scroll_container_filter_blur_and_text_match_direct_render_at_1x_and_2x() {
+    use lumina::Gradient;
+    use lumina::api::{Filter, Position};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+
+    let build_scene = |cache_content: bool| {
+        // Capsule button with a blurred bottom highlight clipped by the pill's
+        // rounded overflow (alpha mask) — the Aqua gel button structure.
+        let glow = View::new().with_style(|s| {
+            s.position(Position::Absolute)
+                .left(12.0)
+                .right(12.0)
+                .bottom(4.0)
+                .height(12.0)
+                .corner_radius(Radius::Px(12.0))
+                .inline_gradient(
+                    Gradient::linear(90.0)
+                        .stop(Color::rgba(255, 255, 255, 80), 0.0)
+                        .stop(Color::rgba(255, 255, 255, 210), 1.0)
+                        .build(),
+                )
+                .filter(Filter::Blur(2.0))
+        });
+        let pill = View::new()
+            .with_style(|s| {
+                s.width(120.0)
+                    .height(36.0)
+                    .corner_radius(Radius::Px(18.0))
+                    .overflow(Overflow::Hidden)
+                    .background(Color::rgb(20, 95, 195))
+            })
+            .child(glow);
+
+        let blurred_label = View::new()
+            .text("Soft Text")
+            .font_size(16.0)
+            .text_color(Color::WHITE)
+            .with_style(|s| {
+                s.padding(Space::Px(6.0))
+                    .background(Color::rgb(45, 70, 110))
+                    .corner_radius(Radius::Px(6.0))
+                    .filter(Filter::Blur(1.5))
+            });
+
+        let scroll_content = View::new()
+            .key("filter-scroll-content")
+            .with_style(|s| {
+                s.width_percent(100.0)
+                    .column()
+                    .gap(Space::Px(12.0))
+                    .padding(Space::Px(10.0))
+                    .background(Color::rgb(28, 32, 42))
+            })
+            .child(pill)
+            .child(blurred_label)
+            .child(View::new().with_style(|s| s.width(80.0).height(120.0)));
+
+        let viewport = View::new()
+            .key("filter-scroll-viewport")
+            .with_style(|s| {
+                s.width(160.0)
+                    .height(110.0)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache_content)
+            })
+            .child(scroll_content);
+
+        // Offset the scroll container from (0, 0) so `ClippedSurface::Layer`
+        // has a non-zero physical origin.
+        View::new()
+            .with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .padding_edges(
+                        Space::Px(18.0),
+                        Space::Px(16.0),
+                        Space::Px(16.0),
+                        Space::Px(24.0),
+                    )
+                    .background(Color::rgb(16, 18, 24))
+            })
+            .child(viewport)
+    };
+
+    for scale in [1.0f32, 2.0] {
+        let pw = (W as f32 * scale) as u32;
+        let ph = (H as f32 * scale) as u32;
+        let make_ctx = || {
+            let config = HeadlessConfig::new(pw, ph).with_text();
+            let mut ctx =
+                pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+            ctx.compositor_mut().set_scale_factor(scale);
+            ctx
+        };
+
+        let render_route = |cache_content: bool, scroll_y: f32| {
+            let mut ctx = make_ctx();
+            let mut tree = ViewTree::new(build_scene(cache_content)).expect("tree");
+            tree.set_scale_factor(scale);
+            let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+            tree.compute_layout_with_text(W as f32, H as f32, measurer)
+                .expect("layout");
+            if scroll_y != 0.0 {
+                tree.set_scroll_offset_by_key("filter-scroll-viewport", 0.0, scroll_y);
+            }
+            let frame1 = ctx
+                .render_clipped_view_tree(&tree, CLEAR)
+                .expect("frame 1 render");
+            assert!(
+                ctx.last_fidelity_report().is_complete(),
+                "scroll filter frame 1 dropped content: {}",
+                ctx.last_fidelity_report()
+            );
+            let frame2 = ctx
+                .render_clipped_view_tree(&tree, CLEAR)
+                .expect("frame 2 render");
+            assert!(
+                ctx.last_fidelity_report().is_complete(),
+                "scroll filter frame 2 dropped content: {}",
+                ctx.last_fidelity_report()
+            );
+            (frame1, frame2)
+        };
+
+        for scroll_y in [0.0f32, -16.0] {
+            let (direct, _) = render_route(false, scroll_y);
+            let (cached_miss, cached_hit) = render_route(true, scroll_y);
+
+            crate::common::assert_renders_agree(
+                &format!("cached_scroll_filter_miss_{scale}x_y{scroll_y}"),
+                ("direct", &direct),
+                ("cached_miss", &cached_miss),
+                (pw, ph),
+                1,
+                "target/test_output/content_layer_cache",
+            );
+            crate::common::assert_renders_agree(
+                &format!("cached_scroll_filter_hit_{scale}x_y{scroll_y}"),
+                ("direct", &direct),
+                ("cached_hit", &cached_hit),
+                (pw, ph),
+                1,
+                "target/test_output/content_layer_cache",
+            );
+        }
+    }
+}

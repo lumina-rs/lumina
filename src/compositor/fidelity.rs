@@ -42,9 +42,6 @@ pub enum Dropped {
     /// A filtered element in a tree drawn flat, which applies no filters:
     /// the clipped verbs draw it filtered.
     FlatPathFilter,
-    /// A filtered group inside a cached scroll container or a transition
-    /// screen, drawn without its filter.
-    LayerTargetFilter,
     /// Vibrant text inside a filter layer, drawn without the filter.
     VibrantTextFilter,
     /// Text on the clipped path whose z puts it in the band of an overlay
@@ -71,7 +68,7 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::TransformedTreeOverlays,
         Self::TextInstance,
         Self::Glyph,
@@ -80,7 +77,6 @@ impl Dropped {
         Self::SimplePathBackdrop,
         Self::NestedFilter,
         Self::FlatPathFilter,
-        Self::LayerTargetFilter,
         Self::VibrantTextFilter,
         Self::OverlayText,
         Self::Image,
@@ -119,11 +115,6 @@ impl Dropped {
                 "filter on the flat path",
                 "filters on the flat path",
                 "a flat frame applies no filters; draw the tree clipped",
-            ),
-            Self::LayerTargetFilter => (
-                "filtered group",
-                "filtered groups",
-                "no filter in cached scroll content or transition screens",
             ),
             Self::VibrantTextFilter => (
                 "vibrant text run",

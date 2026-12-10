@@ -286,19 +286,25 @@ pub(super) struct FilterLayer {
 }
 
 impl FilterLayer {
-    /// The layer for `group`'s filter, drawn on a `viewport`-sized target by
-    /// a device whose textures hold `max_dim` pixels a side, for a layer
-    /// cache that holds `max_texels`; `None` when the group has no filter.
+    /// The layer for `group`'s filter, drawn on a target covering
+    /// `target_bounds` (`[x, y, width, height]` in physical pixels) by a device
+    /// whose textures hold `max_dim` pixels a side, for a layer cache that
+    /// holds `max_texels`; `None` when the group has no filter.
     pub(super) fn plan(
         group: &crate::layout::ClippedQuadGroup,
         scale: f32,
-        viewport: (u32, u32),
+        target_bounds: [f32; 4],
         max_dim: u32,
         max_texels: u64,
         texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
     ) -> Option<Self> {
         let region = group.filter.clone()?;
-        let visible = visible_px(group.clip_rect, group.alpha_mask.as_ref(), scale, viewport);
+        let visible = visible_px(
+            group.clip_rect,
+            group.alpha_mask.as_ref(),
+            scale,
+            target_bounds,
+        );
         let target =
             RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim, max_texels);
         let cache_key = layer_filter_cache_key(group, &region, target, scale, texture_stamp);
@@ -310,26 +316,23 @@ impl FilterLayer {
     }
 }
 
-/// What of a group can show, in physical pixels: its `viewport`-sized
-/// target, cut by the group's clip and alpha mask.
+/// What of a group can show on its target, in physical pixels: `target_bounds`
+/// (`[x, y, width, height]`), cut by the group's clip and alpha mask.
 fn visible_px(
     clip_rect: Option<[f32; 4]>,
     alpha_mask: Option<&crate::layout::AlphaMaskRegion>,
     scale: f32,
-    (width, height): (u32, u32),
+    target_bounds: [f32; 4],
 ) -> [f32; 4] {
     clip_rect
         .into_iter()
         .chain(alpha_mask.map(|m| m.bounds))
-        .fold(
-            [0.0, 0.0, width as f32, height as f32],
-            |visible, [x, y, w, h]| {
-                crate::layout::intersect_clip_rects(
-                    Some(visible),
-                    [x * scale, y * scale, w * scale, h * scale],
-                )
-            },
-        )
+        .fold(target_bounds, |visible, [x, y, w, h]| {
+            crate::layout::intersect_clip_rects(
+                Some(visible),
+                [x * scale, y * scale, w * scale, h * scale],
+            )
+        })
 }
 
 /// The [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache) validity key
@@ -1304,9 +1307,14 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32, opacity: f32| {
-            super::FilterLayer::plan(&group(x, opacity), 2.0, (400, 300), 8192, u64::MAX, |_| {
-                crate::backend::textures::TextureStamp::None
-            })
+            super::FilterLayer::plan(
+                &group(x, opacity),
+                2.0,
+                [0.0, 0.0, 400.0, 300.0],
+                8192,
+                u64::MAX,
+                |_| crate::backend::textures::TextureStamp::None,
+            )
             .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.25, 0.5), key(11.25, 0.5), "a two-pixel move at 2×");
@@ -1338,9 +1346,14 @@ mod tests {
             ..Default::default()
         };
         let key = |x: f32| {
-            super::FilterLayer::plan(&copy(x), 1.0, (400, 300), 8192, u64::MAX, |_| {
-                crate::backend::textures::TextureStamp::None
-            })
+            super::FilterLayer::plan(
+                &copy(x),
+                1.0,
+                [0.0, 0.0, 400.0, 300.0],
+                8192,
+                u64::MAX,
+                |_| crate::backend::textures::TextureStamp::None,
+            )
             .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.0), key(110.0));
@@ -1370,7 +1383,7 @@ mod tests {
             }
         };
         let key = |group: &ClippedQuadGroup| {
-            super::FilterLayer::plan(group, 1.0, (400, 300), 8192, u64::MAX, stamp)
+            super::FilterLayer::plan(group, 1.0, [0.0, 0.0, 400.0, 300.0], 8192, u64::MAX, stamp)
                 .and_then(|layer| layer.cache_key)
         };
 
@@ -1399,9 +1412,14 @@ mod tests {
             ..Default::default()
         };
         let key = |mat: Material| {
-            super::FilterLayer::plan(&group(mat), 1.0, (400, 300), 8192, u64::MAX, |_| {
-                crate::backend::textures::TextureStamp::None
-            })
+            super::FilterLayer::plan(
+                &group(mat),
+                1.0,
+                [0.0, 0.0, 400.0, 300.0],
+                8192,
+                u64::MAX,
+                |_| crate::backend::textures::TextureStamp::None,
+            )
             .and_then(|layer| layer.cache_key)
         };
 
@@ -1424,6 +1442,38 @@ mod tests {
         assert!(
             key(Material::new().specular(0.6, 16.0)).is_some(),
             "static specular keeps its filter cache key"
+        );
+    }
+
+    #[test]
+    fn filter_layer_plan_cuts_oversized_layer_to_shifted_target_bounds() {
+        use crate::api::{Filter, Quad};
+        use crate::layout::{ClippedQuadGroup, FilterRegion};
+
+        // A tall filtered layer inside an overscanned scroll target starting
+        // above the window (`y = -300.0`, height `500.0`) with a small max_dim
+        // that forces cutting to `target_bounds`.
+        let group = ClippedQuadGroup {
+            filter: Some(FilterRegion::new(
+                Filter::Blur(2.0).into(),
+                [20.0, -250.0, 80.0, 1000.0],
+            )),
+            quads: vec![Quad::new().at(20.0, -250.0).size(80.0, 1000.0)],
+            ..Default::default()
+        };
+        let planned = super::FilterLayer::plan(
+            &group,
+            1.0,
+            [10.0, -300.0, 200.0, 500.0],
+            600,
+            u64::MAX,
+            |_| crate::backend::textures::TextureStamp::None,
+        )
+        .expect("planned filter layer");
+        assert!(
+            planned.target.origin.1 < 0.0,
+            "overscanned layer target above y=0 must keep negative origin, got {:?}",
+            planned.target.origin
         );
     }
 }

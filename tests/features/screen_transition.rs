@@ -679,3 +679,121 @@ fn settled_screen_transition_equals_destination_tree_at_1x_and_2x() {
         );
     }
 }
+
+/// A screen with a capsule-clipped blurred highlight and a filtered text label.
+fn filtered_screen(bg: Color, label: &str) -> ViewTree {
+    use lumina::api::{Filter, Overflow, Position};
+
+    let glow = View::new().with_style(|s| {
+        s.position(Position::Absolute)
+            .left(14.0)
+            .right(14.0)
+            .bottom(5.0)
+            .height(12.0)
+            .corner_radius(lumina::Radius::Px(12.0))
+            .background(Color::rgba(255, 255, 255, 180))
+            .filter(Filter::Blur(2.0))
+    });
+    let pill = View::new()
+        .with_style(|s| {
+            s.width(150.0)
+                .height(40.0)
+                .corner_radius(lumina::Radius::Px(20.0))
+                .overflow(Overflow::Hidden)
+                .background(Color::rgb(20, 95, 195))
+        })
+        .child(glow);
+    let blurred_label = View::new()
+        .text(label)
+        .font_size(18.0)
+        .text_color(Color::WHITE)
+        .with_style(|s| {
+            s.padding(Space::Px(8.0))
+                .background(Color::rgb(40, 55, 85))
+                .corner_radius(lumina::Radius::Px(6.0))
+                .filter(Filter::Blur(1.5))
+        });
+    let root = View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .column()
+                .gap(Space::Px(14.0))
+                .padding(Space::Px(32.0))
+                .background(bg)
+        })
+        .child(pill)
+        .child(blurred_label);
+    ViewTree::new(root).expect("filtered screen tree")
+}
+
+/// Two routes, one picture (and 2× offscreen-target invariant): a settled
+/// transition screen holding both a rounded-clipped blurred highlight and
+/// filtered text matches the direct render at 1× and 2× scale — even when the
+/// outgoing screen has an identically placed filtered label (verifying
+/// per-screen filtered-text routing).
+#[test]
+#[ignore = "requires GPU backend"]
+fn filtered_screen_transition_matches_direct_at_1x_and_2x() {
+    for scale in [1.0f32, 2.0] {
+        let pw = (W as f32 * scale) as u32;
+        let ph = (H as f32 * scale) as u32;
+        let make_ctx = || {
+            let config = HeadlessConfig::new(pw, ph).with_text();
+            let mut ctx =
+                pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+            ctx.compositor_mut().set_scale_factor(scale);
+            ctx
+        };
+
+        let direct = {
+            let mut ctx = make_ctx();
+            let mut dest = filtered_screen(Color::rgb(18, 24, 38), "Incoming Label");
+            dest.set_scale_factor(scale);
+            let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+            dest.compute_layout_with_text(W as f32, H as f32, measurer)
+                .expect("dest layout");
+            ctx.render_clipped_view_tree(&dest, BG)
+                .expect("direct render")
+        };
+
+        let transitioned = {
+            let mut ctx = make_ctx();
+            let mut main = empty_main();
+            // Same layout and filter bounds on outgoing and incoming screens.
+            let mut outgoing = filtered_screen(Color::rgb(65, 22, 24), "Outgoing Label");
+            let mut incoming = filtered_screen(Color::rgb(18, 24, 38), "Incoming Label");
+            main.set_scale_factor(scale);
+            outgoing.set_scale_factor(scale);
+            incoming.set_scale_factor(scale);
+            layout_all(&mut ctx, &mut main, &mut [&mut outgoing, &mut incoming]);
+            let mut st = ScreenTransition::new(
+                outgoing,
+                incoming,
+                ScreenTransitionStyle::slide(),
+                NavDirection::Push,
+                Transition::SMOOTH,
+            );
+            st.progress = 1.0;
+            main.begin_screen_transition(st);
+            let pixels = ctx
+                .render_clipped_view_tree(&main, BG)
+                .expect("transition render");
+            assert!(
+                ctx.last_fidelity_report().is_complete(),
+                "filtered transition dropped content: {}",
+                ctx.last_fidelity_report()
+            );
+            pixels
+        };
+
+        crate::common::assert_renders_agree(
+            &format!("filtered_screen_transition_{scale}x"),
+            ("direct", &direct),
+            ("transitioned", &transitioned),
+            (pw, ph),
+            1,
+            "target/test_output/screen_transition",
+        );
+    }
+}

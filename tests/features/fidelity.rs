@@ -521,7 +521,7 @@ fn a_filter_on_the_flat_path_is_reported_dropped() {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_filter_in_a_transition_screen_is_reported_dropped() {
+fn a_filter_in_a_transition_screen_renders_without_dropping() {
     let mut ctx = text_context();
     let mut main = laid_out(&mut ctx, window(Vec::new()));
     let outgoing = laid_out(&mut ctx, window(vec![boxed(20.0, 20.0, Color::RED, None)]));
@@ -539,15 +539,9 @@ fn a_filter_in_a_transition_screen_is_reported_dropped() {
     transition.progress = 0.5;
     main.begin_screen_transition(transition);
 
-    let report = refused(ctx.render_clipped_view_tree(&main, CLEAR));
-    assert!(report.dropped(Dropped::LayerTargetFilter) > 0, "{report}");
-
-    ctx.allow_dropped(
-        Dropped::LayerTargetFilter,
-        "transition screens render without a filter arm",
-    );
     ctx.render_clipped_view_tree(&main, CLEAR)
-        .expect("an allowed drop returns the frame");
+        .expect("a filtered element in a transition screen renders without dropping");
+    assert!(ctx.last_fidelity_report().is_complete());
 }
 
 /// A screen 2000 px tall shrunk to a tenth by its transition: all 200 px of
