@@ -275,7 +275,8 @@ pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagi
 // Backend re-exports - material system
 pub use backend::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialBorder, MaterialCache,
-    MaterialConfig, MaterialError, QuadMaterial, Shadow, ShadowMode, SurfaceEffect,
+    MaterialConfig, MaterialError, MaterialGradient, MaterialGradientKind, QuadMaterial, Shadow,
+    ShadowMode, SurfaceEffect,
 };
 // Backend re-exports - polygon buffer
 pub use backend::{DeviceLimit, OverDeviceLimit, PolygonBuffer, PolygonData, PolygonError};

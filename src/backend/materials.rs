@@ -2221,10 +2221,11 @@ impl Material {
         self
     }
 
-    /// Optical glass with a stronger lens refraction effect.
+    /// Lighter optical glass with moderate convex-lens magnification and no drop shadow.
     ///
-    /// More visible magnification/distortion than the default.
-    /// Use for special effects, hero elements, or playful UI.
+    /// Subtler refraction (`0.15` vs [`refractive_glass`](Self::refractive_glass)'s
+    /// `0.45`) with tighter blur (`16px`) so backdrop detail stays legible behind
+    /// interactive controls or hero accents.
     ///
     /// Best for: Featured cards, interactive elements, game UI
     pub fn glass_lens() -> Self {

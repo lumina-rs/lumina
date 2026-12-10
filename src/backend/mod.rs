@@ -131,7 +131,7 @@ pub use hdr_resolve::HdrResolve;
 pub use headless::{
     HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
 };
-pub use material_config::{MaterialBorder, MaterialConfig};
+pub use material_config::{MaterialBorder, MaterialConfig, MaterialGradient, MaterialGradientKind};
 pub use materials::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
     QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,

@@ -12,6 +12,81 @@ use crate::compositor::BackdropConfig;
 
 use super::materials::{LightingMode, Material, Shadow, ShadowMode, SurfaceEffect};
 
+/// Direction mode for a two-stop [`MaterialGradient`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum MaterialGradientKind {
+    /// Linear sweep along `angle_degrees` (`0` = left-to-right, `90` = top-to-bottom).
+    #[default]
+    Linear,
+    /// Angular/conic sweep around the element center starting at `angle_degrees`.
+    Conic,
+}
+
+/// Two-stop fill gradient for a [`MaterialConfig`].
+///
+/// Mirrors [`Material::gradient`] and [`Material::conic_gradient`], compositing
+/// over the element's base background color (replacing it when opaque, tinting
+/// it when translucent). Express a flat solid surface fill with
+/// [`MaterialGradient::solid`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct MaterialGradient {
+    /// Start color at `t = 0.0`.
+    pub start: Color,
+    /// End color at `t = 1.0`.
+    pub end: Color,
+    /// Sweep angle in degrees (`0.0` = right for linear / top for conic, `90.0` = down / right).
+    pub angle_degrees: f32,
+    /// Linear or conic sweep direction.
+    pub kind: MaterialGradientKind,
+}
+
+impl Default for MaterialGradient {
+    fn default() -> Self {
+        Self {
+            start: Color::TRANSPARENT,
+            end: Color::TRANSPARENT,
+            angle_degrees: 90.0,
+            kind: MaterialGradientKind::Linear,
+        }
+    }
+}
+
+impl MaterialGradient {
+    /// Creates a linear two-stop gradient (`0` = left-to-right, `90` = top-to-bottom).
+    pub const fn linear(start: Color, end: Color, angle_degrees: f32) -> Self {
+        Self {
+            start,
+            end,
+            angle_degrees,
+            kind: MaterialGradientKind::Linear,
+        }
+    }
+
+    /// Creates a conic (angular) two-stop gradient starting at `start_angle_degrees`.
+    pub const fn conic(start: Color, end: Color, start_angle_degrees: f32) -> Self {
+        Self {
+            start,
+            end,
+            angle_degrees: start_angle_degrees,
+            kind: MaterialGradientKind::Conic,
+        }
+    }
+
+    /// Creates a flat solid surface fill (identical start and end colors).
+    pub const fn solid(color: Color) -> Self {
+        Self::linear(color, color, 90.0)
+    }
+
+    /// Returns `true` when both endpoints are fully transparent.
+    pub fn is_empty(&self) -> bool {
+        self.start.a <= 0.0 && self.end.a <= 0.0
+    }
+}
+
 /// Per-edge border widths and colors for a [`MaterialConfig`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -61,6 +136,11 @@ pub struct MaterialConfig {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub backdrop: Option<BackdropConfig>,
 
+    /// Optional two-stop linear or conic surface fill gradient composited over
+    /// the element's base background color. `None` leaves the base fill untouched.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub fill_gradient: Option<MaterialGradient>,
+
     /// Specular highlight intensity (`0.0` = disabled).
     pub specular_intensity: f32,
     /// Specular highlight sharpness (`1.0` = diffuse glow, `64.0` = mirror-like).
@@ -108,6 +188,7 @@ impl Default for MaterialConfig {
     fn default() -> Self {
         Self {
             backdrop: None,
+            fill_gradient: None,
             specular_intensity: 0.0,
             specular_power: 8.0,
             fresnel_intensity: 0.0,
@@ -144,6 +225,18 @@ impl Material {
     pub fn to_config(&self) -> MaterialConfig {
         let q = &self.inner;
         let backdrop = (q.backdrop_blur_enabled != 0).then(|| BackdropConfig::from_material(q));
+        let fill_gradient = (q.gradient_id == 0
+            && (q.gradient_start[3] > 0.0 || q.gradient_end[3] > 0.0))
+            .then(|| MaterialGradient {
+                start: color_from_array(q.gradient_start),
+                end: color_from_array(q.gradient_end),
+                angle_degrees: q.gradient_angle.to_degrees(),
+                kind: if q.gradient_type > 0.5 {
+                    MaterialGradientKind::Conic
+                } else {
+                    MaterialGradientKind::Linear
+                },
+            });
         let border = q.has_border().then(|| MaterialBorder {
             widths: q.border_widths,
             colors: [
@@ -164,6 +257,7 @@ impl Material {
 
         MaterialConfig {
             backdrop,
+            fill_gradient,
             specular_intensity: q.specular_intensity,
             specular_power: q.specular_power,
             fresnel_intensity: q.fresnel_intensity,
@@ -194,6 +288,19 @@ impl Material {
             // and `from_material` reads back the same value.
             backdrop.corner_smoothing = config.corner_smoothing;
             mat = mat.backdrop_blur(backdrop);
+        }
+
+        if let Some(grad) = config.fill_gradient
+            && !grad.is_empty()
+        {
+            mat = match grad.kind {
+                MaterialGradientKind::Linear => {
+                    mat.gradient(grad.start, grad.end, grad.angle_degrees)
+                }
+                MaterialGradientKind::Conic => {
+                    mat.conic_gradient(grad.start, grad.end, grad.angle_degrees)
+                }
+            };
         }
 
         // Write optical fields directly rather than clamping through setters
@@ -413,5 +520,52 @@ mod tests {
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: MaterialConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.bevel_color, cfg.bevel_color);
+    }
+
+    #[test]
+    fn fill_gradient_linear_conic_and_solid_roundtrip() {
+        let cases = [
+            MaterialGradient::linear(
+                Color::srgb(0.84, 0.86, 0.90),
+                Color::srgb(0.56, 0.59, 0.65),
+                135.0,
+            ),
+            MaterialGradient::conic(
+                Color::srgba(0.2, 0.8, 1.0, 0.8),
+                Color::srgba(0.9, 0.2, 0.8, 0.8),
+                45.0,
+            ),
+            MaterialGradient::solid(Color::srgb(0.98, 0.97, 0.95)),
+        ];
+
+        for grad in cases {
+            let cfg = MaterialConfig {
+                fill_gradient: Some(grad),
+                ..Default::default()
+            };
+            let mat = Material::from_config(&cfg);
+            let back = mat.to_config();
+            let back_grad = back.fill_gradient.expect("fill_gradient preserved");
+            assert_eq!(back_grad.start, grad.start);
+            assert_eq!(back_grad.end, grad.end);
+            assert_eq!(back_grad.kind, grad.kind);
+            assert!((back_grad.angle_degrees - grad.angle_degrees).abs() < 1e-3);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn fill_gradient_roundtrips_through_json() {
+        let cfg = MaterialConfig {
+            fill_gradient: Some(MaterialGradient::linear(
+                Color::srgb(0.18, 0.20, 0.24),
+                Color::srgb(0.08, 0.09, 0.12),
+                180.0,
+            )),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let back: MaterialConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, cfg);
     }
 }
