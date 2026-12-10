@@ -15281,3 +15281,54 @@ fn deep_tree_layout_and_scene_fit_within_one_mebibyte_stack() {
         .join()
         .expect("deep tree must not overflow a 1 MiB stack");
 }
+
+/// Sibling buttons with fractional intrinsic widths in a row inside a
+/// fractionally offset parent (such as a `split_view` pane) must keep an exact,
+/// uniform gap between every adjacent pair. Under Taffy 0.14.0's local-vs-
+/// cumulative rounding mismatch, a 2 px gap swung between 1 px and 3 px.
+#[test]
+fn row_gap_stays_uniform_inside_fractionally_offset_parent() {
+    let widths = [56.3_f32, 56.3, 63.0, 69.7];
+    let buttons: Vec<View> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| {
+            View::new()
+                .key(format!("btn-{i}"))
+                .style(Style::new().width(w).height(28.0).flex_shrink(0.0))
+        })
+        .collect();
+    let row = View::new()
+        .style(Style::new().row().gap(Space::Px(2.0)))
+        .children(buttons);
+    // Simulate a split_view placing the right pane at a fractional X offset.
+    let root = View::new()
+        .style(Style::new().row().width(1440.0).height(400.0))
+        .children(vec![
+            View::new().style(Style::new().width(1099.4).height(400.0)),
+            View::new()
+                .style(
+                    Style::new()
+                        .column()
+                        .flex_grow(1.0)
+                        .padding_left(Space::Px(12.0)),
+                )
+                .child(row),
+        ]);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(1440.0, 400.0).expect("layout");
+
+    let rects: Vec<_> = (0..widths.len())
+        .map(|i| tree.view_by_key(&format!("btn-{i}")).expect("btn").1)
+        .collect();
+    for pair in rects.windows(2) {
+        let gap = pair[1].x - (pair[0].x + pair[0].width);
+        assert!(
+            (gap - 2.0).abs() < 1e-3,
+            "expected uniform 2.0 px gap, got {gap} between {:?} and {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+}

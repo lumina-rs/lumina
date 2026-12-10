@@ -7,6 +7,8 @@ use taffy::prelude::*;
 
 use std::collections::HashSet;
 
+use crate::hash::FastHashMap;
+
 use super::LayoutError;
 
 /// Context attached to layout nodes that need custom measurement.
@@ -65,6 +67,16 @@ pub struct Layout {
     /// this set stays in lockstep with `taffy` (nothing mutates the tree
     /// through `taffy_mut`).
     live: HashSet<NodeId>,
+    /// Cumulative pixel-rounded layouts produced by [`Self::round_tree`].
+    ///
+    /// Taffy 0.16.1 leaves stale entries in a node's `hoisted_children` list
+    /// when a container loses its children (becomes a leaf) or switches to
+    /// `Display::None` (upstream `DioxusLabs/taffy#1357`), causing its built-in
+    /// `round_layout` pass to panic on freed `SlotMap` keys or mis-round
+    /// hidden out-of-flow boxes. We disable Taffy's internal rounding pass and
+    /// run [`taffy::round_layout`] ourselves through [`SafeRoundTree`], which
+    /// filters stale hoisted lists against [`Self::live`] and tree ancestry.
+    rounded: FastHashMap<NodeId, taffy::Layout>,
 }
 
 /// Caps a measured text height at `max_lines` lines: the renderer truncates
@@ -79,9 +91,12 @@ pub(crate) fn cap_lines(height: f32, line_height: f32, max_lines: Option<u32>) -
 impl Layout {
     /// Creates a new layout context.
     pub fn new() -> Self {
+        let mut taffy = TaffyTree::new();
+        taffy.disable_rounding();
         Self {
-            taffy: TaffyTree::new(),
+            taffy,
             live: HashSet::new(),
+            rounded: FastHashMap::default(),
         }
     }
 
@@ -163,6 +178,7 @@ impl Layout {
         available_space: Size<AvailableSpace>,
     ) -> Result<(), LayoutError> {
         self.taffy.compute_layout(root, available_space)?;
+        self.round_tree(root);
         Ok(())
     }
 
@@ -276,6 +292,7 @@ impl Layout {
                 )
             },
         )?;
+        self.round_tree(root);
         Ok(())
     }
 
@@ -307,6 +324,7 @@ impl Layout {
         if !self.live.remove(&node) {
             return Ok(node);
         }
+        self.rounded.remove(&node);
         Ok(self.taffy.remove(node)?)
     }
 
@@ -359,9 +377,30 @@ impl Layout {
     ///
     /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
     pub fn get_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+        if !self.live.contains(&node) {
+            return Err(LayoutError::NodeNotFound(node));
+        }
+        if let Some(layout) = self.rounded.get(&node) {
+            return Ok(layout);
+        }
         self.taffy
             .layout(node)
             .map_err(|_| LayoutError::NodeNotFound(node))
+    }
+
+    /// Runs Taffy's cumulative pixel-rounding pass through [`SafeRoundTree`],
+    /// populating [`Self::rounded`] without indexing stale hoisted child keys.
+    fn round_tree(&mut self, root: NodeId) {
+        self.rounded.clear();
+        if !self.live.contains(&root) {
+            return;
+        }
+        let mut adapter = SafeRoundTree {
+            taffy: &self.taffy,
+            live: &self.live,
+            rounded: &mut self.rounded,
+        };
+        taffy::round_layout(&mut adapter, root);
     }
 
     /// Returns a mutable reference to the underlying TaffyTree.
@@ -373,6 +412,109 @@ impl Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// [`taffy::RoundTree`] adapter over [`TaffyTree`] that guards against stale
+/// `hoisted_children` entries left behind on nodes that became leaves or
+/// hidden (`Display::None`) in Taffy 0.16.1 (`DioxusLabs/taffy#1357`).
+struct SafeRoundTree<'a> {
+    taffy: &'a TaffyTree<NodeContext>,
+    live: &'a HashSet<NodeId>,
+    rounded: &'a mut FastHashMap<NodeId, taffy::Layout>,
+}
+
+impl SafeRoundTree<'_> {
+    fn valid_hoisted_iter(&self, node_id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let is_hidden = self
+            .taffy
+            .style(node_id)
+            .is_ok_and(|s| s.display == taffy::Display::None);
+        let slice = if is_hidden || self.taffy.child_count(node_id) == 0 {
+            &[][..]
+        } else {
+            self.taffy.hoisted_children(node_id).unwrap_or(&[])
+        };
+        slice
+            .iter()
+            .copied()
+            .filter(move |&child| is_live_descendant(self.taffy, self.live, child, node_id))
+    }
+}
+
+fn is_live_descendant(
+    taffy: &TaffyTree<NodeContext>,
+    live: &HashSet<NodeId>,
+    mut node: NodeId,
+    ancestor: NodeId,
+) -> bool {
+    if !live.contains(&node) {
+        return false;
+    }
+    while let Some(parent) = taffy.parent(node) {
+        if parent == ancestor {
+            return true;
+        }
+        if !live.contains(&parent) {
+            return false;
+        }
+        node = parent;
+    }
+    false
+}
+
+impl taffy::TraversePartialTree for SafeRoundTree<'_> {
+    type ChildIter<'a>
+        = <TaffyTree<NodeContext> as taffy::TraversePartialTree>::ChildIter<'a>
+    where
+        Self: 'a;
+
+    #[inline(always)]
+    fn child_ids(&self, parent_node_id: NodeId) -> Self::ChildIter<'_> {
+        self.taffy.child_ids(parent_node_id)
+    }
+
+    #[inline(always)]
+    fn child_count(&self, parent_node_id: NodeId) -> usize {
+        self.taffy.child_count(parent_node_id)
+    }
+
+    #[inline(always)]
+    fn get_child_id(&self, parent_node_id: NodeId, child_index: usize) -> NodeId {
+        self.taffy.get_child_id(parent_node_id, child_index)
+    }
+}
+
+impl taffy::TraverseTree for SafeRoundTree<'_> {}
+
+impl taffy::RoundTree for SafeRoundTree<'_> {
+    #[inline(always)]
+    fn get_unrounded_layout(&self, node_id: NodeId) -> taffy::Layout {
+        *self.taffy.unrounded_layout(node_id)
+    }
+
+    #[inline(always)]
+    fn set_final_layout(&mut self, node_id: NodeId, layout: &taffy::Layout) {
+        self.rounded.insert(node_id, *layout);
+    }
+
+    #[inline(always)]
+    fn is_out_of_flow(&self, node_id: NodeId) -> bool {
+        self.taffy
+            .style(node_id)
+            .is_ok_and(|s| s.position.is_out_of_flow() && s.display != taffy::Display::None)
+    }
+
+    #[inline(always)]
+    fn hoisted_child_count(&self, node_id: NodeId) -> usize {
+        self.valid_hoisted_iter(node_id).count()
+    }
+
+    #[inline(always)]
+    fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
+        self.valid_hoisted_iter(node_id)
+            .nth(index)
+            .unwrap_or_else(|| unreachable!("hoisted child index {index} out of bounds"))
     }
 }
 
@@ -430,6 +572,105 @@ mod liveness_tests {
 
         let here = Layout::new();
         assert_eq!(here.parent(foreign), None);
+    }
+
+    /// Regression for `DioxusLabs/taffy#1357`: when a container with an
+    /// `absolute` child loses its children (becoming a leaf) and the removed
+    /// child is freed, Taffy 0.16.1's `hoisted_children` keeps the dead key.
+    /// Re-running layout must not panic during rounding.
+    #[test]
+    fn removing_absolute_child_so_parent_becomes_leaf_does_not_panic() {
+        let mut layout = Layout::new();
+        let abs = layout
+            .create_node(Style {
+                position: Position::Absolute,
+                size: Size::from_lengths(20.0, 10.0),
+                ..Default::default()
+            })
+            .expect("abs");
+        let parent = layout
+            .create_node_with_children(
+                Style {
+                    position: Position::Relative,
+                    size: Size::from_lengths(100.0, 40.0),
+                    ..Default::default()
+                },
+                &[abs],
+            )
+            .expect("parent");
+        let root = layout
+            .create_node_with_children(
+                Style {
+                    size: Size::from_lengths(200.0, 100.0),
+                    ..Default::default()
+                },
+                &[parent],
+            )
+            .expect("root");
+        let avail = Size {
+            width: AvailableSpace::Definite(200.0),
+            height: AvailableSpace::Definite(100.0),
+        };
+
+        layout.compute(root, avail).expect("first layout");
+        assert_eq!(layout.get_layout(abs).expect("abs").size.width, 20.0);
+
+        // Detach and free the absolute child so `parent` becomes a leaf.
+        layout.set_children(parent, &[]).expect("clear children");
+        layout.remove_node(abs).expect("remove abs");
+
+        layout
+            .compute(root, avail)
+            .expect("second layout after removing absolute child");
+        assert_eq!(layout.get_layout(parent).expect("parent").size.width, 100.0);
+        assert!(layout.get_layout(abs).is_err());
+    }
+
+    /// Regression for `DioxusLabs/taffy#1355`: hiding a container with
+    /// `Display::None` must not leave its `absolute` child with stale
+    /// pre-hidden rounded coordinates.
+    #[test]
+    fn hiding_parent_of_absolute_child_zeroes_rounded_layout() {
+        let mut layout = Layout::new();
+        let abs = layout
+            .create_node(Style {
+                position: Position::Absolute,
+                size: Size::from_lengths(20.0, 10.0),
+                ..Default::default()
+            })
+            .expect("abs");
+        let parent = layout
+            .create_node_with_children(
+                Style {
+                    position: Position::Relative,
+                    size: Size::from_lengths(100.0, 40.0),
+                    ..Default::default()
+                },
+                &[abs],
+            )
+            .expect("parent");
+        let avail = Size {
+            width: AvailableSpace::Definite(200.0),
+            height: AvailableSpace::Definite(100.0),
+        };
+
+        layout.compute(parent, avail).expect("visible layout");
+        assert_eq!(layout.get_layout(abs).expect("abs").size.width, 20.0);
+
+        layout
+            .set_style(
+                parent,
+                Style {
+                    display: Display::None,
+                    position: Position::Relative,
+                    size: Size::from_lengths(100.0, 40.0),
+                    ..Default::default()
+                },
+            )
+            .expect("hide parent");
+        layout.compute(parent, avail).expect("hidden layout");
+        assert_eq!(layout.get_layout(abs).expect("abs").size.width, 0.0);
+        assert_eq!(layout.get_layout(abs).expect("abs").size.height, 0.0);
     }
 }
 

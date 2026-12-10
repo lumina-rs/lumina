@@ -53,9 +53,9 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             height: convert_length_auto(style.max_height),
         },
         flex_direction: convert_flex_direction(style.flex_direction),
-        justify_content: Some(convert_justify_content(style.justify_content)),
-        align_items: Some(convert_align_items(style.align_items)),
-        align_content: Some(convert_align_content(style.align_content)),
+        justify_content: convert_justify_content(style.justify_content),
+        align_items: convert_align_items(style.align_items),
+        align_content: convert_align_content(style.align_content),
         align_self: style.align_self.map(convert_align_items),
         flex_grow: style.flex_grow,
         flex_shrink,
@@ -1240,7 +1240,8 @@ mod tests {
         );
         assert_eq!(container_layout.size.height, 100.0);
         assert_eq!(
-            container_layout.scrollable_overflow_rect.bottom, 240.0,
+            container_layout.scrollable_overflow_rect.bottom(),
+            240.0,
             "scrollable extent covers every implicit row"
         );
     }

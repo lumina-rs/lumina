@@ -1465,8 +1465,8 @@ impl ViewTree {
         let layout = self.layout.get_layout(*node).ok()?;
 
         Some((
-            layout.scrollable_overflow_rect.right,
-            layout.scrollable_overflow_rect.bottom,
+            layout.scrollable_overflow_rect.right(),
+            layout.scrollable_overflow_rect.bottom(),
         ))
     }
 
