@@ -357,14 +357,14 @@ A task is **not complete** until:
 ```bash
 cargo test --features testing --lib          # Unit tests
 cargo test --features testing                # Integration tests
-cargo test --features testing,hdr,text-sdf,svg -- --ignored   # Visual tests (GPU)
+cargo test --features testing,hdr,text-sdf,svg,color-fonts -- --ignored   # Visual tests (GPU)
 scripts/review_renders.sh                    # Every scene the branch moved, side by side
 cargo test --test wgsl_web_validation -- --ignored           # WGSL, in a browser
-LUMINA_ADAPTER=RADV cargo test --features testing,hdr,text-sdf,svg -- --ignored  # pin the headless GPU by name
+LUMINA_ADAPTER=RADV cargo test --features testing,hdr,text-sdf,svg,color-fonts -- --ignored  # pin the headless GPU by name
 ```
 
 The visual tests take the review script's features: without `text-sdf`,
-`hdr` or `svg` the tests that need them are compiled out, and scalable text
+`hdr`, `svg`, or `color-fonts` the tests that need them are compiled out, and scalable text
 draws raster, so a run on fewer features checks less than it appears to.
 
 **Visual features need visual tests, and the tests store no reference

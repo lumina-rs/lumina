@@ -16,6 +16,7 @@ use lumina::{ColorScheme, GlassVariant};
 const MATERIAL_MARGIN: f32 = 32.0;
 
 #[test]
+#[ignore = "requires GPU backend - run with --ignored"]
 fn probe_renderer_maps_one_texel_per_device_pixel() {
     let geometry = ProbeGeometry {
         width: 160,
@@ -97,6 +98,7 @@ fn probe_renderer_maps_one_texel_per_device_pixel() {
 /// blur texture already holds encoded values, and a stage that encoded them
 /// again drove the fitted dark preset to black.
 #[test]
+#[ignore = "requires GPU backend - run with --ignored"]
 fn glass_colour_stage_is_independent_of_the_target_format() {
     use lumina::ClippedQuadGroup;
     use lumina::Quad;

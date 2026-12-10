@@ -62,6 +62,7 @@ impl App for CountingApp {
 }
 
 #[test]
+#[ignore = "requires GPU backend - run with --ignored"]
 fn offscreen_renderer_resizes_and_produces_screenshots() {
     let mut renderer = pollster::block_on(Renderer::new_headless(
         320,
@@ -102,6 +103,7 @@ fn offscreen_renderer_resizes_and_produces_screenshots() {
 }
 
 #[test]
+#[ignore = "requires GPU backend - run with --ignored"]
 fn app_loop_render_to_png_bytes_steps_virtual_clock_at_hidpi() {
     let mut app = CountingApp::new();
     let config = SnapConfig::default()
@@ -148,6 +150,7 @@ fn app_loop_render_to_png_bytes_steps_virtual_clock_at_hidpi() {
 }
 
 #[test]
+#[ignore = "requires GPU backend - run with --ignored"]
 fn app_loop_render_to_png_writes_snap_and_video_frames_atomically() {
     let dir = std::env::temp_dir().join(format!(
         "lumina_apploop_headless_test_{}",

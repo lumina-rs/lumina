@@ -34,7 +34,7 @@ main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-d
 base_tree="$(dirname "$main")/$(basename "$main")-review-base"
 out="$root/target/review"
 cache="$base_tree/target/review/$base"
-features=testing,hdr,text-sdf,svg
+features=testing,hdr,text-sdf,svg,color-fonts
 tests='--test visual --test features -- --ignored'
 
 # The checkouts of the path dependencies, other than this one. The base

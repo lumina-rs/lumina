@@ -62,9 +62,14 @@ jobs:
       # `--all-targets` leaves out `test = false` targets: the glass fit and
       # text calibration jobs.
       - run: cargo clippy --all-features --test glass_fit --test text_calibration -- -D warnings
-      - run: cargo test --features testing --lib
-      # evdev decoding and ViewTree dispatch; needs no display or input device.
-      - run: cargo test --features testing,platform-drm --test platform
+      # --all-features reuses the build from check/clippy above and runs the
+      # feature-gated unit suites (devtools, hdr, text-sdf, color-fonts,
+      # gpu-profiler, platform-drm/logind, ...) as well as the pure-CPU
+      # integration tests (limits_register, design_lint, platform, game_of_life,
+      # and the non-GPU tests in features/visual/headless). GPU and hardware
+      # tests are #[ignore]d and run in gpu.yml.
+      - run: cargo test --all-features --lib --tests
+      - run: cargo test --all-features --doc
 
   security:
     runs-on: ubuntu-latest

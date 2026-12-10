@@ -72,7 +72,7 @@ jobs:
       # clipboard round trips need a system clipboard, and `performance` runs
       # 100-frame timing loops that belong on real hardware.
       - run: >-
-          cargo nextest run --features testing,hdr,text-sdf,svg
+          cargo nextest run --features testing,hdr,text-sdf,svg,color-fonts
           --run-ignored only --no-fail-fast
           -E 'not binary(wgsl_web_validation) and not binary(performance) and not test(/^platform::desktop::clipboard::/)'
         env:
