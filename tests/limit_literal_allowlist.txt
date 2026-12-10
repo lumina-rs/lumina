@@ -14,8 +14,8 @@ src/api/hdr.rs | HdrConfig::default | max_nits: 80.0  # SDR reference white (sRG
 src/api/shape.rs | Shape::regular_polygon | .max(3)  # a polygon needs three sides
 src/api/shape.rs | Shape::star | .max(3)  # a star needs three points
 src/api/view_pool.rs | ViewPool::new | .min(64)  # a with_capacity hint; the pool grows to max_capacity past it
-src/backend/materials.rs | Material::displacement | .clamp(1.0, 3.0)  # index of refraction, vacuum (1.0) to past diamond (2.42): an input range
-src/backend/materials.rs | Material::fresnel | .clamp(0.0, 2.0)  # the fresnel intensity's input range
+src/backend/materials/builder.rs | Material::displacement | .clamp(1.0, 3.0)  # index of refraction, vacuum (1.0) to past diamond (2.42): an input range
+src/backend/materials/builder.rs | Material::fresnel | .clamp(0.0, 2.0)  # the fresnel intensity's input range
 src/backend/pipelines/blur_plan.rs | solve_monotone | for _ in 0..24  # 24 bisection halvings narrow the bracket to f32's 24-bit precision
 src/backend/pipelines/tonemap.rs | TonemapUniforms::default | max_nits: 80.0  # SDR reference white (sRGB, 80 cd/m²): a display parameter
 src/backend/textures.rs | rasterize_svg_to_straight_alpha | .min(255.0)  # the u8 channel range
