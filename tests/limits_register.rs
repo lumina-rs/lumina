@@ -504,14 +504,13 @@ fn walk_module(root: &Path, file: &Path, mod_dir: &Path, test_only: bool, scan: 
                     .iter()
                     .fold(base.to_path_buf(), |d, m| d.join(m))
                     .join(path);
-                let stem = child_file
-                    .file_stem()
-                    .expect("a module file has a name")
-                    .to_owned();
+                // For a module loaded via `#[path = "..."]`, rustc resolves
+                // child `mod` items relative to the target file's own parent
+                // directory (whether `path` names `foo.rs` or `foo/mod.rs`).
                 let child_dir = child_file
                     .parent()
                     .expect("a module file has a directory")
-                    .join(stem);
+                    .to_path_buf();
                 (child_file, child_dir)
             }
             None => {

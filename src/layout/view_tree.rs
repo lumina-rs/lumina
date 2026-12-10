@@ -4554,5 +4554,5 @@ impl LiveContent {
 }
 
 #[cfg(test)]
-#[path = "view_tree_tests.rs"]
+#[path = "view_tree_tests/mod.rs"]
 mod view_tree_tests;
