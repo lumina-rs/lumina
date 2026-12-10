@@ -10,6 +10,7 @@ mod alpha_mask;
 mod damage_plan;
 mod filter_layer;
 mod isolated_layer;
+mod prepare;
 mod record;
 mod stencil;
 mod text;
