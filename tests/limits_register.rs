@@ -73,7 +73,7 @@ const UNDERIVED_CEILING: usize = 16;
 
 /// Entries no test drives past their limit. Lowered as tests are written;
 /// never raised.
-const UNTESTED_CEILING: usize = 17;
+const UNTESTED_CEILING: usize = 16;
 
 /// The module that creates every GPU texture and buffer.
 const ALLOCATE: &str = "src/backend/allocate.rs";

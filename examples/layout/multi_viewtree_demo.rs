@@ -35,18 +35,14 @@
 //! - Click buttons to trigger actions
 //! - Q: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
     AlignItems, Color, JustifyContent, Quad, Radius, Renderer, Space, Style, StyleOverride,
     TextTier, View, ViewId, ViewTree,
 };
-use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Colors
@@ -263,9 +259,7 @@ enum ActiveTree {
     Modal,
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct MultiViewTreeDemo {
     main_tree: Option<ViewTree>,
     modal_tree: Option<ViewTree>,
     // Button IDs for hit testing
@@ -274,7 +268,6 @@ struct App {
     main_open_modal: Option<ViewId>,
     modal_cancel: Option<ViewId>,
     modal_confirm: Option<ViewId>,
-    start_time: Instant,
     modal_open: bool,
     active_tree: ActiveTree,
     cursor_pos: (f32, f32),
@@ -282,11 +275,9 @@ struct App {
     action_count: u32,
 }
 
-impl App {
+impl MultiViewTreeDemo {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             main_tree: None,
             modal_tree: None,
             main_btn1: None,
@@ -294,7 +285,6 @@ impl App {
             main_open_modal: None,
             modal_cancel: None,
             modal_confirm: None,
-            start_time: Instant::now(),
             modal_open: false,
             active_tree: ActiveTree::Main,
             cursor_pos: (0.0, 0.0),
@@ -303,50 +293,33 @@ impl App {
         }
     }
 
-    fn record_action(&mut self, action: &str) {
+    fn record_action(&mut self, action: &str, renderer: &mut Renderer) {
         self.action_count += 1;
         self.last_action = format!("{action} (#{})", self.action_count);
-        self.rebuild_main();
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+        self.rebuild_main(renderer);
     }
 
-    fn open_modal(&mut self) {
+    fn open_modal(&mut self, renderer: &mut Renderer) {
         if !self.modal_open {
             self.modal_open = true;
             self.active_tree = ActiveTree::Modal;
-            if let Some(renderer) = &mut self.renderer {
-                renderer.interaction_state_mut().set_hovered(None::<&str>);
-            }
-            self.rebuild_modal();
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
+            renderer.interaction_state_mut().set_hovered(None::<&str>);
+            self.rebuild_modal(renderer);
         }
     }
 
-    fn close_modal(&mut self) {
+    fn close_modal(&mut self, renderer: &mut Renderer) {
         if self.modal_open {
             self.modal_open = false;
             self.active_tree = ActiveTree::Main;
             self.modal_tree = None;
             self.modal_cancel = None;
             self.modal_confirm = None;
-            if let Some(renderer) = &mut self.renderer {
-                renderer.interaction_state_mut().set_hovered(None::<&str>);
-            }
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
+            renderer.interaction_state_mut().set_hovered(None::<&str>);
         }
     }
 
-    fn rebuild_main(&mut self) {
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-
+    fn rebuild_main(&mut self, renderer: &mut Renderer) {
         // Use logical size from renderer
         let (w, h) = renderer.size();
         let scale = renderer.scale_factor();
@@ -362,13 +335,10 @@ impl App {
         }
     }
 
-    fn rebuild_modal(&mut self) {
+    fn rebuild_modal(&mut self, renderer: &mut Renderer) {
         if !self.modal_open {
             return;
         }
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
 
         // Use logical size from renderer
         let (w, h) = renderer.size();
@@ -384,72 +354,21 @@ impl App {
         }
     }
 
-    fn render(&mut self) {
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
-        let Some(main_tree) = &mut self.main_tree else {
-            return;
-        };
-
-        let time = self.start_time.elapsed().as_secs_f64();
-        let clear = wgpu::Color {
-            r: BG.r as f64,
-            g: BG.g as f64,
-            b: BG.b as f64,
-            a: 1.0,
-        };
-
-        // Use logical size from renderer for the scrim
-        let (w, h) = renderer.size();
-
-        let result = if self.modal_open {
-            // Create scrim quad at z=500 (between main tree z=0 and modal z=1000)
-            let scrim = Quad::new()
-                .at(0.0, 0.0)
-                .z(500.0)
-                .size(w, h)
-                .background(SCRIM);
-
-            if let Some(modal_tree) = &mut self.modal_tree {
-                // Layered rendering: each call accumulates one tree
-                renderer.frame(clear, time).map(|frame| {
-                    frame
-                        .animated_view_tree(main_tree) // Layer 0: main UI
-                        .quads(&[scrim]) // Layer 500: scrim
-                        .animated_view_tree(modal_tree) // Layer 1000+: modal
-                        .present()
-                })
-            } else {
-                renderer
-                    .frame(clear, time)
-                    .map(|frame| frame.animated_view_tree(main_tree).present())
-            }
-        } else {
-            // Single tree - same verb, one call
-            renderer
-                .frame(clear, time)
-                .map(|frame| frame.animated_view_tree(main_tree).present())
-        };
-
-        if let Err(e) = result {
-            eprintln!("Render error: {e:?}");
-        }
-    }
-
-    fn handle_click(&mut self, x: f32, y: f32) {
+    fn handle_click(&mut self, x: f32, y: f32, renderer: &mut Renderer) -> bool {
         match self.active_tree {
             ActiveTree::Modal => {
                 if let Some(modal_tree) = &self.modal_tree {
                     let hit = modal_tree.interactive_view_at(x, y);
                     if hit == self.modal_cancel {
                         println!("Modal: Cancel clicked");
-                        self.close_modal();
-                        self.record_action("Modal canceled");
+                        self.close_modal(renderer);
+                        self.record_action("Modal canceled", renderer);
+                        return true;
                     } else if hit == self.modal_confirm {
                         println!("Modal: Confirm clicked");
-                        self.close_modal();
-                        self.record_action("Modal confirmed");
+                        self.close_modal(renderer);
+                        self.record_action("Modal confirmed", renderer);
+                        return true;
                     }
                 }
             }
@@ -458,129 +377,156 @@ impl App {
                     let hit = main_tree.interactive_view_at(x, y);
                     if hit == self.main_open_modal {
                         println!("Open modal clicked");
-                        self.open_modal();
+                        self.open_modal(renderer);
+                        return true;
                     } else if hit == self.main_btn1 {
                         println!("Action 1 clicked");
-                        self.record_action("Action 1 clicked");
+                        self.record_action("Action 1 clicked", renderer);
+                        return true;
                     } else if hit == self.main_btn2 {
                         println!("Action 2 clicked");
-                        self.record_action("Action 2 clicked");
+                        self.record_action("Action 2 clicked", renderer);
+                        return true;
                     }
                 }
             }
         }
+        false
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let attrs = WindowAttributes::default()
-            .with_title("Multi-ViewTree Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 600));
-
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(async {
-            Renderer::from_arc_window(window.clone(), size.width, size.height, event_loop)
-                .await
-                .expect("Failed to create renderer")
-        });
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.rebuild_main();
+impl App for MultiViewTreeDemo {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.rebuild_main(renderer);
 
         println!("Multiple ViewTree Demo");
         println!("  M                         - Toggle modal");
         println!("  Confirm / Cancel / Escape - Dismiss modal");
         println!("  Q                         - Quit");
+        Ok(())
     }
 
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        match &event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-                self.rebuild_main();
+    fn view_tree(&self) -> Option<&ViewTree> {
+        if self.modal_open {
+            self.modal_tree.as_ref()
+        } else {
+            self.main_tree.as_ref()
+        }
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
+            WindowEvent::Resized(_) => {
+                self.rebuild_main(cx.renderer);
                 if self.modal_open {
-                    self.rebuild_modal();
+                    self.rebuild_modal(cx.renderer);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(renderer) = &mut self.renderer {
-                    self.cursor_pos = renderer.to_logical(position.x as f32, position.y as f32);
-                    // Route hover updates to the active tree so hover styles stay live.
-                    let active = match self.active_tree {
-                        ActiveTree::Modal => self.modal_tree.as_mut(),
-                        ActiveTree::Main => self.main_tree.as_mut(),
-                    };
-                    if let Some(tree) = active {
-                        renderer.dispatch_event(tree, &event);
-                    }
+                self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                // Route hover updates to the active tree so hover styles stay live.
+                let active = match self.active_tree {
+                    ActiveTree::Modal => self.modal_tree.as_mut(),
+                    ActiveTree::Main => self.main_tree.as_mut(),
+                };
+                if let Some(tree) = active {
+                    cx.renderer.dispatch_to_tree(tree, event);
                 }
-
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                cx.request_frame();
             }
             WindowEvent::CursorLeft { .. } => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.interaction_state_mut().set_hovered(None::<&str>);
-                }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                cx.renderer
+                    .interaction_state_mut()
+                    .set_hovered(None::<&str>);
+                cx.request_frame();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                self.handle_click(self.cursor_pos.0, self.cursor_pos.1);
-            }
-            WindowEvent::KeyboardInput { event: key, .. } => {
-                if key.state == ElementState::Pressed {
-                    match key.physical_key {
-                        PhysicalKey::Code(KeyCode::KeyQ) => event_loop.exit(),
-                        PhysicalKey::Code(KeyCode::Escape) => {
-                            if self.modal_open {
-                                self.close_modal();
-                                self.record_action("Modal dismissed (Escape)");
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::KeyM) => {
-                            if self.modal_open {
-                                self.close_modal();
-                                self.record_action("Modal closed (M)");
-                            } else {
-                                self.open_modal();
-                            }
-                        }
-                        _ => {}
-                    }
+                if self.handle_click(self.cursor_pos.0, self.cursor_pos.1, cx.renderer) {
+                    cx.request_frame();
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.render();
+            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
+                match key.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyQ) => cx.exit(),
+                    PhysicalKey::Code(KeyCode::Escape) => {
+                        if self.modal_open {
+                            self.close_modal(cx.renderer);
+                            self.record_action("Modal dismissed (Escape)", cx.renderer);
+                            cx.request_frame();
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        if self.modal_open {
+                            self.close_modal(cx.renderer);
+                            self.record_action("Modal closed (M)", cx.renderer);
+                        } else {
+                            self.open_modal(cx.renderer);
+                        }
+                        cx.request_frame();
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
     }
+
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let Some(main_tree) = &mut self.main_tree else {
+            return Ok(());
+        };
+
+        let clear = wgpu::Color {
+            r: BG.r as f64,
+            g: BG.g as f64,
+            b: BG.b as f64,
+            a: 1.0,
+        };
+
+        if self.modal_open {
+            // Create scrim quad at z=500 (between main tree z=0 and modal z=1000)
+            let scrim = Quad::new()
+                .at(0.0, 0.0)
+                .z(500.0)
+                .size(frame.width, frame.height)
+                .background(SCRIM);
+
+            if let Some(modal_tree) = &mut self.modal_tree {
+                // Layered rendering: each call accumulates one tree
+                frame
+                    .renderer
+                    .frame(clear, frame.time)?
+                    .animated_view_tree(main_tree) // Layer 0: main UI
+                    .quads(&[scrim]) // Layer 500: scrim
+                    .animated_view_tree(modal_tree) // Layer 1000+: modal
+                    .present()?;
+            } else {
+                frame
+                    .renderer
+                    .frame(clear, frame.time)?
+                    .animated_view_tree(main_tree)
+                    .present()?;
+            }
+        } else {
+            // Single tree - same verb, one call
+            frame
+                .renderer
+                .frame(clear, frame.time)?
+                .animated_view_tree(main_tree)
+                .present()?;
+        }
+
+        Ok(())
+    }
 }
 
 fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Multi-ViewTree Demo")
+        .size(900, 600)
+        .run(MultiViewTreeDemo::new())
+        .expect("Event loop failed");
 }

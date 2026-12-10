@@ -441,7 +441,7 @@ pub enum HeadlessError {
 /// first, and on a machine with two GPUs that has swapped between runs. With
 /// nothing enumerated (some browsers), the windowed renderer's own
 /// high-performance request is the fallback.
-async fn select_adapter(
+pub(crate) async fn select_adapter(
     instance: &wgpu::Instance,
     pin: &HeadlessAdapter,
 ) -> Result<wgpu::Adapter, HeadlessError> {

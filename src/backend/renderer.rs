@@ -384,6 +384,25 @@ impl RendererConfig {
     }
 }
 
+/// Backing presentation target for a [`Renderer`]: either a live window
+/// swapchain or an offscreen texture that supports screenshot readback without
+/// a display surface.
+enum RenderSurface<'window> {
+    Window {
+        surface: wgpu::Surface<'window>,
+        caps: wgpu::SurfaceCapabilities,
+    },
+    Offscreen {
+        target: crate::backend::render_targets::RenderTarget,
+    },
+}
+
+/// Output texture held by a [`Frame`] until [`Frame::present`].
+enum FrameOutput {
+    Surface(wgpu::SurfaceTexture),
+    Offscreen,
+}
+
 /// The main renderer that manages GPU state and rendering.
 ///
 /// Renderer is a convenience wrapper that owns the GPU context (device, queue,
@@ -421,9 +440,8 @@ pub struct Renderer<'window> {
     adapter: wgpu::Adapter,
     device: std::sync::Arc<wgpu::Device>,
     queue: std::sync::Arc<wgpu::Queue>,
-    surface: wgpu::Surface<'window>,
+    surface: RenderSurface<'window>,
     surface_config: wgpu::SurfaceConfiguration,
-    surface_caps: wgpu::SurfaceCapabilities,
     /// Format used for render pass views (sRGB for SDR, Rgba16Float/Rgb10a2Unorm for HDR).
     render_format: wgpu::TextureFormat,
 
@@ -477,8 +495,9 @@ pub struct Renderer<'window> {
     preferences: crate::platform::preferences::PreferenceState,
 
     // Where the system's preferences come from and how a change to them is
-    // announced.
-    preference_source: crate::platform::preferences::PreferenceSource,
+    // announced. `None` for offscreen/headless renderers so captures stay
+    // deterministic and do not query or watch OS preference services.
+    preference_source: Option<crate::platform::preferences::PreferenceSource>,
 
     // Whether glyph dilation was left to the platform, so that on the web
     // it follows the page the canvas sits in.
@@ -763,30 +782,7 @@ impl<'window> Renderer<'window> {
         // (write_timestamp on CommandEncoder), NOT pass-level timestamps.
         // Requesting TIMESTAMP_QUERY_INSIDE_PASSES can change how Metal
         // configures render pass descriptors, causing visual artifacts.
-        #[allow(unused_mut)]
-        let mut required_features = wgpu::Features::empty();
-        #[cfg(feature = "gpu-profiler")]
-        {
-            let needed =
-                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-            let available = adapter.features() & needed;
-            required_features |= available;
-        }
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features,
-                required_limits: super::device_limits(&adapter),
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        // Wrap in Arc for sharing with Compositor (needed for text rendering, etc.)
-        let device = std::sync::Arc::new(device);
-        let queue = std::sync::Arc::new(queue);
+        let (device, queue) = Self::request_device(&adapter).await?;
 
         // Configure the surface
         let surface_caps = surface.get_capabilities(&adapter);
@@ -870,6 +866,70 @@ impl<'window> Renderer<'window> {
         };
         surface.configure(&device, &surface_config);
 
+        Self::assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            RenderSurface::Window {
+                surface,
+                caps: surface_caps,
+            },
+            surface_config,
+            render_format,
+            #[cfg(feature = "hdr")]
+            display,
+            fit,
+            (width, height),
+            config,
+            Some(preference_source),
+        )
+    }
+
+    async fn request_device(
+        adapter: &wgpu::Adapter,
+    ) -> Result<(std::sync::Arc<wgpu::Device>, std::sync::Arc<wgpu::Queue>), RenderError> {
+        #[allow(unused_mut)]
+        let mut required_features = wgpu::Features::empty();
+        #[cfg(feature = "gpu-profiler")]
+        {
+            let needed =
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            let available = adapter.features() & needed;
+            required_features |= available;
+        }
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Lumina Device"),
+                required_features,
+                required_limits: super::device_limits(adapter),
+                memory_hints: wgpu::MemoryHints::Performance,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                trace: wgpu::Trace::Off,
+            })
+            .await?;
+
+        Ok((std::sync::Arc::new(device), std::sync::Arc::new(queue)))
+    }
+
+    fn assemble(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: std::sync::Arc<wgpu::Device>,
+        queue: std::sync::Arc<wgpu::Queue>,
+        surface: RenderSurface<'window>,
+        surface_config: wgpu::SurfaceConfiguration,
+        render_format: wgpu::TextureFormat,
+        #[cfg(feature = "hdr")] display: crate::api::DisplayTarget,
+        fit: allocate::FrameFit,
+        window_size: (u32, u32),
+        config: RendererConfig,
+        preference_source: Option<crate::platform::preferences::PreferenceSource>,
+    ) -> Result<Self, RenderError> {
+        let presentation_mode = config.presentation_mode;
+        let enable_feedback = config.enable_feedback;
+
         // Create Compositor with text support enabled by default (if text feature is available)
         let mut builder = CompositorBuilder::new()
             .size(fit.width, fit.height)
@@ -917,8 +977,11 @@ impl<'window> Renderer<'window> {
         // rendering. A final blit copies the HDR intermediate to the swapchain.
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
-        let preferences =
-            crate::platform::preferences::PreferenceState::new(preference_source.first_reading());
+        let initial_preferences = preference_source
+            .as_ref()
+            .map(crate::platform::preferences::PreferenceSource::first_reading)
+            .unwrap_or_default();
+        let preferences = crate::platform::preferences::PreferenceState::new(initial_preferences);
         compositor.set_preferences(preferences.effective());
 
         // Enable automatic occlusion culling by default
@@ -959,7 +1022,6 @@ impl<'window> Renderer<'window> {
             queue,
             surface,
             surface_config,
-            surface_caps,
             render_format,
             #[cfg(feature = "hdr")]
             display,
@@ -968,7 +1030,7 @@ impl<'window> Renderer<'window> {
             presentation_mode,
             scale_factor: 1.0,
             render_fit: fit.factor,
-            window_size: (width, height),
+            window_size,
             resize_refusal: None,
             cursor: CursorPosition::new(),
             interaction_state: InteractionContext::new(),
@@ -1024,7 +1086,9 @@ impl<'window> Renderer<'window> {
             self.textures
                 .set_redraw_waker(Arc::new(move || wake.request_redraw()));
         }
-        self.preference_source.watch(&window);
+        if let Some(source) = self.preference_source.as_mut() {
+            source.watch(&window);
+        }
         self.window = Some(window);
         #[cfg(target_arch = "wasm32")]
         {
@@ -1302,17 +1366,28 @@ impl<'window> Renderer<'window> {
             self.render_fit = fit.factor;
             self.surface_config.width = fit.width;
             self.surface_config.height = fit.height;
-            self.surface.configure(&self.device, &self.surface_config);
+            if let RenderSurface::Window { surface, .. } = &self.surface {
+                surface.configure(&self.device, &self.surface_config);
+            }
             self.compositor
                 .set_scale_factor(self.scale_factor * self.render_fit);
             self.resize_refusal = self.resize_targets(fit.width, fit.height).err();
         }
     }
 
-    /// The compositor's targets, and the HDR intermediate, at a frame size
-    /// fitted to the device.
+    /// The compositor's targets, any offscreen surface, and the HDR
+    /// intermediate, at a frame size fitted to the device.
     fn resize_targets(&mut self, width: u32, height: u32) -> Result<(), OverDeviceLimit> {
         self.compositor.resize(&self.device, width, height)?;
+        if let RenderSurface::Offscreen { target } = &mut self.surface {
+            *target = crate::backend::render_targets::RenderTarget::new(
+                &self.device,
+                width,
+                height,
+                self.surface_config.format,
+                Some("Lumina Offscreen Surface"),
+            )?;
+        }
         #[cfg(feature = "hdr")]
         {
             self.hdr_intermediate = crate::backend::render_targets::RenderTarget::new(
@@ -1450,12 +1525,15 @@ impl<'window> Renderer<'window> {
         if !self.display.is_hdr() {
             return crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS;
         }
-        self.surface
-            .display_hdr_info(&self.adapter)
-            .luminance
-            .and_then(|luminance| luminance.max_nits)
-            .filter(|nits| nits.is_finite() && *nits > 0.0)
-            .unwrap_or(400.0)
+        match &self.surface {
+            RenderSurface::Window { surface, .. } => surface
+                .display_hdr_info(&self.adapter)
+                .luminance
+                .and_then(|luminance| luminance.max_nits)
+                .filter(|nits| nits.is_finite() && *nits > 0.0)
+                .unwrap_or(400.0),
+            RenderSurface::Offscreen { .. } => crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS,
+        }
     }
 
     /// Returns the current logical size (in logical pixels).
@@ -1696,25 +1774,41 @@ impl<'window> Renderer<'window> {
         self.surface_config.present_mode
     }
 
+    /// Returns `true` when this renderer draws to an offscreen texture rather
+    /// than a window swapchain (created via [`Renderer::new_headless`]).
+    #[inline]
+    pub fn is_headless(&self) -> bool {
+        matches!(self.surface, RenderSurface::Offscreen { .. })
+    }
+
     /// Sets the presentation mode.
     ///
     /// Use `PresentationMode::Mailbox` for high-refresh displays to achieve
     /// the lowest latency without tearing. Falls back to the best available
-    /// mode if the requested mode isn't supported.
+    /// mode if the requested mode isn't supported. No-op for offscreen
+    /// renderers.
     pub fn set_presentation_mode(&mut self, mode: PresentationMode) {
         self.presentation_mode = mode;
-        self.surface_config.present_mode = mode.select_best(&self.surface_caps);
-        self.surface.configure(&self.device, &self.surface_config);
+        if let RenderSurface::Window { surface, caps } = &self.surface {
+            self.surface_config.present_mode = mode.select_best(caps);
+            surface.configure(&self.device, &self.surface_config);
+        }
     }
 
     /// Returns the available presentation modes for this surface.
     pub fn available_present_modes(&self) -> &[wgpu::PresentMode] {
-        &self.surface_caps.present_modes
+        match &self.surface {
+            RenderSurface::Window { caps, .. } => &caps.present_modes,
+            RenderSurface::Offscreen { .. } => &[],
+        }
     }
 
     /// Returns true if the specified presentation mode is available.
     pub fn is_present_mode_available(&self, mode: PresentationMode) -> bool {
-        self.surface_caps.present_modes.contains(&mode.to_wgpu())
+        match &self.surface {
+            RenderSurface::Window { caps, .. } => caps.present_modes.contains(&mode.to_wgpu()),
+            RenderSurface::Offscreen { .. } => false,
+        }
     }
 
     /// Returns a reference to the GPU adapter.
@@ -1889,17 +1983,21 @@ impl<'window> Renderer<'window> {
                 true
             }
             winit::event::WindowEvent::ThemeChanged(theme) => {
-                let reading = self
-                    .preference_source
-                    .reading_on_theme(*theme, self.preferences.system());
-                self.observe_preferences(reading);
+                if let Some(source) = self.preference_source.as_ref() {
+                    let reading = source.reading_on_theme(*theme, self.preferences.system());
+                    self.observe_preferences(reading);
+                }
                 true
             }
             // The app's events too; where the platform announces no change,
             // they are when a change made away from the window shows.
             winit::event::WindowEvent::Focused(true)
             | winit::event::WindowEvent::Occluded(false) => {
-                if let Some(reading) = self.preference_source.reading_on_shown() {
+                if let Some(reading) = self
+                    .preference_source
+                    .as_ref()
+                    .and_then(crate::platform::preferences::PreferenceSource::reading_on_shown)
+                {
                     self.observe_preferences(reading);
                 }
                 false
@@ -2711,56 +2809,72 @@ impl<'window> Renderer<'window> {
         if let Some(refusal) = &self.resize_refusal {
             return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
         }
-        if let Some(reading) = self.preference_source.changed_reading() {
+        if let Some(reading) = self
+            .preference_source
+            .as_ref()
+            .and_then(crate::platform::preferences::PreferenceSource::changed_reading)
+        {
             self.observe_preferences(reading);
         }
-        // Acquire surface texture upfront. Under FIFO vsync this blocks until
-        // the next display refresh; exclude that passive sleep from the
-        // profiler's active wall time so budgets measure real CPU work.
-        #[cfg(feature = "profiler")]
-        let acquire_start = web_time::Instant::now();
-        let surface_result = self.surface.get_current_texture();
-        #[cfg(feature = "profiler")]
-        self.compositor
-            .profiler
-            .exclude_wait(acquire_start.elapsed());
+        let (output, view) = match &self.surface {
+            RenderSurface::Window { surface, .. } => {
+                // Acquire surface texture upfront. Under FIFO vsync this blocks until
+                // the next display refresh; exclude that passive sleep from the
+                // profiler's active wall time so budgets measure real CPU work.
+                #[cfg(feature = "profiler")]
+                let acquire_start = web_time::Instant::now();
+                let surface_result = surface.get_current_texture();
+                #[cfg(feature = "profiler")]
+                self.compositor
+                    .profiler
+                    .exclude_wait(acquire_start.elapsed());
 
-        let output = match surface_result {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                #[cfg(feature = "profiler")]
-                self.compositor.profiler.cancel_frame();
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
+                let frame = match surface_result {
+                    wgpu::CurrentSurfaceTexture::Success(frame)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Timeout => {
+                        #[cfg(feature = "profiler")]
+                        self.compositor.profiler.cancel_frame();
+                        return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated => {
+                        // Reconfigure the surface so the next get_current_texture()
+                        // returns a texture matching the current config dimensions.
+                        surface.configure(&self.device, &self.surface_config);
+                        #[cfg(feature = "profiler")]
+                        self.compositor.profiler.cancel_frame();
+                        return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
+                    }
+                    wgpu::CurrentSurfaceTexture::Lost => {
+                        #[cfg(feature = "profiler")]
+                        self.compositor.profiler.cancel_frame();
+                        return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
+                    }
+                    wgpu::CurrentSurfaceTexture::Occluded => {
+                        #[cfg(feature = "profiler")]
+                        self.compositor.profiler.cancel_frame();
+                        return Err(RenderError::SurfaceOccluded);
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        #[cfg(feature = "profiler")]
+                        self.compositor.profiler.cancel_frame();
+                        return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
+                    }
+                };
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.render_format),
+                    ..Default::default()
+                });
+                (FrameOutput::Surface(frame), view)
             }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                // Reconfigure the surface so the next get_current_texture()
-                // returns a texture matching the current config dimensions.
-                self.surface.configure(&self.device, &self.surface_config);
-                #[cfg(feature = "profiler")]
-                self.compositor.profiler.cancel_frame();
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                #[cfg(feature = "profiler")]
-                self.compositor.profiler.cancel_frame();
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                #[cfg(feature = "profiler")]
-                self.compositor.profiler.cancel_frame();
-                return Err(RenderError::SurfaceOccluded);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                #[cfg(feature = "profiler")]
-                self.compositor.profiler.cancel_frame();
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
+            RenderSurface::Offscreen { target } => {
+                let view = target.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.render_format),
+                    ..Default::default()
+                });
+                (FrameOutput::Offscreen, view)
             }
         };
-        let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.render_format),
-            ..Default::default()
-        });
         let dt = self
             .last_frame_time
             .replace(time)
@@ -3010,8 +3124,107 @@ impl<'window> Renderer<'window> {
     }
 }
 
-/// Window-based renderer constructors.
+/// Window-based and offscreen renderer constructors.
 impl Renderer<'static> {
+    /// Creates an offscreen renderer without an OS window or swapchain surface.
+    ///
+    /// Frames render into an internal `COPY_SRC | RENDER_ATTACHMENT` texture of
+    /// `width × height` physical pixels at `scale_factor` so `App::render`
+    /// and [`Renderer::request_screenshot`] / [`Renderer::take_screenshot`] run
+    /// identically without touching a display server.
+    ///
+    /// Respects `LUMINA_ADAPTER` for deterministic GPU selection.
+    ///
+    /// # Errors
+    /// Returns an error if no matching GPU adapter is available, device
+    /// creation fails, or offscreen target allocation exceeds device limits.
+    pub async fn new_headless(
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        config: RendererConfig,
+    ) -> Result<Self, RenderError> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let scale_factor = scale_factor.max(0.001);
+        let _span = tracing::info_span!(
+            "Renderer::init_headless",
+            width,
+            height,
+            scale_factor,
+            enable_feedback = config.enable_feedback,
+        )
+        .entered();
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let pin = crate::backend::headless::HeadlessAdapter::from_env();
+        let adapter = crate::backend::headless::select_adapter(&instance, &pin)
+            .await
+            .map_err(|err| {
+                tracing::warn!(%err, "headless adapter selection failed");
+                RenderError::AdapterRequest
+            })?;
+        let (device, queue) = Self::request_device(&adapter).await?;
+
+        #[cfg(feature = "hdr")]
+        let (surface_format, render_format, display) = (
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            crate::api::DisplayTarget::new(crate::api::DisplayEncoding::Srgb),
+        );
+        #[cfg(not(feature = "hdr"))]
+        let (surface_format, render_format) = {
+            let fmt = match config.blend_space {
+                crate::backend::BlendSpace::Linear => wgpu::TextureFormat::Rgba8UnormSrgb,
+                crate::backend::BlendSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+            };
+            (fmt, fmt)
+        };
+
+        let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&device));
+        let target = crate::backend::render_targets::RenderTarget::new(
+            &device,
+            fit.width,
+            fit.height,
+            surface_format,
+            Some("Lumina Offscreen Surface"),
+        )
+        .map_err(CompositorError::from)?;
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            format: surface_format,
+            width: fit.width,
+            height: fit.height,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+            desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
+            #[cfg(feature = "hdr")]
+            color_space: wgpu::SurfaceColorSpace::Srgb,
+            #[cfg(not(feature = "hdr"))]
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+
+        let mut renderer = Self::assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            RenderSurface::Offscreen { target },
+            surface_config,
+            render_format,
+            #[cfg(feature = "hdr")]
+            display,
+            fit,
+            (width, height),
+            config,
+            None,
+        )?;
+        renderer.set_scale_factor(scale_factor);
+        Ok(renderer)
+    }
+
     /// Creates a renderer and window from window attributes.
     ///
     /// This is the recommended way to create a renderer for desktop applications.
@@ -3143,7 +3356,7 @@ impl Renderer<'static> {
 /// ```
 pub struct Frame<'r, 'window> {
     renderer: &'r mut Renderer<'window>,
-    output: wgpu::SurfaceTexture,
+    output: FrameOutput,
     view: wgpu::TextureView,
     clear_color: wgpu::Color,
     time: f64,
@@ -3183,6 +3396,26 @@ impl<'r, 'window> Frame<'r, 'window> {
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
         self.scene.quads(quads);
+        self
+    }
+
+    /// Submits pre-built GPU [`QuadInstance`](crate::backend::buffers::QuadInstance)s
+    /// directly (e.g., from [`InterpolatedState`](crate::engine::InterpolatedState)).
+    ///
+    /// Renders through [`Compositor::render_instances`](crate::Compositor::render_instances),
+    /// bypassing high-level `Quad` material registration and auto-backdrop passes.
+    /// Pair with [`damage`](Self::damage) for damage-aware partial scissor redraws.
+    #[inline]
+    pub fn instances(mut self, instances: &'r [crate::backend::buffers::QuadInstance]) -> Self {
+        self.scene.instances(instances);
+        self
+    }
+
+    /// Restricts an [`instances`](Self::instances) frame to a [`DamageRegion`](crate::engine::DamageRegion)
+    /// scissor rectangle.
+    #[inline]
+    pub fn damage(mut self, damage: &'r crate::engine::DamageRegion) -> Self {
+        self.scene.damage(damage);
         self
     }
 
@@ -3762,13 +3995,22 @@ impl<'r, 'window> Frame<'r, 'window> {
         let submit_start = web_time::Instant::now();
 
         // A pending screenshot copies the finished frame out of the
-        // swapchain in this same submission, after every draw above.
+        // swapchain or offscreen target in this same submission, after every draw above.
         let screenshot = if self.renderer.screenshot_pending {
             self.renderer.screenshot_pending = false;
-            Some(
-                self.renderer
-                    .begin_screenshot(&mut encoder, &self.output.texture),
-            )
+            let texture = match (&self.output, &self.renderer.surface) {
+                (FrameOutput::Surface(surface_tex), _) => Some(&surface_tex.texture),
+                (FrameOutput::Offscreen, RenderSurface::Offscreen { target }) => {
+                    Some(&target.texture)
+                }
+                (FrameOutput::Offscreen, RenderSurface::Window { .. }) => None,
+            };
+            Some(match texture {
+                Some(tex) => self.renderer.begin_screenshot(&mut encoder, tex),
+                None => Err(ScreenshotError::Unsupported(
+                    "offscreen frame has no offscreen render target".into(),
+                )),
+            })
         } else {
             None
         };
@@ -3778,7 +4020,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         // content is ready before compositing reads it.
         foreign_command_buffers.push(encoder.finish());
         self.renderer.queue.submit(foreign_command_buffers);
-        self.renderer.queue.present(self.output);
+        if let FrameOutput::Surface(output) = self.output {
+            self.renderer.queue.present(output);
+        }
 
         if let Some(begun) = screenshot {
             self.renderer.screenshot_result =

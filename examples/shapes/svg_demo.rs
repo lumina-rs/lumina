@@ -7,16 +7,12 @@
 //! - 1-4: Switch demo mode
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-
 use lumina::api::Color;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{ImageFit, Quad, Renderer, TextureId};
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // Embedded SVG content with explicit colors (no currentColor dependency)
 const HEART_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#e74c3c"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>"##;
@@ -56,9 +52,7 @@ impl DemoMode {
 // Application
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct SvgDemo {
     demo_mode: DemoMode,
     // One texture per SVG
     heart: Option<TextureId>,
@@ -67,11 +61,9 @@ struct App {
     logo: Option<TextureId>,
 }
 
-impl App {
+impl SvgDemo {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             demo_mode: DemoMode::Heart,
             heart: None,
             star: None,
@@ -80,10 +72,7 @@ impl App {
         }
     }
 
-    fn load_svgs(&mut self) {
-        let Some(ref mut renderer) = self.renderer else {
-            return;
-        };
+    fn load_svgs(&mut self, renderer: &mut Renderer) {
         let scale = 2.0; // retina
 
         // Load each SVG at a good display size
@@ -421,72 +410,11 @@ impl App {
                 .queue();
         }
     }
-
-    fn render(&mut self) -> Result<(), RenderError> {
-        if self.renderer.is_none() {
-            return Ok(());
-        }
-
-        let (texture_id, quads) = self.build_mode();
-
-        let clear = wgpu::Color {
-            r: 0.08,
-            g: 0.08,
-            b: 0.12,
-            a: 1.0,
-        };
-
-        #[cfg(feature = "text")]
-        let demo_mode = self.demo_mode;
-        let renderer = self.renderer.as_mut().unwrap();
-        #[cfg(feature = "text")]
-        let quads = {
-            let w = renderer.size().0;
-            Self::queue_hud(demo_mode, renderer, w);
-            let mut q = quads;
-            q.insert(
-                0,
-                Quad::new()
-                    .at(12.0, 12.0)
-                    .size((w - 24.0).max(200.0), 34.0)
-                    .color(Color::srgba(0.0, 0.0, 0.0, 0.55))
-                    .corner_radius(8.0),
-            );
-            q
-        };
-
-        let mut frame = renderer.frame(clear, 0.0)?;
-        if let Some(id) = texture_id {
-            frame = frame.with_texture_id(id);
-        }
-        frame.quads(&quads).present()?;
-        Ok(())
-    }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let attrs = WindowAttributes::default()
-            .with_title("Lumina SVG Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(700, 600));
-
-        let window = Arc::new(event_loop.create_window(attrs).unwrap());
-        let size = window.inner_size();
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.load_svgs();
+impl App for SvgDemo {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.load_svgs(renderer);
 
         println!("Lumina v{} - SVG Demo", lumina::VERSION);
         println!();
@@ -498,75 +426,79 @@ impl ApplicationHandler for App {
         println!("  Q/Escape - Quit");
         println!();
         println!("Current mode: {}", self.demo_mode.name());
-
-        self.window.as_ref().unwrap().request_redraw();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let Some(ref mut renderer) = self.renderer {
-            renderer.handle_window_event(&event);
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::KeyQ | KeyCode::Escape) => cx.exit(),
+                PhysicalKey::Code(KeyCode::Digit1) => {
+                    self.demo_mode = DemoMode::Heart;
+                    println!("Mode: {}", self.demo_mode.name());
+                    cx.request_frame();
+                }
+                PhysicalKey::Code(KeyCode::Digit2) => {
+                    self.demo_mode = DemoMode::Star;
+                    println!("Mode: {}", self.demo_mode.name());
+                    cx.request_frame();
+                }
+                PhysicalKey::Code(KeyCode::Digit3) => {
+                    self.demo_mode = DemoMode::GradientCircle;
+                    println!("Mode: {}", self.demo_mode.name());
+                    cx.request_frame();
+                }
+                PhysicalKey::Code(KeyCode::Digit4) => {
+                    self.demo_mode = DemoMode::Logo;
+                    println!("Mode: {}", self.demo_mode.name());
+                    cx.request_frame();
+                }
+                _ => {}
+            }
         }
+    }
 
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.physical_key {
-                    PhysicalKey::Code(KeyCode::KeyQ | KeyCode::Escape) => {
-                        event_loop.exit();
-                    }
-                    PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.demo_mode = DemoMode::Heart;
-                        println!("Mode: {}", self.demo_mode.name());
-                        if let Some(ref w) = self.window {
-                            w.request_redraw();
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.demo_mode = DemoMode::Star;
-                        println!("Mode: {}", self.demo_mode.name());
-                        if let Some(ref w) = self.window {
-                            w.request_redraw();
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.demo_mode = DemoMode::GradientCircle;
-                        println!("Mode: {}", self.demo_mode.name());
-                        if let Some(ref w) = self.window {
-                            w.request_redraw();
-                        }
-                    }
-                    PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.demo_mode = DemoMode::Logo;
-                        println!("Mode: {}", self.demo_mode.name());
-                        if let Some(ref w) = self.window {
-                            w.request_redraw();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::Occluded(false) => {
-                if let Some(ref w) = self.window {
-                    w.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {e}");
-                }
-            }
-            _ => {}
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let (texture_id, quads) = self.build_mode();
+
+        let clear = wgpu::Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        #[cfg(feature = "text")]
+        let quads = {
+            Self::queue_hud(self.demo_mode, frame.renderer, frame.width);
+            let mut q = quads;
+            q.insert(
+                0,
+                Quad::new()
+                    .at(12.0, 12.0)
+                    .size((frame.width - 24.0).max(200.0), 34.0)
+                    .color(Color::srgba(0.0, 0.0, 0.0, 0.55))
+                    .corner_radius(8.0),
+            );
+            q
+        };
+
+        let mut f = frame.renderer.frame(clear, frame.time)?;
+        if let Some(id) = texture_id {
+            f = f.with_texture_id(id);
         }
+        f.quads(&quads).present()?;
+        Ok(())
     }
 }
 
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new();
-    event_loop.run_app(&mut app).unwrap();
+    AppLoop::new("Lumina SVG Demo")
+        .size(700, 600)
+        .run(SvgDemo::new())
+        .expect("Event loop failed");
 }

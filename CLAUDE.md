@@ -116,12 +116,14 @@ hidden intervals, so animation freezes and resumes in place). An app with a
 every event, `RedrawRequested` included: the runner has already given the
 renderer its part, which `dispatch_event` would repeat.
 
-Any `AppLoop` app can capture itself: `LUMINA_CAPTURE_PNG=<path>` writes the
-frame presented `LUMINA_CAPTURE_AFTER_MS` (default 1000) after startup and
-exits. `./scripts/capture_example.sh <example> [delay] [out]` wraps this —
-build, launch, capture, kill — and falls back to an OS screenshot for
-examples with hand-rolled loops. The capture is the app's own swapchain
-readback, so it is exact on Wayland, X11, and macOS alike.
+Any `AppLoop` app can render headlessly to PNG without opening an OS window or
+display server: pass `--snap <path>` (with optional `--scale`, `--size WxH`,
+`--after-ms`, `--fps`, and `--video <dir>`) or set `LUMINA_CAPTURE_PNG=<path>`
+(with `LUMINA_CAPTURE_SCALE`, `LUMINA_CAPTURE_SIZE`, `LUMINA_CAPTURE_AFTER_MS`,
+`LUMINA_CAPTURE_VIDEO` fallbacks). `AppLoop::run` initializes an offscreen
+`Renderer::new_headless`, steps the virtual clock, writes the PNG atomically,
+and exits. Programmatic callers can use `AppLoop::render_to_png` or
+`AppLoop::render_to_png_bytes`.
 
 Built with `devtools`, the runner also owns the **F12 inspector**: an app
 opts in by returning its tree from `App::view_tree()` (default `None`) and
@@ -454,7 +456,7 @@ An MCP server in `lumina-devtools` (`<workspace>/lumina-devtools`) lets an agent
 
 **A lumina example cannot be driven.** `lumina-devtools` depends on lumina, so lumina cannot depend on it, and `AppLoop` hosts only the in-process F12 inspector. `launch` on a lumina example opens its window and reports that devtools is not available, with the `devtools` feature or with `devtools-server`. Verify a change to a lumina example or to the engine this way instead:
 
-- **How it looks at rest:** capture the example's own frame with `./scripts/capture_example.sh <example>` and look at the image.
+- **How it looks at rest:** render the example's own frame windowlessly with `cargo run --release --example <example> -- --snap /tmp/<example>.png --scale 2` (add `--after-ms <ms>` for animated demos) and look at the image.
 - **How it behaves:** tests that send input through the tree's dispatch (`handle_key_event`, `handle_pointer_event`) and tick the springs, as `src/layout/pointer_bubbling_tests.rs` does, and a visual test for what it draws.
 - **Live, when the change reaches widgets:** a lumina-ui app running against this checkout, through the MCP server. `launch` runs cargo inside the project directory, so it builds against the lumina checkout that directory's `../lumina` resolves to; for a lumina worktree, run the lumina-ui app yourself against it and `connect`.
 

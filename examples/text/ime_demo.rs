@@ -24,18 +24,13 @@
 //! - Enter: Clear text buffer (when not composing)
 //! - Escape (when not composing) or Cmd/Ctrl+Q: Quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::text::TextField;
 use lumina::{Color, ImeEvent, Quad, Renderer};
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 // ============================================================================
 // Constants
@@ -113,35 +108,96 @@ fn create_background_quads(width: f32, height: f32, ime_enabled: bool) -> Vec<Qu
 // App Handler
 // ============================================================================
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
+struct ImeDemo {
     text_field: TextField,
     modifiers: ModifiersState,
-    start_time: Instant,
+    ime_enabled: bool,
+    ime_cursor_area: Option<(i32, i32, u32)>,
 }
 
-impl App {
+impl ImeDemo {
     fn new() -> Self {
         Self {
-            window: None,
-            renderer: None,
             text_field: TextField::empty(),
             modifiers: ModifiersState::empty(),
-            start_time: Instant::now(),
+            ime_enabled: false,
+            ime_cursor_area: None,
+        }
+    }
+}
+
+impl App for ImeDemo {
+    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+        println!("\n=== IME Demo ===");
+        println!("Type text to test IME input.");
+        println!("Enable your system IME and type in Japanese/Chinese/Korean.");
+        println!("Example: Type 'toukyou' with Japanese IME to get 東京");
+        println!("Controls: Backspace=delete, Enter=clear, Esc/Cmd+Q=quit\n");
+        Ok(())
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if !self.ime_enabled {
+            // Enable IME manually — this demo doesn't use a ViewTree, so
+            // automatic IME management via PlatformOutput isn't available.
+            cx.window.set_ime_allowed(true);
+            self.ime_enabled = true;
+        }
+
+        match event {
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let primary_mod = self.modifiers.super_key() || self.modifiers.control_key();
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyQ) if primary_mod => {
+                        cx.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Escape) if !self.text_field.is_composing() => {
+                        cx.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Backspace) if !self.text_field.is_composing() => {
+                        self.text_field.delete_backward();
+                        cx.request_frame();
+                    }
+                    PhysicalKey::Code(KeyCode::Enter) if !self.text_field.is_composing() => {
+                        println!("\n[Buffer cleared]");
+                        self.text_field.clear();
+                        cx.request_frame();
+                    }
+                    _ if !primary_mod => {
+                        if let Some(text) = &event.text {
+                            for ch in text.chars() {
+                                if !ch.is_control() {
+                                    self.text_field.insert_char(ch);
+                                    cx.request_frame();
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                let event = ImeEvent::from_winit(ime);
+                println!("[IME] {:?}", event);
+                self.text_field.handle_ime(&event);
+                cx.request_frame();
+            }
+            WindowEvent::RedrawRequested => {
+                if let Some((x, y, h)) = self.ime_cursor_area {
+                    cx.window
+                        .set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(1, h));
+                }
+            }
+            _ => {}
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        let Some(renderer) = self.renderer.as_mut() else {
-            return Ok(());
-        };
-        let Some(window) = self.window.as_ref() else {
-            return Ok(());
-        };
-
-        let (width, height) = renderer.size();
-        let time = self.start_time.elapsed().as_secs_f64();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let renderer = &mut *frame.renderer;
+        let (width, height) = (frame.width, frame.height);
         let text_area_width = width - PADDING * 2.0 - 40.0;
         let text_origin = [PADDING + 20.0, PADDING + 70.0];
 
@@ -253,10 +309,11 @@ impl App {
             let text_y = text_origin[1] + y;
             let scale = renderer.scale_factor();
 
-            window.set_ime_cursor_area(
-                PhysicalPosition::new((text_x * scale) as i32, (text_y * scale) as i32),
-                winit::dpi::PhysicalSize::new(1, (h * scale) as u32),
-            );
+            self.ime_cursor_area = Some((
+                (text_x * scale) as i32,
+                (text_y * scale) as i32,
+                (h * scale) as u32,
+            ));
 
             quads.push(
                 Quad::new()
@@ -343,141 +400,13 @@ impl App {
             a: 1.0,
         };
 
-        // Render with main text instances added
         renderer
-            .frame(clear_color, time)?
+            .frame(clear_color, frame.time)?
             .quads(&quads)
             .text_instances(&main_text_instances)
             .present()?;
 
         Ok(())
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("IME Demo - International Text Input")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-
-        // Enable IME manually — this demo doesn't use a ViewTree, so automatic
-        // IME management via PlatformOutput isn't available.
-        window.set_ime_allowed(true);
-
-        let size = window.inner_size();
-
-        // Use high-level Renderer API with automatic scale factor from window
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        window.request_redraw();
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-
-        println!("\n=== IME Demo ===");
-        println!("Type text to test IME input.");
-        println!("Enable your system IME and type in Japanese/Chinese/Korean.");
-        println!("Example: Type 'toukyou' with Japanese IME to get 東京");
-        println!("Controls: Backspace=delete, Enter=clear, Esc/Cmd+Q=quit\n");
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        // Let renderer handle resize and scale factor changes automatically
-        if let Some(renderer) = &mut self.renderer {
-            renderer.handle_window_event(&event);
-        }
-
-        let mut needs_redraw = false;
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = modifiers.state();
-            }
-
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed {
-                    let primary_mod = self.modifiers.super_key() || self.modifiers.control_key();
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::KeyQ) if primary_mod => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Escape) if !self.text_field.is_composing() => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Backspace)
-                            if !self.text_field.is_composing() =>
-                        {
-                            self.text_field.delete_backward();
-                            needs_redraw = true;
-                        }
-                        PhysicalKey::Code(KeyCode::Enter) if !self.text_field.is_composing() => {
-                            println!("\n[Buffer cleared]");
-                            self.text_field.clear();
-                            needs_redraw = true;
-                        }
-                        _ if !primary_mod => {
-                            // Handle direct character input via KeyEvent.text
-                            if let Some(text) = &event.text {
-                                for ch in text.chars() {
-                                    if !ch.is_control() {
-                                        self.text_field.insert_char(ch);
-                                        needs_redraw = true;
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            // Handle IME events using the TextField API
-            WindowEvent::Ime(ime) => {
-                let event = ImeEvent::from_winit(&ime);
-                println!("[IME] {:?}", event);
-                self.text_field.handle_ime(&event);
-                needs_redraw = true;
-            }
-
-            WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::Focused(_)
-            | WindowEvent::Occluded(false) => {
-                needs_redraw = true;
-            }
-
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render() {
-                    eprintln!("Render error: {}", e);
-                }
-            }
-
-            _ => {}
-        }
-
-        if needs_redraw && let Some(window) = self.window.as_ref() {
-            window.request_redraw();
-        }
     }
 }
 
@@ -488,9 +417,8 @@ impl ApplicationHandler for App {
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Wait);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop failed");
+    AppLoop::new("IME Demo - International Text Input")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .run(ImeDemo::new())
+        .expect("Event loop failed");
 }

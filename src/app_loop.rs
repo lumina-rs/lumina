@@ -49,14 +49,16 @@
 //! cross-platform pacing primitive is [`FramePacer`]; this convenience
 //! runner around it is native.
 //!
-//! # Self-capture
+//! # Headless Capture
 //!
-//! Set `LUMINA_CAPTURE_PNG=<path>` and the runner writes the frame
-//! presented `LUMINA_CAPTURE_AFTER_MS` (default 1000) milliseconds after
-//! startup to that path, then exits. The pixels are read back from the
-//! app's own swapchain ([`Renderer::request_screenshot`]), so this works
-//! on every display server — including Wayland, where no external tool can
-//! find the window — and is what `scripts/capture_example.sh` uses.
+//! Pass `--snap <path>` (or set `LUMINA_CAPTURE_PNG=<path>`) and [`AppLoop::run`]
+//! renders directly into an offscreen GPU target on a deterministic virtual
+//! clock — without creating an event loop or OS window — writes the PNG
+//! atomically, and exits. Optional flags control scale (`--scale`), logical
+//! viewport size (`--size WxH`), virtual simulation time (`--after-ms`), frame
+//! rate (`--fps`), and per-frame PNG sequences (`--video <dir>`), with matching
+//! `LUMINA_CAPTURE_*` environment fallbacks. Programmatic callers can use
+//! [`AppLoop::render_to_png`] and [`AppLoop::render_to_png_bytes`] directly.
 //!
 //! # Example
 //!
@@ -146,18 +148,16 @@
 //!     .expect("event loop failed");
 //! ```
 
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, Size};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::backend::{RenderError, Renderer};
+use crate::backend::{RenderError, Renderer, RendererConfig};
 use crate::engine::{DecideInputs, FramePacer, Pace};
 use crate::layout::ViewTree;
 #[cfg(feature = "devtools")]
@@ -165,6 +165,12 @@ use crate::tools::Inspector;
 
 #[cfg(feature = "devtools")]
 mod devtools;
+mod headless;
+
+pub use headless::{
+    CAPTURE_AFTER_MS_ENV, CAPTURE_PNG_ENV, CAPTURE_SCALE_ENV, CAPTURE_SIZE_ENV, CAPTURE_VIDEO_ENV,
+    SnapConfig,
+};
 
 /// Errors that end an [`AppLoop::run`] before the window closes normally.
 #[derive(Debug, thiserror::Error)]
@@ -178,72 +184,9 @@ pub enum AppLoopError {
     /// Renderer initialization failed.
     #[error("renderer init failed: {0}")]
     Renderer(#[from] RenderError),
-    /// A `LUMINA_CAPTURE_PNG` self-capture could not be produced.
+    /// A headless or `--snap` capture could not be produced.
     #[error("frame capture failed: {0}")]
     Capture(String),
-}
-
-/// Environment variable naming the PNG a self-capturing run writes.
-pub const CAPTURE_PNG_ENV: &str = "LUMINA_CAPTURE_PNG";
-/// Environment variable giving the self-capture delay in milliseconds.
-pub const CAPTURE_AFTER_MS_ENV: &str = "LUMINA_CAPTURE_AFTER_MS";
-const DEFAULT_CAPTURE_AFTER: Duration = Duration::from_millis(1000);
-
-/// A pending `LUMINA_CAPTURE_PNG` request: capture one frame after a
-/// delay, write it, exit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CaptureRequest {
-    path: PathBuf,
-    after: Duration,
-}
-
-impl CaptureRequest {
-    fn from_env() -> Result<Option<Self>, AppLoopError> {
-        Self::parse(
-            std::env::var_os(CAPTURE_PNG_ENV).map(PathBuf::from),
-            std::env::var(CAPTURE_AFTER_MS_ENV).ok().as_deref(),
-        )
-    }
-
-    /// `None` when no path is set. A malformed delay is an error rather
-    /// than a silent default: the caller asked for a specific frame.
-    fn parse(path: Option<PathBuf>, after_ms: Option<&str>) -> Result<Option<Self>, AppLoopError> {
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        let after = match after_ms {
-            None => DEFAULT_CAPTURE_AFTER,
-            Some(text) => Duration::from_millis(text.trim().parse().map_err(|_| {
-                AppLoopError::Capture(format!(
-                    "{CAPTURE_AFTER_MS_ENV}={text:?} is not a whole number of milliseconds"
-                ))
-            })?),
-        };
-        Ok(Some(Self { path, after }))
-    }
-
-    /// Writes the PNG through a sibling temp file so a reader polling for
-    /// `path` never sees a partial image.
-    fn write(&self, png: &[u8]) -> Result<(), AppLoopError> {
-        let partial = self.path.with_extension("png.partial");
-        std::fs::write(&partial, png)
-            .and_then(|()| std::fs::rename(&partial, &self.path))
-            .map_err(|e| {
-                AppLoopError::Capture(format!("could not write {}: {e}", self.path.display()))
-            })
-    }
-}
-
-/// Where a self-capture is in its lifecycle.
-#[derive(Debug)]
-enum CaptureState {
-    /// Waiting for the delay to elapse.
-    Armed {
-        request: CaptureRequest,
-        deadline: Instant,
-    },
-    /// The screenshot was requested; the next presented frame carries it.
-    Requested { request: CaptureRequest },
 }
 
 /// What a frame's render callback needs: the renderer plus this frame's
@@ -367,6 +310,7 @@ pub trait App {
 pub struct AppLoop {
     window: WindowAttributes,
     app_id: Option<String>,
+    renderer_config: RendererConfig,
 }
 
 impl AppLoop {
@@ -378,6 +322,26 @@ impl AppLoop {
                 .with_title(title)
                 .with_inner_size(LogicalSize::new(1280, 800)),
             app_id: None,
+            renderer_config: RendererConfig::default(),
+        }
+    }
+
+    /// Sets the [`RendererConfig`] used to initialize the renderer in both
+    /// windowed and headless runs.
+    pub fn renderer_config(mut self, config: RendererConfig) -> Self {
+        self.renderer_config = config;
+        self
+    }
+
+    /// Returns the configured logical viewport size in logical pixels.
+    pub(crate) fn logical_size(&self) -> (u32, u32) {
+        match self.window.inner_size {
+            Some(Size::Logical(sz)) => (
+                (sz.width.round() as u32).max(1),
+                (sz.height.round() as u32).max(1),
+            ),
+            Some(Size::Physical(sz)) => (sz.width.max(1), sz.height.max(1)),
+            None => (1280, 800),
         }
     }
 
@@ -424,10 +388,41 @@ impl AppLoop {
         self
     }
 
+    /// Renders `app` windowlessly into an offscreen GPU target and writes the
+    /// configured PNG (and optional video frames) to disk without creating an
+    /// OS window or event loop.
+    pub fn render_to_png<A: App>(self, app: A, config: SnapConfig) -> Result<(), AppLoopError> {
+        if config.path.is_none() && config.video_dir.is_none() {
+            return Err(AppLoopError::Capture(
+                "render_to_png requires SnapConfig::path or SnapConfig::video_dir".into(),
+            ));
+        }
+        headless::render_headless(self, app, config, true)?;
+        Ok(())
+    }
+
+    /// Renders `app` windowlessly into an offscreen GPU target and returns the
+    /// encoded PNG bytes in memory without touching the filesystem or creating
+    /// a window.
+    pub fn render_to_png_bytes<A: App>(
+        self,
+        app: A,
+        config: SnapConfig,
+    ) -> Result<Vec<u8>, AppLoopError> {
+        headless::render_headless(self, app, config, false)
+    }
+
     /// Runs `app` until the window closes or it asks to exit. Blocks the
     /// calling thread for the lifetime of the window.
+    ///
+    /// When headless CLI flags (`--snap`, `--video`) or `LUMINA_CAPTURE_*`
+    /// environment variables are present, renders offscreen on a virtual clock,
+    /// writes the requested outputs, and exits without creating an OS window.
     pub fn run<A: App>(self, app: A) -> Result<(), AppLoopError> {
-        let capture = CaptureRequest::from_env()?;
+        if let Some(snap) = SnapConfig::from_args_and_env()? {
+            headless::render_headless(self, app, snap, true)?;
+            return Ok(());
+        }
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Wait);
         let mut runner = Runner {
@@ -437,8 +432,6 @@ impl AppLoop {
             pacer: None,
             app,
             last_time: 0.0,
-            capture: None,
-            pending_capture: capture,
             error: None,
             #[cfg(feature = "devtools")]
             inspector: Inspector::new(),
@@ -489,12 +482,7 @@ struct Runner<A: App> {
     app: A,
     /// Visible time of the previous rendered frame, for `FrameCx::dt`.
     last_time: f64,
-    /// A `LUMINA_CAPTURE_PNG` run in progress; `None` once written or
-    /// when no capture was asked for.
-    capture: Option<CaptureState>,
-    /// The capture request until `resumed` can arm it against a clock.
-    pending_capture: Option<CaptureRequest>,
-    /// Set if renderer init or a capture fails; surfaced from `run`.
+    /// Set if renderer init fails; surfaced from `run`.
     error: Option<AppLoopError>,
     /// The F12 overlay. Inert until the app exposes a tree through
     /// [`App::view_tree`] and the user presses the toggle.
@@ -526,19 +514,12 @@ impl<A: App> Runner<A> {
         // beyond latched input/resize/requests is the app declaring itself
         // animating — a continuous, time-driven redraw the pacer gates on
         // visibility like any other.
-        // An armed self-capture is the one wall-clock deadline this runner
-        // owes: the pacer wakes (and renders) when it elapses, and `draw`
-        // requests the screenshot on that frame.
-        let capture_deadline = match &self.capture {
-            Some(CaptureState::Armed { deadline, .. }) => Some(*deadline),
-            _ => None,
-        };
         let (redraw, control) = control_flow_for(pacer.decide(
             Instant::now(),
             DecideInputs {
                 animations_active: false,
                 has_continuous: self.app.is_animating(),
-                external_deadline: capture_deadline,
+                external_deadline: None,
             },
         ));
         event_loop.set_control_flow(control);
@@ -560,18 +541,21 @@ impl<A: App> ApplicationHandler for Runner<A> {
             event_loop,
             app_id.as_deref(),
         );
-        let (mut renderer, window) =
-            match pollster::block_on(Renderer::create_window(attrs, event_loop)) {
-                Ok(created) => created,
-                Err(err) => {
-                    self.error = Some(match err {
-                        RenderError::WindowCreation(err) => AppLoopError::WindowCreation(err),
-                        err => err.into(),
-                    });
-                    event_loop.exit();
-                    return;
-                }
-            };
+        let (mut renderer, window) = match pollster::block_on(Renderer::create_window_with_config(
+            attrs,
+            event_loop,
+            self.config.renderer_config.clone(),
+        )) {
+            Ok(created) => created,
+            Err(err) => {
+                self.error = Some(match err {
+                    RenderError::WindowCreation(err) => AppLoopError::WindowCreation(err),
+                    err => err.into(),
+                });
+                event_loop.exit();
+                return;
+            }
+        };
 
         if let Err(err) = self.app.on_ready(&mut renderer) {
             self.error = Some(err.into());
@@ -584,13 +568,6 @@ impl<A: App> ApplicationHandler for Runner<A> {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.last_time = 0.0;
-        self.capture = self
-            .pending_capture
-            .take()
-            .map(|request| CaptureState::Armed {
-                deadline: now + request.after,
-                request,
-            });
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -671,10 +648,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
         // The app sees the redraw before rendering it, so what it dispatches
         // for it (the cursor and IME catching up with a focus change made
         // without input) applies before this frame.
-        if let WindowEvent::RedrawRequested = event
-            && self.draw(now)
-        {
-            event_loop.exit();
+        if let WindowEvent::RedrawRequested = event {
+            self.draw(now);
         }
     }
 
@@ -686,23 +661,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
 impl<A: App> Runner<A> {
     /// Renders one frame: computes paced timing, calls [`App::render`], and
     /// feeds the result back to the pacer for occlusion inference.
-    ///
-    /// Returns `true` when the loop should exit — a self-capture has been
-    /// written (or failed, with the error recorded).
-    fn draw(&mut self, now: Instant) -> bool {
+    fn draw(&mut self, now: Instant) {
         let (Some(renderer), Some(pacer)) = (self.renderer.as_mut(), self.pacer.as_mut()) else {
-            return false;
+            return;
         };
-
-        // Ask for the screenshot before rendering so this very frame is the
-        // one copied out of the swapchain.
-        if let Some(CaptureState::Armed { deadline, .. }) = &self.capture
-            && now >= *deadline
-            && let Some(CaptureState::Armed { request, .. }) = self.capture.take()
-        {
-            renderer.request_screenshot();
-            self.capture = Some(CaptureState::Requested { request });
-        }
 
         let time = pacer.time(now);
         // A reveal resets the delta baseline so the resumed frame reports
@@ -776,27 +738,6 @@ impl<A: App> Runner<A> {
                 other => eprintln!("Render error: {other}"),
             }
         }
-
-        let Some(CaptureState::Requested { request }) = &self.capture else {
-            return false;
-        };
-        // An occluded or lost surface presents nothing, so the request is
-        // still pending inside the renderer; try again next frame.
-        let Some(shot) = renderer.take_screenshot() else {
-            return false;
-        };
-        let written = shot
-            .map_err(|e| AppLoopError::Capture(e.to_string()))
-            .and_then(|shot| {
-                shot.to_png()
-                    .map_err(|e| AppLoopError::Capture(e.to_string()))
-            })
-            .and_then(|png| request.write(&png));
-        if let Err(err) = written {
-            self.error = Some(err);
-        }
-        self.capture = None;
-        true
     }
 }
 
@@ -826,57 +767,6 @@ mod tests {
         let (redraw, control) = control_flow_for(Pace::WakeAt(deadline));
         assert!(!redraw);
         assert_eq!(control, ControlFlow::WaitUntil(deadline));
-    }
-
-    #[test]
-    fn capture_request_absent_without_a_path() {
-        assert_eq!(CaptureRequest::parse(None, Some("500")).unwrap(), None);
-    }
-
-    #[test]
-    fn capture_request_defaults_the_delay() {
-        let request = CaptureRequest::parse(Some("/tmp/x.png".into()), None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(request.path, PathBuf::from("/tmp/x.png"));
-        assert_eq!(request.after, DEFAULT_CAPTURE_AFTER);
-    }
-
-    #[test]
-    fn capture_request_parses_the_delay() {
-        let request = CaptureRequest::parse(Some("out.png".into()), Some(" 2500 "))
-            .unwrap()
-            .unwrap();
-        assert_eq!(request.after, Duration::from_millis(2500));
-    }
-
-    #[test]
-    fn capture_request_rejects_a_malformed_delay() {
-        let err = CaptureRequest::parse(Some("out.png".into()), Some("soon")).unwrap_err();
-        assert!(matches!(err, AppLoopError::Capture(msg) if msg.contains("soon")));
-    }
-
-    #[test]
-    fn capture_write_lands_atomically_at_the_path() {
-        let dir = std::env::temp_dir().join(format!("lumina_capture_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let request = CaptureRequest {
-            path: dir.join("frame.png"),
-            after: Duration::ZERO,
-        };
-        request.write(b"png-bytes").unwrap();
-        assert_eq!(std::fs::read(&request.path).unwrap(), b"png-bytes");
-        assert!(!dir.join("frame.png.partial").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn capture_write_reports_an_unwritable_path() {
-        let request = CaptureRequest {
-            path: PathBuf::from("/nonexistent-dir-for-lumina/frame.png"),
-            after: Duration::ZERO,
-        };
-        assert!(matches!(request.write(b"x"), Err(AppLoopError::Capture(_))));
     }
 
     fn logical(width: f64, height: f64) -> Option<Size> {

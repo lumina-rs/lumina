@@ -11,12 +11,14 @@ use std::borrow::Cow;
 
 use crate::CursorPosition;
 use crate::api::{CursorStyle, Quad, Style, TextureId};
+use crate::backend::buffers::QuadInstance;
 use crate::backend::textures::TextureManager;
 use crate::compositor::transformed_tree::{TransformedTree, physical_extent};
 use crate::compositor::{
-    AutoBackdropRequest, Compositor, CompositorError, Degraded, Dropped, OpaqueRegion,
-    ScreenComposite,
+    AutoBackdropRequest, Compositor, CompositorError, Degraded, Dropped, InstanceRenderRequest,
+    OpaqueRegion, ScreenComposite,
 };
+use crate::engine::DamageRegion;
 use crate::layout::{
     ClippedQuadGroup, FocusedIme, InteractionContext, LayerTransform, OverlayLayer, PositionedText,
     Rect, SceneDrops, ScrollContainerInfo, ViewTree,
@@ -54,6 +56,13 @@ pub(crate) struct FrameScene<'r> {
     /// Prepared text the frame draws over its scene, such as IME preedit.
     #[cfg(feature = "text")]
     text_instances: Option<&'r [crate::TextInstance]>,
+    /// Pre-built GPU quad instances (e.g., from `InterpolatedState`). When set,
+    /// the frame renders via `Compositor::render_instances` instead of high-level
+    /// `Quad` auto-backdrop compositing.
+    instances: Option<&'r [QuadInstance]>,
+    /// Optional damage region restricting the scissor rect of an `instances`
+    /// render pass.
+    damage: Option<&'r DamageRegion>,
 }
 
 /// A clipped frame's groups, and what the compositor caches them by.
@@ -121,6 +130,17 @@ impl<'r> FrameScene<'r> {
             Some(accumulated) => accumulated.extend_from_slice(quads),
             None => self.quads = Some(quads),
         }
+    }
+
+    /// Sets pre-built GPU quad instances for this frame.
+    pub(crate) fn instances(&mut self, instances: &'r [QuadInstance]) {
+        self.instances = Some(instances);
+    }
+
+    /// Sets an optional damage region for scissor-based partial redraws on an
+    /// `instances` frame.
+    pub(crate) fn damage(&mut self, damage: &'r DamageRegion) {
+        self.damage = Some(damage);
     }
 
     /// Adds quads and text that come from no tree.
@@ -511,6 +531,43 @@ impl<'r> FrameScene<'r> {
                 &clipped.screen_composites,
                 clipped.content_quiescent,
                 cursor,
+            );
+            #[cfg(feature = "profiler")]
+            compositor
+                .profiler
+                .record_phase("render", render_start.elapsed());
+            return drawn;
+        }
+
+        if let Some(base_instances) = self.instances {
+            let texture = texture.or_else(|| texture_id.and_then(|id| textures.bind_group(id)));
+            let instances: Cow<'_, [QuadInstance]> = match self.accumulated {
+                Some(extra_quads) if !extra_quads.is_empty() => {
+                    let mut combined = Vec::with_capacity(base_instances.len() + extra_quads.len());
+                    combined.extend_from_slice(base_instances);
+                    for quad in extra_quads {
+                        combined.push(quad.to_instance(compositor));
+                    }
+                    Cow::Owned(combined)
+                }
+                _ => Cow::Borrowed(base_instances),
+            };
+            #[cfg(feature = "profiler")]
+            let render_start = record_prepare(compositor, prepare_start);
+            let drawn = compositor.render_instances(
+                device,
+                queue,
+                InstanceRenderRequest {
+                    encoder,
+                    output,
+                    instances: &instances,
+                    clear_color,
+                    time,
+                    damage: self.damage,
+                    texture,
+                    textures: Some(textures),
+                    backdrop: None,
+                },
             );
             #[cfg(feature = "profiler")]
             compositor

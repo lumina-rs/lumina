@@ -20,24 +20,20 @@
 //!   Q/Escape    - Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use web_time::Instant;
 
 use lumina::Material;
 use lumina::Quad;
+use lumina::RenderLayer;
 use lumina::api::Color;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::gradients::{Gradient, GradientDefinition};
-use lumina::backend::pipelines::PipelineSet;
-use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
-use lumina::compositor::{AutoBackdropRequest, BackdropConfig, Compositor};
-use lumina::{DecideInputs, FramePacer, Pace, RenderLayer};
+use lumina::backend::{RenderError, Renderer, RendererConfig};
+use lumina::compositor::BackdropConfig;
 
-use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const WINDOW_WIDTH: u32 = 1400;
 const WINDOW_HEIGHT: u32 = 900;
@@ -601,90 +597,8 @@ fn create_material_definitions() -> Vec<MaterialDef> {
 // Application State
 // ============================================================================
 
-struct GpuState {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-
-        let surface = instance.create_surface(window).expect("create surface");
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .expect("request adapter");
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits {
-                    max_immediate_size: 128,
-                    ..wgpu::Limits::default()
-                },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .expect("request device");
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &surface_config);
-
-        Self {
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-            surface,
-            surface_config,
-        }
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
-
 struct MaterialGalleryApp {
-    window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
     materials: Vec<MaterialDef>,
-    /// Occlusion-aware pacer: freezes the animation clock and stops
-    /// redrawing while the window is hidden, and idles the loop otherwise.
-    pacer: Option<FramePacer>,
     frame_times: VecDeque<f64>,
     frame_count: u64,
 
@@ -693,7 +607,7 @@ struct MaterialGalleryApp {
     hovered_index: Option<usize>,
     selected_index: Option<usize>,
     scroll_offset: f32,
-    scale_factor: f32,
+    viewport_height: f32,
 
     // Material IDs (pre-registered at startup, remain valid across frames)
     background_material_id: Option<u32>,
@@ -704,18 +618,14 @@ struct MaterialGalleryApp {
 impl MaterialGalleryApp {
     fn new() -> Self {
         Self {
-            window: None,
-            gpu: None,
-            compositor: None,
             materials: create_material_definitions(),
-            pacer: None,
             frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
             frame_count: 0,
             mouse_pos: (0.0, 0.0),
             hovered_index: None,
             selected_index: None,
             scroll_offset: 0.0,
-            scale_factor: 1.0,
+            viewport_height: WINDOW_HEIGHT as f32,
             background_material_id: None,
             hover_border_material_id: None,
             selected_border_material_id: None,
@@ -738,12 +648,6 @@ impl MaterialGalleryApp {
         (x, y)
     }
 
-    fn viewport_height(&self) -> f32 {
-        self.compositor
-            .as_ref()
-            .map_or(WINDOW_HEIGHT as f32, |c| c.logical_size().1)
-    }
-
     fn max_scroll(&self, viewport_height: f32) -> f32 {
         let rows = self.materials.len().div_ceil(GRID_COLS);
         let content_bottom = GRID_MARGIN_Y + rows as f32 * (CARD_HEIGHT + CARD_SPACING) + 24.0;
@@ -752,8 +656,7 @@ impl MaterialGalleryApp {
     }
 
     fn hit_test(&self, mx: f32, my: f32) -> Option<usize> {
-        let vh = self.viewport_height();
-        if my < HEADER_HEIGHT || my > vh - DETAIL_BAR_HEIGHT {
+        if my < HEADER_HEIGHT || my > self.viewport_height - DETAIL_BAR_HEIGHT {
             return None;
         }
         for (i, _) in self.materials.iter().enumerate() {
@@ -946,40 +849,10 @@ fn create_all_cards(
 // Event Handling
 // ============================================================================
 
-impl ApplicationHandler for MaterialGalleryApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Material Gallery")
-            .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT));
-
-        let window = Arc::new(
-            event_loop
-                .create_window(window_attrs)
-                .expect("create window"),
-        );
-        let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
-
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height));
-
-        let builder = Compositor::builder()
-            .size(size.width, size.height)
-            .scale(scale_factor)
-            .prewarm(PipelineSet::rich())
-            .max_backdrop_regions(16);
-        #[cfg(feature = "text")]
-        let builder = builder.with_text();
-        let mut compositor = builder
-            .build(
-                gpu.device.clone(),
-                gpu.queue.clone(),
-                gpu.surface_config.format,
-            )
-            .expect("create compositor");
+impl App for MaterialGalleryApp {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.viewport_height = renderer.size().1;
+        let compositor = renderer.compositor_mut();
 
         // Create vibrant multi-stop background gradient
         let bg_gradient_id = compositor
@@ -1026,7 +899,6 @@ impl ApplicationHandler for MaterialGalleryApp {
 
         // Register advanced gradients and materials for each card
         for mat_def in &mut self.materials {
-            // Register advanced gradient if needed
             if let GradientType::Advanced { builder, .. } = &mat_def.gradient {
                 let gradient_def = builder();
                 let gid = compositor
@@ -1036,18 +908,11 @@ impl ApplicationHandler for MaterialGalleryApp {
                 mat_def.gradient_id = Some(gid);
             }
 
-            // Register material
             mat_def.material_id = compositor
                 .materials_mut()
                 .expect("compositor initialized")
                 .get_or_insert(mat_def.to_material());
         }
-
-        self.compositor = Some(compositor);
-        self.scale_factor = scale_factor;
-        self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.pacer = Some(FramePacer::new(Instant::now()));
 
         println!("\n==========================================");
         println!("       Lumina Material Gallery");
@@ -1063,348 +928,231 @@ impl ApplicationHandler for MaterialGalleryApp {
         println!("  Arrow keys  - Navigate selection");
         println!("  Scroll      - Scroll gallery");
         println!("  Q/Esc       - Quit\n");
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let now = Instant::now();
-        if let Some(pacer) = &mut self.pacer {
-            pacer.observe_window_event(&event, now);
-        }
+    fn is_animating(&self) -> bool {
+        true
+    }
 
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
+                    PhysicalKey::Code(KeyCode::ArrowRight) => {
+                        let next = self.selected_index.map(|i| i + 1).unwrap_or(0);
+                        if next < self.materials.len() {
+                            self.select_material(next);
                         }
-                        PhysicalKey::Code(KeyCode::ArrowRight) => {
-                            let next = self.selected_index.map(|i| i + 1).unwrap_or(0);
-                            if next < self.materials.len() {
-                                self.select_material(next);
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowLeft) => {
-                            if let Some(i) = self.selected_index
-                                && i > 0
-                            {
-                                self.select_material(i - 1);
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            let next = self.selected_index.map(|i| i + GRID_COLS).unwrap_or(0);
-                            if next < self.materials.len() {
-                                self.select_material(next);
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            if let Some(i) = self.selected_index
-                                && i >= GRID_COLS
-                            {
-                                self.select_material(i - GRID_COLS);
-                            }
-                        }
-                        _ => {}
                     }
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => {
+                        if let Some(i) = self.selected_index
+                            && i > 0
+                        {
+                            self.select_material(i - 1);
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        let next = self.selected_index.map(|i| i + GRID_COLS).unwrap_or(0);
+                        if next < self.materials.len() {
+                            self.select_material(next);
+                        }
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        if let Some(i) = self.selected_index
+                            && i >= GRID_COLS
+                        {
+                            self.select_material(i - GRID_COLS);
+                        }
+                    }
+                    _ => {}
                 }
             }
-
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(compositor) = &self.compositor {
-                    self.mouse_pos = compositor.to_logical(position.x as f32, position.y as f32);
-                    self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
-                }
+                self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
+                self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
             }
-
             WindowEvent::MouseInput { state, button, .. } => {
-                if state == ElementState::Pressed
-                    && button == MouseButton::Left
+                if *state == ElementState::Pressed
+                    && *button == MouseButton::Left
                     && let Some(idx) = self.hovered_index
                 {
                     self.select_material(idx);
                 }
             }
-
             WindowEvent::MouseWheel { delta, .. } => {
                 let scroll_amount = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
                     winit::event::MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
                 };
-                let max_scroll = self.max_scroll(self.viewport_height());
+                let max_scroll = self.max_scroll(self.viewport_height);
                 self.scroll_offset = (self.scroll_offset + scroll_amount).clamp(0.0, max_scroll);
                 self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
             }
-
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor
-                        .resize(&gpu.device, size.width, size.height)
-                        .expect("the window fits the device's textures");
-                }
-                let max_scroll = self.max_scroll(self.viewport_height());
+            WindowEvent::Resized(_) => {
+                self.viewport_height = cx.renderer.size().1;
+                let max_scroll = self.max_scroll(self.viewport_height);
                 self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
                 self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
-            }
-
-            WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                #[cfg(feature = "text")]
-                let avg_fps = self.avg_fps();
-                let scroll_offset = self.scroll_offset;
-                let hovered_index = self.hovered_index;
-                let selected_index = self.selected_index;
-                // Visible-time clock: frozen while the window is hidden, so
-                // the animated materials resume in place instead of jumping.
-                let time = self.pacer.as_ref().map_or(0.0, |p| p.time(now));
-                let bg_material_id = self.background_material_id.unwrap_or(0);
-                let hover_border_id = self.hover_border_material_id.unwrap_or(0);
-                let selected_border_id = self.selected_border_material_id.unwrap_or(0);
-
-                // Card positions with skew adjustments for label alignment.
-                // Hoisted above the `&mut self` borrows below.
-                #[cfg(feature = "text")]
-                let card_positions: Vec<(f32, f32, f32, &str)> = self
-                    .materials
-                    .iter()
-                    .enumerate()
-                    .map(|(i, mat)| {
-                        let (base_x, y) = self.card_position(i);
-                        // Apply same skew adjustment as in create_all_cards
-                        let (card_x, label_x_offset) = if let Some((skew_x, _)) = mat.skew {
-                            let skew_offset = skew_x.abs() * CARD_HEIGHT;
-                            let x_offset = skew_offset / 2.0;
-                            (base_x + x_offset, skew_x * (CARD_HEIGHT - 36.0) / 2.0)
-                        } else {
-                            (base_x, 0.0)
-                        };
-                        (card_x, y, label_x_offset, mat.name)
-                    })
-                    .collect();
-
-                #[cfg(feature = "text")]
-                let (detail_title, detail_body) = self.selected_detail_lines();
-
-                let Some(gpu) = &mut self.gpu else { return };
-                let Some(compositor) = &mut self.compositor else {
-                    return;
-                };
-
-                let (width, height) = compositor.logical_size();
-
-                let mut quads = create_background(width, height, bg_material_id);
-                let cards = create_all_cards(
-                    &self.materials,
-                    hovered_index,
-                    selected_index,
-                    scroll_offset,
-                    height,
-                    hover_border_id,
-                    selected_border_id,
-                );
-                quads.extend(cards);
-
-                // Fixed opaque header mask so scrolled cards never bleed behind the title.
-                quads.push(
-                    Quad::new()
-                        .at(0.0, 0.0)
-                        .size(width, HEADER_HEIGHT)
-                        .color(Color::srgba(0.07, 0.06, 0.14, 0.96))
-                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.08))
-                        .layer(RenderLayer::Overlay),
-                );
-
-                // Fixed bottom detail bar showing selected material info.
-                quads.push(
-                    Quad::new()
-                        .at(0.0, (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT))
-                        .size(width, DETAIL_BAR_HEIGHT)
-                        .color(Color::srgba(0.06, 0.07, 0.13, 0.96))
-                        .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.10))
-                        .layer(RenderLayer::Overlay),
-                );
-
-                #[cfg(feature = "text")]
-                {
-                    compositor
-                        .text("Material Gallery")
-                        .at(GRID_MARGIN_X, 16.0)
-                        .size(30.0)
-                        .color(Color::WHITE)
-                        .layer(RenderLayer::Overlay)
-                        .queue();
-
-                    compositor
-                        .text(
-                            "Hover: Highlight \u{2022} Click/Arrows: Select \u{2022} Scroll: Browse \u{2022} Q/Esc: Quit",
-                        )
-                        .at(GRID_MARGIN_X, 54.0)
-                        .size(13.5)
-                        .color(Color::srgba(1.0, 1.0, 1.0, 0.65))
-                        .layer(RenderLayer::Overlay)
-                        .queue();
-
-                    let fps_text = format!("{:.0} FPS", avg_fps);
-                    compositor
-                        .text(&fps_text)
-                        .at(width - 88.0, 24.0)
-                        .size(14.0)
-                        .color(Color::srgba(0.6, 0.8, 1.0, 0.85))
-                        .layer(RenderLayer::Overlay)
-                        .queue();
-
-                    for (x, y, label_offset, name) in &card_positions {
-                        let label_y = *y + CARD_HEIGHT - 28.0;
-                        if label_y < HEADER_HEIGHT || label_y + 16.0 > height - DETAIL_BAR_HEIGHT {
-                            continue;
-                        }
-                        compositor
-                            .text(name)
-                            .at(*x + 16.0 + *label_offset, label_y)
-                            .size(13.0)
-                            .color(Color::WHITE)
-                            .layer(RenderLayer::Foreground)
-                            .queue();
-                    }
-
-                    // Selected material details in bottom bar
-                    let detail_y = (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT);
-                    compositor
-                        .text(&detail_title)
-                        .at(GRID_MARGIN_X, detail_y + 12.0)
-                        .size(15.0)
-                        .color(Color::WHITE)
-                        .layer(RenderLayer::Overlay)
-                        .queue();
-                    compositor
-                        .text(&detail_body)
-                        .at(GRID_MARGIN_X, detail_y + 36.0)
-                        .size(12.5)
-                        .color(Color::srgba(0.75, 0.83, 0.95, 0.9))
-                        .layer(RenderLayer::Overlay)
-                        .queue();
-                }
-
-                // Map the acquire outcome into a `Result` the pacer can read:
-                // a failed acquire (occluded / the timeout macOS reports for
-                // invisible windows) is how a hidden window is inferred.
-                let acquired: Result<wgpu::SurfaceTexture, RenderError> =
-                    match gpu.surface.get_current_texture() {
-                        wgpu::CurrentSurfaceTexture::Success(frame)
-                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
-                        wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
-                        wgpu::CurrentSurfaceTexture::Timeout => {
-                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
-                        }
-                        wgpu::CurrentSurfaceTexture::Outdated => {
-                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
-                        }
-                        wgpu::CurrentSurfaceTexture::Lost => {
-                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
-                        }
-                        wgpu::CurrentSurfaceTexture::Validation => {
-                            Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
-                        }
-                    };
-
-                if let Some(pacer) = &mut self.pacer {
-                    pacer.observe_frame_result(&acquired, now);
-                }
-
-                let output = match acquired {
-                    Ok(frame) => frame,
-                    // Surface needs reconfiguring: rebuild it and re-arm a
-                    // frame so the pacer schedules the recovery redraw.
-                    Err(RenderError::SurfaceAcquire(
-                        SurfaceFailure::Outdated | SurfaceFailure::Lost,
-                    )) => {
-                        let (w, h) = (gpu.surface_config.width, gpu.surface_config.height);
-                        gpu.resize(w, h);
-                        if let Some(pacer) = &self.pacer {
-                            pacer.activity().request_frame();
-                        }
-                        return;
-                    }
-                    // Occluded / timeout / validation: skip this frame. The
-                    // pacer has recorded any occlusion and will drive the
-                    // probe/reveal itself — no busy redraw here.
-                    Err(_) => return,
-                };
-
-                let view = output
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder =
-                    gpu.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Render Encoder"),
-                        });
-
-                let clear_color = wgpu::Color {
-                    r: 0.02,
-                    g: 0.06,
-                    b: 0.12,
-                    a: 1.0,
-                };
-
-                compositor
-                    .render_with_auto_backdrop(
-                        &gpu.device,
-                        &gpu.queue,
-                        AutoBackdropRequest {
-                            encoder: &mut encoder,
-                            output: &view,
-                            quads: &quads,
-                            clear_color,
-                            time,
-                            texture: None,
-                            textures: None,
-                            cursor: None,
-                        },
-                    )
-                    .expect("render failed");
-
-                gpu.queue.submit(std::iter::once(encoder.finish()));
-                gpu.queue.present(output);
-
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-                self.frame_times.push_back(frame_time);
-                self.frame_count += 1;
-
-                if self.frame_count.is_multiple_of(300) {
-                    println!("FPS: {:.1}", self.avg_fps());
-                }
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
-            return;
-        };
-        // The materials animate continuously (distortion, force-field, and
-        // underwater shimmer are time-driven), so declare a continuous
-        // redraw; the pacer gates it on visibility.
-        let pace = pacer.decide(
-            Instant::now(),
-            DecideInputs {
-                animations_active: false,
-                has_continuous: true,
-                external_deadline: None,
-            },
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+        let (width, height) = (frame.width, frame.height);
+        self.viewport_height = height;
+
+        #[cfg(feature = "text")]
+        let avg_fps = self.avg_fps();
+        let scroll_offset = self.scroll_offset;
+        let hovered_index = self.hovered_index;
+        let selected_index = self.selected_index;
+        let bg_material_id = self.background_material_id.unwrap_or(0);
+        let hover_border_id = self.hover_border_material_id.unwrap_or(0);
+        let selected_border_id = self.selected_border_material_id.unwrap_or(0);
+
+        #[cfg(feature = "text")]
+        let card_positions: Vec<(f32, f32, f32, &str)> = self
+            .materials
+            .iter()
+            .enumerate()
+            .map(|(i, mat)| {
+                let (base_x, y) = self.card_position(i);
+                let (card_x, label_x_offset) = if let Some((skew_x, _)) = mat.skew {
+                    let skew_offset = skew_x.abs() * CARD_HEIGHT;
+                    let x_offset = skew_offset / 2.0;
+                    (base_x + x_offset, skew_x * (CARD_HEIGHT - 36.0) / 2.0)
+                } else {
+                    (base_x, 0.0)
+                };
+                (card_x, y, label_x_offset, mat.name)
+            })
+            .collect();
+
+        #[cfg(feature = "text")]
+        let (detail_title, detail_body) = self.selected_detail_lines();
+
+        let mut quads = create_background(width, height, bg_material_id);
+        let cards = create_all_cards(
+            &self.materials,
+            hovered_index,
+            selected_index,
+            scroll_offset,
+            height,
+            hover_border_id,
+            selected_border_id,
         );
-        match pace {
-            Pace::Render => window.request_redraw(),
-            Pace::WakeAt(instant) => event_loop.set_control_flow(ControlFlow::WaitUntil(instant)),
-            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
+        quads.extend(cards);
+
+        // Fixed opaque header mask so scrolled cards never bleed behind the title.
+        quads.push(
+            Quad::new()
+                .at(0.0, 0.0)
+                .size(width, HEADER_HEIGHT)
+                .color(Color::srgba(0.07, 0.06, 0.14, 0.96))
+                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.08))
+                .layer(RenderLayer::Overlay),
+        );
+
+        // Fixed bottom detail bar showing selected material info.
+        quads.push(
+            Quad::new()
+                .at(0.0, (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT))
+                .size(width, DETAIL_BAR_HEIGHT)
+                .color(Color::srgba(0.06, 0.07, 0.13, 0.96))
+                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.10))
+                .layer(RenderLayer::Overlay),
+        );
+
+        #[cfg(feature = "text")]
+        {
+            let compositor = frame.renderer.compositor_mut();
+            compositor
+                .text("Material Gallery")
+                .at(GRID_MARGIN_X, 16.0)
+                .size(30.0)
+                .color(Color::WHITE)
+                .layer(RenderLayer::Overlay)
+                .queue();
+
+            compositor
+                .text(
+                    "Hover: Highlight \u{2022} Click/Arrows: Select \u{2022} Scroll: Browse \u{2022} Q/Esc: Quit",
+                )
+                .at(GRID_MARGIN_X, 54.0)
+                .size(13.5)
+                .color(Color::srgba(1.0, 1.0, 1.0, 0.65))
+                .layer(RenderLayer::Overlay)
+                .queue();
+
+            let fps_text = format!("{:.0} FPS", avg_fps);
+            compositor
+                .text(&fps_text)
+                .at(width - 88.0, 24.0)
+                .size(14.0)
+                .color(Color::srgba(0.6, 0.8, 1.0, 0.85))
+                .layer(RenderLayer::Overlay)
+                .queue();
+
+            for (x, y, label_offset, name) in &card_positions {
+                let label_y = *y + CARD_HEIGHT - 28.0;
+                if label_y < HEADER_HEIGHT || label_y + 16.0 > height - DETAIL_BAR_HEIGHT {
+                    continue;
+                }
+                compositor
+                    .text(name)
+                    .at(*x + 16.0 + *label_offset, label_y)
+                    .size(13.0)
+                    .color(Color::WHITE)
+                    .layer(RenderLayer::Foreground)
+                    .queue();
+            }
+
+            let detail_y = (height - DETAIL_BAR_HEIGHT).max(HEADER_HEIGHT);
+            compositor
+                .text(&detail_title)
+                .at(GRID_MARGIN_X, detail_y + 12.0)
+                .size(15.0)
+                .color(Color::WHITE)
+                .layer(RenderLayer::Overlay)
+                .queue();
+            compositor
+                .text(&detail_body)
+                .at(GRID_MARGIN_X, detail_y + 36.0)
+                .size(12.5)
+                .color(Color::srgba(0.75, 0.83, 0.95, 0.9))
+                .layer(RenderLayer::Overlay)
+                .queue();
         }
+
+        let clear_color = wgpu::Color {
+            r: 0.02,
+            g: 0.06,
+            b: 0.12,
+            a: 1.0,
+        };
+
+        frame
+            .renderer
+            .frame(clear_color, frame.time)?
+            .quads(&quads)
+            .present()?;
+
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        if self.frame_count.is_multiple_of(300) {
+            println!("FPS: {:.1}", self.avg_fps());
+        }
+
+        Ok(())
     }
 }
 
@@ -1415,9 +1163,10 @@ impl ApplicationHandler for MaterialGalleryApp {
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().expect("create event loop");
-    event_loop.set_control_flow(ControlFlow::Wait);
-
-    let mut app = MaterialGalleryApp::new();
-    event_loop.run_app(&mut app).expect("run app");
+    let config = RendererConfig::default().with_max_backdrop_regions(16);
+    AppLoop::new("Lumina Material Gallery")
+        .size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .renderer_config(config)
+        .run(MaterialGalleryApp::new())
+        .expect("run app");
 }

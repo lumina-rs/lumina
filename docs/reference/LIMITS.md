@@ -1258,19 +1258,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `failed_acquire_enters_inferred_hidden_with_probe_cadence`,
   `failed_probe_rearms_successful_probe_reveals`
 
-### `DEFAULT_CAPTURE_AFTER`
-
-`src/app_loop.rs`
-
-- **Value:** `Duration::from_millis(1000)`
-- **Unit:** milliseconds
-- **Bounds:** delay from renderer ready to the frame a `LUMINA_CAPTURE_PNG` self-capture writes
-- **Derived from:** any value works: it only picks which frame is captured, and
-  `LUMINA_CAPTURE_AFTER_MS` overrides it per run.
-- **Past it:** the first frame presented at or after ready + 1 s is written and the app exits; content
-  still settling then (a slow decode, a long spring) is captured unsettled.
-- **Tested by:** untested
-
 ### `MAX_FRAMES`
 
 `src/tools/continuity.rs`

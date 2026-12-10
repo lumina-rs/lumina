@@ -10,167 +10,45 @@
 //! Controls:
 //! - Q/Escape: Quit
 
-use std::sync::Arc;
-
-use web_time::Instant;
-
-use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
-use lumina::compositor::RenderRequest;
-use lumina::{Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, Pace, Quad};
-use winit::application::ApplicationHandler;
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{Color, Quad, Renderer};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
-
-/// GPU state for rendering.
-struct GpuState {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-}
-
-impl GpuState {
-    async fn new(window: Arc<Window>, width: u32, height: u32) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits {
-                    max_immediate_size: 128,
-                    ..wgpu::Limits::default()
-                },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: PresentationMode::default().select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-            surface,
-            surface_config,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-}
 
 /// Application state.
-struct App {
-    window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    /// Occlusion-aware pacer; created once the window exists so its clock
-    /// starts at reveal, not at process launch.
-    pacer: Option<FramePacer>,
-    last_frame_time: Option<f64>,
+struct TextDemo {
     frame_time_ms: f64,
 }
 
-impl App {
+impl TextDemo {
     fn new() -> Self {
-        Self {
-            window: None,
-            gpu: None,
-            compositor: None,
-            pacer: None,
-            last_frame_time: None,
-            frame_time_ms: 0.0,
+        Self { frame_time_ms: 0.0 }
+    }
+}
+
+impl App for TextDemo {
+    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+        println!("Lumina Text Rendering Demo");
+        println!("Press Q or Escape to quit");
+        Ok(())
+    }
+
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        // Visible-seconds clock: frozen while the window is hidden so the
-        // animated readout resumes in place rather than jumping ahead.
-        let now = Instant::now();
-        let time = match self.pacer.as_ref() {
-            Some(pacer) => pacer.time(now),
-            None => return Ok(()),
-        };
-
-        let Some(ref gpu) = self.gpu else {
-            return Ok(());
-        };
-
-        // Acquire the surface as a `Result` so the pacer can infer window
-        // visibility: a `SurfaceOccluded`/timeout acquire is how hidden
-        // windows are detected on platforms without an occlusion event.
-        let acquired: Result<wgpu::SurfaceTexture, RenderError> =
-            match gpu.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
-                wgpu::CurrentSurfaceTexture::Timeout => {
-                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout))
-                }
-                wgpu::CurrentSurfaceTexture::Outdated => {
-                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated))
-                }
-                wgpu::CurrentSurfaceTexture::Lost => {
-                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost))
-                }
-                wgpu::CurrentSurfaceTexture::Occluded => Err(RenderError::SurfaceOccluded),
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation))
-                }
-            };
-
-        if let Some(pacer) = self.pacer.as_mut() {
-            pacer.observe_frame_result(&acquired, now);
-        }
-
-        // Occluded/transient acquire: skip this frame. Text is queued only
-        // after a successful acquire, so a skipped frame never leaves stale
-        // glyphs queued for the next one.
-        let output = acquired?;
-
-        let dt_ms = match self.last_frame_time.replace(time) {
-            Some(prev) => ((time - prev) * 1000.0).max(0.0),
-            None => 0.0,
-        };
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let dt_ms = f64::from(frame.dt) * 1000.0;
         if dt_ms > 0.0 && dt_ms < 250.0 {
             self.frame_time_ms = if self.frame_time_ms == 0.0 {
                 dt_ms
@@ -179,11 +57,9 @@ impl App {
             };
         }
 
-        let Some(ref mut compositor) = self.compositor else {
-            return Ok(());
-        };
-
-        let (width, height) = compositor.logical_size();
+        let (width, height) = (frame.width, frame.height);
+        let time = frame.time;
+        let compositor = frame.renderer.compositor_mut();
 
         // Create background panels
         let bg_instances = vec![
@@ -394,36 +270,18 @@ impl App {
             .color(Color::srgba(0.6, 0.6, 0.7, 1.0))
             .queue();
 
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let clear_color = wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.08,
+            a: 1.0,
+        };
 
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
-        // Render everything (quads + queued text) with single render() call
-        compositor.render(
-            &gpu.device,
-            &gpu.queue,
-            RenderRequest::new(
-                &mut encoder,
-                &view,
-                &bg_instances,
-                wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                },
-                time,
-            ),
-        )?;
-
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        gpu.queue.present(output);
+        frame
+            .renderer
+            .frame(clear_color, time)?
+            .quads(&bg_instances)
+            .present()?;
 
         Ok(())
     }
@@ -448,102 +306,9 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina Text Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(900, 880));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
-
-        let gpu = pollster::block_on(GpuState::new(window.clone(), size.width, size.height))
-            .expect("Failed to create GPU state");
-
-        // Create compositor with high-level text API enabled
-        let compositor = CompositorBuilder::new()
-            .size(size.width, size.height)
-            .scale(scale_factor)
-            .with_text() // Enable high-level text API
-            .build(
-                gpu.device.clone(),
-                gpu.queue.clone(),
-                gpu.surface_config.format,
-            )
-            .expect("Failed to create compositor");
-
-        self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.compositor = Some(compositor);
-        self.pacer = Some(FramePacer::new(Instant::now()));
-
-        println!("Lumina Text Rendering Demo");
-        println!("Press Q or Escape to quit");
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let now = Instant::now();
-        if let Some(pacer) = self.pacer.as_mut() {
-            pacer.observe_window_event(&event, now);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed()
-                    && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
-                {
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor
-                        .resize(&gpu.device, size.width, size.height)
-                        .expect("the window fits the device's textures");
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.render()
-                    && !matches!(e, RenderError::SurfaceOccluded)
-                {
-                    eprintln!("Render error: {e}");
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
-            return;
-        };
-        // The animated frame-time readout ticks every visible frame;
-        // occlusion still overrides this, so a hidden window renders nothing.
-        let pace = pacer.decide(
-            Instant::now(),
-            DecideInputs {
-                animations_active: false,
-                has_continuous: true,
-                external_deadline: None,
-            },
-        );
-        match pace {
-            Pace::Render => window.request_redraw(),
-            Pace::WakeAt(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
-        }
-    }
-}
-
 fn main() {
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Wait);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina Text Demo")
+        .size(900, 880)
+        .run(TextDemo::new())
+        .expect("Event loop error");
 }

@@ -15,20 +15,16 @@
 //! - Q/Escape: Quit
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use web_time::Instant;
 
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::buffers::QuadInstance;
-use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};
-use lumina::compositor::InstanceRenderRequest;
+use lumina::backend::{PresentationMode, RenderError, Renderer, RendererConfig};
 use lumina::engine::{DamageTracker, Engine, InterpolatedState, QuadState};
-use lumina::{Color, Compositor, CompositorBuilder, DecideInputs, FramePacer, Pace, Quad};
-use winit::application::ApplicationHandler;
+use lumina::{Color, Compositor, Quad};
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const FULL_BALL_COUNT: usize = 20;
 const COMPACT_BALL_COUNT: usize = 3;
@@ -43,116 +39,13 @@ struct Ball {
     radius: f32,
 }
 
-/// GPU state for rendering.
-struct GpuState {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    surface_caps: wgpu::SurfaceCapabilities,
-    presentation_mode: PresentationMode,
-}
-
-impl GpuState {
-    async fn new(
-        window: Arc<Window>,
-        width: u32,
-        height: u32,
-        presentation_mode: PresentationMode,
-    ) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-
-        let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Lumina Device"),
-                required_features: wgpu::Features::IMMEDIATES,
-                required_limits: wgpu::Limits {
-                    max_immediate_size: 128,
-                    ..wgpu::Limits::default()
-                },
-                memory_hints: wgpu::MemoryHints::Performance,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-                trace: wgpu::Trace::Off,
-            })
-            .await?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.is_srgb())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width,
-            height,
-            present_mode: presentation_mode.select_best(&surface_caps),
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &surface_config);
-
-        Ok(Self {
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-            surface,
-            surface_config,
-            surface_caps,
-            presentation_mode,
-        })
-    }
-
-    fn resize(&mut self, width: u32, height: u32) {
-        if width > 0 && height > 0 {
-            self.surface_config.width = width;
-            self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
-        }
-    }
-
-    fn size(&self) -> (u32, u32) {
-        (self.surface_config.width, self.surface_config.height)
-    }
-
-    fn set_presentation_mode(&mut self, mode: PresentationMode) {
-        self.presentation_mode = mode;
-        self.surface_config.present_mode = mode.select_best(&self.surface_caps);
-        self.surface.configure(&self.device, &self.surface_config);
-    }
-
-    fn actual_present_mode(&self) -> wgpu::PresentMode {
-        self.surface_config.present_mode
-    }
-}
-
 struct HighRefreshApp {
-    window: Option<Arc<Window>>,
-    gpu: Option<GpuState>,
-    compositor: Option<Compositor>,
-    pacer: Option<FramePacer>,
-
     // Engine and state
     engine: Engine,
     interpolated_state: InterpolatedState,
     damage_tracker: DamageTracker,
     balls: Vec<Ball>,
+    headless_tick_accum: f64,
 
     // Display settings
     interpolation_enabled: bool,
@@ -174,14 +67,11 @@ struct HighRefreshApp {
 impl HighRefreshApp {
     fn new() -> Self {
         Self {
-            window: None,
-            gpu: None,
-            compositor: None,
-            pacer: None,
             engine: Engine::new(240), // 240Hz physics simulation
             interpolated_state: InterpolatedState::with_capacity(FULL_BALL_COUNT),
             damage_tracker: DamageTracker::new(1280, 720),
             balls: Vec::with_capacity(FULL_BALL_COUNT),
+            headless_tick_accum: 0.0,
             interpolation_enabled: true,
             show_damage: false,
             compact_cluster: false,
@@ -340,12 +230,9 @@ impl HighRefreshApp {
         }
     }
 
-    fn present_mode_label(&self) -> String {
+    fn present_mode_label(&self, actual_mode: wgpu::PresentMode) -> String {
         let requested = self.requested_mode_name();
-        let Some(gpu) = &self.gpu else {
-            return requested.to_string();
-        };
-        let actual = format!("{:?}", gpu.actual_present_mode());
+        let actual = format!("{actual_mode:?}");
         if actual == requested {
             actual
         } else {
@@ -353,7 +240,7 @@ impl HighRefreshApp {
         }
     }
 
-    fn cycle_presentation_mode(&mut self) {
+    fn cycle_presentation_mode(&mut self, renderer: &mut Renderer) {
         let modes = [
             PresentationMode::Vsync,
             PresentationMode::Mailbox,
@@ -362,11 +249,11 @@ impl HighRefreshApp {
         ];
 
         self.presentation_mode_index = (self.presentation_mode_index + 1) % modes.len();
-
-        if let Some(gpu) = &mut self.gpu {
-            gpu.set_presentation_mode(modes[self.presentation_mode_index]);
-        }
-        println!("Presentation mode: {}", self.present_mode_label());
+        renderer.set_presentation_mode(modes[self.presentation_mode_index]);
+        println!(
+            "Presentation mode: {}",
+            self.present_mode_label(renderer.actual_present_mode())
+        );
     }
 
     fn avg_fps(&self) -> f64 {
@@ -383,17 +270,115 @@ impl HighRefreshApp {
         }
         (self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64) * 1000.0
     }
+}
 
-    fn render(&mut self) -> Result<(), RenderError> {
-        if self.gpu.is_none() || self.compositor.is_none() {
-            return Ok(());
+impl App for HighRefreshApp {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        println!("Lumina High-Refresh Demo");
+        println!("========================");
+        println!(
+            "Presentation mode: Mailbox (actual: {:?})",
+            renderer.actual_present_mode()
+        );
+        println!("Simulation: {}Hz", self.engine.tick_rate_hz());
+        println!();
+        println!("Controls shown on screen. Press Q or Escape to quit.");
+
+        let (lw, lh) = renderer.size();
+        self.damage_tracker
+            .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
+        Self::init_balls(
+            &mut self.balls,
+            &mut self.interpolated_state,
+            lw,
+            lh,
+            self.compact_cluster,
+            renderer.compositor_mut(),
+        );
+        self.engine.reset();
+        self.last_stats_time = Instant::now();
+        Ok(())
+    }
+
+    fn is_animating(&self) -> bool {
+        true
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => cx.exit(),
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.interpolation_enabled = !self.interpolation_enabled;
+                    }
+                    PhysicalKey::Code(KeyCode::KeyM) => {
+                        self.cycle_presentation_mode(cx.renderer);
+                    }
+                    PhysicalKey::Code(KeyCode::KeyD) => {
+                        self.show_damage = !self.show_damage;
+                        self.damage_tracker.request_full_redraw();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyB) => {
+                        self.compact_cluster = !self.compact_cluster;
+                        let (lw, lh) = cx.renderer.size();
+                        Self::init_balls(
+                            &mut self.balls,
+                            &mut self.interpolated_state,
+                            lw,
+                            lh,
+                            self.compact_cluster,
+                            cx.renderer.compositor_mut(),
+                        );
+                        self.damage_tracker.request_full_redraw();
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        let new_rate = (self.engine.tick_rate_hz() + 30).min(480);
+                        self.engine = Engine::new(new_rate);
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        let new_rate = self.engine.tick_rate_hz().saturating_sub(30).max(30);
+                        self.engine = Engine::new(new_rate);
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::Resized(_) => {
+                let (lw, lh) = cx.renderer.size();
+                self.damage_tracker
+                    .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
+                Self::init_balls(
+                    &mut self.balls,
+                    &mut self.interpolated_state,
+                    lw,
+                    lh,
+                    self.compact_cluster,
+                    cx.renderer.compositor_mut(),
+                );
+            }
+            _ => {}
         }
+    }
 
-        // Get logical size from compositor (brief borrow)
-        let (width, height) = self.compositor.as_ref().unwrap().logical_size();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
+        let (width, height) = (frame.width, frame.height);
 
-        // Update engine timing and run physics ticks
-        let (ticks, alpha) = self.engine.update();
+        // Update physics: drive from virtual dt when headless so `--after-ms`
+        // advances deterministically; otherwise use the wall-clock engine.
+        let (ticks, alpha) = if frame.renderer.is_headless() {
+            let tick_dt = 1.0 / self.engine.tick_rate_hz() as f64;
+            self.headless_tick_accum += f64::from(frame.dt);
+            let mut ticks = 0u32;
+            while self.headless_tick_accum >= tick_dt {
+                self.headless_tick_accum -= tick_dt;
+                ticks += 1;
+            }
+            let alpha = (self.headless_tick_accum / tick_dt) as f32;
+            (ticks, alpha)
+        } else {
+            self.engine.update()
+        };
         for _ in 0..ticks {
             self.run_physics_tick(width, height);
         }
@@ -420,8 +405,8 @@ impl HighRefreshApp {
         #[cfg(feature = "text")]
         let damage_pct = self.damage_tracker.area_fraction() * 100.0;
 
-        // Hoisted above the `compositor` borrow: the HUD block below cannot
-        // read `self` while that borrow is live.
+        #[cfg(feature = "text")]
+        let actual_mode = frame.renderer.actual_present_mode();
         #[cfg(feature = "text")]
         let fps_text = format!(
             "FPS: {:.1}  Frame: {:.2}ms",
@@ -434,7 +419,7 @@ impl HighRefreshApp {
             self.cached_tps
         );
         #[cfg(feature = "text")]
-        let mode_text = format!("[M] Present: {}", self.present_mode_label());
+        let mode_text = format!("[M] Present: {}", self.present_mode_label(actual_mode));
         #[cfg(feature = "text")]
         let interp_text = format!(
             "[Space] Interpolation: {}",
@@ -468,11 +453,9 @@ impl HighRefreshApp {
         );
 
         #[cfg(feature = "text")]
-        let actual_mode = self.gpu.as_ref().map(GpuState::actual_present_mode);
-        #[cfg(feature = "text")]
         let mode_color = match actual_mode {
-            Some(wgpu::PresentMode::Mailbox) => Color::srgba(0.2, 1.0, 0.2, 1.0),
-            Some(wgpu::PresentMode::Immediate) => Color::srgba(1.0, 0.8, 0.2, 1.0),
+            wgpu::PresentMode::Mailbox => Color::srgba(0.2, 1.0, 0.2, 1.0),
+            wgpu::PresentMode::Immediate => Color::srgba(1.0, 0.8, 0.2, 1.0),
             _ => Color::srgba(0.85, 0.88, 0.95, 1.0),
         };
         #[cfg(feature = "text")]
@@ -501,9 +484,7 @@ impl HighRefreshApp {
             Vec::new()
         };
 
-        // Get gpu and compositor references for rendering
-        let gpu = self.gpu.as_ref().unwrap();
-        let compositor = self.compositor.as_mut().unwrap();
+        let compositor = frame.renderer.compositor_mut();
 
         // Add damage visualization if enabled
         if self.show_damage {
@@ -624,64 +605,40 @@ impl HighRefreshApp {
                 .queue();
         }
 
-        // Get surface texture
-        let output = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Timeout));
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Outdated));
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Lost));
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::SurfaceOccluded);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::SurfaceAcquire(SurfaceFailure::Validation));
-            }
+        let clear_color = wgpu::Color {
+            r: 0.05,
+            g: 0.05,
+            b: 0.08,
+            a: 1.0,
         };
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
-        // Render quads (balls + HUD background) with damage-aware scissoring
-        // Text is rendered automatically via render_instances -> render_queued_text
-        compositor.render_instances(
-            &gpu.device,
-            &gpu.queue,
-            InstanceRenderRequest {
-                encoder: &mut encoder,
-                output: &view,
-                instances: &all_instances,
-                clear_color: wgpu::Color {
-                    r: 0.05,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 1.0,
-                },
-                time: 0.0,
-                damage: Some(&damage),
-                texture: None,
-                textures: None,
-                backdrop: None,
-            },
-        )?;
-
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        gpu.queue.present(output);
+        // Render quads (balls + HUD background) with damage-aware scissoring.
+        frame
+            .renderer
+            .frame(clear_color, frame.time)?
+            .instances(&all_instances)
+            .damage(&damage)
+            .present()?;
 
         // Clear damage for next frame
         self.damage_tracker.clear();
+
+        // Track frame time
+        let frame_time = frame_start.elapsed().as_secs_f64();
+        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(frame_time);
+        self.frame_count += 1;
+
+        // Update cached stats every second
+        if self.last_stats_time.elapsed().as_secs_f32() >= 1.0 {
+            self.cached_fps = self.avg_fps();
+            self.cached_frame_time = self.avg_frame_time_ms();
+            self.cached_tps = self.ticks_this_second;
+            self.ticks_this_second = 0;
+            self.last_stats_time = Instant::now();
+        }
 
         Ok(())
     }
@@ -704,221 +661,13 @@ fn hsl_to_rgba(h: f32, s: f32, l: f32) -> [f32; 4] {
     [r + m, g + m, b + m, 1.0]
 }
 
-impl ApplicationHandler for HighRefreshApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina High-Refresh Demo")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-        let scale_factor = window.scale_factor() as f32;
-
-        let gpu = pollster::block_on(GpuState::new(
-            window.clone(),
-            size.width,
-            size.height,
-            PresentationMode::Mailbox,
-        ))
-        .expect("Failed to create GPU state");
-
-        println!("Lumina High-Refresh Demo");
-        println!("========================");
-        println!(
-            "Presentation mode: Mailbox (actual: {:?})",
-            gpu.actual_present_mode()
-        );
-        println!("Simulation: {}Hz", self.engine.tick_rate_hz());
-        println!();
-        println!("Controls shown on screen. Press Q or Escape to quit.");
-
-        // Create compositor with high-level text API enabled
-        let builder = CompositorBuilder::new()
-            .size(size.width, size.height)
-            .scale(scale_factor);
-        #[cfg(feature = "text")]
-        let builder = builder.with_text();
-        let mut compositor = builder
-            .build(
-                gpu.device.clone(),
-                gpu.queue.clone(),
-                gpu.surface_config.format,
-            )
-            .expect("Failed to create compositor");
-
-        // Use logical size for layout and logical-space damage tracking
-        let (lw, lh) = compositor.logical_size();
-        self.damage_tracker
-            .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
-        Self::init_balls(
-            &mut self.balls,
-            &mut self.interpolated_state,
-            lw,
-            lh,
-            self.compact_cluster,
-            &mut compositor,
-        );
-        self.compositor = Some(compositor);
-
-        self.window = Some(window);
-        self.gpu = Some(gpu);
-        self.pacer = Some(FramePacer::new(Instant::now()));
-        self.engine.reset();
-        self.last_stats_time = Instant::now();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let now = Instant::now();
-        if let Some(pacer) = &mut self.pacer {
-            pacer.observe_window_event(&event, now);
-        }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                event_loop.exit();
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) | PhysicalKey::Code(KeyCode::KeyQ) => {
-                            event_loop.exit();
-                        }
-                        PhysicalKey::Code(KeyCode::Space) => {
-                            self.interpolation_enabled = !self.interpolation_enabled;
-                        }
-                        PhysicalKey::Code(KeyCode::KeyM) => {
-                            self.cycle_presentation_mode();
-                        }
-                        PhysicalKey::Code(KeyCode::KeyD) => {
-                            self.show_damage = !self.show_damage;
-                            self.damage_tracker.request_full_redraw();
-                        }
-                        PhysicalKey::Code(KeyCode::KeyB) => {
-                            self.compact_cluster = !self.compact_cluster;
-                            if let Some(compositor) = &mut self.compositor {
-                                let (lw, lh) = compositor.logical_size();
-                                Self::init_balls(
-                                    &mut self.balls,
-                                    &mut self.interpolated_state,
-                                    lw,
-                                    lh,
-                                    self.compact_cluster,
-                                    compositor,
-                                );
-                                self.damage_tracker.request_full_redraw();
-                            }
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            let new_rate = (self.engine.tick_rate_hz() + 30).min(480);
-                            self.engine = Engine::new(new_rate);
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            let new_rate = self.engine.tick_rate_hz().saturating_sub(30).max(30);
-                            self.engine = Engine::new(new_rate);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            WindowEvent::Resized(size) => {
-                if let (Some(gpu), Some(compositor)) = (&mut self.gpu, &mut self.compositor) {
-                    gpu.resize(size.width, size.height);
-                    compositor
-                        .resize(&gpu.device, size.width, size.height)
-                        .expect("the window fits the device's textures");
-                    // Use logical size for layout and logical-space damage tracking
-                    let (lw, lh) = compositor.logical_size();
-                    self.damage_tracker
-                        .resize((lw.ceil() as u32).max(1), (lh.ceil() as u32).max(1));
-                    Self::init_balls(
-                        &mut self.balls,
-                        &mut self.interpolated_state,
-                        lw,
-                        lh,
-                        self.compact_cluster,
-                        compositor,
-                    );
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
-
-                let result = self.render();
-                if let Some(pacer) = &mut self.pacer {
-                    pacer.observe_frame_result(&result, now);
-                }
-                if let Err(e) = result {
-                    match e {
-                        RenderError::SurfaceAcquire(SurfaceFailure::Lost) => {
-                            if let Some(gpu) = &mut self.gpu {
-                                let (w, h) = gpu.size();
-                                gpu.resize(w, h);
-                            }
-                        }
-                        RenderError::SurfaceOccluded => {}
-                        _ => {
-                            eprintln!("Render error: {e}");
-                        }
-                    }
-                }
-
-                // Track frame time
-                let frame_time = frame_start.elapsed().as_secs_f64();
-                if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-                    self.frame_times.pop_front();
-                }
-                self.frame_times.push_back(frame_time);
-                self.frame_count += 1;
-
-                // Update cached stats every second
-                if self.last_stats_time.elapsed().as_secs_f32() >= 1.0 {
-                    self.cached_fps = self.avg_fps();
-                    self.cached_frame_time = self.avg_frame_time_ms();
-                    self.cached_tps = self.ticks_this_second;
-                    self.ticks_this_second = 0;
-                    self.last_stats_time = Instant::now();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
-            return;
-        };
-        // The bouncing balls animate continuously, so a visible window wants
-        // a frame every cycle; the pacer gates that on window visibility and
-        // freezes it while hidden.
-        let pace = pacer.decide(
-            Instant::now(),
-            DecideInputs {
-                animations_active: false,
-                has_continuous: true,
-                external_deadline: None,
-            },
-        );
-        match pace {
-            Pace::Render => {
-                event_loop.set_control_flow(ControlFlow::Wait);
-                window.request_redraw();
-            }
-            Pace::WakeAt(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
-            Pace::Sleep => event_loop.set_control_flow(ControlFlow::Wait),
-        }
-    }
-}
-
 fn main() {
     tracing_subscriber::fmt::init();
 
-    let event_loop = EventLoop::new().unwrap();
-    event_loop.set_control_flow(ControlFlow::Wait);
-
-    let mut app = HighRefreshApp::new();
-    event_loop.run_app(&mut app).unwrap();
+    let config = RendererConfig::default().with_presentation_mode(PresentationMode::Mailbox);
+    AppLoop::new("Lumina High-Refresh Demo")
+        .size(1280, 720)
+        .renderer_config(config)
+        .run(HighRefreshApp::new())
+        .expect("Event loop failed");
 }

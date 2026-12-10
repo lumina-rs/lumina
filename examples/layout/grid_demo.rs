@@ -26,18 +26,13 @@
 //! - Resize the window to change the column count
 //! - Press Q/Escape to quit
 
-use std::sync::Arc;
-use std::time::Instant;
-
+use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
+use lumina::backend::RenderError;
 use lumina::{
-    ActivityState, Color, GridTrack, Radius, Renderer, RepeatCount, Space, TextTier, TrackBound,
-    View, ViewTree,
+    Color, GridTrack, Radius, Renderer, RepeatCount, Space, TextTier, TrackBound, View, ViewTree,
 };
-use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes, WindowId};
 
 const BG: Color = Color::rgb(23, 23, 31);
 const CARD_TITLES: [&str; 9] = [
@@ -115,35 +110,39 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
         .child(grid)
 }
 
-struct App {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer<'static>>,
-    activity: ActivityState,
-    start_time: Instant,
-}
+struct GridDemo;
 
-impl App {
-    fn new() -> Self {
-        Self {
-            window: None,
-            renderer: None,
-            activity: ActivityState::new(),
-            start_time: Instant::now(),
+impl App for GridDemo {
+    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+        println!("Lumina CSS Grid Demo - Responsive Cards");
+        println!("=======================================");
+        println!();
+        println!("  Style::new().grid_columns([GridTrack::repeat(");
+        println!("      RepeatCount::AutoFill,");
+        println!("      vec![GridTrack::minmax(TrackBound::Px(220.0), TrackBound::Fr(1.0))],");
+        println!("  )])");
+        println!();
+        println!("Resize the window — the column count follows the container width.");
+        println!("Q/Escape: quit");
+        Ok(())
+    }
+
+    fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
+        {
+            cx.exit();
         }
     }
 
-    fn render(&mut self) {
-        let Some(ref mut renderer) = self.renderer else {
-            return;
-        };
-
-        let (w, h) = renderer.size();
-        let time = self.start_time.elapsed().as_secs_f64();
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        let (w, h) = (frame.width, frame.height);
 
         // The native grid recomputes the column count from the container
         // width at layout time; this hint just narrates it in the header,
         // from the same tokens the page's padding and gap resolve against.
-        let tokens = renderer.design_tokens();
+        let tokens = frame.renderer.design_tokens();
         let gap = tokens.space(Space::Lg);
         let content = w - 2.0 * tokens.space(Space::Xl);
         let columns = (((content + gap) / (220.0 + gap)).floor() as usize).max(1);
@@ -156,7 +155,8 @@ impl App {
 
         #[cfg(feature = "text")]
         {
-            let text_renderer = renderer
+            let text_renderer = frame
+                .renderer
                 .compositor_mut()
                 .text_renderer_mut()
                 .expect("renderer should have text support");
@@ -172,7 +172,8 @@ impl App {
         #[cfg(feature = "text")]
         {
             let positioned_text = tree.generate_positioned_text(None);
-            renderer
+            frame
+                .renderer
                 .compositor_mut()
                 .queue_positioned_text(positioned_text.to_vec());
         }
@@ -183,88 +184,18 @@ impl App {
             b: BG.b as f64,
             a: 1.0,
         };
-        let result = renderer
-            .frame(clear_color, time)
-            .map(|frame| frame.quads(&quads).present());
-        match result {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("Render error: {e}"),
-            Err(e) => eprintln!("Frame error: {e}"),
-        }
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window_attrs = WindowAttributes::default()
-            .with_title("Lumina CSS Grid Demo - Responsive Cards")
-            .with_inner_size(winit::dpi::LogicalSize::new(960, 640));
-
-        let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
-        let size = window.inner_size();
-
-        let renderer = pollster::block_on(Renderer::from_arc_window(
-            window.clone(),
-            size.width,
-            size.height,
-            event_loop,
-        ))
-        .expect("Failed to create renderer");
-
-        self.window = Some(window);
-        self.renderer = Some(renderer);
-        self.start_time = Instant::now();
-
-        println!("Lumina CSS Grid Demo - Responsive Cards");
-        println!("=======================================");
-        println!();
-        println!("  Style::new().grid_columns([GridTrack::repeat(");
-        println!("      RepeatCount::AutoFill,");
-        println!("      vec![GridTrack::minmax(TrackBound::Px(220.0), TrackBound::Fr(1.0))],");
-        println!("  )])");
-        println!();
-        println!("Resize the window — the column count follows the container width.");
-        println!("Q/Escape: quit");
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key {
-                    event_loop.exit();
-                }
-            }
-
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-                self.activity.request_frame();
-            }
-
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
-
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if self.activity.needs_frame(false, false)
-            && let Some(ref window) = self.window
-        {
-            window.request_redraw();
-        }
+        frame
+            .renderer
+            .frame(clear_color, frame.time)?
+            .quads(&quads)
+            .present()?;
+        Ok(())
     }
 }
 
 fn main() {
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(ControlFlow::Wait);
-
-    let mut app = App::new();
-    event_loop.run_app(&mut app).expect("Event loop error");
+    AppLoop::new("Lumina CSS Grid Demo - Responsive Cards")
+        .size(960, 640)
+        .run(GridDemo)
+        .expect("Event loop error");
 }
