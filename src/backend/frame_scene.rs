@@ -360,6 +360,7 @@ impl<'r> FrameScene<'r> {
                     bounds,
                     dest_rect: layer.transform.apply_rect(bounds),
                     opacity: layer.transform.opacity,
+                    clip_rect: layer.clip_rect,
                 });
                 clipped.groups.extend(layer.groups);
                 queue_text(compositor, layer.text, None);

@@ -254,10 +254,9 @@ pub struct ScreenTransition {
     pub style: ScreenTransitionStyle,
     /// The navigation direction.
     pub direction: NavDirection,
-    /// `None` = full viewport. `Some(rect)` measures the slide distance from the
-    /// region width (a navigation stack nested inside a pane). Spatially clipping
-    /// the two screens to the region is Phase 4; today both render paths composite
-    /// full-viewport and only the slide distance honours the region.
+    /// `None` = full viewport. `Some(rect)` scopes the transition to a pane:
+    /// slide distance is measured from `rect.width`, both screens are anchored
+    /// at `(rect.x, rect.y)`, and compositing clips them to `rect`.
     pub region: Option<Rect>,
     /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
     /// tree-wide layout direction yet.
@@ -528,17 +527,19 @@ impl ScreenTransition {
             self.trailing_sign,
         );
         let (opacity, scale, offset_x, offset_y) = away.interpolate(self.role_progress(role));
-        let bounds = self
-            .tree_for(role)
-            .cached_bounds()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
+        let bounds = self.tree_for(role).cached_bounds().unwrap_or_else(|| {
+            self.region
+                .map(|r| Rect::new(0.0, 0.0, r.width, r.height))
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1))
+        });
+        let (origin_x, origin_y) = self.region.map_or((0.0, 0.0), |r| (r.x, r.y));
         LayerTransform {
             scale: LayerTransform::uniform_scale(scale),
             anchor: [
                 bounds.x + bounds.width * away.scale_anchor[0],
                 bounds.y + bounds.height * away.scale_anchor[1],
             ],
-            offset: [offset_x, offset_y],
+            offset: [origin_x + offset_x, origin_y + offset_y],
             opacity,
             z_offset: base_z,
         }
@@ -705,6 +706,9 @@ pub struct ScreenLayerRenderData {
     pub transform: super::layer_transform::LayerTransform,
     /// The screen's laid-out extent — what an offscreen target for it covers.
     pub bounds: Rect,
+    /// Optional spatial clip in window logical pixels `[x, y, w, h]`, set when
+    /// the transition is scoped to a sub-region of the viewport.
+    pub clip_rect: Option<[f32; 4]>,
     /// Whether this screen looks the same on every frame it exists for, so a
     /// consumer may render it once and reuse the image.
     ///
@@ -743,6 +747,12 @@ impl ScreenLayerRenderData {
             self.transform.z_offset + SCREEN_TRANSITION_LAYER_SPAN - SCREEN_LAYER_Z_EPSILON;
         for group in &mut self.groups {
             self.transform.apply_group(group);
+            if let Some(clip) = self.clip_rect {
+                group.clip_rect = Some(super::view_tree_render::intersect_clip_rects(
+                    group.clip_rect,
+                    clip,
+                ));
+            }
             for quad in &mut group.quads {
                 quad.position[2] = quad.position[2].min(z_ceiling);
             }
@@ -788,9 +798,13 @@ pub fn collect_screen_transition_layers(
         let scene = screen.generate_clipped_scene_uncached(state, 1.0);
         let mut groups = scene.quad_groups;
 
-        let bounds = screen
-            .cached_bounds()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
+        let bounds = screen.cached_bounds().unwrap_or_else(|| {
+            transition
+                .region
+                .map(|r| Rect::new(0.0, 0.0, r.width, r.height))
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1))
+        });
+        let clip_rect = transition.region.map(|r| [r.x, r.y, r.width, r.height]);
 
         let layer = layer_idx as u8;
         for group in &mut groups {
@@ -808,6 +822,7 @@ pub fn collect_screen_transition_layers(
             text,
             transform,
             bounds,
+            clip_rect,
             content_is_static: !screen.has_continuous_animations()
                 && !screen.has_foreign_textures(),
         });
@@ -1493,5 +1508,80 @@ mod tests {
         t.mark_content_changed();
         assert_eq!(t.content_generation(), 2);
         assert_eq!(t.id(), id, "identity is stable across content changes");
+    }
+
+    #[test]
+    fn region_anchors_transform_and_sets_clip_rect() {
+        let region = Rect::new(200.0, 80.0, 320.0, 500.0);
+        let filled = || {
+            let mut tree = ViewTree::new(
+                View::new().style(
+                    crate::api::Style::new()
+                        .fill()
+                        .background(crate::api::Color::WHITE),
+                ),
+            )
+            .expect("tree");
+            tree.compute_layout(region.width, region.height).unwrap();
+            tree
+        };
+        let outgoing = filled();
+        let incoming = filled();
+
+        let mut t = ScreenTransition::new(
+            outgoing,
+            incoming,
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        )
+        .region(region);
+        t.progress = 0.5;
+
+        let layers = collect_screen_transition_layers(
+            &t,
+            &crate::layout::InteractionContext::new(),
+            (1200.0, 800.0),
+        );
+        assert_eq!(layers.len(), 2);
+        for layer in &layers {
+            assert_eq!(layer.clip_rect, Some([200.0, 80.0, 320.0, 500.0]));
+            assert_eq!(layer.bounds, Rect::new(0.0, 0.0, 320.0, 500.0));
+        }
+
+        // Incoming at progress 0.5 slides from +region.width toward 0, anchored at region.x.
+        let incoming_layer = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Incoming)
+            .expect("incoming layer");
+        let dest = incoming_layer
+            .transform
+            .apply_rect([0.0, 0.0, 320.0, 500.0]);
+        assert!((dest[0] - (200.0 + 160.0)).abs() < 0.01, "dest={dest:?}");
+        assert!((dest[1] - 80.0).abs() < 0.01, "dest={dest:?}");
+
+        // Outgoing at progress 0.5 parallaxes -0.30 * 320 * 0.5 = -48 px from region.x.
+        let outgoing_layer = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Outgoing)
+            .expect("outgoing layer");
+        let out_dest = outgoing_layer
+            .transform
+            .apply_rect([0.0, 0.0, 320.0, 500.0]);
+        assert!(
+            (out_dest[0] - (200.0 - 48.0)).abs() < 0.01,
+            "out_dest={out_dest:?}"
+        );
+
+        // Pre-target apply_to_content intersects group clip rects with region.
+        let (groups, _) = collect_screen_transition_clipped(
+            &t,
+            &crate::layout::InteractionContext::new(),
+            (1200.0, 800.0),
+        );
+        assert!(!groups.is_empty());
+        for g in &groups {
+            assert_eq!(g.clip_rect, Some([200.0, 80.0, 320.0, 500.0]));
+        }
     }
 }

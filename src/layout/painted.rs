@@ -162,6 +162,7 @@ impl ViewTree {
                 let screen = transition.tree_for(role);
                 let space = TreeSpace {
                     layer: Some(transition.layer_transform(role, base_z, viewport)),
+                    window_clip: transition.region,
                     carrier: Some(Carrier::Screen),
                     ..TreeSpace::main(screen)
                 };
@@ -239,6 +240,8 @@ struct TreeSpace<'a> {
     /// The pose the whole tree is composited with, after its own render
     /// transform.
     layer: Option<LayerTransform>,
+    /// Optional window-space spatial clip (used for region-scoped screen transitions).
+    window_clip: Option<Rect>,
     /// Prefix that keeps this tree's keys distinct from other trees'.
     prefix: Option<&'a str>,
     /// Carrier every view in the tree is painted by.
@@ -251,6 +254,7 @@ impl<'a> TreeSpace<'a> {
     fn main(tree: &ViewTree) -> Self {
         Self {
             layer: None,
+            window_clip: None,
             prefix: None,
             carrier: None,
             opacity: tree.render_transform().map_or(1.0, |t| t.opacity),
@@ -370,7 +374,12 @@ fn walk(
         continues: None,
         role,
         rect,
-        visible: visible.map(|v| space.to_window(tree, v)),
+        visible: visible
+            .map(|v| space.to_window(tree, v))
+            .and_then(|v| match space.window_clip {
+                Some(clip) => v.intersection(&clip),
+                None => Some(v),
+            }),
         opacity,
         local,
         carrier,

@@ -2494,24 +2494,34 @@ impl Compositor {
             composite.dest_rect[2] * scale,
             composite.dest_rect[3] * scale,
         ];
-        let scissor_rect = if let Some(dmg) = scene_scissor
-            && !dmg.is_full_viewport(width, height)
-        {
-            let dest_bounds = DamageRegion::from_f32_bounds(
-                dest_rect[0],
-                dest_rect[1],
-                dest_rect[0] + dest_rect[2],
-                dest_rect[1] + dest_rect[3],
+        let dest_bounds = DamageRegion::from_f32_bounds(
+            dest_rect[0],
+            dest_rect[1],
+            dest_rect[0] + dest_rect[2],
+            dest_rect[1] + dest_rect[3],
+        )
+        .clamp(width, height);
+        let mut scissor_rect = composite.clip_rect.map(|[cx, cy, cw, ch]| {
+            let clip = DamageRegion::from_f32_bounds(
+                cx * scale,
+                cy * scale,
+                (cx + cw) * scale,
+                (cy + ch) * scale,
             )
             .clamp(width, height);
-            let sc = intersect_scissor(dest_bounds.rect_array(), dmg.rect_array());
-            if sc[2] == 0 || sc[3] == 0 {
-                return;
-            }
-            Some(sc)
-        } else {
-            None
-        };
+            intersect_scissor(dest_bounds.rect_array(), clip.rect_array())
+        });
+        if let Some(dmg) = scene_scissor
+            && !dmg.is_full_viewport(width, height)
+        {
+            let base = scissor_rect.unwrap_or_else(|| dest_bounds.rect_array());
+            scissor_rect = Some(intersect_scissor(base, dmg.rect_array()));
+        }
+        if let Some(sc) = scissor_rect
+            && (sc[2] == 0 || sc[3] == 0)
+        {
+            return;
+        }
         resources.blit_pipeline.encode_positioned(
             encoder,
             device,

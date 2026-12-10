@@ -316,12 +316,31 @@ impl Compositor {
             let dy = (composite.dest_rect[1] * scale).round();
             let dw = composite.dest_rect[2] * scale;
             let dh = composite.dest_rect[3] * scale;
-            let bounds =
+            let mut bounds =
                 DamageRegion::from_f32_bounds(dx, dy, dx + dw, dy + dh).clamp(width, height);
+            if let Some([cx, cy, cw, ch]) = composite.clip_rect {
+                let clip = DamageRegion::from_f32_bounds(
+                    cx * scale,
+                    cy * scale,
+                    (cx + cw) * scale,
+                    (cy + ch) * scale,
+                )
+                .clamp(width, height);
+                match bounds.intersection(&clip) {
+                    Some(clipped) => bounds = clipped,
+                    None => continue,
+                }
+            }
             let mut h = FastHasher::default();
             composite.layer.hash(&mut h);
             key.physical_size.hash(&mut h);
             hash_f32_slice(&mut h, &[dx, dy, dw, dh, composite.opacity]);
+            if let Some(clip) = composite.clip_rect {
+                1u8.hash(&mut h);
+                hash_f32_slice(&mut h, &clip);
+            } else {
+                0u8.hash(&mut h);
+            }
             if composite.cacheable {
                 key.content.hash(&mut h);
             } else {

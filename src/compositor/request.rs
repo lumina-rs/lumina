@@ -55,6 +55,9 @@ pub struct ScreenComposite {
     pub dest_rect: [f32; 4],
     /// Group opacity applied by the composite blit (0.0 to 1.0).
     pub opacity: f32,
+    /// Optional spatial clip in logical pixels `[x, y, w, h]`. When set, the
+    /// compositor scissors the composite blit to this rect (pane-scoped transitions).
+    pub clip_rect: Option<[f32; 4]>,
 }
 
 impl ScreenComposite {
@@ -84,39 +87,50 @@ impl ScreenComposite {
             return Some((self, false));
         }
         let [dx, dy, dw, dh] = self.dest_rect;
-        // One axis: the screen's span `b..b + bl` lands on `d..d + dl`.
+        // One axis: the screen's span `b..b + bl` lands on `d..d + dl`,
+        // clipped to the visible window range `vis_min..vis_max`.
         // Returns the span that shows, where it lands, and whether it was
         // cut short to fit.
-        let axis = |b: f32, bl: f32, d: f32, dl: f32, window: f32| -> ([f32; 4], bool) {
-            if dl <= 0.0 {
-                return ([b, 0.0, d, 0.0], false);
-            }
-            let per_dest = bl / dl;
-            let shown_start = d.max(0.0);
-            let shown_end = (d + dl).min(window).max(shown_start);
-            // Whole physical pixels from the screen's own origin, rounded
-            // outward: the target's texels then sit where the whole screen's
-            // would, and the composite's rounded destination places them on
-            // the same window pixels.
-            let mut start_px = ((shown_start - d) * per_dest * scale).floor();
-            let end_px = ((shown_end - d) * per_dest * scale).ceil();
-            let room_px = (room * scale).floor();
-            let cut = end_px - start_px > room_px;
-            let len_px = if cut {
-                start_px += ((end_px - start_px - room_px) / 2.0).floor();
-                room_px
-            } else {
-                end_px - start_px
+        let axis =
+            |b: f32, bl: f32, d: f32, dl: f32, vis_min: f32, vis_max: f32| -> ([f32; 4], bool) {
+                if dl <= 0.0 || vis_max <= vis_min {
+                    return ([b, 0.0, d, 0.0], false);
+                }
+                let per_dest = bl / dl;
+                let shown_start = d.max(vis_min);
+                let shown_end = (d + dl).min(vis_max).max(shown_start);
+                // Whole physical pixels from the screen's own origin, rounded
+                // outward: the target's texels then sit where the whole screen's
+                // would, and the composite's rounded destination places them on
+                // the same window pixels.
+                let mut start_px = ((shown_start - d) * per_dest * scale).floor();
+                let end_px = ((shown_end - d) * per_dest * scale).ceil();
+                let room_px = (room * scale).floor();
+                let cut = end_px - start_px > room_px;
+                let len_px = if cut {
+                    start_px += ((end_px - start_px - room_px) / 2.0).floor();
+                    room_px
+                } else {
+                    end_px - start_px
+                };
+                let start = b + start_px / scale;
+                let len = len_px / scale;
+                (
+                    [start, len, d + (start - b) / per_dest, len / per_dest],
+                    cut,
+                )
             };
-            let start = b + start_px / scale;
-            let len = len_px / scale;
-            (
-                [start, len, d + (start - b) / per_dest, len / per_dest],
-                cut,
-            )
+        let (vis_x0, vis_x1, vis_y0, vis_y1) = match self.clip_rect {
+            Some([cx, cy, cw, ch]) => (
+                cx.max(0.0),
+                (cx + cw).min(window[0]),
+                cy.max(0.0),
+                (cy + ch).min(window[1]),
+            ),
+            None => (0.0, window[0], 0.0, window[1]),
         };
-        let ([x, w, dest_x, dest_w], cut_x) = axis(self.bounds[0], bw, dx, dw, window[0]);
-        let ([y, h, dest_y, dest_h], cut_y) = axis(self.bounds[1], bh, dy, dh, window[1]);
+        let ([x, w, dest_x, dest_w], cut_x) = axis(self.bounds[0], bw, dx, dw, vis_x0, vis_x1);
+        let ([y, h, dest_y, dest_h], cut_y) = axis(self.bounds[1], bh, dy, dh, vis_y0, vis_y1);
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
@@ -727,6 +741,7 @@ mod tests {
             bounds,
             dest_rect,
             opacity: 1.0,
+            clip_rect: None,
         }
     }
 
@@ -796,5 +811,20 @@ mod tests {
             "{:?}",
             fitted.bounds
         );
+    }
+
+    #[test]
+    fn fitted_to_device_respects_clip_rect() {
+        let mut tall = screen([0.0, 0.0, 400.0, 700.0], [50.0, 40.0, 400.0, 700.0]);
+        tall.clip_rect = Some([100.0, 60.0, 200.0, 180.0]);
+        let (fitted, cut_short) = tall.fitted_to_device(1.0, 512, WINDOW).expect("it shows");
+        assert!(!cut_short && !fitted.cacheable);
+        assert_eq!(fitted.bounds, [50.0, 20.0, 200.0, 180.0]);
+        assert_eq!(fitted.dest_rect, [100.0, 60.0, 200.0, 180.0]);
+        assert_eq!(fitted.clip_rect, Some([100.0, 60.0, 200.0, 180.0]));
+
+        let mut outside = screen([0.0, 0.0, 400.0, 700.0], [320.0, 40.0, 400.0, 700.0]);
+        outside.clip_rect = Some([100.0, 60.0, 200.0, 180.0]);
+        assert!(outside.fitted_to_device(1.0, 512, WINDOW).is_none());
     }
 }
