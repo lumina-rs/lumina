@@ -382,3 +382,53 @@ fn a_view_that_leaves_the_tree_takes_its_record_with_it() {
     assert!(tree.size_springs.is_empty());
     assert!(!tree.has_animating_sizes());
 }
+
+#[test]
+fn animate_height_springs_y_while_width_tracks_immediately() {
+    let build = |w: f32, h: f32| {
+        View::new()
+            .style(
+                Style::new()
+                    .column()
+                    .gap(Space::Px(0.0))
+                    .width(WIDTH)
+                    .height(HEIGHT),
+            )
+            .children(vec![
+                View::new()
+                    .key("box")
+                    .style(Style::new().width(w).height(h))
+                    .animate_height(),
+                View::new()
+                    .key("below")
+                    .style(Style::new().width(w).height(20.0)),
+            ])
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(120.0, 0.0)).expect("tree");
+    frame(&mut ctx, &mut tree);
+    assert_eq!(bounds(&tree, "box").width, 120.0);
+    assert_eq!(bounds(&tree, "box").height, 0.0);
+    assert_eq!(bounds(&tree, "below").y, 0.0);
+
+    // Change BOTH width and height: width must snap at once while height springs.
+    tree.set_root(build(240.0, 100.0)).expect("rebuild");
+    frame(&mut ctx, &mut tree);
+    assert!(tree.has_animating_sizes());
+    assert_eq!(
+        bounds(&tree, "box").width,
+        240.0,
+        "width is not animated by animate_height"
+    );
+    let mid_h = bounds(&tree, "box").height;
+    assert!(
+        mid_h > 0.0 && mid_h < 100.0,
+        "height springs from 0 toward 100, got {mid_h}"
+    );
+    assert!((bounds(&tree, "below").y - mid_h).abs() < 0.01);
+
+    settle(&mut ctx, &mut tree, WIDTH);
+    assert_eq!(bounds(&tree, "box").height, 100.0);
+    assert_eq!(bounds(&tree, "below").y, 100.0);
+}

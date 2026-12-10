@@ -132,15 +132,46 @@ impl ChildAnimation {
     }
 }
 
-/// The spring a view's laid-out size moves on, set by
-/// [`View::animate_size`](crate::View::animate_size) or
-/// [`View::size_transition`](crate::View::size_transition).
+/// Which axes a size transition springs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SizeAxes {
+    pub width: bool,
+    pub height: bool,
+}
+
+impl SizeAxes {
+    pub const BOTH: Self = Self {
+        width: true,
+        height: true,
+    };
+    pub const WIDTH: Self = Self {
+        width: true,
+        height: false,
+    };
+    pub const HEIGHT: Self = Self {
+        width: false,
+        height: true,
+    };
+}
+
+/// Which spring drives a [`SizeTransition`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum SizeTransition {
+pub(crate) enum SizeSpringKind {
     /// The ambient motion profile's spring, read from the tree's design tokens.
     Ambient,
     /// A spring of the view's own.
     Spring(Transition),
+}
+
+/// The spring and axes a view's laid-out size moves on, set by
+/// [`View::animate_size`](crate::View::animate_size),
+/// [`View::animate_height`](crate::View::animate_height),
+/// [`View::animate_width`](crate::View::animate_width), or their explicit
+/// `*_transition` counterparts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SizeTransition {
+    pub kind: SizeSpringKind,
+    pub axes: SizeAxes,
 }
 
 /// Per-view presence-animation configuration, stored boxed on a [`View`](crate::View)

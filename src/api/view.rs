@@ -941,23 +941,72 @@ impl View {
     /// drags a size directly (a divider, a resize handle), so the edge stays
     /// under the pointer.
     pub fn animate_size(mut self) -> Self {
-        self.presence_mut().size_transition = Some(SizeTransition::Ambient);
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Ambient,
+            axes: super::child_animation::SizeAxes::BOTH,
+        });
         self
     }
 
     /// As [`animate_size`](Self::animate_size), on a spring of its own.
     pub fn size_transition(mut self, transition: Transition) -> Self {
-        self.presence_mut().size_transition = Some(SizeTransition::Spring(transition));
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Spring(transition),
+            axes: super::child_animation::SizeAxes::BOTH,
+        });
         self
     }
 
-    /// The spring this view's size moves on, if it opted in, with `ambient`
-    /// standing in for the motion profile.
-    pub(crate) fn size_spring(&self, ambient: Transition) -> Option<Transition> {
-        match self.presence.as_ref()?.size_transition? {
-            SizeTransition::Ambient => Some(ambient),
-            SizeTransition::Spring(transition) => Some(transition),
-        }
+    /// As [`animate_size`](Self::animate_size), springing height only while
+    /// width tracks layout changes (e.g. a split-view divider drag) at once.
+    pub fn animate_height(mut self) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Ambient,
+            axes: super::child_animation::SizeAxes::HEIGHT,
+        });
+        self
+    }
+
+    /// As [`animate_height`](Self::animate_height), on a spring of its own.
+    pub fn height_transition(mut self, transition: Transition) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Spring(transition),
+            axes: super::child_animation::SizeAxes::HEIGHT,
+        });
+        self
+    }
+
+    /// As [`animate_size`](Self::animate_size), springing width only while
+    /// height tracks layout changes at once.
+    pub fn animate_width(mut self) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Ambient,
+            axes: super::child_animation::SizeAxes::WIDTH,
+        });
+        self
+    }
+
+    /// As [`animate_width`](Self::animate_width), on a spring of its own.
+    pub fn width_transition(mut self, transition: Transition) -> Self {
+        self.presence_mut().size_transition = Some(SizeTransition {
+            kind: super::child_animation::SizeSpringKind::Spring(transition),
+            axes: super::child_animation::SizeAxes::WIDTH,
+        });
+        self
+    }
+
+    /// The spring and axes this view's size moves on, if it opted in, with
+    /// `ambient` standing in for the motion profile.
+    pub(crate) fn size_spring(
+        &self,
+        ambient: Transition,
+    ) -> Option<(Transition, super::child_animation::SizeAxes)> {
+        let st = self.presence.as_ref()?.size_transition?;
+        let transition = match st.kind {
+            super::child_animation::SizeSpringKind::Ambient => ambient,
+            super::child_animation::SizeSpringKind::Spring(transition) => transition,
+        };
+        Some((transition, st.axes))
     }
 
     /// The container child-animation spec, if this view opted in via

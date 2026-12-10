@@ -43,7 +43,7 @@ use super::presence::collect_presence_children;
 use super::text_measurer::TextMeasurer;
 use super::types::{LayoutError, Rect};
 use super::view_tree::ViewTree;
-use crate::api::{Transition, ViewId};
+use crate::api::{SizeAxes, Transition, ViewId};
 use crate::math::Spring;
 
 /// A change of natural size below this (logical px, per axis) lands at once
@@ -69,15 +69,43 @@ impl SizeSpring {
     }
 
     /// Points the spring at this frame's natural size. `start` is whether a
-    /// change may start the spring rather than land at once.
-    fn aim(&mut self, natural: Vec2, transition: Transition, start: bool) {
+    /// change may start the spring rather than land at once. Axes disabled in
+    /// `axes` land immediately so unrelated container resizes (such as a
+    /// split-view divider drag around a height-animated accordion) never lag.
+    fn aim(&mut self, natural: Vec2, transition: Transition, axes: SizeAxes, start: bool) {
         self.spring.transition = transition;
-        let moved = (natural - self.spring.target).abs().max_element() > RESIZE_EPSILON;
-        if !(self.spring.is_animating() || (start && moved)) {
-            self.land(natural);
-        } else {
-            self.spring.set_target(natural);
-        }
+        let aim_axis =
+            |current: &mut f32, target: &mut f32, velocity: &mut f32, nat: f32, on: bool| {
+                if !on {
+                    *current = nat;
+                    *target = nat;
+                    *velocity = 0.0;
+                    return;
+                }
+                let axis_animating = (*current - *target).abs() >= 0.001 || velocity.abs() >= 0.001;
+                let moved = (nat - *target).abs() > RESIZE_EPSILON;
+                if axis_animating || (start && moved) {
+                    *target = nat;
+                } else {
+                    *current = nat;
+                    *target = nat;
+                    *velocity = 0.0;
+                }
+            };
+        aim_axis(
+            &mut self.spring.current.x,
+            &mut self.spring.target.x,
+            &mut self.spring.velocity.x,
+            natural.x,
+            axes.width,
+        );
+        aim_axis(
+            &mut self.spring.current.y,
+            &mut self.spring.target.y,
+            &mut self.spring.velocity.y,
+            natural.y,
+            axes.height,
+        );
     }
 
     /// Puts the spring at rest at `size`.
@@ -95,7 +123,7 @@ impl SizeSpring {
     fn pin(&self) -> [Option<f32>; 2] {
         let s = &self.spring;
         let axis = |current: f32, target: f32, velocity: f32| {
-            (current != target || velocity != 0.0).then_some(current)
+            (current != target || velocity != 0.0).then_some(current.max(0.0))
         };
         [
             axis(s.current.x, s.target.x, s.velocity.x),
@@ -226,7 +254,8 @@ impl ViewTree {
         let ambient = self.design_tokens().motion.transition();
         let reduce = self.motion_preference().prefers_reduced();
         let start = !self.viewport_changed;
-        let mut natural: Vec<(Cow<'static, str>, Vec2, Option<Transition>)> = Vec::new();
+        type NaturalEntry = (Cow<'static, str>, Vec2, Option<(Transition, SizeAxes)>);
+        let mut natural: Vec<NaturalEntry> = Vec::new();
         self.for_each_view(|view| {
             let Some(key) = view.get_key() else {
                 return;
@@ -248,7 +277,9 @@ impl ViewTree {
             let spring = match springs.remove(&key) {
                 Some(mut spring) => {
                     match transition {
-                        Some(transition) if !reduce => spring.aim(size, transition, start),
+                        Some((transition, axes)) if !reduce => {
+                            spring.aim(size, transition, axes, start)
+                        }
                         _ => spring.land(size),
                     }
                     spring
