@@ -136,6 +136,8 @@ impl Compositor {
             #[cfg(feature = "text")]
             text_renderer: None,
             #[cfg(feature = "text")]
+            glyph_contrast: self.state.glyph_contrast,
+            #[cfg(feature = "text")]
             glyph_atlas: None,
             #[cfg(feature = "text")]
             color_glyph_atlas: None,

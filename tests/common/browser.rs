@@ -130,16 +130,34 @@ pub fn find_chrome() -> Option<PathBuf> {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
     ];
-    const COMMANDS: [&str; 4] = [
+    const COMMANDS: [&str; 6] = [
         "google-chrome",
         "google-chrome-stable",
         "chromium",
         "chromium-browser",
+        "chrome.exe",
+        "chromium.exe",
     ];
+    let windows_paths = || {
+        let mut paths = Vec::new();
+        for env in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(root) = std::env::var_os(env) {
+                paths.push(
+                    PathBuf::from(root)
+                        .join("Google")
+                        .join("Chrome")
+                        .join("Application")
+                        .join("chrome.exe"),
+                );
+            }
+        }
+        paths
+    };
     MAC_PATHS
         .iter()
         .map(PathBuf::from)
         .find(|path| path.exists())
+        .or_else(|| windows_paths().into_iter().find(|path| path.exists()))
         .or_else(|| COMMANDS.iter().find_map(|cmd| which(cmd)))
 }
 

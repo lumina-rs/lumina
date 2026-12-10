@@ -945,7 +945,8 @@ impl Compositor {
 
             // Each transformed tree renders at its own content size.
             let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-                .with_blend_space(self.blend_space());
+                .with_blend_space(self.blend_space())
+                .with_glyph_contrast(resources.glyph_contrast);
             let text_uniform_bind_group =
                 text_pipeline.create_uniform_bind_group(&device, &uniforms);
 
@@ -1101,7 +1102,8 @@ impl Compositor {
             )
             .with_blend_space(crate::backend::BlendSpace::of_format(
                 resources.sdf_pipeline.surface_format(),
-            ));
+            ))
+            .with_glyph_contrast(resources.glyph_contrast);
             let sdf_text_uniform_bind_group =
                 sdf_text_pipeline.create_uniform_bind_group(&device, &sdf_uniforms);
 

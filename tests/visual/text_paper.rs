@@ -9,7 +9,9 @@
 //! pixels.
 
 use lumina::testing::{Fuzz, compare_renders};
-use lumina::{BlendSpace, Color, HeadlessConfig, HeadlessContext, Style, View, ViewTree};
+use lumina::{
+    BlendSpace, Color, GlyphContrast, HeadlessConfig, HeadlessContext, Style, View, ViewTree,
+};
 
 const W: u32 = 260;
 const H: u32 = 320;
@@ -163,6 +165,9 @@ fn text_paper_blending() {
             lumina::testing::capture(&format!("{name}_on_a_linear_target"), &linear, W, H)
                 .expect("capture");
 
+            // Hardware Rgba8UnormSrgb ROPs that quantize src_alpha to 8 bits
+            // step 0 -> 13 -> 22 -> 29 near black (half-step = 6.5 -> 7 sRGB
+            // levels); mid-tones stay within 2 levels.
             compare_renders(
                 &name,
                 &encoded,
@@ -170,7 +175,7 @@ fn text_paper_blending() {
                 W,
                 H,
                 Fuzz {
-                    max_difference: 2,
+                    max_difference: 7,
                     max_pixels: (W * H) as usize,
                 },
             )
@@ -239,5 +244,77 @@ fn text_paper_blending() {
                 "{lane:?}: {part_covered} part-covered pixels"
             );
         }
+    }
+
+    // 4. DirectWrite glyph contrast lifts light-on-dark text while keeping
+    // black-on-white near unadjusted weight, and stores the same pixels on
+    // gamma and linear targets across all three glyph lanes.
+    {
+        let pairs: Vec<(Color, Color)> = GREYS
+            .iter()
+            .map(|&(ink, paper)| (grey(ink), grey(paper)))
+            .collect();
+        let band_bytes = (W * BAND_HEIGHT * 4) as usize;
+        let band_ink = |pixels: &[u8], index: usize, ink: u8, paper: u8| -> f64 {
+            let denom = f64::from(ink) - f64::from(paper);
+            pixels[index * band_bytes..(index + 1) * band_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| ((f64::from(p[0]) - f64::from(paper)) / denom).clamp(0.0, 1.0))
+                .sum()
+        };
+
+        for lane in LANES {
+            unorm
+                .compositor_mut()
+                .set_glyph_contrast(GlyphContrast::Unadjusted);
+            let plain = bands(&mut unorm, &pairs, lane);
+
+            unorm
+                .compositor_mut()
+                .set_glyph_contrast(GlyphContrast::DirectWrite);
+            srgb.compositor_mut()
+                .set_glyph_contrast(GlyphContrast::DirectWrite);
+            let dw_unorm = bands(&mut unorm, &pairs, lane);
+            let dw_srgb = bands(&mut srgb, &pairs, lane);
+
+            let name = format!("text_paper/direct_write_{lane:?}").to_lowercase();
+            lumina::testing::capture(&name, &dw_srgb, W, H).expect("capture");
+
+            compare_renders(
+                &name,
+                &dw_unorm,
+                &dw_srgb,
+                W,
+                H,
+                Fuzz {
+                    max_difference: 7,
+                    max_pixels: (W * H) as usize,
+                },
+            )
+            .unwrap_or_else(|mismatch| {
+                panic!(
+                    "{lane:?} DirectWrite contrast matches on gamma and linear targets: {mismatch}"
+                )
+            });
+
+            // Band 0 = black on white (stays near unadjusted); band 1 = white on black (lifts).
+            let bow_ratio = band_ink(&dw_unorm, 0, 0, 255) / band_ink(&plain, 0, 0, 255);
+            let wob_ratio = band_ink(&dw_unorm, 1, 255, 0) / band_ink(&plain, 1, 255, 0);
+            assert!(
+                (0.94..=1.02).contains(&bow_ratio),
+                "{lane:?} DirectWrite black-on-white ratio {bow_ratio:.3}"
+            );
+            assert!(
+                (1.12..=1.26).contains(&wob_ratio),
+                "{lane:?} DirectWrite white-on-black ratio {wob_ratio:.3}"
+            );
+        }
+        unorm
+            .compositor_mut()
+            .set_glyph_contrast(GlyphContrast::Unadjusted);
+        srgb.compositor_mut()
+            .set_glyph_contrast(GlyphContrast::Unadjusted);
     }
 }

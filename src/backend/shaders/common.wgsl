@@ -153,6 +153,19 @@ fn gamma_matched_coverage(coverage: f32, ink: vec3<f32>, paper: vec4<f32>) -> f3
     return mix(coverage, select(coverage, matched, length > 0.0), paper.a);
 }
 
+// DirectWrite's grayscale contrast enhancement (1.0) and gamma-1.8 alpha
+// correction on `coverage` drawn in linear RGB `ink`. Mirrors
+// `math::text_blend::direct_write_coverage`.
+fn direct_write_coverage(coverage: f32, ink: vec3<f32>) -> f32 {
+    let a0 = clamp(coverage, 0.0, 1.0);
+    let ink_srgb = srgb_encode(clamp(ink, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let luma = dot(ink_srgb, vec3<f32>(0.30, 0.59, 0.11));
+    let k = clamp((0.75 - luma) * 4.0, 0.0, 1.0);
+    let a = a0 * (k + 1.0) / (a0 * k + 1.0);
+    let f = dot(ink_srgb, vec3<f32>(0.25, 0.50, 0.25));
+    return clamp(a + a * (1.0 - a) * (-0.808 * a + 1.551 * f - 0.378), 0.0, 1.0);
+}
+
 // ============================================================================
 // Glyph style rows
 // ============================================================================

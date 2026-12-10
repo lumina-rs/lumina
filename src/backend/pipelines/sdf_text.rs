@@ -31,7 +31,7 @@ use crate::backend::buffers::{QuadVertex, SdfTextInstance};
 pub struct SdfTextUniforms {
     /// [viewport_width, viewport_height, atlas_width, atlas_height]
     pub viewport_atlas: [f32; 4],
-    /// [sdf_range, blend_space (1.0 = raw target, gamma-encode output), pad, pad]
+    /// [sdf_range, blend_space (1.0 = raw target, gamma-encode output), glyph_contrast (1.0 = DirectWrite), pad]
     pub params: [f32; 4],
     /// [offset_x, offset_y, pad, pad] — the render target's origin in content
     /// space. Zero for the main pass; inside a scroll/filter RTT it maps
@@ -60,6 +60,14 @@ impl SdfTextUniforms {
     #[must_use]
     pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
         self.params[1] = f32::from(u8::from(!space.is_linear()));
+        self
+    }
+
+    /// Tags the pass with the platform glyph contrast curve.
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_contrast(mut self, contrast: crate::text::GlyphContrast) -> Self {
+        self.params[2] = contrast.shader_flag() as f32;
         self
     }
 

@@ -1494,6 +1494,11 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub text_blend_space: crate::backend::BlendSpace,
 
+    /// The platform contrast curve applied to monochrome glyph coverage (see
+    /// [`Compositor::set_glyph_contrast`](crate::compositor::Compositor::set_glyph_contrast)).
+    #[cfg(feature = "text")]
+    pub glyph_contrast: crate::text::GlyphContrast,
+
     /// Hit-test caches for the edited text the frame shows, keyed by the text
     /// content's view key: filed by the edit-decoration pass and by served
     /// content layers (`EditTextRecord`), cleared at the start of each frame.
@@ -1651,6 +1656,8 @@ impl CompositorState {
             queued_text: Vec::new(),
             #[cfg(feature = "text")]
             text_blend_space: crate::backend::BlendSpace::Srgb,
+            #[cfg(feature = "text")]
+            glyph_contrast: crate::text::GlyphContrast::default(),
             #[cfg(feature = "text")]
             text_hit_caches: std::collections::HashMap::new(),
             #[cfg(feature = "text")]

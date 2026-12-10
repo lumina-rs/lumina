@@ -451,7 +451,8 @@ impl Compositor {
 
         // Update text uniforms (always use physical size)
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space());
+            .with_blend_space(self.blend_space())
+            .with_glyph_contrast(resources.glyph_contrast);
         let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // The caller's buffer holds what fits; the rest is reported.
@@ -535,7 +536,8 @@ impl Compositor {
         let width = self.state.width();
         let height = self.state.height();
         let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space());
+            .with_blend_space(self.blend_space())
+            .with_glyph_contrast(self.state.glyph_contrast);
 
         let scaled = self.state.scaled_text(instances);
         let count = scaled.len() as u32;

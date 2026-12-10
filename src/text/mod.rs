@@ -69,6 +69,7 @@ mod color_atlas;
 #[cfg(feature = "color-fonts")]
 pub(crate) mod colr;
 mod commands;
+mod contrast;
 mod dilation;
 mod fallback;
 mod field;
@@ -107,6 +108,7 @@ pub use atlas::{AtlasError, AtlasGlyph, AtlasStats, GlyphAtlas, GlyphKey, GlyphL
 pub use clipboard::{EditableText, TextClipboard};
 pub use color_atlas::ColorGlyphAtlas;
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
+pub use contrast::GlyphContrast;
 pub use dilation::GlyphDilation;
 pub use fallback::{
     CssFetch, FallbackEngine, FallbackResolver, FetchFailure, FetchPlan, FontFetch, FontSlice,

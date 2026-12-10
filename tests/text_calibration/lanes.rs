@@ -3,7 +3,7 @@
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
-use lumina::text::{GlyphDilation, GlyphHinting};
+use lumina::text::{GlyphContrast, GlyphDilation, GlyphHinting};
 use lumina::{TextOverflow, View};
 
 use crate::specimen::{Cell, DrawError, Renderer, Sheet, Specimen};
@@ -48,12 +48,15 @@ pub struct Lane {
     pub target: Target,
     /// Whether the glyphs are drawn heavier than their outlines.
     pub dilation: GlyphDilation,
+    /// Platform contrast and gamma curve applied to monochrome glyph coverage.
+    pub contrast: GlyphContrast,
 }
 
 impl Lane {
     /// Every lane this build can draw: each pipeline on each target with
-    /// its outlines as designed, and again dilated on a platform whose own
-    /// text is (macOS, whose font smoothing a reference is drawn with).
+    /// plain coverage and outlines as designed, plus the platform's own
+    /// adjustment where it has one (macOS dilation, Windows DirectWrite
+    /// contrast).
     pub fn all() -> Vec<Self> {
         let glyphs = [
             Glyphs::Raster,
@@ -61,18 +64,20 @@ impl Lane {
             #[cfg(feature = "text-sdf")]
             Glyphs::Sdf,
         ];
-        let mut dilations = vec![GlyphDilation::Undilated];
-        if GlyphDilation::platform() != GlyphDilation::Undilated {
-            dilations.push(GlyphDilation::platform());
+        let mut profiles = vec![(GlyphDilation::Undilated, GlyphContrast::Unadjusted)];
+        let platform = (GlyphDilation::platform(), GlyphContrast::platform());
+        if platform != profiles[0] {
+            profiles.push(platform);
         }
         let mut lanes = Vec::new();
-        for dilation in dilations {
+        for (dilation, contrast) in profiles {
             for glyphs in glyphs {
                 for target in [Target::Gamma, Target::Linear] {
                     lanes.push(Self {
                         glyphs,
                         target,
                         dilation,
+                        contrast,
                     });
                 }
             }
@@ -186,7 +191,11 @@ impl Renderer for Lane {
             GlyphDilation::Undilated => "",
             GlyphDilation::ByInkAndSize => " dilated",
         };
-        format!("lumina {glyphs}{dilated}, {target} target")
+        let contrast = match self.contrast {
+            GlyphContrast::Unadjusted => "",
+            GlyphContrast::DirectWrite => " DirectWrite",
+        };
+        format!("lumina {glyphs}{dilated}{contrast}, {target} target")
     }
 
     fn draw(&mut self, sheet: &Sheet) -> Result<Vec<Cell>, DrawError> {
@@ -201,6 +210,7 @@ impl Renderer for Lane {
             .format(self.target.format())
             .glyph_hinting(self.hinting())
             .glyph_dilation(self.dilation)
+            .glyph_contrast(self.contrast)
             .with_text();
         let mut ctx = pollster::block_on(HeadlessContext::new(config))
             .map_err(|error| failed("no headless context", error))?;

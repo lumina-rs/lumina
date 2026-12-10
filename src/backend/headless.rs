@@ -122,6 +122,10 @@ pub struct HeadlessConfig {
     /// [`glyph_dilation`](Self::glyph_dilation).
     #[cfg(feature = "text")]
     pub glyph_dilation: crate::text::GlyphDilation,
+    /// Platform contrast curve applied to monochrome glyph coverage. See
+    /// [`glyph_contrast`](Self::glyph_contrast).
+    #[cfg(feature = "text")]
+    pub glyph_contrast: crate::text::GlyphContrast,
     /// Compose into an `Rgba16Float` scene and resolve it (bloom, tone
     /// mapping) on readback for a display of this encoding, the way the
     /// windowed renderer presents.
@@ -160,6 +164,8 @@ impl Default for HeadlessConfig {
             glyph_hinting: crate::text::GlyphHinting::default(),
             #[cfg(feature = "text")]
             glyph_dilation: crate::text::GlyphDilation::default(),
+            #[cfg(feature = "text")]
+            glyph_contrast: crate::text::GlyphContrast::default(),
             #[cfg(feature = "hdr")]
             hdr: None,
             report_dropped: false,
@@ -208,6 +214,9 @@ impl HeadlessConfig {
             headless.glyph_dilation = config
                 .glyph_dilation
                 .unwrap_or_else(crate::text::GlyphDilation::platform);
+            headless.glyph_contrast = config
+                .glyph_contrast
+                .unwrap_or_else(crate::text::GlyphContrast::platform);
         }
         headless
     }
@@ -365,6 +374,14 @@ impl HeadlessConfig {
     #[cfg(feature = "text")]
     pub fn glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
         self.glyph_dilation = dilation;
+        self
+    }
+
+    /// Sets the platform contrast curve applied to monochrome glyph coverage,
+    /// as [`CompositorBuilder::glyph_contrast`] does.
+    #[cfg(feature = "text")]
+    pub fn glyph_contrast(mut self, contrast: crate::text::GlyphContrast) -> Self {
+        self.glyph_contrast = contrast;
         self
     }
 
@@ -646,7 +663,8 @@ impl HeadlessContext {
         {
             builder = builder
                 .glyph_hinting(config.glyph_hinting)
-                .glyph_dilation(config.glyph_dilation);
+                .glyph_dilation(config.glyph_dilation)
+                .glyph_contrast(config.glyph_contrast);
         }
         if let Some((size, max_size)) = config.glyph_atlas {
             builder = builder

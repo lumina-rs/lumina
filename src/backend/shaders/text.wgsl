@@ -12,7 +12,8 @@ struct Uniforms {
     viewport_offset: vec2<f32>,
     // 1 = raw (non-sRGB) target: gamma-encode the output rgb; 0 = sRGB view.
     blend_space: u32,
-    _pad0: u32,
+    // 1 = DirectWrite contrast & gamma-1.8 coverage curve; 0 = unadjusted.
+    glyph_contrast: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -179,7 +180,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let filtered = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
-    let glyph_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, filtered);
+    var glyph_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, filtered);
+    if uniforms.glyph_contrast == 1u {
+        glyph_alpha = direct_write_coverage(glyph_alpha, in.color.rgb);
+    }
 
     // Multiply glyph alpha with text color. On raw targets the color is
     // gamma-encoded so the hardware coverage blend runs on encoded bytes, as

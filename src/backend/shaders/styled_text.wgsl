@@ -15,7 +15,8 @@ struct Uniforms {
     viewport_offset: vec2<f32>,
     // 1 = raw (non-sRGB) target: gamma-encode the output rgb; 0 = sRGB view.
     blend_space: u32,
-    _pad0: u32,
+    // 1 = DirectWrite contrast & gamma-1.8 coverage curve; 0 = unadjusted.
+    glyph_contrast: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -387,10 +388,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let dilated = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds);
         ring = max(dilated, fill_alpha) - fill_alpha;
     }
+    let dw = uniforms.glyph_contrast == 1u;
     let ring_a = in.outline_color.a * ring;
     if in.layer == LAYER_OUTLINE {
-        let matched = gamma_matched_coverage(ring_a, in.outline_color.rgb, in.paper);
-        return vec4<f32>(stroke, select(matched, ring_a, raw));
+        let ring_cov = select(ring, direct_write_coverage(ring, in.outline_color.rgb), dw);
+        let out_a = in.outline_color.a * ring_cov;
+        let matched = gamma_matched_coverage(out_a, in.outline_color.rgb, in.paper);
+        return vec4<f32>(stroke, select(matched, out_a, raw));
     }
 
     // The fill completes the partition its ring began. The ring left
@@ -399,7 +403,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // ring's at stroke, where laying the fill over the ring would halo. The
     // ring leaves at least the fill's share of the pixel, so alpha stays at or
     // under the fill's own.
-    let alpha = in.color.a * fill_alpha / max(1.0 - ring_a, 1e-6);
+    let fill_cov = select(
+        fill_alpha,
+        direct_write_coverage(fill_alpha, in.color.rgb),
+        dw && in.outline_width <= 0.0,
+    );
+    let alpha = in.color.a * fill_cov / max(1.0 - ring_a, 1e-6);
     let matched = gamma_matched_coverage(alpha, in.color.rgb, in.paper);
     let on_paper = !raw && in.outline_width <= 0.0;
     return vec4<f32>(mix(fill, stroke, ring_a), select(alpha, matched, on_paper));

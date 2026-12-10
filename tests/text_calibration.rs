@@ -37,7 +37,8 @@
 //!   sheet as a manifest (`manifest.rs`). Linux has
 //!   `scripts/text_reference_pango.py`, Pango and cairo over FreeType; macOS
 //!   has `scripts/text_reference_coretext.swift`, Core Text and Core
-//!   Graphics.
+//!   Graphics; Windows has `scripts/text_reference_dwrite.ps1`, DirectWrite
+//!   and Direct2D.
 //!
 //! A platform adds its own text by adding a script and a constructor for it
 //! to [`references`]. A reference the machine cannot run is named in the
@@ -84,6 +85,11 @@ fn references() -> Vec<Box<dyn Renderer>> {
     {
         references.push(Box::new(script::Script::core_text("smoothed")));
         references.push(Box::new(script::Script::core_text("unsmoothed")));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        references.push(Box::new(script::Script::direct_write("cleartype")));
+        references.push(Box::new(script::Script::direct_write("grayscale")));
     }
     references
 }

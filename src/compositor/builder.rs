@@ -74,6 +74,8 @@ pub struct CompositorBuilder {
     glyph_hinting: crate::text::GlyphHinting,
     #[cfg(feature = "text")]
     glyph_dilation: crate::text::GlyphDilation,
+    #[cfg(feature = "text")]
+    glyph_contrast: crate::text::GlyphContrast,
     /// The space glyph coverage is blended in.
     #[cfg(feature = "text")]
     text_blend_space: crate::backend::BlendSpace,
@@ -126,6 +128,8 @@ impl CompositorBuilder {
             glyph_hinting: crate::text::GlyphHinting::default(),
             #[cfg(feature = "text")]
             glyph_dilation: crate::text::GlyphDilation::default(),
+            #[cfg(feature = "text")]
+            glyph_contrast: crate::text::GlyphContrast::default(),
             #[cfg(feature = "text")]
             text_blend_space: crate::backend::BlendSpace::Srgb,
             glyph_atlas_size: 1024,
@@ -463,6 +467,16 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the platform contrast curve applied to glyph coverage, as
+    /// [`Compositor::set_glyph_contrast`] does. Default:
+    /// [`GlyphContrast::Unadjusted`](crate::text::GlyphContrast::Unadjusted).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn glyph_contrast(mut self, contrast: crate::text::GlyphContrast) -> Self {
+        self.glyph_contrast = contrast;
+        self
+    }
+
     /// Sets the space glyph coverage is blended in, as
     /// [`Compositor::set_text_blend_space`] does. Default:
     /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb).
@@ -558,6 +572,8 @@ impl CompositorBuilder {
         compositor.set_glyph_hinting(self.glyph_hinting);
         #[cfg(feature = "text")]
         compositor.set_glyph_dilation(self.glyph_dilation);
+        #[cfg(feature = "text")]
+        compositor.set_glyph_contrast(self.glyph_contrast);
         #[cfg(feature = "text")]
         compositor.set_text_blend_space(self.text_blend_space);
 

@@ -15,7 +15,7 @@
 struct Uniforms {
     // [viewport_width, viewport_height, atlas_width, atlas_height]
     viewport_atlas: vec4<f32>,
-    // [sdf_range, blend_space (1.0 = raw target, gamma-encode output), pad, pad]
+    // [sdf_range, blend_space (1.0 = raw target, gamma-encode output), glyph_contrast (1.0 = DirectWrite), pad]
     params: vec4<f32>,
     // [offset_x, offset_y, pad, pad] — render target origin in content space.
     // Zero for the main pass; inside a scroll/filter RTT it maps instance
@@ -442,16 +442,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         );
         return vec4<f32>(shadow, in.shadow_color.a * shadow_alpha);
     }
+    let dw = uniforms.params.z == 1.0;
     if in.layer == LAYER_OUTLINE {
-        let matched = gamma_matched_coverage(ring_alpha, in.outline_color.rgb, in.paper);
-        return vec4<f32>(stroke, select(matched, ring_alpha, raw));
+        let ring_cov = select(ring, direct_write_coverage(ring, in.outline_color.rgb), dw);
+        let out_a = in.outline_color.a * ring_cov;
+        let matched = gamma_matched_coverage(out_a, in.outline_color.rgb, in.paper);
+        return vec4<f32>(stroke, select(matched, out_a, raw));
     }
     // The fill completes the partition its ring began. The ring left what
     // lay beneath at (1 - ring_alpha) under stroke at ring_alpha; this alpha
     // and colour, laid over that, leave the fill's share at fill paint and the
     // ring's at stroke. The ring leaves at least the fill's share of the
     // pixel, so alpha stays at or under the fill's own.
-    let alpha = in.color.a * fill_alpha / max(1.0 - ring_alpha, 1e-6);
+    let fill_cov = select(
+        fill_alpha,
+        direct_write_coverage(fill_alpha, in.color.rgb),
+        dw && in.outline_width <= 0.0,
+    );
+    let alpha = in.color.a * fill_cov / max(1.0 - ring_alpha, 1e-6);
     let matched = gamma_matched_coverage(alpha, in.color.rgb, in.paper);
     let on_paper = !raw && in.outline_width <= 0.0;
     return vec4<f32>(mix(fill, stroke, ring_alpha), select(alpha, matched, on_paper));

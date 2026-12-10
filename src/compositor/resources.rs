@@ -1345,6 +1345,10 @@ pub struct CompositorResources {
     #[cfg(feature = "text")]
     pub text_renderer: Option<TextRenderer>,
 
+    /// Platform glyph contrast curve applied by the monochrome glyph shaders.
+    #[cfg(feature = "text")]
+    pub glyph_contrast: crate::text::GlyphContrast,
+
     /// Glyph atlas for texture caching (high-level text API)
     #[cfg(feature = "text")]
     pub glyph_atlas: Option<GlyphAtlas>,

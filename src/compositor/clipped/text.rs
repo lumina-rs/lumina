@@ -864,8 +864,9 @@ fn draw_glyph_run(
                 .text_instance_buffer
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms =
-                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniforms = TextUniforms::new(viewport, viewport_offset)
+                .with_blend_space(blend_space)
+                .with_glyph_contrast(resources.glyph_contrast);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
             let mut pass = glyph_pass(
@@ -929,8 +930,9 @@ fn draw_glyph_run(
                 .styled_text_instance_buffer
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms =
-                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniforms = TextUniforms::new(viewport, viewport_offset)
+                .with_blend_space(blend_space)
+                .with_glyph_contrast(resources.glyph_contrast);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
             let style_bind_group = pipeline.create_style_bind_group(
@@ -976,6 +978,7 @@ fn draw_glyph_run(
                 4.0, // SDF range - should match generator config
             )
             .with_blend_space(blend_space)
+            .with_glyph_contrast(resources.glyph_contrast)
             .with_viewport_offset(viewport_offset);
             let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());

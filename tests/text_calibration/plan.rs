@@ -142,12 +142,11 @@ impl Plan {
 
 /// Whether `file` holds one face. A collection is not loaded from a file
 /// the same way by every renderer here.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn single_face(file: &std::path::Path) -> bool {
-    matches!(
-        file.extension().and_then(|extension| extension.to_str()),
-        Some("ttf" | "otf")
-    )
+    file.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
 }
 
 /// The regular sans face fontconfig resolves for the desktop: the font
@@ -175,19 +174,18 @@ fn desktop_face() -> Option<Face> {
     })
 }
 
-/// The system font, from the file Core Text names for it. It is a variable
-/// font, drawn by every renderer at its default instance ([`Face::instance`]):
-/// one optical size at every size drawn here, where the system's own
-/// interface text takes an optical size from its font size. `None` when Core
-/// Text cannot be asked or names a collection.
-#[cfg(target_os = "macos")]
+/// The system interface font, from the file the platform's text stack names
+/// for it. On macOS it is a variable font pinned to its default instance; on
+/// Windows it is the static message font (Segoe UI). `None` when the script
+/// cannot be run or names a collection.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn desktop_face() -> Option<Face> {
     crate::script::system_face().filter(|face| single_face(&face.file))
 }
 
 /// No desktop face is measured on other platforms yet: a platform adds its
 /// own with its reference.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn desktop_face() -> Option<Face> {
     None
 }

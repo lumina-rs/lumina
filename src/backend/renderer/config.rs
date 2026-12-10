@@ -215,6 +215,12 @@ pub struct RendererConfig {
     /// font smoothing.
     #[cfg(feature = "text")]
     pub glyph_dilation: Option<crate::text::GlyphDilation>,
+    /// Platform contrast curve applied to monochrome glyph coverage; `None` is
+    /// [`GlyphContrast::platform`](crate::text::GlyphContrast::platform), what
+    /// the platform's own text does: on Windows, DirectWrite's grayscale
+    /// contrast boost and gamma-1.8 curve.
+    #[cfg(feature = "text")]
+    pub glyph_contrast: Option<crate::text::GlyphContrast>,
 }
 
 impl RendererConfig {
@@ -271,6 +277,15 @@ impl RendererConfig {
     #[must_use]
     pub fn with_glyph_dilation(mut self, dilation: crate::text::GlyphDilation) -> Self {
         self.glyph_dilation = Some(dilation);
+        self
+    }
+
+    /// Sets the platform contrast curve applied to monochrome glyph coverage
+    /// (see [`RendererConfig::glyph_contrast`]).
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_contrast(mut self, contrast: crate::text::GlyphContrast) -> Self {
+        self.glyph_contrast = Some(contrast);
         self
     }
 

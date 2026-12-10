@@ -244,6 +244,50 @@ fn names_macos(platform: &str, user_agent: &str, touch_points: i32) -> bool {
     mac && touch_points <= 1
 }
 
+/// Whether the host is Windows, whose text carries DirectWrite's grayscale
+/// contrast enhancement and gamma-1.8 alpha correction in its applications
+/// and browsers alike.
+///
+/// Native builds resolve this at compile time. Web builds resolve it at
+/// runtime from the browser, as [`host_is_macos`] does.
+pub fn host_is_windows() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static DETECTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        }
+        DETECTED.with(|cache| {
+            if let Some(known) = cache.get() {
+                return known;
+            }
+            let windows = web_sys::window().is_some_and(|window| {
+                let navigator = window.navigator();
+                names_windows(
+                    &navigator.platform().unwrap_or_default(),
+                    &navigator.user_agent().unwrap_or_default(),
+                )
+            });
+            cache.set(Some(windows));
+            windows
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "windows")
+    }
+}
+
+/// Whether a browser's `navigator.platform` or user agent names Windows
+/// (`Win32`/`Win64`, or `Windows` in the agent when `platform` is stubbed).
+#[cfg(any(target_arch = "wasm32", test))]
+fn names_windows(platform: &str, user_agent: &str) -> bool {
+    if platform.is_empty() {
+        user_agent.contains("Windows")
+    } else {
+        platform.starts_with("Win")
+    }
+}
+
 /// Overrides [`mac_keyboard_conventions`] for the current thread.
 ///
 /// `Some(value)` forces the answer; `None` restores platform detection.
@@ -315,14 +359,32 @@ pub fn set_password_echo(forced: Option<Option<std::time::Duration>>) {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod host_tests {
-    use super::{host_is_macos, names_macos};
+    use super::{host_is_macos, host_is_windows, names_macos, names_windows};
 
     const MAC_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
     const IPHONE_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)";
+    const WIN_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
     #[test]
     fn a_native_build_knows_its_host_when_it_is_compiled() {
         assert_eq!(host_is_macos(), cfg!(target_os = "macos"));
+        assert_eq!(host_is_windows(), cfg!(target_os = "windows"));
+    }
+
+    #[test]
+    fn a_browser_on_windows_names_windows() {
+        assert!(names_windows("Win32", WIN_AGENT));
+        assert!(names_windows("Win64", WIN_AGENT));
+        assert!(
+            names_windows("", WIN_AGENT),
+            "the agent stands in for a stubbed platform"
+        );
+        assert!(!names_windows("MacIntel", MAC_AGENT));
+        assert!(!names_windows(
+            "Linux x86_64",
+            "Mozilla/5.0 (X11; Linux x86_64)"
+        ));
+        assert!(!names_windows("", ""));
     }
 
     #[test]

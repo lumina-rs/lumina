@@ -158,7 +158,8 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
             .with_blend_space(crate::backend::BlendSpace::of_format(
                 resources.sdf_pipeline.surface_format(),
-            ));
+            ))
+            .with_glyph_contrast(resources.glyph_contrast);
     let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
     let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
@@ -288,7 +289,8 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
     )
     .with_blend_space(crate::backend::BlendSpace::of_format(
         resources.sdf_pipeline.surface_format(),
-    ));
+    ))
+    .with_glyph_contrast(resources.glyph_contrast);
     let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
     let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
     let style_bind_group = sdf_text_pipeline.create_style_bind_group(
@@ -357,7 +359,8 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
             .with_blend_space(crate::backend::BlendSpace::of_format(
                 resources.sdf_pipeline.surface_format(),
-            ));
+            ))
+            .with_glyph_contrast(resources.glyph_contrast);
     let text_uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
 
     let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());

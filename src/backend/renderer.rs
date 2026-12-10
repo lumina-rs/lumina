@@ -653,6 +653,11 @@ impl<'window> Renderer<'window> {
                     config
                         .glyph_dilation
                         .unwrap_or_else(crate::text::GlyphDilation::platform),
+                )
+                .glyph_contrast(
+                    config
+                        .glyph_contrast
+                        .unwrap_or_else(crate::text::GlyphContrast::platform),
                 );
         }
 

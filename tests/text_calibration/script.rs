@@ -24,11 +24,30 @@ const SWIFT: &str = "swift";
 #[cfg(target_os = "macos")]
 const CORE_TEXT: &str = "scripts/text_reference_coretext.swift";
 
+/// PowerShell, which ships with Windows and compiles the inline DirectWrite
+/// helper without linking anything into lumina.
+#[cfg(target_os = "windows")]
+const POWERSHELL: &str = "powershell.exe";
+
+#[cfg(target_os = "windows")]
+const POWERSHELL_PREFIX: [&str; 5] = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+];
+
+#[cfg(target_os = "windows")]
+const DIRECT_WRITE: &str = "scripts/text_reference_dwrite.ps1";
+
 /// One script, with the arguments that pick how it draws.
 pub struct Script {
     /// What the report calls it until it has said what it is.
     title: String,
     program: &'static str,
+    /// Arguments passed before the script path.
+    prefix_args: &'static [&'static str],
     /// Relative to the repository.
     script: &'static str,
     args: Vec<&'static str>,
@@ -45,6 +64,7 @@ impl Script {
         Self {
             title: format!("Pango + cairo, {antialias}"),
             program: "python3",
+            prefix_args: &[],
             script: "scripts/text_reference_pango.py",
             args: vec![antialias],
             described: None,
@@ -60,20 +80,45 @@ impl Script {
         Self {
             title: format!("Core Text, {smoothing}"),
             program: SWIFT,
+            prefix_args: &[],
             script: CORE_TEXT,
             args: vec![smoothing],
             described: None,
         }
     }
+
+    /// DirectWrite and Direct2D, as native Windows applications draw text,
+    /// with `antialias` (`cleartype` or `grayscale`) stated: opaque surfaces
+    /// default to ClearType while transparent layers and grayscale-only
+    /// renderers use grayscale.
+    #[cfg(target_os = "windows")]
+    pub fn direct_write(antialias: &'static str) -> Self {
+        Self {
+            title: format!("DirectWrite, {antialias}"),
+            program: POWERSHELL,
+            prefix_args: &POWERSHELL_PREFIX,
+            script: DIRECT_WRITE,
+            args: vec![antialias],
+            described: None,
+        }
+    }
 }
 
-/// The face a Mac draws its own interface in, as the Core Text script
-/// answers `desktop-face`: the system font's family and file, and its
-/// default instance. `None` when the script cannot be run or names no face.
-#[cfg(target_os = "macos")]
+/// The face the platform draws its own interface in, as its reference script
+/// answers `desktop-face`: family on line 1, file on line 2, and any pinned
+/// variation axes on the lines that follow. `None` when the script cannot be
+/// run or names no face.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn system_face() -> Option<crate::specimen::Face> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORE_TEXT);
-    let output = Command::new(SWIFT)
+    #[cfg(target_os = "macos")]
+    let (program, prefix_args, script_rel): (&str, &[&str], &str) = (SWIFT, &[], CORE_TEXT);
+    #[cfg(target_os = "windows")]
+    let (program, prefix_args, script_rel): (&str, &[&str], &str) =
+        (POWERSHELL, &POWERSHELL_PREFIX, DIRECT_WRITE);
+
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(script_rel);
+    let output = Command::new(program)
+        .args(prefix_args)
         .arg(script)
         .arg("desktop-face")
         .output()
@@ -116,6 +161,7 @@ impl Renderer for Script {
 
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(self.script);
         let output = Command::new(self.program)
+            .args(self.prefix_args)
             .arg(&script)
             .arg(&manifest_path)
             .arg(&pixels_path)

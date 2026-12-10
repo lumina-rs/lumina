@@ -654,6 +654,8 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 text_renderer,
                 #[cfg(feature = "text")]
+                glyph_contrast: crate::text::GlyphContrast::default(),
+                #[cfg(feature = "text")]
                 glyph_atlas,
                 #[cfg(feature = "text")]
                 color_glyph_atlas,
@@ -855,6 +857,8 @@ impl Compositor {
                 // High-level text API not enabled via prewarm_pipelines
                 #[cfg(feature = "text")]
                 text_renderer: None,
+                #[cfg(feature = "text")]
+                glyph_contrast: self.state.glyph_contrast,
                 #[cfg(feature = "text")]
                 glyph_atlas: None,
                 #[cfg(feature = "text")]
@@ -1201,6 +1205,8 @@ impl Compositor {
             #[cfg(feature = "text")]
             text_renderer: None,
             #[cfg(feature = "text")]
+            glyph_contrast: crate::text::GlyphContrast::default(),
+            #[cfg(feature = "text")]
             glyph_atlas: None,
             #[cfg(feature = "text")]
             color_glyph_atlas: None,
@@ -1389,6 +1395,26 @@ impl Compositor {
         {
             text_renderer.set_glyph_dilation(dilation);
         }
+    }
+
+    /// Sets the platform contrast curve applied to monochrome glyph coverage
+    /// (see [`GlyphContrast`](crate::text::GlyphContrast)). Takes effect on
+    /// the next frame.
+    #[cfg(feature = "text")]
+    pub fn set_glyph_contrast(&mut self, contrast: crate::text::GlyphContrast) {
+        self.state.glyph_contrast = contrast;
+        self.state.blur_cache.clear();
+        self.state.scene_damage.request_full_redraw();
+        if let Some(ref mut resources) = self.resources {
+            resources.glyph_contrast = contrast;
+        }
+    }
+
+    /// The platform contrast curve applied to monochrome glyph coverage (see
+    /// [`set_glyph_contrast`](Self::set_glyph_contrast)).
+    #[cfg(feature = "text")]
+    pub fn glyph_contrast(&self) -> crate::text::GlyphContrast {
+        self.state.glyph_contrast
     }
 
     /// Sets the space glyph coverage is blended in on a target that blends

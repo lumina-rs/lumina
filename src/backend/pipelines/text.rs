@@ -31,8 +31,10 @@ pub struct TextUniforms {
     /// 1 = raw (non-sRGB) target: the shader gamma-encodes output rgb;
     /// 0 = sRGB view (default). Derived from `BlendSpace::of_format`.
     pub blend_space: u32,
+    /// 1 = DirectWrite contrast & gamma-1.8 coverage curve; 0 = unadjusted.
+    pub glyph_contrast: u32,
     /// Padding to a 16-byte multiple for WebGPU uniform alignment.
-    pub _pad: [u32; 3],
+    pub _pad: [u32; 2],
 }
 
 impl TextUniforms {
@@ -44,7 +46,8 @@ impl TextUniforms {
             viewport_size,
             viewport_offset,
             blend_space: 0,
-            _pad: [0; 3],
+            glyph_contrast: 0,
+            _pad: [0; 2],
         }
     }
 
@@ -61,6 +64,14 @@ impl TextUniforms {
         self.blend_space = u32::from(!space.is_linear());
         self
     }
+
+    /// Tags the pass with the platform glyph contrast curve.
+    #[cfg(feature = "text")]
+    #[must_use]
+    pub fn with_glyph_contrast(mut self, contrast: crate::text::GlyphContrast) -> Self {
+        self.glyph_contrast = contrast.shader_flag();
+        self
+    }
 }
 
 impl Default for TextUniforms {
@@ -69,7 +80,8 @@ impl Default for TextUniforms {
             viewport_size: [800.0, 600.0],
             viewport_offset: [0.0, 0.0],
             blend_space: 0,
-            _pad: [0; 3],
+            glyph_contrast: 0,
+            _pad: [0; 2],
         }
     }
 }
