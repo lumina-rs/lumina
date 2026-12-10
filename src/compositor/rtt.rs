@@ -155,6 +155,7 @@ impl Compositor {
                     font_style: p.font_style,
                     font_features: p.font_features.clone(),
                     text_scale: p.text_scale,
+                    rotation: p.rotation,
                     overflow: p.overflow,
                     scroll_container_key: None,
                     // Whole subtree renders into one RTT here; nested filter
@@ -448,10 +449,12 @@ impl Compositor {
                 &resolved,
             );
 
-            // Apply subtree scale to glyph quads
+            // Apply subtree scale and planar rotation to glyph quads
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
+            let has_rot = text.rotation.abs() > 1e-6;
             let origin = text.position;
+            let rot_pivot = [origin[0] * scale, origin[1] * scale];
             let default_paper = text.blend_paper(text_blend);
             // Set z_index on instances (normalized to [0,1] range to avoid GPU clipping)
             text_instances.extend(prepared.mask.into_iter().map(|mut i| {
@@ -459,6 +462,13 @@ impl Compositor {
                     i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
+                if has_rot {
+                    crate::compositor::render::text::rotate_plain_glyph(
+                        &mut i,
+                        text.rotation,
+                        rot_pivot,
+                    );
+                }
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
                 i.paper = if per_glyph_assumed_paper {
                     let assumed = crate::math::text_blend::assumed_paper([
@@ -480,6 +490,13 @@ impl Compositor {
                     i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
+                if has_rot {
+                    crate::compositor::render::text::rotate_plain_glyph(
+                        &mut i,
+                        text.rotation,
+                        rot_pivot,
+                    );
+                }
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
                 i
             }));
@@ -546,7 +563,9 @@ impl Compositor {
 
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;
+            let has_rot = text.rotation.abs() > 1e-6;
             let origin = text.position;
+            let rot_pivot = [origin[0] * scale, origin[1] * scale];
             let enlarged = if has_ts { ts } else { 1.0 } * scale;
             let style_rows = self.resources.as_mut().map_or_else(
                 || vec![0],
@@ -567,6 +586,13 @@ impl Compositor {
                     i = crate::compositor::render::text::scale_styled_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
+                if has_rot {
+                    crate::compositor::render::text::rotate_styled_glyph(
+                        &mut i,
+                        text.rotation,
+                        rot_pivot,
+                    );
+                }
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
                 i.style = style_rows
                     .get(i.style as usize)
@@ -579,6 +605,13 @@ impl Compositor {
                     i = crate::compositor::render::text::scale_plain_glyph(&i, ts, origin);
                 }
                 i = i.scaled(scale);
+                if has_rot {
+                    crate::compositor::render::text::rotate_plain_glyph(
+                        &mut i,
+                        text.rotation,
+                        rot_pivot,
+                    );
+                }
                 i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
                 i
             }));

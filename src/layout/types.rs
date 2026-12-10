@@ -821,6 +821,9 @@ pub struct PositionedText {
     ///
     /// Default is `1.0` (no scaling).
     pub text_scale: f32,
+    /// Planar 2D clockwise rotation in radians about `[x, y]`, accumulated from
+    /// this view and any rotated ancestors. Default is `0.0`.
+    pub rotation: f32,
     /// Key of the scroll container this text belongs to, if any.
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
@@ -1340,6 +1343,7 @@ mod tests {
             font_features: None,
             render_layer: Default::default(),
             text_scale: 1.0,
+            rotation: 0.0,
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,
@@ -1382,6 +1386,9 @@ pub struct TraversalPosition {
     pub parent_z: f32,
     /// Accumulated scale factor from `subtree_scale` cascade.
     pub accumulated_scale: f32,
+    /// Accumulated planar 2D rotation in radians (clockwise in y-down screen
+    /// space) cascaded from rotated ancestors.
+    pub accumulated_rotation: f32,
     /// Perspective camera inherited from the nearest ancestor with
     /// [`Style::perspective`](crate::Style::perspective), resolved against
     /// that ancestor's painted rect.

@@ -92,6 +92,42 @@ pub(crate) fn scale_styled_glyph(
     }
 }
 
+/// Rotates a plain glyph instance rigidly by `rotation` radians (clockwise in
+/// y-down pixel space) about the shared pixel-space `pivot`.
+///
+/// The text vertex shaders evaluate `inst_position + rot * (corner * size - origin) + origin`,
+/// so setting `origin = pivot - inst_position` turns every glyph vertex rigidly
+/// about `pivot` without re-shaping or invalidating the text instance cache.
+#[inline]
+pub(crate) fn rotate_plain_glyph(inst: &mut TextInstance, rotation: f32, pivot: [f32; 2]) {
+    inst.transform[1] += rotation;
+    inst.origin[0] = pivot[0] - inst.position[0];
+    inst.origin[1] = pivot[1] - inst.position[1];
+}
+
+/// Rotates a styled glyph instance rigidly by `rotation` radians about `pivot`,
+/// mirroring [`rotate_plain_glyph`].
+#[inline]
+pub(crate) fn rotate_styled_glyph(inst: &mut StyledTextInstance, rotation: f32, pivot: [f32; 2]) {
+    inst.transform[1] += rotation;
+    inst.origin[0] = pivot[0] - inst.position[0];
+    inst.origin[1] = pivot[1] - inst.position[1];
+}
+
+/// Rotates an SDF glyph instance rigidly by `rotation` radians about `pivot`,
+/// leaving `origin[2]` (`screen_px_range`) untouched.
+#[cfg(feature = "text-sdf")]
+#[inline]
+pub(crate) fn rotate_sdf_glyph(
+    inst: &mut crate::backend::buffers::SdfTextInstance,
+    rotation: f32,
+    pivot: [f32; 2],
+) {
+    inst.transform[1] += rotation;
+    inst.origin[0] = pivot[0] - inst.position[0];
+    inst.origin[1] = pivot[1] - inst.position[1];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +243,21 @@ mod tests {
         assert!((result.size[1] - 32.0).abs() < 0.001);
         assert_eq!([result.origin[0], result.origin[1]], [6.0, 10.0]);
         assert_eq!(result.style, 9, "its appearance is its row's");
+    }
+
+    #[test]
+    fn rotate_plain_glyph_pivots_about_shared_origin() {
+        let mut inst = TextInstance::new(
+            [140.0, 210.0],
+            [10.0, 14.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        let angle = std::f32::consts::FRAC_PI_2;
+        rotate_plain_glyph(&mut inst, angle, [100.0, 200.0]);
+        assert!((inst.transform[1] - angle).abs() < 1e-6);
+        // Shader evaluates: position + rot * (corner*size - origin) + origin.
+        // For corner (0, 0): position + rot * (-origin) + origin = pivot + rot * (position - pivot).
+        assert_eq!([inst.origin[0], inst.origin[1]], [-40.0, -10.0]);
     }
 }

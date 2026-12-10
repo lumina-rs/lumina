@@ -321,7 +321,10 @@ fn walk(
     out: &mut Regions,
 ) {
     let Some(Placement {
-        bounds, children, ..
+        bounds,
+        rotation,
+        children,
+        ..
     }) = place(
         tree,
         view,
@@ -354,7 +357,7 @@ fn walk(
         inherited.carrier
     };
 
-    let painted = painted_aabb(&view.style, bounds);
+    let painted = painted_aabb(bounds, rotation);
     let visible = inherited.clip.visible(painted);
 
     let rect = space.to_window(tree, painted);

@@ -241,6 +241,7 @@ mod tests {
                 font_style: None,
                 font_features: None,
                 text_scale: 1.0,
+                rotation: 0.0,
                 overflow: crate::api::TextOverflow::Clip,
                 scroll_container_key: None,
                 filter_layer: None,

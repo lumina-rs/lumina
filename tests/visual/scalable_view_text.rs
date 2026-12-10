@@ -50,6 +50,7 @@ fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> Positione
         font_features: None,
         render_layer: Default::default(),
         text_scale: 1.0,
+        rotation: 0.0,
         scroll_container_key: scroll_key,
         filter_layer: None,
         isolated_layer: None,

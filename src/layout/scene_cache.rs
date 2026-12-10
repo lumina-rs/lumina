@@ -130,6 +130,7 @@ pub(super) fn hash_traversal_context(
     current_alpha_mask: Option<&AlphaMaskRegion>,
     current_filter: Option<&FilterRegion>,
     accumulated_scale: f32,
+    accumulated_rotation: f32,
     accumulated_opacity: f32,
     camera: Option<crate::api::PerspectiveCamera>,
     scroll_content: super::types::ScrollContent,
@@ -183,6 +184,7 @@ pub(super) fn hash_traversal_context(
     }
 
     accumulated_scale.to_bits().hash(&mut hasher);
+    accumulated_rotation.to_bits().hash(&mut hasher);
 
     // Inherited perspective camera: cached quads bake the camera they were
     // emitted under (distance + world-space vanishing point). An ancestor
@@ -691,13 +693,15 @@ mod tests {
         use crate::api::PerspectiveCamera;
         use crate::layout::types::ScrollContent::Layered;
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, None);
+        let none =
+            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, None);
         let cam_a = hash_traversal_context(
             None,
             &[],
             None,
             None,
             1.0,
+            0.0,
             1.0,
             Some(PerspectiveCamera {
                 distance: 800.0,
@@ -712,6 +716,7 @@ mod tests {
             None,
             None,
             1.0,
+            0.0,
             1.0,
             Some(PerspectiveCamera {
                 distance: 800.0,
@@ -734,13 +739,15 @@ mod tests {
         let region_a = FilterRegion::new(Filter::Blur(2.0).into(), [0.0, 0.0, 10.0, 10.0]);
         let region_b = FilterRegion::new(Filter::Blur(4.0).into(), [0.0, 0.0, 10.0, 10.0]);
 
-        let none = hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, None);
+        let none =
+            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, None);
         let with_a = hash_traversal_context(
             None,
             &[],
             None,
             Some(&region_a),
             1.0,
+            0.0,
             1.0,
             None,
             Layered,
@@ -752,6 +759,7 @@ mod tests {
             None,
             Some(&region_b),
             1.0,
+            0.0,
             1.0,
             None,
             Layered,
@@ -771,6 +779,7 @@ mod tests {
                 None,
                 Some(&region_a),
                 1.0,
+                0.0,
                 1.0,
                 None,
                 Layered,
@@ -793,6 +802,7 @@ mod tests {
             None,
             None,
             1.0,
+            0.0,
             1.0,
             None,
             ScrollContent::Layered,
@@ -804,6 +814,7 @@ mod tests {
             None,
             None,
             1.0,
+            0.0,
             1.0,
             None,
             ScrollContent::Inline,
@@ -817,11 +828,24 @@ mod tests {
     fn context_hash_tracks_inherited_paper() {
         use crate::layout::types::ScrollContent::Layered;
 
-        let on =
-            |paper| hash_traversal_context(None, &[], None, None, 1.0, 1.0, None, Layered, paper);
+        let on = |paper| {
+            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, paper)
+        };
         assert_ne!(on(None), on(Some([1.0; 3])));
         assert_ne!(on(Some([1.0; 3])), on(Some([0.0, 0.0, 0.5])));
         assert_eq!(on(Some([0.2; 3])), on(Some([0.2; 3])));
+    }
+
+    /// A keyed subtree under a rotated ancestor bakes in that rotation.
+    #[test]
+    fn context_hash_tracks_inherited_rotation() {
+        use crate::layout::types::ScrollContent::Layered;
+
+        let at =
+            |rot| hash_traversal_context(None, &[], None, None, 1.0, rot, 1.0, None, Layered, None);
+        assert_ne!(at(0.0), at(0.5));
+        assert_ne!(at(0.5), at(1.0));
+        assert_eq!(at(0.5), at(0.5));
     }
 
     // =========================================================================

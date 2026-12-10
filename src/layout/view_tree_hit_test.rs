@@ -26,10 +26,9 @@ use super::view_tree::ViewTree;
 /// Per-view paint transforms are honored the way the render walks apply
 /// them: `subtree_scale`, per-node [`NodeTransform`](super::types::NodeTransform)s,
 /// scroll offsets, [`Style::translation`], and planar [`Style::rotation`]
-/// (about [`Style::transform_origin`]). Translation cascades to children;
-/// rotation is per-quad, so a rotated view's children are tested at their
-/// unrotated layout positions, which is where they paint. 3D rotation and
-/// perspective stay paint-only and fall back to the flat layout rect.
+/// (about [`Style::transform_origin`]). Translation and planar 2D rotation
+/// cascade to children; 3D rotation and perspective stay paint-only and fall
+/// back to the flat layout rect.
 pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let (test_x, test_y) = window_to_tree(tree, x, y)?;
 
@@ -79,20 +78,23 @@ fn node_at_recursive(
     // should stop responding is an out-of-tree exit ghost, which `node_at`
     // never visits.
     let Placement {
-        bounds, children, ..
+        bounds,
+        rotation,
+        children,
+        ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
 
-    // A planar rotation turns only this view's own quad; children paint
-    // unrotated at their layout positions. Test the view against the point
-    // mapped back into its unrotated frame, and keep the raw point for the
-    // children (`bounds` is already their axis-aligned box).
-    let inside_bounds = match planar_rotation(&view.style) {
-        Some(angle) => {
-            let (ox, oy) = rotation_origin(&view.style, &bounds);
-            let (lx, ly) = rotate_about(target_x, target_y, ox, oy, -angle);
-            bounds.contains(lx, ly)
-        }
-        None => bounds.contains(target_x, target_y),
+    // Test against the view's box counter-rotated by its accumulated planar
+    // rotation about its painted center (`bounds` is centered on that pivot).
+    let inside_bounds = if rotation != 0.0 {
+        let (ox, oy) = (
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        );
+        let (lx, ly) = rotate_about(target_x, target_y, ox, oy, -rotation);
+        bounds.contains(lx, ly)
+    } else {
+        bounds.contains(target_x, target_y)
     };
 
     // A clipping view — Overflow::Hidden/Scroll, or the root under the
@@ -100,11 +102,9 @@ fn node_at_recursive(
     // every descendant alike. Any other view may be overflowed by its
     // children (absolute positions, a `subtree_scale`d canvas larger than
     // the box it scales from), so a point outside a non-clipping view still
-    // has to be tested against them. The subtree paints inside the union of
-    // the rotated quad and the unrotated box (where children live), so the
-    // exit needs the point outside both; without rotation the tests coincide.
+    // has to be tested against them.
     let clips = is_root || view.style.overflow.clips();
-    if clips && !inside_bounds && !bounds.contains(target_x, target_y) {
+    if clips && !inside_bounds {
         return None;
     }
 
@@ -241,9 +241,12 @@ pub(crate) fn rendered_placement(
     frame: PaintFrame,
 ) -> Option<(Rect, PaintFrame)> {
     let Placement {
-        bounds, children, ..
+        bounds,
+        rotation,
+        children,
+        ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
-    Some((painted_aabb(&view.style, bounds), children))
+    Some((painted_aabb(bounds, rotation), children))
 }
 
 fn get_rendered_bounds_recursive(
@@ -253,10 +256,13 @@ fn get_rendered_bounds_recursive(
     target_id: ViewId,
 ) -> Option<Rect> {
     let Placement {
-        bounds, children, ..
+        bounds,
+        rotation,
+        children,
+        ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
     if view.id() == target_id {
-        return Some(painted_aabb(&view.style, bounds));
+        return Some(painted_aabb(bounds, rotation));
     }
     view.children
         .iter()
@@ -267,33 +273,41 @@ fn get_rendered_bounds_recursive(
 // Placement
 // ==========================================================================
 
-/// The painted coordinate frame a view's children are placed in: the origin
-/// their layout locations are measured from, and the scale everything in
-/// the frame is painted at.
+/// The painted coordinate frame a view's children are placed in: the painted
+/// world-space position of local `(0, 0)`, the uniform scale, and the
+/// clockwise planar rotation (radians) accumulated from rotated ancestors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PaintFrame {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) scale: f32,
+    pub(super) rotation: f32,
 }
 
 impl PaintFrame {
-    /// The root's frame: tree-local space, unscaled.
+    /// The root's frame: tree-local space, unscaled, unrotated.
     pub(crate) const ROOT: Self = Self {
         x: 0.0,
         y: 0.0,
         scale: 1.0,
+        rotation: 0.0,
     };
 }
 
-/// Where a view is painted, before rotation, and the frame its children are
-/// placed in.
+/// Where a view is painted, and the frame its children are placed in.
 pub(super) struct Placement {
-    /// The view's painted box, unrotated.
+    /// The view's painted box before spinning by `rotation` about its center.
+    /// When `rotation == 0.0`, this is the axis-aligned painted rect directly;
+    /// when `rotation != 0.0`, rotating `bounds` by `rotation` about its own
+    /// center gives the exact painted quad corners (accounting for any ancestor
+    /// rotations and non-center `transform_origin`).
     pub(super) bounds: Rect,
     /// The scale the view itself is painted at: its parent's, times its
     /// `NodeTransform` scale.
     pub(super) scale: f32,
+    /// Accumulated planar 2D rotation in radians (clockwise in y-down screen
+    /// space) from rotated ancestors plus this view's own planar rotation.
+    pub(super) rotation: f32,
     /// The frame for its children.
     pub(super) children: PaintFrame,
 }
@@ -311,10 +325,11 @@ pub(super) enum ScrollPose {
 /// Places `view`, painted with `style`, in its parent's painted frame,
 /// folding in exactly what the render walks fold: the layout location, the
 /// per-node [`NodeTransform`](super::types::NodeTransform) offset and scale,
-/// [`Style::translation`], then, for the children, `subtree_scale` and the
-/// scroll offset. Hit testing, [`get_rendered_bounds`] and the painted-region
-/// walk all place views through here, so where a view is hit, where it is
-/// reported to be, and where it is sampled as painted cannot disagree.
+/// [`Style::translation`], planar [`Style::rotation`], then, for the children,
+/// `subtree_scale` and the scroll offset. Hit testing, [`get_rendered_bounds`]
+/// and the painted-region walk all place views through here, so where a view
+/// is hit, where it is reported to be, and where it is sampled as painted
+/// cannot disagree.
 ///
 /// `None` when the view has no layout node yet.
 pub(super) fn place(
@@ -327,51 +342,85 @@ pub(super) fn place(
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
 
-    let x = parent.x + layout.location.x * parent.scale;
-    let y = parent.y + layout.location.y * parent.scale;
-
-    let (x, y, scale) = match tree.get_node_transform(view.id()) {
-        Some(nt) => (
-            x + nt.offset.0 * parent.scale,
-            y + nt.offset.1 * parent.scale,
-            parent.scale * nt.scale,
-        ),
-        None => (x, y, parent.scale),
+    let (nt_ox, nt_oy, scale) = match tree.get_node_transform(view.id()) {
+        Some(nt) => (nt.offset.0, nt.offset.1, parent.scale * nt.scale),
+        None => (0.0, 0.0, parent.scale),
     };
 
-    // Post-layout translation moves the painted rect and, like the render
-    // walks, carries into the children's origin.
-    let (x, y) = translated(style, x, y, scale);
-    let bounds = Rect::new(x, y, layout.size.width * scale, layout.size.height * scale);
+    let local_dx = (layout.location.x + nt_ox) * parent.scale + style.translation[0] * scale;
+    let local_dy = (layout.location.y + nt_oy) * parent.scale + style.translation[1] * scale;
+    let (rx, ry) = rotate_vec(local_dx, local_dy, parent.rotation);
+    let x = parent.x + rx;
+    let y = parent.y + ry;
+    let w = layout.size.width * scale;
+    let h = layout.size.height * scale;
+
+    let own_rot = planar_rotation(style).unwrap_or(0.0);
+    let total_rot = parent.rotation + own_rot;
+
+    // World-space position of this view's local (0, 0) after its own planar
+    // rotation about `transform_origin`.
+    let (frame_x, frame_y) = if own_rot != 0.0 {
+        let ox = w * style.transform_origin[0];
+        let oy = h * style.transform_origin[1];
+        let (pdx, pdy) = rotate_vec(ox, oy, parent.rotation);
+        let (odx, ody) = rotate_vec(ox, oy, total_rot);
+        (x + pdx - odx, y + pdy - ody)
+    } else {
+        (x, y)
+    };
+
+    // Represent the view's oriented box as an axis-aligned rect centered on
+    // the painted center, plus `total_rot` about that center. When `total_rot`
+    // is zero this collapses to `Rect::new(x, y, w, h)` directly.
+    let bounds = if total_rot != 0.0 {
+        let (hdx, hdy) = rotate_vec(w * 0.5, h * 0.5, total_rot);
+        Rect::new(frame_x + hdx - w * 0.5, frame_y + hdy - h * 0.5, w, h)
+    } else {
+        Rect::new(x, y, w, h)
+    };
 
     // subtree_scale applies to children only; scroll offsets are stored in
-    // the parent's local space, so they scale with it.
+    // the parent's local space, so they scale and rotate with it.
     let offset = match scroll {
         ScrollPose::Current => tree.get_scroll_offset_current(view.id()),
         ScrollPose::Interpolated(alpha) => tree.get_scroll_offset_interpolated(view.id(), alpha),
     };
     let (child_x, child_y) = match offset {
-        Some((scroll_x, scroll_y)) => (x + scroll_x * scale, y + scroll_y * scale),
-        None => (x, y),
+        Some((scroll_x, scroll_y)) => {
+            let (sdx, sdy) = rotate_vec(scroll_x * scale, scroll_y * scale, total_rot);
+            (frame_x + sdx, frame_y + sdy)
+        }
+        None => (frame_x, frame_y),
     };
 
     Some(Placement {
         bounds,
         scale,
+        rotation: total_rot,
         children: PaintFrame {
             x: child_x,
             y: child_y,
             scale: scale * style.subtree_scale,
+            rotation: total_rot,
         },
     })
 }
 
 /// The axis-aligned box a view's own quad is painted in: `bounds`, or the
-/// box around its four corners when it has a planar rotation.
-pub(super) fn painted_aabb(style: &Style, bounds: Rect) -> Rect {
-    match planar_rotation(style) {
-        Some(angle) => rotated_aabb(&bounds, rotation_origin(style, &bounds), angle),
-        None => bounds,
+/// box around its four corners when it has a planar rotation (own or inherited).
+pub(super) fn painted_aabb(bounds: Rect, rotation: f32) -> Rect {
+    if rotation != 0.0 {
+        rotated_aabb(
+            &bounds,
+            (
+                bounds.x + bounds.width * 0.5,
+                bounds.y + bounds.height * 0.5,
+            ),
+            rotation,
+        )
+    } else {
+        bounds
     }
 }
 
@@ -379,30 +428,23 @@ pub(super) fn painted_aabb(style: &Style, bounds: Rect) -> Rect {
 // Paint-transform helpers
 // ==========================================================================
 
-/// The painted origin after `Style::translation`, which is in the view's
-/// local pixels and so scales with the accumulated cascade.
-fn translated(style: &Style, x: f32, y: f32, accumulated_scale: f32) -> (f32, f32) {
-    (
-        x + style.translation[0] * accumulated_scale,
-        y + style.translation[1] * accumulated_scale,
-    )
+/// Rotates a 2D displacement vector `(dx, dy)` clockwise by `angle` radians
+/// (y-down screen coordinates). Returns `(dx, dy)` unchanged when `angle == 0.0`.
+#[inline]
+pub(super) fn rotate_vec(dx: f32, dy: f32, angle: f32) -> (f32, f32) {
+    if angle == 0.0 {
+        return (dx, dy);
+    }
+    let (sin, cos) = angle.sin_cos();
+    (cos * dx - sin * dy, sin * dx + cos * dy)
 }
 
 /// The planar rotation the view's quad is painted with, if any.
 ///
 /// Quad packing lets `rotation_3d` override `rotation`, and 3D rotation is
 /// paint-only, so a view with one keeps its flat layout rect here.
-fn planar_rotation(style: &Style) -> Option<f32> {
+pub(super) fn planar_rotation(style: &Style) -> Option<f32> {
     (style.rotation != 0.0 && style.rotation_3d.is_identity()).then_some(style.rotation)
-}
-
-/// Screen-space pivot of the quad's rotation: `transform_origin` is
-/// normalized over the painted rect.
-fn rotation_origin(style: &Style, bounds: &Rect) -> (f32, f32) {
-    (
-        bounds.x + bounds.width * style.transform_origin[0],
-        bounds.y + bounds.height * style.transform_origin[1],
-    )
 }
 
 /// Rotates a point about a pivot by `angle` radians using the vertex
@@ -1621,10 +1663,10 @@ mod tests {
 
     #[test]
     fn rotated_view_under_clipping_parent_keeps_its_painted_subtree() {
-        // The root clips. The 100×100 child at (100,100) turns 45°; its own
-        // 20×20 child paints unrotated at (100,100). Both must stay hittable
-        // where they paint: the diamond's top vertex lies outside the layout
-        // box, the grandchild lies outside the diamond.
+        // The root clips. The 100×100 child at (100,100) turns 45° clockwise
+        // about its center (150,150); its 20×20 grandchild at local (0,0)
+        // orbits with it onto the diamond's top vertex (150, ~79.3..107.6),
+        // outside the child's unrotated layout box.
         let grandchild = View::new().style(Style::new().absolute().width(20.0).height(20.0));
         let grandchild_id = grandchild.id();
         let child = View::new()
@@ -1651,18 +1693,86 @@ mod tests {
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(400.0, 300.0).unwrap();
 
-        assert_eq!(node_at(&tree, 150.0, 90.0), Some(child_id));
-        assert_eq!(node_at(&tree, 105.0, 105.0), Some(grandchild_id));
-        assert_eq!(node_at(&tree, 130.0, 130.0), Some(child_id));
+        // Top vertex of the diamond holds the rotated grandchild (outside the
+        // child's unrotated layout rect y=100..200).
+        assert_eq!(node_at(&tree, 150.0, 95.0), Some(grandchild_id));
+        // Right vertex of the diamond lies outside the unrotated box and hits child.
+        assert_eq!(node_at(&tree, 210.0, 150.0), Some(child_id));
+        // Interior center hits child.
+        assert_eq!(node_at(&tree, 150.0, 150.0), Some(child_id));
+        // Unrotated top-left corner (105, 105) is now outside the 45° diamond → root.
+        assert_eq!(node_at(&tree, 105.0, 105.0), Some(root_id));
         assert_eq!(node_at(&tree, 90.0, 90.0), Some(root_id));
     }
 
     #[test]
-    fn child_of_rotated_parent_paints_and_hits_at_its_unrotated_position() {
-        // Establishes the render semantics the hit test mirrors: rotation is
-        // per-quad and does not cascade, translation does. The parent turns
-        // 90° about its center and shifts right by 10; its child quad is
-        // emitted at the unrotated layout position plus the parent's shift.
+    fn nested_planar_rotations_compose_for_quads_and_hit_testing() {
+        // Outer turns 30° clockwise about (200, 150); inner at center turns
+        // another 60° clockwise (total 90°). A leaf at inner's local top-left
+        // should inherit the full 90° rotation and hit at its composed position.
+        let leaf = View::new().style(
+            Style::new()
+                .absolute()
+                .left(0.0)
+                .top(0.0)
+                .width(20.0)
+                .height(20.0)
+                .background(crate::api::Color::WHITE),
+        );
+        let leaf_id = leaf.id();
+        let inner = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .left(50.0)
+                    .top(50.0)
+                    .width(100.0)
+                    .height(100.0)
+                    .rotate(60.0_f32.to_radians()),
+            )
+            .child(leaf);
+        let outer = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .left(100.0)
+                    .top(50.0)
+                    .width(200.0)
+                    .height(200.0)
+                    .rotate(30.0_f32.to_radians()),
+            )
+            .child(inner);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(outer);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+
+        let quads: Vec<_> = tree
+            .generate_clipped_quads()
+            .into_iter()
+            .flat_map(|g| g.quads)
+            .collect();
+        let leaf_quad = quads
+            .iter()
+            .find(|q| q.size == [20.0, 20.0])
+            .expect("leaf quad");
+        // Both outer and inner share center (200, 150), so total rotation is 90°
+        // about (200, 150). Leaf local center (-40, -40) from (200, 150) rotates
+        // 90° clockwise to (+40, -40) → world center (240, 110), top-left (230, 100).
+        assert!((leaf_quad.style.rotation - 90.0_f32.to_radians()).abs() < 1e-5);
+        assert!((leaf_quad.position[0] - 230.0).abs() < 1e-3);
+        assert!((leaf_quad.position[1] - 100.0).abs() < 1e-3);
+        assert_eq!(node_at(&tree, 240.0, 110.0), Some(leaf_id));
+    }
+
+    #[test]
+    fn child_of_rotated_parent_paints_and_hits_at_its_rotated_position() {
+        // Planar rotation cascades to children alongside translation: the
+        // parent turns 90° clockwise about its center (160, 150) and shifts
+        // right by 10. A 20×20 child at local (0, 0) (local center (10, 10))
+        // orbits 90° clockwise around (160, 150) to center (200, 110), i.e.
+        // top-left (190, 100), and inherits the 90° rotation.
         let grandchild = View::new().style(
             Style::new()
                 .absolute()
@@ -1684,6 +1794,7 @@ mod tests {
                     .background(crate::api::Color::WHITE),
             )
             .child(grandchild);
+        let child_id = child.id();
         let root = View::new()
             .style(Style::new().width(400.0).height(300.0))
             .child(child);
@@ -1699,8 +1810,9 @@ mod tests {
             .iter()
             .find(|q| q.size == [20.0, 20.0])
             .expect("grandchild quad");
-        assert_eq!(&grandchild_quad.position[..2], &[110.0, 100.0]);
-        assert_eq!(grandchild_quad.style.rotation, 0.0);
+        assert!((grandchild_quad.position[0] - 190.0).abs() < 1e-4);
+        assert!((grandchild_quad.position[1] - 100.0).abs() < 1e-4);
+        assert!((grandchild_quad.style.rotation - 90.0_f32.to_radians()).abs() < 1e-6);
         let parent_quad = quads
             .iter()
             .find(|q| q.size == [100.0, 100.0])
@@ -1708,8 +1820,10 @@ mod tests {
         assert_eq!(&parent_quad.position[..2], &[110.0, 100.0]);
         assert!((parent_quad.style.rotation - 90.0_f32.to_radians()).abs() < 1e-6);
 
-        assert_eq!(node_at(&tree, 112.0, 110.0), Some(grandchild_id));
-        assert_ne!(node_at(&tree, 102.0, 110.0), Some(grandchild_id));
+        // Grandchild hits at its rotated top-right slot (190..210, 100..120),
+        // not its old unrotated top-left slot (110..130, 100..120).
+        assert_eq!(node_at(&tree, 200.0, 110.0), Some(grandchild_id));
+        assert_eq!(node_at(&tree, 115.0, 110.0), Some(child_id));
     }
 
     #[test]

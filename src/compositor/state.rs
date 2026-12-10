@@ -845,6 +845,9 @@ pub struct QueuedText {
     /// text origin after shaping. This keeps the glyph atlas stable during
     /// zoom (text is shaped at the base font_size, then scaled on the GPU).
     pub text_scale: f32,
+    /// Planar 2D clockwise rotation in radians about `position`, accumulated
+    /// from the text view and any rotated ancestors. Default is `0.0`.
+    pub rotation: f32,
     /// Text overflow mode for ellipsizing.
     ///
     /// When set to `Ellipsis` or `MiddleEllipsis`, cosmic-text's native
@@ -2218,6 +2221,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
@@ -2275,6 +2279,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
@@ -2415,6 +2420,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
@@ -2532,6 +2538,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
@@ -2590,6 +2597,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,
@@ -2867,6 +2875,7 @@ mod tests {
             font_style: None,
             font_features: None,
             text_scale: 1.0,
+            rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
             scroll_container_key: None,
             filter_layer: None,

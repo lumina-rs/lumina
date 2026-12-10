@@ -122,6 +122,7 @@ pub(crate) fn accumulate_text_instances(
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
+            rotation: text.rotation,
             compositor_scale: scale,
         };
 
@@ -198,6 +199,7 @@ pub(crate) fn accumulate_text_instances(
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
+            rotation: text.rotation,
             compositor_scale: scale,
         };
         append_styled_instances(
@@ -248,6 +250,7 @@ pub(crate) fn accumulate_text_instances(
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
+            rotation: text.rotation,
             compositor_scale: scale,
         };
         append_plain_instances(&mut state.scaled_text_buffer, &prepared.mask, &params);
@@ -338,6 +341,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 text_scale: ts,
                 has_text_scale: has_ts,
                 origin,
+                rotation: text.rotation,
                 compositor_scale: scale,
             };
             append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
@@ -391,6 +395,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         text_scale: ts,
         has_text_scale: has_ts,
         origin,
+        rotation: text.rotation,
         compositor_scale: scale,
     };
     append_plain_instances(
@@ -564,11 +569,12 @@ struct TextTransformParams<'a> {
     text_scale: f32,
     has_text_scale: bool,
     origin: [f32; 2],
+    rotation: f32,
     compositor_scale: f32,
 }
 
 /// Appends plain text instances to a buffer with optional position delta,
-/// text scale, and compositor scale applied.
+/// text scale, compositor scale, and rigid planar rotation applied.
 #[cfg(feature = "text")]
 fn append_plain_instances(
     buffer: &mut Vec<crate::backend::buffers::TextInstance>,
@@ -576,6 +582,11 @@ fn append_plain_instances(
     params: &TextTransformParams<'_>,
 ) {
     let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
+    let has_rot = params.rotation.abs() > 1e-6;
+    let rot_pivot = [
+        params.origin[0] * params.compositor_scale,
+        params.origin[1] * params.compositor_scale,
+    ];
     buffer.extend(instances.iter().map(|inst| {
         let mut i = *inst;
         if let Some(d) = params.delta {
@@ -587,6 +598,9 @@ fn append_plain_instances(
         }
         if needs_scale {
             i = i.scaled(params.compositor_scale);
+        }
+        if has_rot {
+            super::text::rotate_plain_glyph(&mut i, params.rotation, rot_pivot);
         }
         i.z_index[0] = params.z_index;
         i.clip_rect = params.clip_rect;
@@ -607,7 +621,7 @@ fn append_plain_instances(
 }
 
 /// Appends styled text instances to a buffer with optional position delta,
-/// text scale, and compositor scale applied.
+/// text scale, compositor scale, and rigid planar rotation applied.
 #[cfg(feature = "text")]
 fn append_styled_instances(
     buffer: &mut Vec<crate::backend::buffers::StyledTextInstance>,
@@ -615,6 +629,11 @@ fn append_styled_instances(
     params: &TextTransformParams<'_>,
 ) {
     let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
+    let has_rot = params.rotation.abs() > 1e-6;
+    let rot_pivot = [
+        params.origin[0] * params.compositor_scale,
+        params.origin[1] * params.compositor_scale,
+    ];
     let base_style = params.style_rows.first().copied().unwrap_or(0);
     buffer.extend(instances.iter().map(|inst| {
         let mut i = *inst;
@@ -627,6 +646,9 @@ fn append_styled_instances(
         }
         if needs_scale {
             i = i.scaled(params.compositor_scale);
+        }
+        if has_rot {
+            super::text::rotate_styled_glyph(&mut i, params.rotation, rot_pivot);
         }
         i.z_index[0] = params.z_index;
         i.clip_rect = params.clip_rect;
@@ -928,6 +950,8 @@ pub(crate) fn sdf_text_instances(
     let style_rows =
         intern_span_glyph_styles(resources, text, &resolved, text_blend, enlarged, dilation);
     let base_style = style_rows.first().copied().unwrap_or(0);
+    let has_rot = text.rotation.abs() > 1e-6;
+    let rot_pivot = [origin[0] * scale, origin[1] * scale];
     let sdf = prepared
         .sdf
         .into_iter()
@@ -937,6 +961,9 @@ pub(crate) fn sdf_text_instances(
             }
             if has_scale {
                 i = i.scaled(scale);
+            }
+            if has_rot {
+                super::text::rotate_sdf_glyph(&mut i, text.rotation, rot_pivot);
             }
             i.clip_rect = phys_clip;
             i.style = style_rows
@@ -955,6 +982,9 @@ pub(crate) fn sdf_text_instances(
             }
             if has_scale {
                 i = i.scaled(scale);
+            }
+            if has_rot {
+                super::text::rotate_plain_glyph(&mut i, text.rotation, rot_pivot);
             }
             i.clip_rect = phys_clip;
             i
@@ -1074,18 +1104,32 @@ pub(crate) fn generate_text_decoration_quads(
         let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
         let ts = text.text_scale;
         let has_ts = (ts - 1.0).abs() >= 0.001;
+        let has_rot = text.rotation.abs() > 1e-6;
+        let (rot_sin, rot_cos) = if has_rot {
+            text.rotation.sin_cos()
+        } else {
+            (0.0, 1.0)
+        };
         let place_quad = |x: f32, y: f32, w: f32, h: f32, z: f32, color: crate::api::Color| {
-            let (qx, qy, qw, qh) = if has_ts {
-                (
-                    text.position[0] + x * ts,
-                    text.position[1] + y * ts,
-                    w * ts,
-                    h * ts,
-                )
+            let (lx, ly, qw, qh) = if has_ts {
+                (x * ts, y * ts, w * ts, h * ts)
             } else {
-                (text.position[0] + x, text.position[1] + y, w, h)
+                (x, y, w, h)
+            };
+            let (qx, qy) = if has_rot {
+                let cx_local = lx + qw * 0.5;
+                let cy_local = ly + qh * 0.5;
+                let cx = text.position[0] + rot_cos * cx_local - rot_sin * cy_local;
+                let cy = text.position[1] + rot_sin * cx_local + rot_cos * cy_local;
+                (cx - qw * 0.5, cy - qh * 0.5)
+            } else {
+                (text.position[0] + lx, text.position[1] + ly)
             };
             let mut quad = QuadInstance::at_size(qx, qy, qw, qh).z(z).color(color);
+            if has_rot {
+                let half = text.rotation * 0.5;
+                quad = quad.rotation_quat([0.0, 0.0, half.sin(), half.cos()]);
+            }
             quad.clip_rect = phys_clip;
             quad
         };

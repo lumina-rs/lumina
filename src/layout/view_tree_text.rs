@@ -1332,4 +1332,51 @@ mod tests {
             "nested scroll container should have auto-key, got: {scroll_key}"
         );
     }
+
+    #[test]
+    fn rotated_parent_cascades_position_and_rotation_to_child_text() {
+        // 200×100 card at (100, 100), center (200, 150), rotated 90° clockwise.
+        // A text child at local (20, 10) has local offset (-80, -40) from the
+        // card center; rotating 90° clockwise maps that offset to (+40, -80),
+        // placing the text origin at (240, 70) with rotation = +π/2.
+        let angle = std::f32::consts::FRAC_PI_2;
+        let label = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .left(20.0)
+                    .top(10.0)
+                    .size(80.0, 20.0),
+            )
+            .text("Title")
+            .font_size(14.0)
+            .text_align(TextAlign::Start)
+            .text_valign(TextValign::Top);
+        let card = View::new()
+            .style(
+                Style::new()
+                    .absolute()
+                    .left(100.0)
+                    .top(100.0)
+                    .size(200.0, 100.0)
+                    .rotate(angle),
+            )
+            .child(label);
+        let root = View::new()
+            .style(Style::new().size(400.0, 400.0))
+            .child(card);
+        let tree = make_tree_with_text(root, 400.0, 400.0);
+
+        for items in [flat_text(&tree, None, true), clipped_text(&tree, None, 1.0)] {
+            assert_eq!(items.len(), 1);
+            let t = &items[0];
+            assert!(
+                (t.rotation - angle).abs() < 1e-5,
+                "rotation = {}",
+                t.rotation
+            );
+            assert!((t.x - 240.0).abs() < 1e-3, "x = {}", t.x);
+            assert!((t.y - 70.0).abs() < 1e-3, "y = {}", t.y);
+        }
+    }
 }

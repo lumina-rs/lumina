@@ -3763,6 +3763,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///     x: titlebar_x + 12.0,
     ///     y: titlebar_y + 4.0,
     ///     text_scale: 1.0,
+    ///     rotation: 0.0,
     ///     // ...
     /// };
     ///

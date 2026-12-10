@@ -129,6 +129,7 @@ impl Lane {
             letter_spacing: 0.0,
             render_layer: Default::default(),
             text_scale: 1.0,
+            rotation: 0.0,
             scroll_container_key: None,
             filter_layer: None,
             isolated_layer: None,

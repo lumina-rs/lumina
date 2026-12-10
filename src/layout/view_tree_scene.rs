@@ -20,7 +20,7 @@ use super::types::{
     ScrollContent, TraversalContext, TraversalPosition, content_extents,
 };
 use super::view_tree::ViewTree;
-use super::view_tree_hit_test::PaintFrame;
+use super::view_tree_hit_test::{PaintFrame, planar_rotation, rotate_vec, rotated_aabb};
 use super::view_tree_render::{
     CullContext, add_quad_to_group_with_scroll_key, alpha_masks_match, apply_continuous_animation,
     inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
@@ -185,6 +185,7 @@ fn walk(
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                accumulated_rotation: 0.0,
                 camera: None,
             },
             clip: None,
@@ -461,6 +462,7 @@ pub(super) fn generate_scoped_fragment(
                 parent_y: 0.0,
                 parent_z: 0.0,
                 accumulated_scale: 1.0,
+                accumulated_rotation: 0.0,
                 camera: None,
             },
             clip: None,
@@ -774,6 +776,7 @@ fn generate_clipped_scene_recursive<'a>(
         x: entered.child_pos.parent_x,
         y: entered.child_pos.parent_y,
         scale: entered.child_pos.accumulated_scale,
+        rotation: entered.child_pos.accumulated_rotation,
     };
     for child in &view.children {
         if entered.child_pos.camera.is_none()
@@ -860,6 +863,7 @@ fn enter_scene_node<'a>(
         parent_y,
         parent_z,
         accumulated_scale,
+        accumulated_rotation: parent_rot,
         ..
     } = ctx.pos;
     let current_clip = ctx.clip;
@@ -882,8 +886,13 @@ fn enter_scene_node<'a>(
     };
 
     // --- Base coordinates (ONCE, was 2x) ---
-    let base_x = parent_x + layout.location.x * accumulated_scale;
-    let base_y = parent_y + layout.location.y * accumulated_scale;
+    let (loc_x, loc_y) = rotate_vec(
+        layout.location.x * accumulated_scale,
+        layout.location.y * accumulated_scale,
+        parent_rot,
+    );
+    let base_x = parent_x + loc_x;
+    let base_y = parent_y + loc_y;
 
     // --- Group-opacity capture (fading subtrees flatten for compositing) ---
     // A node fading via `NodeTransform` re-enters this function with
@@ -928,9 +937,14 @@ fn enter_scene_node<'a>(
             // A NodeTransform that only fades (no offset, unit scale) leaves
             // geometry on the settled grid; one that shifts or scales it does not.
             let moves = nt.offset.0 != 0.0 || nt.offset.1 != 0.0 || nt.scale != 1.0;
+            let (nt_dx, nt_dy) = rotate_vec(
+                nt.offset.0 * accumulated_scale,
+                nt.offset.1 * accumulated_scale,
+                parent_rot,
+            );
             (
-                base_x + nt.offset.0 * accumulated_scale,
-                base_y + nt.offset.1 * accumulated_scale,
+                base_x + nt_dx,
+                base_y + nt_dy,
                 accumulated_scale * nt.scale,
                 incoming_opacity * node_opacity,
                 moves,
@@ -980,6 +994,7 @@ fn enter_scene_node<'a>(
             ctx.dynamic,
             node_transform_moves,
             accumulated_scale,
+            parent_rot,
             ctx.pos.camera.is_some(),
             &view.style,
         );
@@ -994,6 +1009,7 @@ fn enter_scene_node<'a>(
             base_width,
             base_height,
             accumulated_scale,
+            parent_rot,
             apply_transform,
             &view.style,
             cache_snap,
@@ -1005,6 +1021,7 @@ fn enter_scene_node<'a>(
             current_alpha_mask,
             current_filter,
             accumulated_scale,
+            parent_rot,
             accumulated_opacity,
             ctx.pos.camera,
             ctx.scroll_content,
@@ -1131,9 +1148,17 @@ fn enter_scene_node<'a>(
 
     let combined_scale = scale * accumulated_scale;
 
-    // Translation
-    let tx = effective_style.translation[0] * combined_scale;
-    let ty = effective_style.translation[1] * combined_scale;
+    // Translation (in the parent's rotated frame when `parent_rot != 0.0`).
+    let (tx, ty) = rotate_vec(
+        effective_style.translation[0] * combined_scale,
+        effective_style.translation[1] * combined_scale,
+        parent_rot,
+    );
+    let (tx_tree, ty_tree) = rotate_vec(
+        effective_style.translation[0] * accumulated_scale,
+        effective_style.translation[1] * accumulated_scale,
+        parent_rot,
+    );
     let x = x + tx;
     let y = y + ty;
 
@@ -1150,6 +1175,7 @@ fn enter_scene_node<'a>(
         ctx.dynamic,
         node_transform_moves,
         accumulated_scale,
+        parent_rot,
         ctx.pos.camera.is_some(),
         &effective_style,
     );
@@ -1160,6 +1186,31 @@ fn enter_scene_node<'a>(
         } else {
             (x, y, width, height)
         }
+    };
+
+    // Planar 2D rotation cascade: compose this view's planar rotation onto
+    // the parent's frame. `frame_x/y` (render-transform space) and
+    // `tree_frame_x/y` (tree space) record where local `(0, 0)` lands after
+    // `total_rot` about `transform_origin`.
+    let own_rot = planar_rotation(&effective_style).unwrap_or(0.0);
+    let total_rot = parent_rot + own_rot;
+    let (frame_x, frame_y) = if own_rot != 0.0 {
+        let ox = width * effective_style.transform_origin[0];
+        let oy = height * effective_style.transform_origin[1];
+        let (pdx, pdy) = rotate_vec(ox, oy, parent_rot);
+        let (odx, ody) = rotate_vec(ox, oy, total_rot);
+        (x + pdx - odx, y + pdy - ody)
+    } else {
+        (x, y)
+    };
+    let (tree_frame_x, tree_frame_y) = if own_rot != 0.0 {
+        let ox = base_width * effective_style.transform_origin[0];
+        let oy = base_height * effective_style.transform_origin[1];
+        let (pdx, pdy) = rotate_vec(ox, oy, parent_rot);
+        let (odx, ody) = rotate_vec(ox, oy, total_rot);
+        (base_x + tx_tree + pdx - odx, base_y + ty_tree + pdy - ody)
+    } else {
+        (base_x + tx_tree, base_y + ty_tree)
     };
 
     // Perspective: this view's own quads take the inherited camera; its
@@ -1245,8 +1296,22 @@ fn enter_scene_node<'a>(
     // the style holds the fill as it draws and before the main quad takes it.
     let paper = super::paper::paper_over(&effective_style, paper_beneath);
 
+    // When an ancestor rotated this view's frame, place the quad centered on
+    // its rotated world center with the accumulated planar angle. Single-level
+    // (parent_rot == 0) keeps `(x, y)` and `transform_origin` untouched.
+    let (quad_x, quad_y) = if parent_rot != 0.0 {
+        let (hdx, hdy) = rotate_vec(width * 0.5, height * 0.5, total_rot);
+        if effective_style.rotation_3d.is_identity() {
+            effective_style.rotation = total_rot;
+            effective_style.transform_origin = [0.5, 0.5];
+        }
+        (frame_x + hdx - width * 0.5, frame_y + hdy - height * 0.5)
+    } else {
+        (x, y)
+    };
+
     let main_quad = Quad {
-        position: [x, y, effective_z],
+        position: [quad_x, quad_y, effective_z],
         size: [width, height],
         style: effective_style,
         render_layer: Default::default(),
@@ -1296,8 +1361,6 @@ fn enter_scene_node<'a>(
             insets.left * accumulated_scale,
         ];
 
-        let content_x = base_x + insets_scaled[3];
-        let content_y = base_y + insets_scaled[0];
         let content_width = width - insets_scaled[1] - insets_scaled[3];
         let content_height = height - insets_scaled[0] - insets_scaled[2];
 
@@ -1321,69 +1384,98 @@ fn enter_scene_node<'a>(
         ) * accumulated_scale;
         let text_height = text_height_base * accumulated_scale;
 
-        // Text alignment
-        let layout_text_x = match tc.align {
-            TextAlign::Start => content_x,
-            TextAlign::Center => content_x + (content_width - text_width) / 2.0,
-            TextAlign::End => content_x + content_width - text_width,
+        // Text alignment relative to this view's local top-left corner.
+        let local_text_x = match tc.align {
+            TextAlign::Start => insets_scaled[3],
+            TextAlign::Center => insets_scaled[3] + (content_width - text_width) / 2.0,
+            TextAlign::End => insets_scaled[3] + content_width - text_width,
         };
 
-        let layout_text_y = match tc.valign {
-            TextValign::Top => content_y,
-            TextValign::Center => content_y + (content_height - text_height) / 2.0,
-            TextValign::Bottom => content_y + content_height - text_height,
+        let local_text_y = match tc.valign {
+            TextValign::Top => insets_scaled[0],
+            TextValign::Center => insets_scaled[0] + (content_height - text_height) / 2.0,
+            TextValign::Bottom => insets_scaled[0] + content_height - text_height,
         };
 
-        // Apply render transform to text position
-        let (final_text_x, final_text_y) = if apply_transform {
-            if let Some(transform) = tree.effective_render_transform() {
-                let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
-                    0.0,
-                    0.0,
-                    base_width,
-                    base_height,
-                ));
-                let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
-                (rt_x + tx, rt_y + ty)
-            } else {
-                (layout_text_x + tx, layout_text_y + ty)
-            }
+        // Map text origin into render space, rotating with the view's frame
+        // when this view or an ancestor has a planar rotation.
+        let (final_text_x, final_text_y) = if total_rot != 0.0 {
+            let (rdx, rdy) = rotate_vec(local_text_x * scale, local_text_y * scale, total_rot);
+            (frame_x + rdx, frame_y + rdy)
         } else {
-            (layout_text_x + tx, layout_text_y + ty)
-        };
-
-        // A single-line run is cut to its own content box, and an ancestor
-        // clip cuts it further.
-        let own_clip = matches!(
-            tc.overflow,
-            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-        )
-        .then(|| {
-            match tree
-                .effective_render_transform()
-                .filter(|_| apply_transform)
-            {
-                Some(transform) => {
+            let layout_text_x = base_x + local_text_x;
+            let layout_text_y = base_y + local_text_y;
+            if apply_transform {
+                if let Some(transform) = tree.effective_render_transform() {
                     let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
                         0.0,
                         0.0,
                         base_width,
                         base_height,
                     ));
-                    let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
-                    [
-                        clip_x + tx,
-                        clip_y + ty,
-                        content_width * scale,
-                        content_height * scale,
-                    ]
+                    let (rt_x, rt_y) = transform.apply_scale(layout_text_x, layout_text_y, &bounds);
+                    (rt_x + tx, rt_y + ty)
+                } else {
+                    (layout_text_x + tx, layout_text_y + ty)
                 }
-                None => [
-                    content_x + tx,
-                    content_y + ty,
-                    content_width,
-                    content_height,
-                ],
+            } else {
+                (layout_text_x + tx, layout_text_y + ty)
+            }
+        };
+
+        // A single-line run is cut to its own content box, and an ancestor
+        // clip cuts it further. Under planar rotation, use the rotated AABB of
+        // the content box so an unrotated clip never chops rotated glyphs.
+        let own_clip = matches!(
+            tc.overflow,
+            TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+        )
+        .then(|| {
+            if total_rot != 0.0 {
+                let cw = content_width * scale;
+                let ch = content_height * scale;
+                let (cdx, cdy) = rotate_vec(
+                    insets_scaled[3] * scale + cw * 0.5,
+                    insets_scaled[0] * scale + ch * 0.5,
+                    total_rot,
+                );
+                let cx = frame_x + cdx;
+                let cy = frame_y + cdy;
+                let r = rotated_aabb(
+                    &Rect::new(cx - cw * 0.5, cy - ch * 0.5, cw, ch),
+                    (cx, cy),
+                    total_rot,
+                );
+                [r.x, r.y, r.width, r.height]
+            } else {
+                let content_x = base_x + insets_scaled[3];
+                let content_y = base_y + insets_scaled[0];
+                match tree
+                    .effective_render_transform()
+                    .filter(|_| apply_transform)
+                {
+                    Some(transform) => {
+                        let bounds = tree.cached_root_bounds().unwrap_or(Rect::new(
+                            0.0,
+                            0.0,
+                            base_width,
+                            base_height,
+                        ));
+                        let (clip_x, clip_y) = transform.apply_scale(content_x, content_y, &bounds);
+                        [
+                            clip_x + tx,
+                            clip_y + ty,
+                            content_width * scale,
+                            content_height * scale,
+                        ]
+                    }
+                    None => [
+                        content_x + tx,
+                        content_y + ty,
+                        content_width,
+                        content_height,
+                    ],
+                }
             }
         });
         let clip_bounds = match own_clip {
@@ -1448,6 +1540,7 @@ fn enter_scene_node<'a>(
             font_features: tc.font_features.clone(),
             render_layer: Default::default(),
             text_scale: accumulated_scale,
+            rotation: total_rot,
             scroll_container_key: current_scroll_key.map(String::from),
             // Tag this glyph with the filter layer isolating its subtree (this
             // element's own filter, or an ancestor's inherited one — the same
@@ -1521,12 +1614,11 @@ fn enter_scene_node<'a>(
                 let (inner_x, inner_y) = tree
                     .get_scroll_offset_interpolated(view.id(), alpha)
                     .map(|(sx, sy)| {
-                        (
-                            base_x + tx + sx * accumulated_scale,
-                            base_y + ty + sy * accumulated_scale,
-                        )
+                        let (sdx, sdy) =
+                            rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
+                        (tree_frame_x + sdx, tree_frame_y + sdy)
                     })
-                    .unwrap_or((base_x + tx, base_y + ty));
+                    .unwrap_or((tree_frame_x, tree_frame_y));
                 let cull = CullContext {
                     state,
                     alpha,
@@ -1536,6 +1628,7 @@ fn enter_scene_node<'a>(
                     x: inner_x,
                     y: inner_y,
                     scale: inner_scale,
+                    rotation: total_rot,
                 };
                 for child in &view.children {
                     if is_child_outside_clip(tree, cull, child, frame, inner_clip) {
@@ -1548,6 +1641,7 @@ fn enter_scene_node<'a>(
                         inner_x,
                         inner_y,
                         inner_scale,
+                        total_rot,
                         effective_z,
                         inner_clip,
                         apply_transform,
@@ -1639,19 +1733,22 @@ fn enter_scene_node<'a>(
     let scrolls_children = scroll_offset.is_some();
     let (child_x, child_y) = scroll_offset
         .map(|(scroll_x, scroll_y)| {
-            (
-                base_x + tx + scroll_x * accumulated_scale,
-                base_y + ty + scroll_y * accumulated_scale,
-            )
+            let (sdx, sdy) = rotate_vec(
+                scroll_x * accumulated_scale,
+                scroll_y * accumulated_scale,
+                total_rot,
+            );
+            (tree_frame_x + sdx, tree_frame_y + sdy)
         })
-        .unwrap_or((base_x + tx, base_y + ty));
+        .unwrap_or((tree_frame_x, tree_frame_y));
 
     // Children inherit `dynamic` if this node moves/scales them off the grid,
-    // scrolls them, or introduces a perspective camera or a non-unit scale.
+    // scrolls them, rotates them, or introduces a perspective camera or non-unit scale.
     let child_dynamic = !node_static
         || scrolls_children
         || child_camera.is_some()
-        || (child_scale - 1.0).abs() > 1e-4;
+        || (child_scale - 1.0).abs() > 1e-4
+        || total_rot != 0.0;
 
     EnterOutcome::Descend(EnteredSceneNode {
         scoped_ancestor,
@@ -1670,6 +1767,7 @@ fn enter_scene_node<'a>(
             parent_y: child_y,
             parent_z: effective_z,
             accumulated_scale: child_scale,
+            accumulated_rotation: total_rot,
             camera: child_camera,
         },
         child_clip,
@@ -1737,6 +1835,7 @@ fn exit_scene_node(
             ctx.alpha_mask,
             ctx.filter,
             entered.accumulated_scale,
+            ctx.pos.accumulated_rotation,
             entered.accumulated_opacity,
             ctx.pos.camera,
             ctx.scroll_content,
@@ -1838,6 +1937,7 @@ fn collect_descendant_scroll_containers(
     parent_x: f32,
     parent_y: f32,
     accumulated_scale: f32,
+    parent_rot: f32,
     parent_z: f32,
     clip: Option<[f32; 4]>,
     apply_transform: bool,
@@ -1852,12 +1952,22 @@ fn collect_descendant_scroll_containers(
         return;
     };
 
-    let mut base_x = parent_x + layout.location.x * accumulated_scale;
-    let mut base_y = parent_y + layout.location.y * accumulated_scale;
+    let (loc_x, loc_y) = rotate_vec(
+        layout.location.x * accumulated_scale,
+        layout.location.y * accumulated_scale,
+        parent_rot,
+    );
+    let mut base_x = parent_x + loc_x;
+    let mut base_y = parent_y + loc_y;
     let mut accumulated_scale = accumulated_scale;
     if let Some(nt) = tree.get_node_transform(view.id()) {
-        base_x += nt.offset.0 * accumulated_scale;
-        base_y += nt.offset.1 * accumulated_scale;
+        let (nt_dx, nt_dy) = rotate_vec(
+            nt.offset.0 * accumulated_scale,
+            nt.offset.1 * accumulated_scale,
+            parent_rot,
+        );
+        base_x += nt_dx;
+        base_y += nt_dy;
         accumulated_scale *= nt.scale;
     }
     let base_width = layout.size.width * accumulated_scale;
@@ -1882,9 +1992,28 @@ fn collect_descendant_scroll_containers(
 
     let combined_scale = transform_scale * accumulated_scale;
     let effective_style = effective_style(tree, view, state);
-    let tx = effective_style.translation[0] * combined_scale;
-    let ty = effective_style.translation[1] * combined_scale;
+    let (tx, ty) = rotate_vec(
+        effective_style.translation[0] * combined_scale,
+        effective_style.translation[1] * combined_scale,
+        parent_rot,
+    );
+    let (tx_tree, ty_tree) = rotate_vec(
+        effective_style.translation[0] * accumulated_scale,
+        effective_style.translation[1] * accumulated_scale,
+        parent_rot,
+    );
     let (x, y) = (x + tx, y + ty);
+    let own_rot = planar_rotation(&effective_style).unwrap_or(0.0);
+    let total_rot = parent_rot + own_rot;
+    let (tree_frame_x, tree_frame_y) = if own_rot != 0.0 {
+        let ox = base_width * effective_style.transform_origin[0];
+        let oy = base_height * effective_style.transform_origin[1];
+        let (pdx, pdy) = rotate_vec(ox, oy, parent_rot);
+        let (odx, ody) = rotate_vec(ox, oy, total_rot);
+        (base_x + tx_tree + pdx - odx, base_y + ty_tree + pdy - ody)
+    } else {
+        (base_x + tx_tree, base_y + ty_tree)
+    };
     let effective_z = parent_z + effective_style.z_index;
 
     if view.style.overflow == Overflow::Scroll
@@ -1921,12 +2050,10 @@ fn collect_descendant_scroll_containers(
     let (child_x, child_y) = tree
         .get_scroll_offset_interpolated(view.id(), alpha)
         .map(|(sx, sy)| {
-            (
-                base_x + tx + sx * accumulated_scale,
-                base_y + ty + sy * accumulated_scale,
-            )
+            let (sdx, sdy) = rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
+            (tree_frame_x + sdx, tree_frame_y + sdy)
         })
-        .unwrap_or((base_x + tx, base_y + ty));
+        .unwrap_or((tree_frame_x, tree_frame_y));
 
     let cull = CullContext {
         state,
@@ -1937,6 +2064,7 @@ fn collect_descendant_scroll_containers(
         x: child_x,
         y: child_y,
         scale: child_scale,
+        rotation: total_rot,
     };
     for child in &view.children {
         if is_child_outside_clip(tree, cull, child, frame, child_clip) {
@@ -1949,6 +2077,7 @@ fn collect_descendant_scroll_containers(
             child_x,
             child_y,
             child_scale,
+            total_rot,
             effective_z,
             child_clip,
             apply_transform,
@@ -1970,22 +2099,25 @@ fn collect_descendant_scroll_containers(
 /// (animation, scroll, or an *animating* whole-tree render transform above —
 /// a settled pure-translation transform is device-snapped and stays static),
 /// this node's own *moving* `NodeTransform`, a non-unit accumulated scale, an
-/// active perspective camera, a rotation, or a `translation`. When true, the emitted rect equals the
-/// settled layout rect, so snapping it cannot quantise in-flight motion into
-/// judder. Called identically from the emit path (with the effective style) and
-/// the cache-check path (with the base style) so a snapped fragment's stored
+/// inherited planar rotation, an active perspective camera, a rotation, or a
+/// `translation`. When true, the emitted rect equals the settled layout rect,
+/// so snapping it cannot quantise in-flight motion into judder. Called
+/// identically from the emit path (with the effective style) and the
+/// cache-check path (with the base style) so a snapped fragment's stored
 /// position matches on replay — for a non-dirty (replayed) fragment the two
 /// styles agree on rotation/translation, since a change to either dirties it.
 fn geometry_is_static(
     dynamic: bool,
     node_transform_moves: bool,
     accumulated_scale: f32,
+    parent_rot: f32,
     camera_present: bool,
     style: &crate::api::Style,
 ) -> bool {
     !dynamic
         && !node_transform_moves
         && (accumulated_scale - 1.0).abs() < 1e-4
+        && parent_rot == 0.0
         && !camera_present
         && style.rotation == 0.0
         && style.rotation_3d.is_identity()
@@ -2005,6 +2137,7 @@ fn effective_style(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_absolute_position(
     tree: &ViewTree,
     base_x: f32,
@@ -2012,6 +2145,7 @@ fn compute_absolute_position(
     base_width: f32,
     base_height: f32,
     accumulated_scale: f32,
+    parent_rot: f32,
     apply_transform: bool,
     style: &crate::api::Style,
     // When `Some(scale)`, this node is snap-eligible (see `geometry_is_static`):
@@ -2041,8 +2175,11 @@ fn compute_absolute_position(
     };
 
     let combined_scale = scale * accumulated_scale;
-    let tx = style.translation[0] * combined_scale;
-    let ty = style.translation[1] * combined_scale;
+    let (tx, ty) = rotate_vec(
+        style.translation[0] * combined_scale,
+        style.translation[1] * combined_scale,
+        parent_rot,
+    );
     let (x, y) = (x + tx, y + ty);
 
     if let Some(s) = snap {

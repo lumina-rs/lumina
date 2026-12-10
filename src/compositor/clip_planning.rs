@@ -829,6 +829,7 @@ pub(super) fn hash_filtered_text(
     t.max_width.map(f32::to_bits).hash(hasher);
     t.letter_spacing.to_bits().hash(hasher);
     t.text_scale.to_bits().hash(hasher);
+    t.rotation.to_bits().hash(hasher);
     t.scalable.hash(hasher);
     if let Some(s) = &t.style {
         let transform = &s.transform;

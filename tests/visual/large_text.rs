@@ -56,6 +56,7 @@ fn letters(size: f32, top: f32, zoom: f32, ink: f32) -> Vec<PositionedText> {
         .iter()
         .map(|&(letter, x)| PositionedText {
             text_scale: zoom,
+            rotation: 0.0,
             ..label(
                 letter,
                 [x, top, size, line_height(size)],

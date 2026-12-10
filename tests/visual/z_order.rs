@@ -154,6 +154,7 @@ fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::Position
         letter_spacing: 0.0,
         render_layer: Default::default(),
         text_scale: 1.0,
+        rotation: 0.0,
         scroll_container_key: scroll_key.map(str::to_string),
         filter_layer: None,
         isolated_layer: None,

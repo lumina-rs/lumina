@@ -638,6 +638,7 @@ impl<'c> TextBuilder<'c> {
             font_style: self.font_style,
             font_features: self.font_features,
             text_scale: 1.0,
+            rotation: 0.0,
             // `max_width` is the builder's wrap width. Shaping honours a width
             // only for `Wrap`, and with no width there is nothing to wrap
             // against, so the run stays on one line.

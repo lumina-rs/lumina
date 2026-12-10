@@ -693,6 +693,7 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
     let origin = [24.0, 40.0];
     let text = |scale: f32, ink: f32, vibrant: Option<VibrantTextConfig>| PositionedText {
         text_scale: scale,
+        rotation: 0.0,
         vibrant,
         ..label(
             "Scaled Edges",

@@ -525,7 +525,14 @@ fn subtree_reaches(
         clip.height + top + bottom,
     );
 
-    match paint_extent(tree, view, &style, placement.bounds, placement.scale) {
+    match paint_extent(
+        tree,
+        view,
+        &style,
+        placement.bounds,
+        placement.scale,
+        placement.rotation,
+    ) {
         Some(paint) if space.map(paint).intersection(&clip).is_none() => {}
         _ => return true,
     }
@@ -538,7 +545,19 @@ fn subtree_reaches(
         return true;
     }
     let clip = if style.overflow.clips() {
-        match space.map(placement.bounds).intersection(&clip) {
+        let clip_rect = if placement.rotation != 0.0 {
+            rotated_aabb(
+                &placement.bounds,
+                (
+                    placement.bounds.x + placement.bounds.width * 0.5,
+                    placement.bounds.y + placement.bounds.height * 0.5,
+                ),
+                placement.rotation,
+            )
+        } else {
+            placement.bounds
+        };
+        match space.map(clip_rect).intersection(&clip) {
             Some(inner) => inner,
             None => return false,
         }
@@ -584,6 +603,7 @@ fn paint_extent(
     style: &Style,
     bounds: Rect,
     scale: f32,
+    rotation: f32,
 ) -> Option<Rect> {
     if style.material_id != 0 {
         return None;
@@ -620,7 +640,10 @@ fn paint_extent(
         paint = union(paint, text_paint(tree, view, text, bounds, scale)?);
     }
 
-    Some(union(paint, transformed_quad(style, bounds, paint)))
+    Some(union(
+        paint,
+        transformed_quad(style, bounds, paint, rotation),
+    ))
 }
 
 /// The box a view's text paints in: its text area, grown on every side by as
@@ -670,11 +693,18 @@ fn text_paint(
 /// and rotation move it about the pivot `transform_origin` sets on `bounds`.
 /// A 3D rotation turns it in depth, so it is bounded by the sphere it can
 /// sweep around the pivot.
-fn transformed_quad(style: &Style, bounds: Rect, paint: Rect) -> Rect {
-    let pivot = (
-        bounds.x + bounds.width * style.transform_origin[0],
-        bounds.y + bounds.height * style.transform_origin[1],
-    );
+fn transformed_quad(style: &Style, bounds: Rect, paint: Rect, rotation: f32) -> Rect {
+    let pivot = if rotation != 0.0 {
+        (
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        )
+    } else {
+        (
+            bounds.x + bounds.width * style.transform_origin[0],
+            bounds.y + bounds.height * style.transform_origin[1],
+        )
+    };
     let [scale_x, scale_y, scale_z] = style.scale_3d;
     let (x0, x1) = (
         pivot.0 + (paint.x - pivot.0) * scale_x,
@@ -702,8 +732,8 @@ fn transformed_quad(style: &Style, bounds: Rect, paint: Rect) -> Rect {
             2.0 * radius,
         );
     }
-    if style.rotation != 0.0 {
-        return rotated_aabb(&scaled, pivot, style.rotation);
+    if rotation != 0.0 {
+        return rotated_aabb(&scaled, pivot, rotation);
     }
     scaled
 }

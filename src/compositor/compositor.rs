@@ -4154,6 +4154,7 @@ impl Compositor {
                 font_style: item.font_style,
                 font_features: item.font_features,
                 text_scale: item.text_scale,
+                rotation: item.rotation,
                 overflow: item.overflow,
                 scroll_container_key: item.scroll_container_key,
                 filter_layer: item.filter_layer,

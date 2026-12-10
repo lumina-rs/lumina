@@ -123,3 +123,117 @@ fn transform_origin_pivoting() {
         "shadow moved the turned card: plain {plain:?}, shadowed {shadowed:?}"
     );
 }
+
+/// Planar rotation on a container cascades to its child quads and child text:
+/// turning a 240×120 card 90° clockwise about (200, 200) turns its horizontal
+/// child label vertical (ink appears in the upper and lower halves of the
+/// turned card, and nothing bleeds horizontally past the turned card's edges).
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn rotated_card_cascades_child_quad_and_text() {
+    use lumina::{
+        AlignItems, HeadlessConfig, HeadlessContext, JustifyContent, Style, TextAlign, View,
+        ViewTree,
+    };
+
+    let mut ctx = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(W, H).with_text().bundled_fonts_only(),
+    ))
+    .expect("headless context");
+
+    let card_bg = Color::rgb(24, 30, 48);
+    let label = View::new()
+        .style(Style::new().width(220.0).height(36.0))
+        .text("ROTATED CARD")
+        .font_size(24.0)
+        .text_color(Color::WHITE)
+        .text_align(TextAlign::Center);
+    let accent = View::new().style(
+        Style::new()
+            .absolute()
+            .left(10.0)
+            .top(10.0)
+            .size(24.0, 12.0)
+            .background(RED),
+    );
+    let card = View::new()
+        .style(
+            Style::new()
+                .absolute()
+                .left(80.0)
+                .top(140.0)
+                .size(240.0, 120.0)
+                .background(card_bg)
+                .column()
+                .justify(JustifyContent::Center)
+                .align(AlignItems::Center)
+                .rotate(std::f32::consts::FRAC_PI_2),
+        )
+        .child(accent)
+        .child(label);
+    let root = View::new()
+        .style(
+            Style::new()
+                .size(W as f32, H as f32)
+                .background(Color::rgb(12, 14, 22)),
+        )
+        .child(card);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    ctx.layout_view_tree(&mut tree, W as f32, H as f32, 0.0)
+        .expect("layout");
+    let pixels = ctx
+        .frame(wgpu::Color::BLACK)
+        .view_tree(&tree)
+        .render()
+        .expect("frame renders");
+
+    let _ = lumina::testing::capture("transform_origin/rotated_card_child_text", &pixels, W, H);
+
+    // Turned 90° clockwise about (200, 200), the 240×120 card spans x=140..260,
+    // y=80..320. Its top-left red accent (local 10..34, 10..22) orbits to the
+    // top-right corner of the turned card (x≈238..250, y≈90..114).
+    let mut red_in_rotated_corner = 0u32;
+    for y in 88..116 {
+        for x in 236..252 {
+            if pixel_at(&pixels, x, y, W).is_some_and(is_red) {
+                red_in_rotated_corner += 1;
+            }
+        }
+    }
+    assert!(
+        red_in_rotated_corner >= 100,
+        "child accent quad should rotate to top-right corner, found {red_in_rotated_corner} red px"
+    );
+
+    // Bright text ink must appear in both the upper (y=115..165) and lower
+    // (y=235..285) vertical bands inside the turned card's center strip.
+    let is_bright_text = |p: [u8; 4]| p[0] > 180 && p[1] > 180 && p[2] > 180;
+    let count_bright = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| -> u32 {
+        let mut n = 0;
+        for y in ys {
+            for x in xs.clone() {
+                if pixel_at(&pixels, x, y, W).is_some_and(is_bright_text) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let upper_ink = count_bright(180..220, 115..165);
+    let lower_ink = count_bright(180..220, 235..285);
+    assert!(
+        upper_ink >= 30 && lower_ink >= 30,
+        "rotated child text must span vertically (upper={upper_ink}, lower={lower_ink})"
+    );
+
+    // No text may remain horizontally outside the turned card (x < 135 or x > 265).
+    let stray_left = count_bright(80..135, 175..225);
+    let stray_right = count_bright(265..320, 175..225);
+    assert_eq!(
+        (stray_left, stray_right),
+        (0, 0),
+        "text leaked horizontally past the rotated card"
+    );
+}
