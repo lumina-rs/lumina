@@ -1138,4 +1138,420 @@ mod tests {
         let source_only = out.pixel(29, 29).expect("source_only");
         assert_eq!(source_only.alpha(), 0);
     }
+
+    #[test]
+    fn rasterize_colr_glyph_rejects_invalid_inputs_and_handles_fake_italic() {
+        let sfnt = decode_noto_colrv1();
+        let face = Face::parse(&sfnt, 0).expect("face");
+        let gid = face.glyph_index('\u{1F600}').expect("grinning face").0;
+
+        // Invalid px_per_em values return None.
+        assert!(rasterize_colr_glyph(&sfnt, 0, gid, 0.0, false, [0, 0, 0, 255]).is_none());
+        assert!(rasterize_colr_glyph(&sfnt, 0, gid, -16.0, false, [0, 0, 0, 255]).is_none());
+        assert!(rasterize_colr_glyph(&sfnt, 0, gid, f32::NAN, false, [0, 0, 0, 255]).is_none());
+        assert!(
+            rasterize_colr_glyph(&sfnt, 0, gid, f32::INFINITY, false, [0, 0, 0, 255]).is_none()
+        );
+
+        // Corrupt font bytes, invalid face index, and non-COLR .notdef (gid 0) return None.
+        assert!(rasterize_colr_glyph(&[0, 1, 2, 3], 0, gid, 32.0, false, [0, 0, 0, 255]).is_none());
+        assert!(rasterize_colr_glyph(&sfnt, 99, gid, 32.0, false, [0, 0, 0, 255]).is_none());
+        assert!(rasterize_colr_glyph(&sfnt, 0, 0, 32.0, false, [0, 0, 0, 255]).is_none());
+
+        // Oversized pixel size exceeding ColorGlyphAtlas::DEFAULT_MAX_SIZE returns None.
+        let huge = (ColorGlyphAtlas::DEFAULT_MAX_SIZE as f32) * 2.0;
+        assert!(rasterize_colr_glyph(&sfnt, 0, gid, huge, false, [0, 0, 0, 255]).is_none());
+
+        // Determinism and fake_italic widening.
+        let upright_a =
+            rasterize_colr_glyph(&sfnt, 0, gid, 48.0, false, [0, 0, 0, 255]).expect("upright");
+        let upright_b =
+            rasterize_colr_glyph(&sfnt, 0, gid, 48.0, false, [0, 0, 0, 255]).expect("upright b");
+        assert_eq!(upright_a.width, upright_b.width);
+        assert_eq!(upright_a.height, upright_b.height);
+        assert_eq!(upright_a.left, upright_b.left);
+        assert_eq!(upright_a.top, upright_b.top);
+        assert_eq!(upright_a.data, upright_b.data);
+
+        let italic =
+            rasterize_colr_glyph(&sfnt, 0, gid, 48.0, true, [0, 0, 0, 255]).expect("fake italic");
+        assert!(
+            italic.width > upright_a.width,
+            "fake italic slant should widen bounding box ({} vs {})",
+            italic.width,
+            upright_a.width
+        );
+    }
+
+    #[test]
+    fn normalize_stops_handles_empty_unsorted_single_and_coincident_stops() {
+        let stop = |offset: f32, r: u8, g: u8, b: u8| ColorStop {
+            stop_offset: offset,
+            color: RgbaColor::new(r, g, b, 255),
+        };
+
+        assert!(normalize_stops(Vec::new(), SpreadMode::Pad).is_none());
+
+        // Single stop normalizes to position 0.0 with start == end.
+        let single = normalize_stops(vec![stop(0.4, 10, 20, 30)], SpreadMode::Repeat).expect("one");
+        assert_eq!(single.start, 0.4);
+        assert_eq!(single.end, 0.4);
+        assert_eq!(single.stops.len(), 1);
+        assert_eq!(single.stops[0].0, 0.0);
+
+        // Unsorted stops with negative and >1 offsets sort and remap linearly to [0, 1].
+        let norm = normalize_stops(
+            vec![
+                stop(1.5, 0, 0, 255),
+                stop(-0.5, 255, 0, 0),
+                stop(0.5, 0, 255, 0),
+            ],
+            SpreadMode::Pad,
+        )
+        .expect("sorted");
+        assert!((norm.start - (-0.5)).abs() < 1e-6);
+        assert!((norm.end - 1.5).abs() < 1e-6);
+        assert_eq!(norm.stops.len(), 3);
+        assert!((norm.stops[0].0 - 0.0).abs() < 1e-6);
+        assert!((norm.stops[1].0 - 0.5).abs() < 1e-6);
+        assert!((norm.stops[2].0 - 1.0).abs() < 1e-6);
+
+        // Coincident multi-stop: Pad builds 3-stop hard step; Repeat/Reflect return None.
+        let dup = vec![stop(0.5, 255, 0, 0), stop(0.5, 0, 0, 255)];
+        let pad_step = normalize_stops(dup.clone(), SpreadMode::Pad).expect("pad step");
+        assert_eq!(pad_step.start, 0.5);
+        assert_eq!(pad_step.end, 1.5);
+        assert_eq!(pad_step.stops.len(), 3);
+        assert_eq!(pad_step.stops[0].0, 0.0);
+        assert_eq!(pad_step.stops[1].0, 0.0);
+        assert_eq!(pad_step.stops[2].0, 1.0);
+
+        assert!(normalize_stops(dup.clone(), SpreadMode::Repeat).is_none());
+        assert!(normalize_stops(dup, SpreadMode::Reflect).is_none());
+    }
+
+    #[test]
+    fn build_linear_and_radial_and_sweep_shaders_handle_projection_and_degenerates() {
+        let red = RgbaColor::new(255, 0, 0, 255);
+        let blue = RgbaColor::new(0, 0, 255, 255);
+        let two_stops = vec![
+            ColorStop {
+                stop_offset: 0.0,
+                color: red,
+            },
+            ColorStop {
+                stop_offset: 1.0,
+                color: blue,
+            },
+        ];
+        let one_stop = vec![ColorStop {
+            stop_offset: 0.25,
+            color: red,
+        }];
+
+        // Linear: single-stop collapses to SolidColor.
+        assert!(matches!(
+            build_linear_shader(
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(10.0, 0.0),
+                Point::from_xy(0.0, 10.0),
+                one_stop.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            ),
+            Some(Shader::SolidColor(_))
+        ));
+
+        // Linear: degenerate p2 == p0 returns None.
+        assert!(
+            build_linear_shader(
+                Point::from_xy(5.0, 5.0),
+                Point::from_xy(20.0, 5.0),
+                Point::from_xy(5.0, 5.0),
+                two_stops.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            )
+            .is_none()
+        );
+
+        // Linear: p1 collinear with p2 - p0 has zero orthogonal projection -> SolidColor on Pad, None on Repeat.
+        assert!(matches!(
+            build_linear_shader(
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(0.0, 20.0),
+                Point::from_xy(0.0, 10.0),
+                two_stops.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            ),
+            Some(Shader::SolidColor(_))
+        ));
+        assert!(
+            build_linear_shader(
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(0.0, 20.0),
+                Point::from_xy(0.0, 10.0),
+                two_stops.clone(),
+                SpreadMode::Repeat,
+                SkTransform::identity(),
+            )
+            .is_none()
+        );
+
+        // Linear: 3-point projection from x=0 to x=32 with p2=(0,-10) -> normal is (+10, 0), red at left, blue at right.
+        let mut lin_pm = Pixmap::new(32, 8).expect("lin pixmap");
+        let lin_shader = build_linear_shader(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(32.0, 15.0), // oblique y should project out along X normal
+            Point::from_xy(0.0, -10.0),
+            two_stops.clone(),
+            SpreadMode::Pad,
+            SkTransform::identity(),
+        )
+        .expect("linear shader");
+        let paint = SkPaint {
+            shader: lin_shader,
+            anti_alias: false,
+            ..SkPaint::default()
+        };
+        lin_pm.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 32.0, 8.0).expect("rect"),
+            &paint,
+            SkTransform::identity(),
+            None,
+        );
+        let left_px = lin_pm.pixel(1, 4).expect("left");
+        let right_px = lin_pm.pixel(30, 4).expect("right");
+        assert!(left_px.red() > 200 && left_px.blue() < 50);
+        assert!(right_px.blue() > 200 && right_px.red() < 50);
+
+        // Radial: single-stop -> SolidColor; identical circles -> SolidColor on Pad, None on Repeat.
+        assert!(matches!(
+            build_radial_shader(
+                Point::from_xy(0.0, 0.0),
+                0.0,
+                Point::from_xy(0.0, 0.0),
+                10.0,
+                one_stop.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            ),
+            Some(Shader::SolidColor(_))
+        ));
+        assert!(matches!(
+            build_radial_shader(
+                Point::from_xy(10.0, 10.0),
+                5.0,
+                Point::from_xy(10.0, 10.0),
+                5.0,
+                two_stops.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            ),
+            Some(Shader::SolidColor(_))
+        ));
+        assert!(
+            build_radial_shader(
+                Point::from_xy(10.0, 10.0),
+                5.0,
+                Point::from_xy(10.0, 10.0),
+                5.0,
+                two_stops.clone(),
+                SpreadMode::Repeat,
+                SkTransform::identity(),
+            )
+            .is_none()
+        );
+
+        // Radial: center is red, outer rim is blue.
+        let mut rad_pm = Pixmap::new(32, 32).expect("rad pixmap");
+        let rad_shader = build_radial_shader(
+            Point::from_xy(16.0, 16.0),
+            0.0,
+            Point::from_xy(16.0, 16.0),
+            14.0,
+            two_stops.clone(),
+            SpreadMode::Pad,
+            SkTransform::identity(),
+        )
+        .expect("radial shader");
+        let rad_paint = SkPaint {
+            shader: rad_shader,
+            anti_alias: false,
+            ..SkPaint::default()
+        };
+        rad_pm.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 32.0, 32.0).expect("rect"),
+            &rad_paint,
+            SkTransform::identity(),
+            None,
+        );
+        let center_px = rad_pm.pixel(16, 16).expect("center");
+        let edge_px = rad_pm.pixel(30, 16).expect("edge");
+        assert!(center_px.red() > 220 && center_px.blue() < 40);
+        assert!(edge_px.blue() > 220 && edge_px.red() < 40);
+
+        // Sweep: single-stop -> SolidColor; zero-span Pad builds, zero-span Repeat returns None;
+        // full 360 deg and >360 deg Reflect both build cleanly.
+        assert!(matches!(
+            build_sweep_shader(
+                Point::from_xy(0.0, 0.0),
+                -1.0,
+                1.0,
+                one_stop,
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            ),
+            Some(Shader::SolidColor(_))
+        ));
+        assert!(
+            build_sweep_shader(
+                Point::from_xy(0.0, 0.0),
+                0.0,
+                0.0,
+                two_stops.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            )
+            .is_some()
+        );
+        assert!(
+            build_sweep_shader(
+                Point::from_xy(0.0, 0.0),
+                0.0,
+                0.0,
+                two_stops.clone(),
+                SpreadMode::Repeat,
+                SkTransform::identity(),
+            )
+            .is_none()
+        );
+        assert!(
+            build_sweep_shader(
+                Point::from_xy(0.0, 0.0),
+                -1.0,
+                1.0, // exact 360 deg
+                two_stops.clone(),
+                SpreadMode::Pad,
+                SkTransform::identity(),
+            )
+            .is_some()
+        );
+        assert!(
+            build_sweep_shader(
+                Point::from_xy(0.0, 0.0),
+                -1.0,
+                1.5, // 450 deg (> 360 deg)
+                two_stops,
+                SpreadMode::Reflect,
+                SkTransform::identity(),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn bounds_painter_nested_clips_and_enum_mappings() {
+        // transform_rect_bounds: degenerate inputs return None, transform scales/translates corners.
+        assert!(transform_rect_bounds(5.0, 0.0, 5.0, 10.0, SkTransform::identity()).is_none());
+        assert!(
+            transform_rect_bounds(f32::NAN, 0.0, 10.0, 10.0, SkTransform::identity()).is_none()
+        );
+        let scaled = transform_rect_bounds(
+            10.0,
+            20.0,
+            30.0,
+            40.0,
+            SkTransform::from_row(2.0, 0.0, 0.0, 3.0, 5.0, -10.0),
+        )
+        .expect("scaled bounds");
+        assert_eq!(scaled, (25.0, 50.0, 65.0, 110.0));
+
+        // BoundsColrPainter unions transformed clip boxes and refuses to pop root transform.
+        let sfnt = decode_noto_colrv1();
+        let face = Face::parse(&sfnt, 0).expect("face");
+        let mut bp = BoundsColrPainter::new(&face, SkTransform::identity());
+        bp.push_clip_box(ClipBox {
+            x_min: 0.0,
+            y_min: 0.0,
+            x_max: 10.0,
+            y_max: 10.0,
+        });
+        bp.push_transform(TtfTransform::new(1.0, 0.0, 0.0, 1.0, 50.0, 20.0));
+        bp.push_clip_box(ClipBox {
+            x_min: 0.0,
+            y_min: 0.0,
+            x_max: 10.0,
+            y_max: 10.0,
+        });
+        bp.pop_transform();
+        bp.pop_transform(); // extra pop must be a safe no-op
+        assert_eq!(bp.bounds, Some((0.0, 0.0, 60.0, 30.0)));
+
+        // SkiaColrPainter nested clip boxes intersect masks, and finish() drains unpopped layers.
+        let pixmap = Pixmap::new(32, 32).expect("pixmap");
+        let mut painter = SkiaColrPainter::new(&face, pixmap, SkTransform::identity());
+        painter.pop_layer(); // extra pop at root depth must be a safe no-op
+        painter.push_layer(CompositeMode::SourceOver);
+        painter.push_clip_box(ClipBox {
+            x_min: 4.0,
+            y_min: 4.0,
+            x_max: 24.0,
+            y_max: 24.0,
+        });
+        painter.push_clip_box(ClipBox {
+            x_min: 12.0,
+            y_min: 12.0,
+            x_max: 28.0,
+            y_max: 28.0,
+        });
+        painter.paint(ColrPaint::Solid(RgbaColor::new(0, 255, 0, 255)));
+        painter.pop_clip();
+        painter.pop_clip();
+        // Deliberately omit pop_layer() to test finish()'s auto-drain.
+        let out = painter.finish().expect("finish");
+        assert!(out.pixel(16, 16).expect("inside both").green() > 240);
+        assert_eq!(out.pixel(8, 8).expect("outer only").alpha(), 0);
+        assert_eq!(out.pixel(26, 26).expect("inner only").alpha(), 0);
+
+        // Spread mode & composite blend mode mappings.
+        assert_eq!(to_spread_mode(GradientExtend::Pad), SpreadMode::Pad);
+        assert_eq!(to_spread_mode(GradientExtend::Repeat), SpreadMode::Repeat);
+        assert_eq!(to_spread_mode(GradientExtend::Reflect), SpreadMode::Reflect);
+
+        let all_modes = [
+            (CompositeMode::Clear, BlendMode::Clear),
+            (CompositeMode::Source, BlendMode::Source),
+            (CompositeMode::Destination, BlendMode::Destination),
+            (CompositeMode::SourceOver, BlendMode::SourceOver),
+            (CompositeMode::DestinationOver, BlendMode::DestinationOver),
+            (CompositeMode::SourceIn, BlendMode::SourceIn),
+            (CompositeMode::DestinationIn, BlendMode::DestinationIn),
+            (CompositeMode::SourceOut, BlendMode::SourceOut),
+            (CompositeMode::DestinationOut, BlendMode::DestinationOut),
+            (CompositeMode::SourceAtop, BlendMode::SourceAtop),
+            (CompositeMode::DestinationAtop, BlendMode::DestinationAtop),
+            (CompositeMode::Xor, BlendMode::Xor),
+            (CompositeMode::Plus, BlendMode::Plus),
+            (CompositeMode::Screen, BlendMode::Screen),
+            (CompositeMode::Overlay, BlendMode::Overlay),
+            (CompositeMode::Darken, BlendMode::Darken),
+            (CompositeMode::Lighten, BlendMode::Lighten),
+            (CompositeMode::ColorDodge, BlendMode::ColorDodge),
+            (CompositeMode::ColorBurn, BlendMode::ColorBurn),
+            (CompositeMode::HardLight, BlendMode::HardLight),
+            (CompositeMode::SoftLight, BlendMode::SoftLight),
+            (CompositeMode::Difference, BlendMode::Difference),
+            (CompositeMode::Exclusion, BlendMode::Exclusion),
+            (CompositeMode::Multiply, BlendMode::Multiply),
+            (CompositeMode::Hue, BlendMode::Hue),
+            (CompositeMode::Saturation, BlendMode::Saturation),
+            (CompositeMode::Color, BlendMode::Color),
+            (CompositeMode::Luminosity, BlendMode::Luminosity),
+        ];
+        for (src, dst) in all_modes {
+            assert_eq!(to_blend_mode(src), dst);
+        }
+    }
 }
