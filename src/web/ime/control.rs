@@ -213,3 +213,168 @@ pub(super) fn apply_content_attributes(
         let _ = el.set_attribute("enterkeyhint", enterkeyhint);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn make_input() -> TextControl {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let el: web_sys::HtmlInputElement = document
+            .create_element("input")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        TextControl::Input(el)
+    }
+
+    fn make_textarea() -> TextControl {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let el: web_sys::HtmlTextAreaElement = document
+            .create_element("textarea")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        TextControl::TextArea(el)
+    }
+
+    #[wasm_bindgen_test]
+    fn control_kind_for_routes_multiline_text_to_textarea_and_keeps_passwords_on_input() {
+        assert_eq!(
+            control_kind_for(ImeContentType::new(ImeContentKind::Text)),
+            ControlKind::Input
+        );
+        assert_eq!(
+            control_kind_for(ImeContentType::new(ImeContentKind::Text).multiline()),
+            ControlKind::TextArea
+        );
+        assert_eq!(
+            control_kind_for(ImeContentType::new(ImeContentKind::Password).multiline()),
+            ControlKind::Input
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn style_control_and_set_inactive_configure_hidden_dom_attributes() {
+        let input = make_input();
+        style_control(&input).unwrap();
+        let style = input.element().style();
+        assert_eq!(style.get_property_value("position").unwrap(), "fixed");
+        assert_eq!(style.get_property_value("opacity").unwrap(), "0");
+        assert_eq!(style.get_property_value("pointer-events").unwrap(), "none");
+        assert_eq!(style.get_property_value("font-size").unwrap(), "16px");
+
+        input.set_inactive(true);
+        assert_eq!(
+            input.element().get_attribute("aria-hidden").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            input.element().get_attribute("tabindex").as_deref(),
+            Some("-1")
+        );
+
+        input.set_inactive(false);
+        assert_eq!(input.element().get_attribute("aria-hidden"), None);
+        assert_eq!(input.element().get_attribute("tabindex"), None);
+    }
+
+    #[wasm_bindgen_test]
+    fn apply_mode_and_content_attributes_cover_all_kinds_and_actions() {
+        let input = make_input();
+        let el = input.element();
+
+        // Desktop mode keeps assistive features disabled.
+        apply_mode_attributes(&input, WebInputMode::Desktop).unwrap();
+        assert_eq!(el.get_attribute("autocorrect").as_deref(), Some("off"));
+        assert_eq!(el.get_attribute("autocapitalize").as_deref(), Some("off"));
+        assert_eq!(el.get_attribute("spellcheck").as_deref(), Some("false"));
+
+        // Mobile mode enables assistive features for plain text.
+        apply_mode_attributes(&input, WebInputMode::Mobile).unwrap();
+        assert_eq!(el.get_attribute("autocorrect").as_deref(), Some("on"));
+        assert_eq!(
+            el.get_attribute("autocapitalize").as_deref(),
+            Some("sentences")
+        );
+        assert_eq!(el.get_attribute("spellcheck").as_deref(), Some("true"));
+
+        // Content kinds map to expected `type`, `inputmode`, `autocomplete`, and mobile assistive gating.
+        let cases = [
+            (ImeContentKind::Text, "text", "text", "off", "on"),
+            (
+                ImeContentKind::Password,
+                "password",
+                "text",
+                "new-password",
+                "off",
+            ),
+            (ImeContentKind::Number, "text", "decimal", "off", "off"),
+            (ImeContentKind::Phone, "text", "tel", "off", "off"),
+            (ImeContentKind::Email, "text", "email", "off", "off"),
+            (ImeContentKind::Uri, "text", "url", "off", "off"),
+        ];
+        for (kind, expected_type, expected_mode, expected_ac, expected_autocorrect) in cases {
+            apply_content_attributes(&input, WebInputMode::Mobile, ImeContentType::new(kind));
+            assert_eq!(
+                el.get_attribute("type").as_deref(),
+                Some(expected_type),
+                "kind {kind:?} type"
+            );
+            assert_eq!(
+                el.get_attribute("inputmode").as_deref(),
+                Some(expected_mode),
+                "kind {kind:?} inputmode"
+            );
+            assert_eq!(
+                el.get_attribute("autocomplete").as_deref(),
+                Some(expected_ac),
+                "kind {kind:?} autocomplete"
+            );
+            assert_eq!(
+                el.get_attribute("autocorrect").as_deref(),
+                Some(expected_autocorrect),
+                "kind {kind:?} autocorrect"
+            );
+        }
+
+        // Actions map to `enterkeyhint`, and `ImeAction::None` removes it on single-line.
+        let actions = [
+            (ImeAction::Done, Some("done")),
+            (ImeAction::Go, Some("go")),
+            (ImeAction::Next, Some("next")),
+            (ImeAction::Previous, Some("previous")),
+            (ImeAction::Search, Some("search")),
+            (ImeAction::Send, Some("send")),
+            (ImeAction::None, None),
+        ];
+        for (action, expected_hint) in actions {
+            apply_content_attributes(
+                &input,
+                WebInputMode::Desktop,
+                ImeContentType::new(ImeContentKind::Text).with_action(action),
+            );
+            assert_eq!(
+                el.get_attribute("enterkeyhint").as_deref(),
+                expected_hint,
+                "action {action:?}"
+            );
+        }
+
+        // Multiline with `ImeAction::None` uses `enterkeyhint="enter"`.
+        let textarea = make_textarea();
+        apply_content_attributes(
+            &textarea,
+            WebInputMode::Mobile,
+            ImeContentType::new(ImeContentKind::Text).multiline(),
+        );
+        assert_eq!(
+            textarea.element().get_attribute("enterkeyhint").as_deref(),
+            Some("enter")
+        );
+    }
+}

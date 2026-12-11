@@ -90,3 +90,69 @@ pub fn apply_to_element(element_id: &str, cursor: Option<CursorStyle>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn apply_sets_and_resets_body_cursor() {
+        let body = web_sys::window()
+            .unwrap()
+            .document()
+            .unwrap()
+            .body()
+            .unwrap();
+        let prev = body.style().get_property_value("cursor").unwrap();
+
+        apply(Some(CursorStyle::Pointer));
+        assert_eq!(
+            body.style().get_property_value("cursor").unwrap(),
+            "pointer"
+        );
+
+        apply(Some(CursorStyle::Text));
+        assert_eq!(body.style().get_property_value("cursor").unwrap(), "text");
+
+        apply(None);
+        assert_eq!(
+            body.style().get_property_value("cursor").unwrap(),
+            "default"
+        );
+
+        let output = crate::api::PlatformOutput {
+            cursor: Some(CursorStyle::Grab),
+            ..Default::default()
+        };
+        apply_output(&output);
+        assert_eq!(body.style().get_property_value("cursor").unwrap(), "grab");
+
+        let _ = body.style().set_property("cursor", &prev);
+    }
+
+    #[wasm_bindgen_test]
+    fn apply_to_element_targets_id_and_ignores_missing_element() {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let el: web_sys::HtmlElement = document.create_element("div").unwrap().dyn_into().unwrap();
+        el.set_id("lumina-cursor-test-target");
+        document.body().unwrap().append_child(&el).unwrap();
+
+        apply_to_element("lumina-cursor-test-target", Some(CursorStyle::Crosshair));
+        assert_eq!(
+            el.style().get_property_value("cursor").unwrap(),
+            "crosshair"
+        );
+
+        apply_to_element("lumina-cursor-test-target", None);
+        assert_eq!(el.style().get_property_value("cursor").unwrap(), "default");
+
+        // Missing ID is a safe no-op.
+        apply_to_element("lumina-nonexistent-cursor-id", Some(CursorStyle::Pointer));
+        assert_eq!(el.style().get_property_value("cursor").unwrap(), "default");
+
+        el.remove();
+    }
+}

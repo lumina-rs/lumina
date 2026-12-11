@@ -89,3 +89,145 @@ pub(crate) fn redispatch_to_canvas(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn key_event(
+        event_type: &str,
+        key: &str,
+        code: &str,
+        configure: impl FnOnce(&web_sys::KeyboardEventInit),
+    ) -> web_sys::KeyboardEvent {
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key(key);
+        init.set_code(code);
+        configure(&init);
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(event_type, &init).unwrap()
+    }
+
+    #[wasm_bindgen_test]
+    fn is_composition_key_detects_composing_process_and_keycode_229() {
+        let plain = key_event("keydown", "a", "KeyA", |_| {});
+        assert!(!is_composition_key(&plain));
+
+        let composing = key_event("keydown", "a", "KeyA", |i| {
+            i.set_is_composing(true);
+        });
+        assert!(is_composition_key(&composing));
+
+        let process = key_event("keydown", "Process", "KeyA", |_| {});
+        assert!(is_composition_key(&process));
+
+        let kc229 = key_event("keydown", "Unidentified", "", |i| {
+            i.set_key_code(IME_PROCESS_KEY_CODE);
+        });
+        assert!(is_composition_key(&kc229));
+    }
+
+    #[wasm_bindgen_test]
+    fn swallow_post_composition_key_only_swallows_recent_enter_or_escape_keydown() {
+        let window = Duration::from_secs(5);
+        let now = Some(web_time::Instant::now());
+
+        let enter_down = key_event("keydown", "Enter", "Enter", |_| {});
+        let escape_down = key_event("keydown", "Escape", "Escape", |_| {});
+        let enter_up = key_event("keyup", "Enter", "Enter", |_| {});
+        let a_down = key_event("keydown", "a", "KeyA", |_| {});
+
+        assert!(swallow_post_composition_key(&enter_down, now, window));
+        assert!(swallow_post_composition_key(&escape_down, now, window));
+        assert!(!swallow_post_composition_key(&enter_up, now, window));
+        assert!(!swallow_post_composition_key(&a_down, now, window));
+        assert!(!swallow_post_composition_key(&enter_down, None, window));
+        assert!(!swallow_post_composition_key(
+            &enter_down,
+            now,
+            Duration::ZERO
+        ));
+    }
+
+    #[wasm_bindgen_test]
+    fn is_clipboard_combo_matches_cmd_or_ctrl_cxv_without_alt() {
+        for key in ["c", "C", "x", "X", "v", "V"] {
+            let ctrl = key_event("keydown", key, "", |i| {
+                i.set_ctrl_key(true);
+            });
+            let meta = key_event("keydown", key, "", |i| {
+                i.set_meta_key(true);
+            });
+            let alt_ctrl = key_event("keydown", key, "", |i| {
+                i.set_ctrl_key(true);
+                i.set_alt_key(true);
+            });
+            let bare = key_event("keydown", key, "", |_| {});
+
+            assert!(is_clipboard_combo(&ctrl), "Ctrl+{key} must match");
+            assert!(is_clipboard_combo(&meta), "Meta+{key} must match");
+            assert!(
+                !is_clipboard_combo(&alt_ctrl),
+                "Alt+Ctrl+{key} must not match"
+            );
+            assert!(!is_clipboard_combo(&bare), "plain {key} must not match");
+        }
+
+        let ctrl_a = key_event("keydown", "a", "KeyA", |i| {
+            i.set_ctrl_key(true);
+        });
+        assert!(!is_clipboard_combo(&ctrl_a));
+    }
+
+    #[wasm_bindgen_test]
+    fn redispatch_to_canvas_clones_all_fields_non_bubbling_cancelable() {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas: web_sys::HtmlCanvasElement = document
+            .create_element("canvas")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        document.body().unwrap().append_child(&canvas).unwrap();
+
+        let received = Rc::new(RefCell::new(None::<web_sys::KeyboardEvent>));
+        let captured = Rc::clone(&received);
+        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            if let Ok(ke) = ev.dyn_into::<web_sys::KeyboardEvent>() {
+                *captured.borrow_mut() = Some(ke);
+            }
+        });
+        canvas
+            .add_event_listener_with_callback("keydown", listener.as_ref().unchecked_ref())
+            .unwrap();
+
+        let src = key_event("keydown", "ArrowRight", "ArrowRight", |i| {
+            i.set_location(2);
+            i.set_repeat(true);
+            i.set_shift_key(true);
+            i.set_meta_key(true);
+        });
+        redispatch_to_canvas(&src, &canvas);
+
+        let clone = received
+            .borrow()
+            .clone()
+            .expect("cloned keydown dispatched");
+        assert_eq!(clone.type_(), "keydown");
+        assert_eq!(clone.key(), "ArrowRight");
+        assert_eq!(clone.code(), "ArrowRight");
+        assert_eq!(clone.location(), 2);
+        assert!(clone.repeat());
+        assert!(clone.shift_key() && clone.meta_key() && !clone.ctrl_key() && !clone.alt_key());
+        assert!(!clone.bubbles());
+        assert!(clone.cancelable());
+
+        canvas.remove();
+    }
+}

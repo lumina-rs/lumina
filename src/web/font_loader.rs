@@ -286,3 +286,79 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
     let buffer = JsFuture::from(body).await.map_err(|_| FetchError::Body)?;
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn fetch_error_failure_classification_and_display() {
+        assert_eq!(FetchError::Network.failure(), FetchFailure::Transient);
+        assert_eq!(FetchError::Body.failure(), FetchFailure::Transient);
+        assert_eq!(FetchError::NoWindow.failure(), FetchFailure::Refused);
+        assert_eq!(FetchError::NotAResponse.failure(), FetchFailure::Refused);
+        assert_eq!(
+            FetchError::Status(503).failure(),
+            FetchFailure::from_http_status(503)
+        );
+        assert_eq!(
+            FetchError::Status(404).failure(),
+            FetchFailure::from_http_status(404)
+        );
+
+        assert_eq!(FetchError::NoWindow.to_string(), "no window");
+        assert_eq!(FetchError::Network.to_string(), "network error");
+        assert_eq!(FetchError::NotAResponse.to_string(), "not a Response");
+        assert_eq!(FetchError::Status(429).to_string(), "HTTP 429");
+        assert_eq!(FetchError::Body.to_string(), "body read failed");
+    }
+
+    #[wasm_bindgen_test]
+    fn push_arrival_queues_item_and_invokes_redraw_hook() {
+        let fallback = WebFontFallback::google_fonts("en-US");
+        let wakes = Rc::new(Cell::new(0u32));
+        let counted = Rc::clone(&wakes);
+        fallback.set_redraw_hook(move || counted.set(counted.get() + 1));
+
+        push_arrival(
+            &fallback.state,
+            Arrival::Font {
+                url: "https://example.invalid/slice.woff2".to_string(),
+                bytes: Err(FetchFailure::Transient),
+            },
+        );
+
+        assert_eq!(wakes.get(), 1);
+        assert_eq!(fallback.state.borrow().arrived.len(), 1);
+    }
+
+    #[wasm_bindgen_test]
+    fn apply_arrived_drains_failed_and_malformed_arrivals_without_loading() {
+        let mut comp = Compositor::create_empty(200, 100, 1.0);
+        let mut fallback = WebFontFallback::google_fonts("en-US");
+
+        // Malformed font bytes and failed CSS arrival should drain cleanly and return false.
+        push_arrival(
+            &fallback.state,
+            Arrival::Font {
+                url: "https://example.invalid/bad.woff2".to_string(),
+                bytes: Ok(vec![0, 1, 2, 3]),
+            },
+        );
+        push_arrival(
+            &fallback.state,
+            Arrival::Css {
+                family: "Noto Sans",
+                css: Err(FetchFailure::Refused),
+            },
+        );
+
+        let loaded = fallback.apply_arrived(&mut comp);
+        assert!(!loaded);
+        assert!(fallback.state.borrow().arrived.is_empty());
+    }
+}

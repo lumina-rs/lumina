@@ -158,11 +158,11 @@ pub fn is_clipboard_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wasm_bindgen_test::*;
 
-    // Note: Most clipboard tests require a browser environment with user interaction.
-    // These are primarily for compilation verification.
+    wasm_bindgen_test_configure!(run_in_browser);
 
-    #[test]
+    #[wasm_bindgen_test]
     fn test_error_display() {
         let err = WebClipboardError::NotSupported;
         assert!(err.to_string().contains("not supported"));
@@ -175,5 +175,47 @@ mod tests {
 
         let err = WebClipboardError::JsError("test".to_string());
         assert!(err.to_string().contains("test"));
+    }
+
+    #[wasm_bindgen_test]
+    fn from_js_value_classifies_permission_and_generic_errors() {
+        // String JS errors matching permission/denied/not allowed map to PermissionDenied.
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from_str("Write permission rejected")),
+            WebClipboardError::PermissionDenied
+        ));
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from_str("Access denied by user")),
+            WebClipboardError::PermissionDenied
+        ));
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from_str("Operation not allowed in background")),
+            WebClipboardError::PermissionDenied
+        ));
+
+        // JS Error objects extract their `.message` property.
+        let perm_obj = js_sys::Error::new("Clipboard permission required");
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from(perm_obj)),
+            WebClipboardError::PermissionDenied
+        ));
+
+        let generic_obj = js_sys::Error::new("Document is not focused");
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from(generic_obj)),
+            WebClipboardError::JsError(msg) if msg == "Document is not focused"
+        ));
+
+        // Non-string, non-message JS values fall back to "Unknown error".
+        assert!(matches!(
+            WebClipboardError::from(JsValue::from_f64(42.0)),
+            WebClipboardError::JsError(msg) if msg == "Unknown error"
+        ));
+    }
+
+    #[wasm_bindgen_test]
+    fn availability_and_constructor_succeed_in_browser() {
+        assert!(is_clipboard_available());
+        assert!(WebClipboard::new().is_ok());
     }
 }

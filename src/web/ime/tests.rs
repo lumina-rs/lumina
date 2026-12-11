@@ -202,3 +202,190 @@ fn mobile_multiline_autocorrect_and_composition_preserve_newlines() {
     drop(ime);
     canvas.remove();
 }
+
+/// On desktop, plain keys are prevented on the hidden input and re-dispatched
+/// to the canvas, Safari's post-composition Enter is swallowed, and clipboard
+/// chords keep default while desktop `beforeinput` handles paste/cut only.
+#[wasm_bindgen_test]
+fn desktop_key_redispatch_safari_swallow_and_clipboard_beforeinput() {
+    let canvas = canvas();
+    let ime = WebIme::with_mode(&canvas, WebInputMode::Desktop).unwrap();
+    ime.enable();
+    let _ = ime.drain_events();
+
+    let redispatched = Rc::new(RefCell::new(Vec::<String>::new()));
+    let captured = Rc::clone(&redispatched);
+    let on_key = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        if let Ok(ke) = ev.dyn_into::<web_sys::KeyboardEvent>() {
+            captured.borrow_mut().push(ke.key());
+        }
+    });
+    canvas
+        .add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())
+        .unwrap();
+
+    let input_el = ime.input.element();
+
+    // Plain key is prevented and re-dispatched to canvas.
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_key("k");
+    init.set_code("KeyK");
+    init.set_cancelable(true);
+    let plain =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).unwrap();
+    input_el.dispatch_event(&plain).unwrap();
+    assert!(plain.default_prevented());
+    assert_eq!(redispatched.borrow().as_slice(), &["k"]);
+
+    // Clipboard chord (Ctrl+C) keeps browser default and still re-dispatches to canvas.
+    let copy_init = web_sys::KeyboardEventInit::new();
+    copy_init.set_key("c");
+    copy_init.set_code("KeyC");
+    copy_init.set_ctrl_key(true);
+    copy_init.set_cancelable(true);
+    let copy =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &copy_init).unwrap();
+    input_el.dispatch_event(&copy).unwrap();
+    assert!(!copy.default_prevented());
+    assert_eq!(redispatched.borrow().as_slice(), &["k", "c"]);
+
+    // After compositionend, immediate Enter keydown is swallowed (not re-dispatched).
+    let start = web_sys::CompositionEvent::new("compositionstart").unwrap();
+    input_el.dispatch_event(&start).unwrap();
+    let end_init = web_sys::CompositionEventInit::new();
+    end_init.set_data("漢");
+    let end =
+        web_sys::CompositionEvent::new_with_event_init_dict("compositionend", &end_init).unwrap();
+    input_el.dispatch_event(&end).unwrap();
+    let _ = ime.drain_events();
+
+    let enter_init = web_sys::KeyboardEventInit::new();
+    enter_init.set_key("Enter");
+    enter_init.set_code("Enter");
+    enter_init.set_cancelable(true);
+    let enter =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &enter_init).unwrap();
+    input_el.dispatch_event(&enter).unwrap();
+    assert!(enter.default_prevented());
+    assert_eq!(
+        redispatched.borrow().as_slice(),
+        &["k", "c"],
+        "post-composition Enter must be swallowed"
+    );
+
+    // Desktop beforeinput consumes `insertFromPaste` and `deleteByCut`, ignores `insertText`.
+    let text_init = web_sys::InputEventInit::new();
+    text_init.set_input_type("insertText");
+    text_init.set_data(Some("ignored"));
+    text_init.set_cancelable(true);
+    let text_ev = web_sys::InputEvent::new_with_event_init_dict("beforeinput", &text_init).unwrap();
+    input_el.dispatch_event(&text_ev).unwrap();
+    assert!(ime.drain_events().is_empty());
+
+    let paste_init = web_sys::InputEventInit::new();
+    paste_init.set_input_type("insertFromPaste");
+    paste_init.set_data(Some("pasted"));
+    paste_init.set_cancelable(true);
+    let paste_ev =
+        web_sys::InputEvent::new_with_event_init_dict("beforeinput", &paste_init).unwrap();
+    input_el.dispatch_event(&paste_ev).unwrap();
+    assert!(paste_ev.default_prevented());
+    let events = ime.drain_events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        TextInputEvent::Ime(ImeEvent::Commit(s)) if s == "pasted"
+    ));
+
+    let cut_init = web_sys::InputEventInit::new();
+    cut_init.set_input_type("deleteByCut");
+    cut_init.set_cancelable(true);
+    let cut_ev = web_sys::InputEvent::new_with_event_init_dict("beforeinput", &cut_init).unwrap();
+    input_el.dispatch_event(&cut_ev).unwrap();
+    assert!(cut_ev.default_prevented());
+    let events = ime.drain_events();
+    assert!(!events.is_empty());
+
+    drop(ime);
+    canvas.remove();
+}
+
+/// On mobile, navigation/editing keys synthesize down/up KeyEvents, while
+/// Backspace is suppressed whenever the hidden control holds text (letting
+/// `beforeinput deleteContentBackward` remain the single source of truth).
+#[wasm_bindgen_test]
+fn mobile_key_forwarding_and_backspace_dedup() {
+    let canvas = canvas();
+    let ime = WebIme::with_mode(&canvas, WebInputMode::Mobile).unwrap();
+    ime.enable();
+    let _ = ime.drain_events();
+
+    let input_el = ime.input.element();
+
+    // ArrowLeft with Shift forwards a synthetic Key down + up pair.
+    let arrow_init = web_sys::KeyboardEventInit::new();
+    arrow_init.set_key("ArrowLeft");
+    arrow_init.set_shift_key(true);
+    arrow_init.set_cancelable(true);
+    let arrow =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &arrow_init).unwrap();
+    input_el.dispatch_event(&arrow).unwrap();
+    assert!(arrow.default_prevented());
+    let events = ime.drain_events();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        &events[0],
+        TextInputEvent::Key(ev) if ev.key() == Some(Key::Left) && ev.modifiers().shift
+    ));
+
+    // Backspace with empty control forwards Key::Backspace.
+    ime.input.set_value("");
+    let bs_init = web_sys::KeyboardEventInit::new();
+    bs_init.set_key("Backspace");
+    bs_init.set_cancelable(true);
+    let bs_empty =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &bs_init).unwrap();
+    input_el.dispatch_event(&bs_empty).unwrap();
+    assert_eq!(ime.drain_events().len(), 2);
+
+    // Backspace with non-empty control is suppressed (no duplicate deletion).
+    ime.input.set_value("abc");
+    let bs_full =
+        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &bs_init).unwrap();
+    input_el.dispatch_event(&bs_full).unwrap();
+    assert!(ime.drain_events().is_empty());
+
+    drop(ime);
+    canvas.remove();
+}
+
+/// `set_caret_rect` positions the active hidden control and `Drop` removes
+/// both hidden DOM nodes from the document.
+#[wasm_bindgen_test]
+fn caret_rect_positions_control_and_drop_removes_dom_nodes() {
+    let canvas = canvas();
+    let ime = WebIme::with_mode(&canvas, WebInputMode::Desktop).unwrap();
+    ime.enable();
+
+    let input_node: web_sys::Node = ime.input.element().clone().into();
+    let textarea_node: web_sys::Node = ime.textarea.element().clone().into();
+    assert!(input_node.is_connected());
+    assert!(textarea_node.is_connected());
+
+    ime.set_caret_rect(&Rect::new(24.0, 40.0, 2.0, 18.0));
+    let height = ime
+        .input
+        .element()
+        .style()
+        .get_property_value("height")
+        .unwrap();
+    assert_eq!(height, "18px");
+
+    drop(ime);
+    assert!(!input_node.is_connected(), "hidden input removed on drop");
+    assert!(
+        !textarea_node.is_connected(),
+        "hidden textarea removed on drop"
+    );
+    canvas.remove();
+}
