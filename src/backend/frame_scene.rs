@@ -778,3 +778,332 @@ fn record_prepare(compositor: &Compositor, prepare_start: web_time::Instant) -> 
         .record_phase("prepare", prepare_start.elapsed());
     web_time::Instant::now()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Color, TextOverflow, View, ViewId};
+    use crate::backend::buffers::RenderLayer;
+    use crate::layout::{Backdrop, OverlayLayer};
+
+    fn solid_quad(x: f32, y: f32, w: f32, h: f32, z: f32) -> Quad {
+        Quad::new()
+            .at(x, y)
+            .z(z)
+            .size(w, h)
+            .background(Color::WHITE)
+    }
+
+    #[test]
+    fn quads_borrowed_slice_and_promotion_on_extend_preserve_order_and_len() {
+        let mut scene = FrameScene::default();
+        assert_eq!(scene.flat_len(), 0);
+
+        let initial = [
+            solid_quad(0.0, 0.0, 10.0, 10.0, 0.0),
+            solid_quad(20.0, 0.0, 10.0, 10.0, 1.0),
+        ];
+        scene.quads(&initial);
+        assert_eq!(scene.flat_len(), 2);
+        assert!(scene.accumulated.is_none());
+
+        // Replacing quads while still borrowed updates the slice.
+        let replacement = [solid_quad(5.0, 5.0, 15.0, 15.0, 0.0)];
+        scene.quads(&replacement);
+        assert_eq!(scene.flat_len(), 1);
+        assert!(scene.accumulated.is_none());
+
+        // Promoting via accumulated_mut() moves borrowed quads into owned vec and clears `quads`.
+        let acc = scene.accumulated_mut();
+        assert_eq!(acc.len(), 1);
+        assert_eq!(acc[0].position[0], 5.0);
+        acc.push(solid_quad(30.0, 30.0, 10.0, 10.0, 2.0));
+        assert!(scene.quads.is_none());
+        assert_eq!(scene.flat_len(), 2);
+
+        // Calling quads() after promotion appends to accumulated rather than discarding it.
+        scene.quads(&initial);
+        assert_eq!(scene.flat_len(), 4);
+        let acc = scene.accumulated.as_ref().expect("accumulated");
+        assert_eq!(acc[0].position[0], 5.0);
+        assert_eq!(acc[1].position[0], 30.0);
+        assert_eq!(acc[2].position[0], 0.0);
+        assert_eq!(acc[3].position[0], 20.0);
+    }
+
+    #[test]
+    fn draws_threshold_respects_overlay_min_opacity() {
+        let mut pose = LayerTransform::fade(OVERLAY_MIN_OPACITY);
+        assert!(draws(&pose));
+
+        pose.opacity = OVERLAY_MIN_OPACITY * 0.5;
+        assert!(!draws(&pose));
+
+        pose.opacity = 0.0;
+        assert!(!draws(&pose));
+
+        pose.opacity = 1.0;
+        assert!(draws(&pose));
+    }
+
+    #[test]
+    fn overlay_backdrop_scales_color_and_blur_by_opacity_and_stacks_z() {
+        let tree = ViewTree::new(View::new()).expect("view tree");
+        let mut overlay = OverlayLayer::new("modal", tree);
+        let pose = LayerTransform::fade(0.5);
+
+        // No backdrop -> None.
+        overlay.backdrop = None;
+        assert!(overlay_backdrop(&overlay, 0, &pose, (800.0, 600.0)).is_none());
+
+        // Empty backdrop (no color and blur_radius <= 0) -> None.
+        overlay.backdrop = Some(Backdrop {
+            color: None,
+            blur_radius: 0.0,
+        });
+        assert!(overlay_backdrop(&overlay, 0, &pose, (800.0, 600.0)).is_none());
+
+        // Color + blur both scale by pose.opacity, cover full viewport, and place at OVERLAY_Z_STEP * (index + 1).
+        overlay.backdrop = Some(Backdrop {
+            color: Some(Color::srgba(0.0, 0.0, 0.0, 0.8)),
+            blur_radius: 20.0,
+        });
+        let q = overlay_backdrop(&overlay, 2, &pose, (800.0, 600.0)).expect("backdrop quad");
+        assert_eq!(q.position, [0.0, 0.0, OVERLAY_Z_STEP * 3.0]);
+        assert_eq!(q.size, [800.0, 600.0]);
+        assert!(
+            (q.style.background.a - 0.4).abs() < 1e-5,
+            "expected alpha 0.4, got {}",
+            q.style.background.a
+        );
+        assert!(q.style.backdrop);
+        assert!(
+            (q.style.backdrop_blur - 10.0).abs() < 1e-5,
+            "expected blur 10.0, got {}",
+            q.style.backdrop_blur
+        );
+    }
+
+    #[test]
+    fn posed_text_applies_layer_transform_to_every_item() {
+        let mut pose = LayerTransform::fade(0.5);
+        pose.offset = [25.0, -10.0];
+        pose.z_offset = 1000.0;
+
+        let make_text = |s: &str, x: f32, y: f32, z_index: f32| PositionedText {
+            view_id: ViewId(0),
+            text: s.to_string(),
+            spans: Vec::new(),
+            x,
+            y,
+            z_index,
+            width: 100.0,
+            height: 24.0,
+            font_size: 16.0,
+            line_height: 20.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            paper: None,
+            overflow: TextOverflow::default(),
+            clip_bounds: None,
+            shadow: None,
+            outline: None,
+            vibrant: None,
+            font_family: None,
+            letter_spacing: 0.0,
+            font_weight: None,
+            font_style: None,
+            font_features: None,
+            render_layer: RenderLayer::Background,
+            text_scale: 1.0,
+            rotation: 0.0,
+            scroll_container_key: None,
+            filter_layer: None,
+            isolated_layer: None,
+            screen_layer: None,
+            view_key: None,
+            edit_info: None,
+            scalable: false,
+        };
+
+        let out = posed_text(
+            vec![
+                make_text("hello", 10.0, 20.0, 1.0),
+                make_text("world", 50.0, 60.0, 2.0),
+            ],
+            &pose,
+        );
+        assert_eq!(out.len(), 2);
+        assert!((out[0].x - 35.0).abs() < 1e-4);
+        assert!((out[0].y - 10.0).abs() < 1e-4);
+        assert!((out[0].z_index - 1001.0).abs() < 1e-4);
+        assert!((out[0].color[3] - 0.5).abs() < 1e-4);
+        assert!((out[1].x - 75.0).abs() < 1e-4);
+        assert!((out[1].y - 50.0).abs() < 1e-4);
+        assert!((out[1].z_index - 1002.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cull_occluded_respects_enabled_flag_and_drops_fully_covered_quads() {
+        let mut comp = Compositor::create_empty(400, 300, 1.0);
+        let back = solid_quad(50.0, 50.0, 40.0, 40.0, 0.0);
+        let peek = solid_quad(10.0, 10.0, 40.0, 40.0, 0.0);
+        let cover = solid_quad(40.0, 40.0, 80.0, 80.0, 10.0);
+        let input = vec![back.clone(), peek.clone(), cover.clone()];
+
+        // Disabled by default -> returns all 3 quads unchanged.
+        assert!(!comp.occlusion_culling_enabled());
+        let unc = cull_occluded(&mut comp, Cow::Borrowed(&input));
+        assert_eq!(unc.len(), 3);
+
+        // Enabled -> `back` is completely behind opaque `cover`, so only `peek` and `cover` remain.
+        comp.enable_occlusion_culling();
+        let culled = cull_occluded(&mut comp, Cow::Borrowed(&input));
+        assert_eq!(culled.len(), 2);
+        assert_eq!(culled[0].position, peek.position);
+        assert_eq!(culled[1].position, cover.position);
+
+        // When nothing is occluded, returns borrowed slice without dropping anything.
+        let visible_only = vec![peek, cover];
+        let kept = cull_occluded(&mut comp, Cow::Borrowed(&visible_only));
+        assert!(matches!(kept, Cow::Borrowed(_)));
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn cursor_platform_state_follows_priority_rules() {
+        let mut tree_ptr = ViewTree::new(
+            View::new()
+                .key("ptr")
+                .style(Style::new().size(100.0, 100.0).cursor(CursorStyle::Pointer)),
+        )
+        .expect("tree_ptr");
+        tree_ptr.compute_layout(200.0, 200.0).expect("layout");
+
+        let mut tree_text = ViewTree::new(
+            View::new()
+                .key("txt")
+                .style(Style::new().size(100.0, 100.0).cursor(CursorStyle::Text)),
+        )
+        .expect("tree_text");
+        tree_text.compute_layout(200.0, 200.0).expect("layout");
+
+        let mut tree_def = ViewTree::new(
+            View::new()
+                .key("def")
+                .style(Style::new().size(100.0, 100.0)),
+        )
+        .expect("tree_def");
+        tree_def.compute_layout(200.0, 200.0).expect("layout");
+
+        let mut interaction = InteractionContext::new();
+        interaction.set_hovered(Some("ptr"));
+
+        let mut scene = FrameScene::default();
+        assert_eq!(scene.cursor(), None);
+
+        // First tree sets Pointer cursor.
+        scene.note_platform_state(&tree_ptr, &interaction);
+        // Second tree has Default cursor -> must NOT overwrite Pointer.
+        let mut def_interaction = InteractionContext::new();
+        def_interaction.set_hovered(Some("def"));
+        scene.note_platform_state(&tree_def, &def_interaction);
+        assert_eq!(scene.cursor(), Some(CursorStyle::Pointer));
+
+        // Overlay with Default cursor preserves tree's Pointer cursor.
+        scene.note_overlay_cursor(&tree_def, &def_interaction);
+        assert_eq!(scene.cursor(), Some(CursorStyle::Pointer));
+
+        // Overlay with Text cursor outranks tree's Pointer cursor.
+        let mut text_interaction = InteractionContext::new();
+        text_interaction.set_hovered(Some("txt"));
+        scene.note_overlay_cursor(&tree_text, &text_interaction);
+        assert_eq!(scene.cursor(), Some(CursorStyle::Text));
+    }
+
+    #[test]
+    fn add_tree_and_clipped_tree_populate_scene_and_clear_interaction_state_changed() {
+        let mut comp = Compositor::create_empty(300, 200, 1.0);
+        let mut tree = ViewTree::new(
+            View::new()
+                .key("root")
+                .style(Style::new().size(120.0, 60.0))
+                .background(Color::RED),
+        )
+        .expect("tree");
+        tree.compute_layout(300.0, 200.0).expect("layout");
+
+        // Flat path via add_tree.
+        let mut interaction = InteractionContext::new();
+        let mut flat_scene = FrameScene::default();
+        flat_scene.add_tree(&mut comp, &interaction, &tree, false);
+        assert_eq!(flat_scene.flat_len(), 1);
+        assert!(flat_scene.clipped.is_none());
+
+        // Clipped path (Uncached) sets content_quiescent = false and records groups.
+        let mut uncached_scene = FrameScene::default();
+        uncached_scene.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Uncached {
+                tree: &tree,
+                alpha: 1.0,
+            },
+        );
+        let clipped_u = uncached_scene.clipped.as_ref().expect("clipped scene");
+        assert!(!clipped_u.groups.is_empty());
+        assert!(!clipped_u.content_quiescent);
+
+        // Clipped path (Cached) on a hover-edge frame bypasses content caches
+        // (`content_quiescent = false`) and clears `interaction.state_changed()`.
+        interaction.set_hovered(Some("root"));
+        assert!(interaction.state_changed());
+        let mut cached_edge_scene = FrameScene::default();
+        cached_edge_scene.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let clipped_edge = cached_edge_scene
+            .clipped
+            .as_ref()
+            .expect("cached edge clipped scene");
+        assert!(!clipped_edge.groups.is_empty());
+        assert!(!clipped_edge.content_quiescent);
+        assert!(!interaction.state_changed());
+
+        // On the subsequent steady frame (no interaction change), `content_quiescent` is true.
+        let mut cached_steady_scene = FrameScene::default();
+        cached_steady_scene.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let clipped_steady = cached_steady_scene
+            .clipped
+            .as_ref()
+            .expect("cached steady clipped scene");
+        assert!(!clipped_steady.groups.is_empty());
+        assert!(clipped_steady.content_quiescent);
+    }
+
+    #[test]
+    fn note_scene_drops_forwards_counts_to_compositor_fidelity_report() {
+        let mut comp = Compositor::create_empty(200, 200, 1.0);
+        note_scene_drops(
+            &mut comp,
+            SceneDrops {
+                nested_filters: 2,
+                flat_filters: 3,
+            },
+        );
+        let report = comp.take_fidelity_report();
+        assert_eq!(report.dropped(Dropped::NestedFilter), 2);
+        assert_eq!(report.dropped(Dropped::FlatPathFilter), 3);
+    }
+}
