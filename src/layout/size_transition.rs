@@ -36,7 +36,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use glam::Vec2;
-use taffy::style::{Dimension, LengthPercentageAuto};
+use taffy::style::{Dimension, ExpandedDimension, LengthPercentageAuto, Position};
 
 use super::interaction_state::InteractionContext;
 use super::presence::collect_presence_children;
@@ -51,8 +51,9 @@ use crate::math::Spring;
 const RESIZE_EPSILON: f32 = 0.5;
 
 /// A view pinned for one pass: its width and height, `None` for an axis left
-/// as written.
-type Pin = (ViewId, [Option<f32>; 2]);
+/// as written, plus the parent's natural percentage basis `[width, height]`
+/// for resolving percentage pins without turning them into intrinsic pixels.
+type Pin = (ViewId, [Option<f32>; 2], [Option<f32>; 2]);
 
 /// One view's size spring: `current` is the size it is painted at, `target`
 /// its natural size.
@@ -214,6 +215,11 @@ impl ViewTree {
             return Ok(None);
         }
 
+        let natural_bases: Vec<[Option<f32>; 2]> = moving
+            .iter()
+            .map(|(_, id)| self.parent_percentage_basis(*id))
+            .collect();
+
         let flip_keys: Vec<Cow<'static, str>> = collect_presence_children(self.root())
             .into_iter()
             .filter(|spec| spec.layout)
@@ -222,7 +228,7 @@ impl ViewTree {
         let flip_bounds = if flip_keys.is_empty() {
             None
         } else {
-            let held = self.size_pins(&moving);
+            let held = self.size_pins(&moving, &natural_bases);
             self.relayout_pinned(width, height, &held, text_measurer)?;
             Some(
                 flip_keys
@@ -240,7 +246,7 @@ impl ViewTree {
                 size.spring.update(dt);
             }
         }
-        let animated = self.size_pins(&moving);
+        let animated = self.size_pins(&moving, &natural_bases);
         self.relayout_pinned(width, height, &animated, text_measurer)?;
         Ok(flip_bounds)
     }
@@ -256,17 +262,23 @@ impl ViewTree {
         let start = !self.viewport_changed;
         type NaturalEntry = (Cow<'static, str>, Vec2, Option<(Transition, SizeAxes)>);
         let mut natural: Vec<NaturalEntry> = Vec::new();
+        // Read unrounded Taffy layout sizes rather than cumulatively rounded
+        // `get_bounds`: translating an ancestor by a fractional pixel (e.g.
+        // canvas panning) flips rounded widths by ±1 px even when the view's
+        // layout size did not change, which would otherwise exceed
+        // `RESIZE_EPSILON` and fire spurious size springs.
         self.for_each_view(|view| {
             let Some(key) = view.get_key() else {
                 return;
             };
             let transition = view.size_spring(ambient);
             if (transition.is_some() || self.size_springs.contains_key(key))
-                && let Some(bounds) = self.get_bounds(view.id())
+                && let Some(node) = self.get_node_for_view(view.id())
+                && let Ok(layout) = self.layout.get_unrounded_layout(node)
             {
                 natural.push((
                     Cow::Owned(key.to_owned()),
-                    Vec2::new(bounds.width, bounds.height),
+                    Vec2::new(layout.size.width, layout.size.height),
                     transition,
                 ));
             }
@@ -292,13 +304,48 @@ impl ViewTree {
         }
     }
 
+    /// Natural percentage-resolution basis `[width, height]` of `id`'s parent
+    /// layout node (padding box for absolute children, content box for flow).
+    fn parent_percentage_basis(&self, id: ViewId) -> [Option<f32>; 2] {
+        let Some(node) = self.get_node_for_view(id) else {
+            return [None, None];
+        };
+        let Some(parent) = self.layout.parent(node) else {
+            return [None, None];
+        };
+        let Ok(parent_layout) = self.layout.get_unrounded_layout(parent) else {
+            return [None, None];
+        };
+        let is_absolute = self
+            .layout
+            .style(node)
+            .is_ok_and(|s| s.position == Position::Absolute);
+        let (bw, bh) = if is_absolute {
+            (
+                parent_layout.size.width - parent_layout.border.left - parent_layout.border.right,
+                parent_layout.size.height - parent_layout.border.top - parent_layout.border.bottom,
+            )
+        } else {
+            (
+                parent_layout.content_box_width(),
+                parent_layout.content_box_height(),
+            )
+        };
+        [(bw > 0.0).then_some(bw), (bh > 0.0).then_some(bh)]
+    }
+
     /// The pins that put each of `moving` at its spring's size.
-    fn size_pins(&self, moving: &[(Cow<'static, str>, ViewId)]) -> Vec<Pin> {
+    fn size_pins(
+        &self,
+        moving: &[(Cow<'static, str>, ViewId)],
+        natural_bases: &[[Option<f32>; 2]],
+    ) -> Vec<Pin> {
         moving
             .iter()
-            .filter_map(|(key, id)| {
+            .zip(natural_bases.iter().copied())
+            .filter_map(|((key, id), basis)| {
                 let pin = self.size_springs.get(key)?.pin();
-                (pin != [None, None]).then_some((*id, pin))
+                (pin != [None, None]).then_some((*id, pin, basis))
             })
             .collect()
     }
@@ -308,7 +355,10 @@ impl ViewTree {
     ///
     /// A pin sets the axis's size, minimum, and maximum alike, so neither
     /// flexing nor a declared bound can move it: the pin is the size the view
-    /// gets.
+    /// gets. When the declared size on that axis is a percentage of its parent,
+    /// the pin is expressed as the equivalent percentage against the parent's
+    /// natural basis so the view keeps its zero intrinsic contribution and does
+    /// not inflate an auto-basis flex ancestor while in flight.
     fn relayout_pinned<M: TextMeasurer>(
         &mut self,
         width: f32,
@@ -317,21 +367,23 @@ impl ViewTree {
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
         let mut written = Vec::with_capacity(pins.len());
-        for &(id, [pin_width, pin_height]) in pins {
+        for &(id, [pin_width, pin_height], [basis_w, basis_h]) in pins {
             let Some(node) = self.get_node_for_view(id) else {
                 continue;
             };
             let as_written = self.layout.style(node)?.clone();
             let mut pinned = as_written.clone();
             if let Some(w) = pin_width {
-                pinned.size.width = Dimension::length(w);
-                pinned.min_size.width = LengthPercentageAuto::length(w);
-                pinned.max_size.width = LengthPercentageAuto::length(w);
+                let (size, bound) = pin_axis(as_written.size.width, w, basis_w);
+                pinned.size.width = size;
+                pinned.min_size.width = bound;
+                pinned.max_size.width = bound;
             }
             if let Some(h) = pin_height {
-                pinned.size.height = Dimension::length(h);
-                pinned.min_size.height = LengthPercentageAuto::length(h);
-                pinned.max_size.height = LengthPercentageAuto::length(h);
+                let (size, bound) = pin_axis(as_written.size.height, h, basis_h);
+                pinned.size.height = size;
+                pinned.min_size.height = bound;
+                pinned.max_size.height = bound;
             }
             self.layout.set_style(node, pinned)?;
             written.push((node, as_written));
@@ -343,6 +395,30 @@ impl ViewTree {
             self.layout.set_style(node, style)?;
         }
         result
+    }
+}
+
+/// Computes the pinned `(size, min_and_max_bound)` for one axis, keeping a
+/// percentage-sized view in percentage units when its parent's basis is known.
+fn pin_axis(
+    as_written: Dimension,
+    target_px: f32,
+    parent_basis: Option<f32>,
+) -> (Dimension, LengthPercentageAuto) {
+    if matches!(as_written.expand(), ExpandedDimension::Percent(_))
+        && let Some(basis) = parent_basis
+        && basis > 0.0
+    {
+        let frac = target_px / basis;
+        (
+            Dimension::percent(frac),
+            LengthPercentageAuto::percent(frac),
+        )
+    } else {
+        (
+            Dimension::length(target_px),
+            LengthPercentageAuto::length(target_px),
+        )
     }
 }
 

@@ -432,3 +432,180 @@ fn animate_height_springs_y_while_width_tracks_immediately() {
     assert_eq!(bounds(&tree, "box").height, 100.0);
     assert_eq!(bounds(&tree, "below").y, 100.0);
 }
+
+#[test]
+fn translating_an_ancestor_by_fractional_pixels_does_not_start_a_size_spring() {
+    // A percentage-width animating child (e.g. a ProgressBar fill) inside a
+    // fractional-width container shifts its cumulative pixel-rounded width by
+    // ±1 px as an ancestor translates by sub-pixel pan offsets, even though its
+    // unrounded layout size is invariant.
+    let build = |pan_x: f32| {
+        let card = |key: &'static str, content_w: f32, pct: f32| {
+            View::new()
+                .key(key)
+                .style(
+                    Style::new()
+                        .column()
+                        .flex_grow(1.0)
+                        .min_width(0.0)
+                        .gap(Space::Px(0.0)),
+                )
+                .children(vec![
+                    View::new().style(Style::new().width(content_w).height(16.0)),
+                    View::new()
+                        .style(Style::new().width_percent(100.0).height(6.0))
+                        .child(
+                            View::new()
+                                .key(format!("{key}-fill"))
+                                .style(Style::new().width_percent(pct).height_percent(100.0))
+                                .animate_size(),
+                        ),
+                ])
+        };
+
+        let surface = View::new()
+            .key("surface")
+            .style(Style::new().absolute().left(pan_x).top(0.0))
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .row()
+                            .width(800.0)
+                            .height(100.0)
+                            .gap(Space::Px(12.0)),
+                    )
+                    .children(vec![
+                        card("c1", 110.0, 67.0),
+                        card("c2", 99.0, 73.0),
+                        card("c3", 63.0, 83.0),
+                    ]),
+            );
+
+        View::new()
+            .style(Style::new().width(1000.0).height(200.0))
+            .child(surface)
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(0.0)).expect("tree");
+    ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+        .expect("layout");
+    let baseline = [
+        bounds(&tree, "c1").width,
+        bounds(&tree, "c2").width,
+        bounds(&tree, "c3").width,
+    ];
+
+    // Pan across sub-pixel offsets covering the full fractional cycle.
+    for step in 1..=25 {
+        let pan_x = step as f32 * 0.37;
+        tree.set_root(build(pan_x)).expect("rebuild");
+        ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+            .expect("layout");
+        assert!(
+            !tree.has_animating_sizes(),
+            "pan_x={pan_x} must not start a spurious size spring"
+        );
+        let widths = [
+            bounds(&tree, "c1").width,
+            bounds(&tree, "c2").width,
+            bounds(&tree, "c3").width,
+        ];
+        for (i, (w, base)) in widths.iter().zip(baseline.iter()).enumerate() {
+            assert!(
+                (*w - *base).abs() <= 1.0,
+                "card {i} width jumped from {base} to {w} at pan_x={pan_x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn percentage_sized_animating_child_does_not_inflate_auto_basis_flex_ancestor() {
+    // When a percentage-sized animating child (e.g. a ProgressBar fill) changes
+    // value inside a `flex_grow: 1` (auto-basis) sibling card, pinning it
+    // during its spring must not turn it into an intrinsic pixel width that
+    // expands its card and shrinks its siblings until the spring lands.
+    let build = |pct2: f32| {
+        let card = |key: &'static str, content_w: f32, pct: f32| {
+            View::new()
+                .key(key)
+                .style(
+                    Style::new()
+                        .column()
+                        .flex_grow(1.0)
+                        .min_width(0.0)
+                        .gap(Space::Px(0.0)),
+                )
+                .children(vec![
+                    View::new().style(Style::new().width(content_w).height(16.0)),
+                    View::new()
+                        .style(Style::new().width_percent(100.0).height(6.0))
+                        .child(
+                            View::new()
+                                .key(format!("{key}-fill"))
+                                .style(Style::new().width_percent(pct).height_percent(100.0))
+                                .animate_size(),
+                        ),
+                ])
+        };
+
+        View::new()
+            .style(
+                Style::new()
+                    .row()
+                    .width(800.0)
+                    .height(100.0)
+                    .gap(Space::Px(12.0)),
+            )
+            .children(vec![
+                card("c1", 110.0, 67.0),
+                card("c2", 99.0, pct2),
+                card("c3", 63.0, 83.0),
+            ])
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(73.0)).expect("tree");
+    ctx.layout_frame(&mut tree, 800.0, 100.0, DT, &mut NoText)
+        .expect("layout");
+    let baseline = [
+        bounds(&tree, "c1").width,
+        bounds(&tree, "c2").width,
+        bounds(&tree, "c3").width,
+    ];
+    let start_fill = bounds(&tree, "c2-fill").width;
+
+    tree.set_root(build(40.0)).expect("rebuild");
+    ctx.layout_frame(&mut tree, 800.0, 100.0, DT, &mut NoText)
+        .expect("layout");
+    assert!(
+        tree.has_animating_sizes(),
+        "fill must animate on value change"
+    );
+    let mid_fill = bounds(&tree, "c2-fill").width;
+    assert!(
+        mid_fill < start_fill && mid_fill > baseline[1] * 0.4,
+        "fill should be mid-spring between {start_fill} and {}, got {mid_fill}",
+        baseline[1] * 0.4
+    );
+
+    // Every card width must remain unchanged throughout the fill spring.
+    loop {
+        let widths = [
+            bounds(&tree, "c1").width,
+            bounds(&tree, "c2").width,
+            bounds(&tree, "c3").width,
+        ];
+        assert_eq!(
+            widths, baseline,
+            "animating a percentage fill must not reflow sibling flex cards"
+        );
+        if !tree.has_animating_sizes() {
+            break;
+        }
+        ctx.layout_frame(&mut tree, 800.0, 100.0, DT, &mut NoText)
+            .expect("layout");
+    }
+}

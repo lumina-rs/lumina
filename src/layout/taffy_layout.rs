@@ -388,6 +388,25 @@ impl Layout {
             .map_err(|_| LayoutError::NodeNotFound(node))
     }
 
+    /// Returns the unrounded Taffy layout for a node.
+    ///
+    /// Unlike [`get_layout`](Self::get_layout), whose sizes include cumulative
+    /// pixel-rounding adjustments that can flip by 1 px whenever an ancestor
+    /// translates by a fractional pixel, this returns the exact floating-point
+    /// layout computed before rounding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
+    pub fn get_unrounded_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+        if !self.live.contains(&node) {
+            return Err(LayoutError::NodeNotFound(node));
+        }
+        self.taffy
+            .layout(node)
+            .map_err(|_| LayoutError::NodeNotFound(node))
+    }
+
     /// Runs Taffy's cumulative pixel-rounding pass through [`SafeRoundTree`],
     /// populating [`Self::rounded`] without indexing stale hoisted child keys.
     fn round_tree(&mut self, root: NodeId) {
