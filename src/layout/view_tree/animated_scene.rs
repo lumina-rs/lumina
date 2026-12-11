@@ -1,0 +1,609 @@
+//! Overlay animation updates and animated scene/quad generation on [`ViewTree`](super::ViewTree).
+
+use super::*;
+
+impl ViewTree {
+    // ==========================================================================
+    // Overlay Animation Updates
+    // ==========================================================================
+
+    /// Updates overlay entry/exit animations.
+    ///
+    /// Call this once per frame. Interaction state animations are managed by
+    /// [`InteractionContext::update_animations`] - this only handles overlay
+    /// spring animations.
+    ///
+    /// Returns `true` if any overlay animations are in progress.
+    pub fn update_overlay_animations(&mut self, dt: f32) -> bool {
+        let mut any_animating = false;
+
+        // Tick overlay entry/exit animations
+        for overlay in &mut self.overlays {
+            match overlay.interactive_dismiss {
+                Some(InteractiveDismiss {
+                    progress,
+                    released: None,
+                }) => {
+                    // Finger-driven: pin progress and mirror it into the
+                    // spring's position so a release springs from where the
+                    // finger left it. Keep frames flowing while held.
+                    overlay.animation_progress = progress.clamp(0.0, 1.0);
+                    overlay
+                        .animation_spring
+                        .set_position(overlay.animation_progress);
+                    any_animating = true;
+                    continue;
+                }
+                Some(InteractiveDismiss {
+                    progress,
+                    released: Some(velocity),
+                }) => {
+                    // The record's progress is the finger's FINAL position —
+                    // the lift may land past the last pinned frame — so pin it
+                    // before deciding. A decisive fling wins in its own
+                    // direction (negative = toward dismiss); only a slow
+                    // release falls back to position vs threshold. The spring
+                    // takes over below in this same frame.
+                    overlay.animation_progress = progress.clamp(0.0, 1.0);
+                    overlay
+                        .animation_spring
+                        .set_position(overlay.animation_progress);
+                    overlay.is_closing = if velocity.abs() > FLING_DECISIVE {
+                        velocity < 0.0
+                    } else {
+                        overlay.animation_progress < DISMISS_THRESHOLD
+                    };
+                    overlay.animation_spring.set_velocity(velocity);
+                    overlay.interactive_dismiss = None;
+                }
+                None => {}
+            }
+
+            // Set spring target based on closing state
+            if overlay.is_closing {
+                overlay.animation_spring.set_target(0.0);
+            } else {
+                overlay.animation_spring.set_target(1.0);
+            }
+
+            // Update spring and track if animating
+            if overlay.animation_spring.update(dt) {
+                any_animating = true;
+            }
+            overlay.animation_progress = overlay.animation_spring.current;
+
+            // Note: Overlay interaction state animations are managed separately by the
+            // application's InteractionContext. This method only handles overlay entry/exit
+            // spring animations.
+        }
+
+        // Remove overlays that finished closing. Their trees die with them, so
+        // any presence state living under their keys is reported for release —
+        // otherwise a toast still entering when its host overlay settles closed
+        // would hold its frozen spring (and the redraw loop) open forever.
+        let mut index = 0;
+        while index < self.overlays.len() {
+            let overlay = &self.overlays[index];
+            if overlay.is_closing && overlay.animation_progress < 0.01 {
+                let layer = self.overlays.remove(index);
+                self.absorb_dropped_overlay_presence(&layer.tree);
+            } else {
+                index += 1;
+            }
+        }
+        self.drop_orphaned_overlays();
+
+        any_animating
+    }
+
+    // ==========================================================================
+    // Animated Quad Generation
+    // ==========================================================================
+
+    /// Generates quads as [`generate_quads`](Self::generate_quads) does, with
+    /// the hover, press and focus styles, continuous animations and ripples
+    /// held in `state`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // External state pattern
+    /// let mut state = InteractionContext::new();
+    /// state.update_animations(dt);
+    ///
+    /// let quads = view_tree.generate_animated_quads(&state);
+    /// ```
+    pub fn generate_animated_quads(&self, state: &crate::layout::InteractionContext) -> Vec<Quad> {
+        self.generate_animated_render_data(state).0
+    }
+
+    /// Generates the complete scene (quads + text) for a tree borrowed
+    /// immutably, without the persistent scene-fragment cache.
+    ///
+    /// This is the `&self` counterpart to
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache):
+    /// it serves overlay layers and the two screens of a
+    /// [`ScreenTransition`](super::ScreenTransition), which are read out of a
+    /// parent tree as `&ViewTree` and so cannot reach the `&mut self` cached
+    /// path. See the underlying free function for the caching / scroll-key
+    /// contract.
+    pub fn generate_clipped_scene_uncached(
+        &self,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+    ) -> crate::layout::SceneOutput {
+        crate::layout::view_tree_scene::generate_clipped_scene_uncached(self, state, alpha)
+    }
+
+    /// Generates the complete scene for this tree rendered as overlay content:
+    /// the cached walk of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache)
+    /// (so exit-ghost capture has warm fragments to freeze when a rebuild
+    /// removes a presence-managed child), with its scroll content inline:
+    /// overlay trees never join the main tree's scroll content-layer cache.
+    pub(crate) fn generate_clipped_scene_for_overlay(
+        &mut self,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+    ) -> crate::layout::SceneOutput {
+        self.generate_cached_scene(
+            state,
+            alpha,
+            crate::layout::types::ScrollContent::Inline,
+            &std::collections::HashSet::new(),
+        )
+    }
+
+    /// Generates the complete scene (quads + text) from a single tree traversal.
+    ///
+    /// Producing both in one walk halves the tree traversals, layout lookups, and
+    /// effective-style computations versus generating clipped quads and
+    /// positioned text in two separate passes.
+    pub fn generate_clipped_scene(
+        &mut self,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+    ) -> crate::layout::SceneOutput {
+        self.generate_clipped_scene_with_cache(state, alpha, &std::collections::HashSet::new())
+    }
+
+    /// Generates the complete scene, skipping scroll containers with valid caches.
+    ///
+    /// `cached_scroll_keys` contains keys of scroll containers whose content layer
+    /// RTT is still valid. Their subtrees are skipped entirely — the compositor
+    /// will blit the cached texture instead.
+    ///
+    /// Uses scene fragment caching: keyed subtrees whose style and interaction
+    /// state haven't changed since the previous frame reuse their cached scene
+    /// output, skipping subtree traversal entirely.
+    pub fn generate_clipped_scene_with_cache(
+        &mut self,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+        cached_scroll_keys: &std::collections::HashSet<String>,
+    ) -> crate::layout::SceneOutput {
+        self.generate_cached_scene(
+            state,
+            alpha,
+            crate::layout::types::ScrollContent::Layered,
+            cached_scroll_keys,
+        )
+    }
+
+    /// The fragment-cached walk, drawing caching scroll containers' content
+    /// as `scroll_content` says.
+    fn generate_cached_scene(
+        &mut self,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+        scroll_content: crate::layout::types::ScrollContent,
+        cached_scroll_keys: &std::collections::HashSet<String>,
+    ) -> crate::layout::SceneOutput {
+        // Continuous animations are time-dependent: their cached output is stale
+        // every frame. During rebuilds, `record_visual_hashes` calls `force_dirty`
+        // for these keys — but on frames without a rebuild (no Signal change),
+        // nothing marks them dirty. Re-dirty them here so animated subtrees
+        // regenerate every frame regardless of whether a rebuild occurred.
+        self.scene_cache.force_dirty_animated();
+
+        // Detect interaction state changes since last frame
+        self.scene_cache.detect_interaction_changes(state);
+
+        // Settle re-render: fragments bake positions from the interpolated
+        // scroll offset at generation time. When this frame's interpolated
+        // offset differs from what a container's fragments were baked with —
+        // during motion, and once more on the first frame after motion stops
+        // (in-motion renders at alpha < 1 rest short of the final offset) —
+        // those fragments must regenerate. Without this, the frame after a
+        // scroll settles replays content frozen at the last in-motion
+        // position, forever.
+        //
+        // Containers served from the content-layer cache this frame are left
+        // untouched: their subtrees are skipped (fragments aren't consulted)
+        // and their `baked` offset must keep describing what the fragments
+        // actually hold — the canonical render offset — so that when the
+        // container falls out of coverage, the mismatch regenerates them.
+        let stale_scrolled: Vec<ViewId> = self
+            .scroll_views_with_unbaked_offsets(alpha)
+            .into_iter()
+            .filter(|id| {
+                !self
+                    .key_for_view_id(*id)
+                    .is_some_and(|key| cached_scroll_keys.contains(key))
+            })
+            .collect();
+        for id in &stale_scrolled {
+            self.invalidate_scene_cache_for_view(*id);
+        }
+        for id in stale_scrolled {
+            if let Some(off) = self.scroll_offsets.get_mut(&id) {
+                off.baked = Some(off.interpolate(alpha));
+            }
+        }
+
+        // Take scene cache to avoid borrow conflicts (self is borrowed by
+        // the scene generation which reads layout/style data from ViewTree)
+        let mut scene_cache = std::mem::take(&mut self.scene_cache);
+
+        let result = crate::layout::view_tree_scene::generate_clipped_scene(
+            self,
+            state,
+            alpha,
+            scroll_content,
+            cached_scroll_keys,
+            Some(&mut scene_cache),
+        );
+
+        // Dirty keys have been consumed — clear for the next frame
+        scene_cache.clear_dirty();
+        self.scene_cache = scene_cache;
+        self.scroll_offsets_changed = false;
+        self.content_changed_after_rebuild = false;
+        result
+    }
+
+    /// Regenerates one keyed subtree's scene fragment in place — the
+    /// subtree-scoped counterpart of
+    /// [`generate_clipped_scene_with_cache`](Self::generate_clipped_scene_with_cache):
+    /// the same walk and the same dirty bookkeeping, bounded to `key`.
+    /// Ancestors on the root→target path contribute traversal context (clip
+    /// chain, scale, opacity, camera, text color) but neither replay from nor
+    /// write to the cache; off-path siblings are skipped entirely; the target
+    /// subtree runs the normal cache gates and re-inserts its fragment with a
+    /// fresh generation stamp. A clean (non-dirty) target replays and inserts
+    /// nothing, so calling this on static content costs one path walk.
+    ///
+    /// Screen-synced shared-element morphs call this per tick to keep an
+    /// animated hero's endpoint fragment live during the flight: screen trees
+    /// render through the uncached path, which never rewrites their fragment
+    /// caches, so without it both frozen endpoints stutter (§5.3). The
+    /// per-frame scroll-settle bookkeeping of the tree-wide entry point is
+    /// deliberately absent — this refreshes content in a laid-out, non-
+    /// scrolling tree, it is not a frame pipeline.
+    ///
+    /// Returns `false` when `key` has no laid-out view in this tree.
+    pub(in crate::layout) fn generate_scoped_fragment(
+        &mut self,
+        key: &str,
+        state: &crate::layout::InteractionContext,
+        alpha: f32,
+    ) -> bool {
+        let Some(target) = self.find_view_by_key(key) else {
+            return false;
+        };
+        let Some(indices) = self.view_paths.get(&target) else {
+            return false;
+        };
+        let mut path = std::collections::HashSet::new();
+        let mut view = &self.root;
+        path.insert(view.id());
+        for &i in indices {
+            let Some(child) = view.children.get(i) else {
+                return false;
+            };
+            view = child;
+            path.insert(view.id());
+        }
+        self.scene_cache.force_dirty_animated();
+        self.scene_cache.detect_interaction_changes(state);
+        let mut scene_cache = std::mem::take(&mut self.scene_cache);
+        let scope = crate::layout::view_tree_scene::ScopedTarget { path, target };
+        crate::layout::view_tree_scene::generate_scoped_fragment(
+            self,
+            state,
+            alpha,
+            &scope,
+            &mut scene_cache,
+        );
+        scene_cache.clear_dirty();
+        self.scene_cache = scene_cache;
+        true
+    }
+
+    /// Whether `key`'s subtree contains a continuous animation (see
+    /// [`SceneCache::key_has_animated_content`](crate::layout::scene_cache::SceneCache::key_has_animated_content)).
+    /// Screen-synced morphs use this to skip the scoped refresh for static
+    /// heroes entirely.
+    pub(in crate::layout) fn key_has_animated_content(&self, key: &str) -> bool {
+        self.scene_cache.key_has_animated_content(key)
+    }
+
+    /// Takes the pending request to bring a view into the visible region —
+    /// the key of the view an assistive technology asked for
+    /// ([`AccessibilityAction::Reveal`](crate::a11y::AccessibilityAction)).
+    ///
+    /// Scroll position belongs to whoever drives it: an app's own signals, or
+    /// lumina-ui's scroll registry. So a reveal is a request rather than
+    /// something the tree does, and the frame loop performs it — the geometry
+    /// is [`reveal_delta`](super::reveal_delta) and the containers to adjust
+    /// are [`scroll_ancestors_of_key`](Self::scroll_ancestors_of_key).
+    /// Drain it once per frame; a request nobody takes is dropped on the next.
+    pub fn take_reveal_request(&mut self) -> Option<std::borrow::Cow<'static, str>> {
+        self.reveal_request.take()
+    }
+
+    /// Returns the rebuild counter, incremented on each `set_root()` call.
+    ///
+    /// Used by content layer caching to detect when scroll container content
+    /// has changed. All content changes (style, children, text) flow through
+    /// Signal-driven rebuilds that call `set_root()`.
+    #[inline]
+    pub fn rebuild_counter(&self) -> u64 {
+        self.rebuild_counter
+    }
+
+    /// Returns true if any view in the current tree has a [`ContinuousAnimation`].
+    ///
+    /// Used by the renderer to bypass content layer caches when time-dependent
+    /// animations (rotation, pulse, breathe) are present — these change every
+    /// frame without triggering a view tree rebuild.
+    #[inline]
+    pub fn has_continuous_animations(&self) -> bool {
+        self.live_content.continuous_animations > 0
+    }
+
+    /// Returns true if any view in the current tree shows a foreign texture.
+    ///
+    /// Its producer redraws it without the tree knowing, so a content cache
+    /// holding it would freeze it: the renderer bypasses them all.
+    #[inline]
+    pub fn has_foreign_textures(&self) -> bool {
+        self.live_content.foreign_textures > 0
+    }
+
+    /// Returns true if any overlay still owes frames to its entry or exit
+    /// animation — i.e. its progress hasn't reached the resting target.
+    ///
+    /// This includes overlays that were just inserted this frame (progress
+    /// starts at `0.0`, target will be `1.0` once `update_overlay_animations`
+    /// runs). Without checking this from the frame scheduler, a newly-resolved
+    /// overlay (e.g. a context menu opened by right-click) would render at
+    /// opacity 0 on its first frame, and no further frame would be requested
+    /// until the next external input event arrived. An overlay under an
+    /// interactive dismiss drag always owes a frame — the pin (or the pending
+    /// release decision) is applied by `update_overlay_animations`, even when
+    /// progress happens to sit at a resting value.
+    pub fn has_pending_overlay_animation(&self) -> bool {
+        const EPSILON: f32 = 1e-3;
+        self.overlays.iter().any(|o| {
+            if o.interactive_dismiss.is_some() {
+                return true;
+            }
+            if o.is_closing {
+                o.animation_progress > EPSILON
+            } else {
+                o.animation_progress < 1.0 - EPSILON
+            }
+        })
+    }
+
+    /// Clears the scene cache's dirty key set.
+    ///
+    /// In production, this happens implicitly at the end of every frame
+    /// when `generate_clipped_scene` consumes the dirty set for cache
+    /// invalidation and then calls `clear_dirty`. Custom event loops or
+    /// headless harnesses that call [`patch_subtree`](Self::patch_subtree)
+    /// without rendering must call this explicitly once per simulated
+    /// frame — otherwise `dirty_keys` accumulates entries from the
+    /// initial build and `propagate_rebuild_dirty` walks the entire
+    /// stale set on every subsequent patch, producing an O(tree)
+    /// artifact that doesn't exist in real frame loops.
+    pub fn clear_scene_cache_dirty(&mut self) {
+        self.scene_cache.clear_dirty();
+    }
+
+    /// Returns true if any scroll offset has changed since the last scene
+    /// generation.
+    ///
+    /// This is a *frame-scheduling* signal, not a cache-validity one: scroll
+    /// frames served entirely from the content-layer cache (a moving blit,
+    /// zero fresh quad groups) still need to be rendered and presented. OR
+    /// this into your `ActivityState::needs_frame` inputs so a scroll that
+    /// changes nothing but an offset still schedules a frame. Cache validity
+    /// itself is per container — see
+    /// [`Compositor::valid_content_layer_keys_for_frame`](crate::compositor::Compositor::valid_content_layer_keys_for_frame).
+    #[inline]
+    pub fn scroll_offsets_changed(&self) -> bool {
+        self.scroll_offsets_changed
+    }
+
+    /// Returns true if cached scroll content layers must not be served this
+    /// frame — some per-frame update would make the cached texture differ
+    /// from a fresh render.
+    ///
+    /// This is the renderer's single bypass decision for the content-layer
+    /// cache, combining every signal that changes effective styles or
+    /// positions without a tree rebuild:
+    ///
+    /// * interaction springs in motion ([`InteractionContext::is_animating`])
+    /// * a size transition moving the layout
+    ///   ([`ViewTree::has_animating_sizes`])
+    /// * an interaction state flip this frame
+    ///   ([`InteractionContext::state_changed`]) — the only observable signal
+    ///   for instant transitions, which snap before any spring is seen moving
+    /// * ripples or reveals in flight
+    ///   ([`InteractionContext::has_active_ripples_or_reveals`]) — time-driven,
+    ///   never reported by `is_animating`
+    /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
+    ///   the tree
+    /// * presence (enter/exit/FLIP) animations in progress
+    /// * a content change made after the rebuild
+    ///   ([`ViewTree::record_content_change_after_rebuild`]) — a resolved
+    ///   image texture, a node transform, a scroll-timeline progress flip
+    ///
+    /// Scroll motion is deliberately absent: cache validity is per container
+    /// (offset within recorded coverage — see
+    /// `ContentLayerCache::valid_keys_for_frame`), so scrolling one container
+    /// doesn't invalidate the others, and scrolling within coverage doesn't
+    /// re-render at all.
+    pub fn should_bypass_content_caches(&self, state: &crate::layout::InteractionContext) -> bool {
+        state.is_animating()
+            || self.sizes_in_motion
+            || state.state_changed()
+            || state.has_active_ripples_or_reveals()
+            || self.has_continuous_animations()
+            || self.has_foreign_textures()
+            || self.has_active_presence(state)
+            || self.content_changed_after_rebuild
+    }
+
+    /// Returns the views whose scroll offsets differ from what the last
+    /// generated scene was baked with, at this frame's interpolation `alpha`.
+    ///
+    /// This is the level check behind both the settle re-render (fragments
+    /// baked at a stale offset regenerate) and per-container cache validity
+    /// (a cached container with a *descendant* in this set holds stale
+    /// content — decision 5: descendant offsets are content). Empty at steady
+    /// state.
+    pub(crate) fn scroll_views_with_unbaked_offsets(&self, alpha: f32) -> Vec<ViewId> {
+        self.scroll_offsets
+            .iter()
+            .filter(|(_, off)| off.baked != Some(off.interpolate(alpha)))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Returns true if the view's scroll offset is at rest — no
+    /// interpolation in flight (`prev == current`, so the interpolated
+    /// offset equals the target at any alpha). Views that never scrolled
+    /// rest at the origin.
+    pub(crate) fn scroll_offset_at_rest(&self, id: ViewId) -> bool {
+        self.scroll_offsets
+            .get(&id)
+            .is_none_or(|o| o.prev == o.current)
+    }
+
+    /// Reverse lookup: the stable key of the view with this id, if any.
+    pub(crate) fn key_for_view_id(&self, id: ViewId) -> Option<&str> {
+        self.key_to_id
+            .iter()
+            .find(|&(_, &vid)| vid == id)
+            .map(|(k, _)| k.as_ref())
+    }
+
+    /// Returns true if the view sits strictly inside the subtree of the view
+    /// keyed `container_key` (the container itself doesn't count).
+    ///
+    /// Uses the keyed-ancestor chain recorded during the last scene
+    /// generation; structural changes rebuild the tree and invalidate caches
+    /// by epoch before anyone asks.
+    pub(crate) fn view_is_strict_descendant_of(&self, id: ViewId, container_key: &str) -> bool {
+        self.key_for_view_id(id)
+            .is_some_and(|key| self.scene_cache.key_has_strict_ancestor(key, container_key))
+    }
+
+    /// Returns true if `key`'s keyed-ancestor chain passes through
+    /// `ancestor_key` (strictly above it).
+    pub(crate) fn key_has_strict_ancestor(&self, key: &str, ancestor_key: &str) -> bool {
+        self.scene_cache.key_has_strict_ancestor(key, ancestor_key)
+    }
+
+    /// Computes the effective style for a view using external interaction state.
+    ///
+    /// This applies style overrides in precedence order:
+    /// selected → hover → focused → pressed → disabled
+    ///
+    /// Each override is interpolated by its animation progress (0.0 to 1.0).
+    /// Animation state is looked up from the provided [`InteractionContext`]
+    /// using the view's stable key.
+    ///
+    /// Used by `generate_animated_quads` and related methods.
+    pub(crate) fn compute_effective_style(
+        &self,
+        view: &View,
+        state: &crate::layout::InteractionContext,
+    ) -> Style {
+        self.style_overrides(view, state)
+            .unwrap_or_else(|| view.style.clone())
+    }
+
+    /// [`compute_effective_style`](Self::compute_effective_style), or `None`
+    /// when no override applies to `view` and its own style is the effective
+    /// one, so a caller that only reads the style can borrow it.
+    pub(crate) fn style_overrides(
+        &self,
+        view: &View,
+        state: &crate::layout::InteractionContext,
+    ) -> Option<Style> {
+        let mut style: Option<Style> = None;
+
+        // Scroll keyframes sit at the lowest precedence: a hover highlight
+        // still wins on a parallax card.
+        if let Some(frames) = view.scroll_keyframes.as_deref()
+            && let Some(key) = view.get_key()
+            && let Some(t) = state.scroll_progress(key)
+        {
+            style = Some(frames.apply(style.as_ref().unwrap_or(&view.style), t));
+        }
+
+        // If view has interactive styles and a stable key, look up animation from external state
+        if let Some(interactive) = &view.interactive
+            && let Some(key) = view.get_key()
+            && let Some(anim_state) = state.get_animation(key)
+        {
+            // Value-driven override first (lowest precedence), then the
+            // states in CSS-specificity order: later overrides earlier. The
+            // relative adjustments are overridden the same way, so they fold
+            // as values and land once, on the style the states resolve.
+            let overrides = [
+                (&interactive.value, anim_state.value.position()),
+                (&interactive.selected, anim_state.selected.position()),
+                (&interactive.hover, anim_state.hover.position()),
+                (&interactive.focused, anim_state.focused.position()),
+                (&interactive.pressed, anim_state.pressed.position()),
+                (&interactive.disabled, anim_state.disabled.position()),
+            ];
+            let mut adjustments = Adjustments::NONE;
+            for (over, t) in overrides {
+                if let Some(over) = over {
+                    style = Some(
+                        style
+                            .as_ref()
+                            .unwrap_or(&view.style)
+                            .with_override_values(over, t),
+                    );
+                    adjustments = adjustments.then(over, t);
+                }
+            }
+            if let Some(style) = style.as_mut() {
+                adjustments.apply(style);
+            }
+        }
+
+        // Apply drag_over_style when a valid drag is hovering over this drop target
+        if let Some(key) = view.get_key()
+            && state.is_drag_over(key)
+            && let Some(dc) = view.drag_config()
+            && let Some(ref drag_over_style) = dc.drag_over_style
+        {
+            style = Some(
+                style
+                    .as_ref()
+                    .unwrap_or(&view.style)
+                    .apply_override(drag_over_style, 1.0),
+            );
+        }
+
+        style
+    }
+}

@@ -1092,7 +1092,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ### `ViewTree::overlay_descends_from::MAX_OVERLAY_NESTING`
 
-`src/layout/view_tree.rs`
+`src/layout/view_tree/layers.rs`
 
 - **Value:** `16`
 - **Unit:** count (overlay parent hops)
