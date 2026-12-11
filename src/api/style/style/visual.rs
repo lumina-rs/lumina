@@ -1,0 +1,988 @@
+//! Visual, resolved-measure, and 2D/3D transform builders on [`Style`](super::Style).
+
+use super::*;
+
+impl Style {
+    // === Visual Builders ===
+
+    /// Sets the shape primitive for this element.
+    ///
+    /// By default, elements are rounded rectangles. Use this to render
+    /// triangles, ellipses, polygons, callouts, or stars instead.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Shape, TriangleDirection};
+    ///
+    /// // Dropdown indicator triangle
+    /// Style::new()
+    ///     .shape(Shape::triangle(TriangleDirection::Down))
+    ///     .size(12.0, 8.0)
+    ///     .background(Color::GRAY);
+    ///
+    /// // Circular avatar
+    /// Style::new()
+    ///     .shape(Shape::Ellipse)
+    ///     .size(48.0, 48.0)
+    ///     .background(Color::BLUE);
+    ///
+    /// // Hexagonal button
+    /// Style::new()
+    ///     .shape(Shape::hexagon())
+    ///     .size(80.0, 80.0);
+    /// ```
+    #[inline]
+    pub fn shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    /// Sets shape to an ellipse/circle.
+    ///
+    /// Convenience method equivalent to `.shape(Shape::Ellipse)`.
+    /// A square element produces a perfect circle.
+    #[inline]
+    pub fn ellipse(mut self) -> Self {
+        self.shape = Shape::Ellipse;
+        self
+    }
+
+    /// Sets a deferred callout shape that resolves after layout.
+    ///
+    /// The callout's polygon vertices are computed from the view's resolved
+    /// pixel dimensions, so there's no need to know the size up front.
+    /// This is the preferred way to create callout shapes for auto-sized views.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Style, CalloutConfig, Edge, Color};
+    ///
+    /// // Tooltip with bottom pointer — no hardcoded dimensions needed
+    /// Style::new()
+    ///     .callout(CalloutConfig::new(Edge::Bottom).corner_radius(6.0))
+    ///     .background(Color::WHITE)
+    ///     .padding(Space::Lg)
+    /// ```
+    #[inline]
+    pub fn callout(mut self, config: crate::api::shape::CalloutConfig) -> Self {
+        self.deferred_shape = Some(DeferredShape::Callout(config));
+        self
+    }
+
+    /// Sets the stroke pattern for dashed/dotted lines and borders.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Shape, StrokePattern, Color};
+    ///
+    /// // Dashed separator line
+    /// Style::new()
+    ///     .shape(Shape::line_horizontal())
+    ///     .size(200.0, 1.0)
+    ///     .stroke_pattern(StrokePattern::dashed(8.0, 4.0))
+    ///     .background(Color::GRAY);
+    ///
+    /// // Dotted focus indicator
+    /// Style::new()
+    ///     .border(1.0, Color::BLUE)
+    ///     .stroke_pattern(StrokePattern::dotted(2.0));
+    ///
+    /// // Animated "marching ants" selection
+    /// Style::new()
+    ///     .border(1.0, Color::BLACK)
+    ///     .stroke_pattern(StrokePattern::dashed(4.0, 4.0).with_offset(time * 30.0));
+    /// ```
+    #[inline]
+    pub const fn stroke_pattern(mut self, pattern: StrokePattern) -> Self {
+        self.stroke_pattern = pattern;
+        self
+    }
+
+    /// Sets the background color.
+    #[inline]
+    pub const fn background(mut self, color: Color) -> Self {
+        self.background = color;
+        self
+    }
+
+    /// Sets one corner radius for all four corners.
+    #[inline]
+    pub const fn corner_radius(mut self, radius: Radius) -> Self {
+        self.corner_radii = neutral_radii([radius; 4]);
+        self
+    }
+
+    /// Sets each corner's radius: [top-left, top-right, bottom-right,
+    /// bottom-left].
+    #[inline]
+    pub const fn corner_radii(mut self, radii: [Radius; 4]) -> Self {
+        self.corner_radii = neutral_radii(radii);
+        self
+    }
+
+    /// Sets a uniform border on all four edges.
+    #[inline]
+    pub const fn border(mut self, width: f32, color: Color) -> Self {
+        let edge = Some((width, color));
+        self.border_top = edge;
+        self.border_right = edge;
+        self.border_bottom = edge;
+        self.border_left = edge;
+        self
+    }
+
+    /// Sets a uniform border painted from a gradient (CSS `border-image`).
+    ///
+    /// The gradient spans the border box and is clipped to the border band. A
+    /// conic gradient therefore sweeps around the outline, which is the usual
+    /// intent for a rainbow or animated border:
+    ///
+    /// ```
+    /// use lumina::api::{Color, Style};
+    /// use lumina::{Gradient, Radius};
+    ///
+    /// Style::new()
+    ///     .corner_radius(Radius::Xl)
+    ///     .border_gradient(3.0, Gradient::conic()
+    ///         .stop(Color::srgb(1.0, 0.0, 0.0), 0.0)
+    ///         .stop(Color::srgb(0.0, 1.0, 0.0), 0.33)
+    ///         .stop(Color::srgb(0.0, 0.0, 1.0), 0.66)
+    ///         .stop(Color::srgb(1.0, 0.0, 0.0), 1.0)
+    ///         .build());
+    /// ```
+    ///
+    /// The border colour is left transparent so the gradient shows on its own.
+    /// To tint a solid border with a translucent gradient, call
+    /// [`border`](Self::border) afterwards — the gradient composites over
+    /// whatever colour the edges carry.
+    #[inline]
+    pub fn border_gradient(
+        mut self,
+        width: f32,
+        gradient: crate::backend::gradients::GradientDefinition,
+    ) -> Self {
+        self = self.border(width, Color::TRANSPARENT);
+        self.border_gradient = Some(Box::new(gradient));
+        self
+    }
+
+    /// Sets a border on only the top edge.
+    #[inline]
+    pub const fn border_top(mut self, width: f32, color: Color) -> Self {
+        self.border_top = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the right edge.
+    #[inline]
+    pub const fn border_right(mut self, width: f32, color: Color) -> Self {
+        self.border_right = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the bottom edge.
+    #[inline]
+    pub const fn border_bottom(mut self, width: f32, color: Color) -> Self {
+        self.border_bottom = Some((width, color));
+        self
+    }
+
+    /// Sets a border on only the left edge.
+    #[inline]
+    pub const fn border_left(mut self, width: f32, color: Color) -> Self {
+        self.border_left = Some((width, color));
+        self
+    }
+
+    /// Per-edge borders `[top, right, bottom, left]`, each `Some((width, color))`
+    /// when declared.
+    #[inline]
+    pub const fn border_edges(&self) -> [Option<(f32, Color)>; 4] {
+        [
+            self.border_top,
+            self.border_right,
+            self.border_bottom,
+            self.border_left,
+        ]
+    }
+
+    /// Overwrites all four border edges `[top, right, bottom, left]`.
+    #[inline]
+    pub(crate) const fn set_border_edges(&mut self, edges: [Option<(f32, Color)>; 4]) {
+        self.border_top = edges[0];
+        self.border_right = edges[1];
+        self.border_bottom = edges[2];
+        self.border_left = edges[3];
+    }
+
+    /// Returns the layout border widths `[top, right, bottom, left]` in logical
+    /// pixels (clamped non-negative).
+    ///
+    /// Follows the same precedence as quad lowering: if an
+    /// [`inline_material`](Self::inline_material) is attached, its border
+    /// widths govern both layout and paint; otherwise the per-edge style
+    /// fields do. A border with a transparent colour (such as
+    /// `border_gradient` or a placeholder `border(1.0, Color::TRANSPARENT)`)
+    /// still reserves its width in layout, matching CSS.
+    #[inline]
+    pub fn border_widths(&self) -> [f32; 4] {
+        if let Some(ref mat) = self.inline_material {
+            return mat.border_widths();
+        }
+        [
+            self.border_top.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_right.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_bottom.map_or(0.0, |(w, _)| w.max(0.0)),
+            self.border_left.map_or(0.0, |(w, _)| w.max(0.0)),
+        ]
+    }
+
+    /// Multiplies every declared border width by `factor`, matching a
+    /// paint-time scale transform (`subtree_scale` / `RenderTransform`).
+    #[inline]
+    pub(crate) fn scale_borders(&mut self, factor: f32) {
+        if (factor - 1.0).abs() < 1e-6 {
+            return;
+        }
+        for (w, _) in [
+            &mut self.border_top,
+            &mut self.border_right,
+            &mut self.border_bottom,
+            &mut self.border_left,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *w *= factor;
+        }
+        if let Some(ref mut mat) = self.inline_material {
+            mat.scale_borders(factor);
+        }
+    }
+
+    /// Returns true if any edge has a visible border.
+    #[inline]
+    pub fn has_visible_border(&self) -> bool {
+        Self::edge_visible(self.border_top)
+            || Self::edge_visible(self.border_right)
+            || Self::edge_visible(self.border_bottom)
+            || Self::edge_visible(self.border_left)
+    }
+
+    /// Whether an image texture is mixed into the fill.
+    #[inline]
+    pub fn shows_texture(&self) -> bool {
+        self.texture_mix > 0.0 && self.texture.0 > 0
+    }
+
+    /// Whether this style draws anything of its own: a fill (background,
+    /// gradient, material, or image texture), a border, or a backdrop filter
+    /// (which paints the blurred scene behind the element, as CSS
+    /// `backdrop-filter` does on a transparent box). A view whose style
+    /// paints nothing emits no quad, whatever its size.
+    #[inline]
+    pub fn paints(&self) -> bool {
+        self.background.a > 0.0
+            || self.backdrop
+            || self.has_visible_border()
+            || self.material_id > 0
+            || self.inline_material.is_some()
+            || self.gradient_enabled
+            // A gradient border leaves the edge colours transparent, so
+            // `has_visible_border` cannot see it.
+            || self.border_gradient.is_some()
+            || self.shows_texture()
+    }
+
+    /// Returns the uniform border `(width, color)` if all four edges are
+    /// identical.
+    #[inline]
+    pub fn uniform_border(&self) -> Option<(f32, Color)> {
+        let t = self.border_top?;
+        if self.border_right == Some(t)
+            && self.border_bottom == Some(t)
+            && self.border_left == Some(t)
+        {
+            Some(t)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn edge_visible(edge: Option<(f32, Color)>) -> bool {
+        matches!(edge, Some((w, c)) if w > 0.0 && c.a > 0.0)
+    }
+
+    /// Sets a single drop shadow, replacing any existing shadow list.
+    ///
+    /// Sugar for a one-element [`box_shadow`](Self::box_shadow): outer, no
+    /// spread. `softness` is the CSS blur radius.
+    #[inline]
+    pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
+        self.box_shadows = vec![Shadow {
+            offset,
+            blur: softness,
+            spread: 0.0,
+            color,
+            inset: false,
+        }];
+        self
+    }
+
+    /// Sets the CSS `box-shadow` list: any number of stacked outer and inset
+    /// shadows, composited in order. Replaces any existing shadows.
+    #[inline]
+    pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
+        self.box_shadows = shadows.into();
+        self
+    }
+
+    /// Sets the CSS `filter` chain (per-element post-processing). Replaces any
+    /// existing filter. Accepts a single [`Filter`], a [`FilterChain`], or a
+    /// `Vec<Filter>`.
+    #[inline]
+    pub fn filter(mut self, chain: impl Into<FilterChain>) -> Self {
+        self.filter = chain.into();
+        self
+    }
+
+    /// Sets the same padding on all sides.
+    ///
+    /// Padding has no default: an inset compounds at every level of nesting,
+    /// so each container states its own.
+    #[inline]
+    pub const fn padding(mut self, p: Space) -> Self {
+        self.padding = neutral_spaces([p; 4]);
+        self
+    }
+
+    /// Sets each side's padding.
+    #[inline]
+    pub const fn padding_edges(
+        mut self,
+        top: Space,
+        right: Space,
+        bottom: Space,
+        left: Space,
+    ) -> Self {
+        self.padding = neutral_spaces([top, right, bottom, left]);
+        self
+    }
+
+    /// Sets padding using vertical and horizontal values, like CSS's
+    /// two-value `padding`: `padding_vh(Space::Sm, Space::Lg)` is
+    /// `padding_edges(Space::Sm, Space::Lg, Space::Sm, Space::Lg)`.
+    #[inline]
+    pub const fn padding_vh(mut self, vertical: Space, horizontal: Space) -> Self {
+        self.padding = neutral_spaces([vertical, horizontal, vertical, horizontal]);
+        self
+    }
+
+    /// Sets the top padding.
+    #[inline]
+    pub const fn padding_top(mut self, p: Space) -> Self {
+        self.padding[0] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    /// Sets the right padding.
+    #[inline]
+    pub const fn padding_right(mut self, p: Space) -> Self {
+        self.padding[1] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    /// Sets the bottom padding.
+    #[inline]
+    pub const fn padding_bottom(mut self, p: Space) -> Self {
+        self.padding[2] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    /// Sets the left padding.
+    #[inline]
+    pub const fn padding_left(mut self, p: Space) -> Self {
+        self.padding[3] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    // === Resolved Measures ===
+
+    /// The gap between children in logical pixels.
+    #[inline]
+    pub const fn gap_px(&self) -> f32 {
+        self.gap.px()
+    }
+
+    /// The gap between rows (flex lines, grid rows) in logical pixels.
+    #[inline]
+    pub const fn row_gap_px(&self) -> f32 {
+        match self.row_gap {
+            Some(gap) => gap.px(),
+            None => self.gap.px(),
+        }
+    }
+
+    /// The gap between columns (flex items, grid columns) in logical pixels.
+    #[inline]
+    pub const fn column_gap_px(&self) -> f32 {
+        match self.column_gap {
+            Some(gap) => gap.px(),
+            None => self.gap.px(),
+        }
+    }
+
+    /// Padding in logical pixels, [top, right, bottom, left].
+    #[inline]
+    pub const fn padding_px(&self) -> [f32; 4] {
+        px4(&self.padding)
+    }
+
+    /// Margin in logical pixels, [top, right, bottom, left].
+    #[inline]
+    pub const fn margin_px(&self) -> [f32; 4] {
+        self.margin
+    }
+
+    /// Position insets `[top, right, bottom, left]`.
+    #[inline]
+    pub const fn insets(&self) -> [Dimension; 4] {
+        [
+            self.inset_top,
+            self.inset_right,
+            self.inset_bottom,
+            self.inset_left,
+        ]
+    }
+
+    /// Corner radii in logical pixels, [top-left, top-right, bottom-right,
+    /// bottom-left].
+    #[inline]
+    pub const fn corner_radii_px(&self) -> [f32; 4] {
+        px4(&self.corner_radii)
+    }
+
+    /// The declared gap step.
+    #[inline]
+    pub const fn gap_step(&self) -> Space {
+        self.gap.step()
+    }
+
+    /// The declared row gap step, if the row axis overrides the gap.
+    #[inline]
+    pub const fn row_gap_step(&self) -> Option<Space> {
+        match self.row_gap {
+            Some(gap) => Some(gap.step()),
+            None => None,
+        }
+    }
+
+    /// The declared column gap step, if the column axis overrides the gap.
+    #[inline]
+    pub const fn column_gap_step(&self) -> Option<Space> {
+        match self.column_gap {
+            Some(gap) => Some(gap.step()),
+            None => None,
+        }
+    }
+
+    /// The declared padding steps, [top, right, bottom, left].
+    #[inline]
+    pub const fn padding_steps(&self) -> [Space; 4] {
+        steps4(&self.padding)
+    }
+
+    /// The declared corner radius steps, [top-left, top-right, bottom-right,
+    /// bottom-left].
+    #[inline]
+    pub const fn corner_radius_steps(&self) -> [Radius; 4] {
+        steps4(&self.corner_radii)
+    }
+
+    /// Sets the corner radii to exact pixel values computed by the engine,
+    /// such as a shared-element morph frame.
+    #[inline]
+    pub(crate) const fn set_corner_radii_px(&mut self, radii: [f32; 4]) {
+        self.corner_radii = px_radii(radii);
+    }
+
+    /// Builder form of [`set_corner_radii_px`](Self::set_corner_radii_px),
+    /// for the engine's own quads, which carry measured radii.
+    #[inline]
+    pub(crate) const fn with_corner_radii_px(mut self, radii: [f32; 4]) -> Self {
+        self.set_corner_radii_px(radii);
+        self
+    }
+
+    /// Multiplies the resolved corner radii by `factor`, as a render
+    /// transform scales the box they round.
+    #[inline]
+    pub(crate) fn scale_corner_radii(&mut self, factor: f32) {
+        self.set_corner_radii_px(self.corner_radii_px().map(|r| r * factor));
+    }
+
+    /// Resolves every spacing and radius step against `tokens`.
+    ///
+    /// The view tree calls this as a view enters it and again when its
+    /// tokens change; builders resolve against the neutral tokens.
+    pub(crate) fn resolve_design_tokens(&mut self, tokens: &DesignTokens) {
+        self.gap.resolve(tokens);
+        for gap in [&mut self.row_gap, &mut self.column_gap]
+            .into_iter()
+            .flatten()
+        {
+            gap.resolve(tokens);
+        }
+        for side in &mut self.padding {
+            side.resolve(tokens);
+        }
+        for corner in &mut self.corner_radii {
+            corner.resolve(tokens);
+        }
+    }
+
+    /// Sets overflow handling for child content.
+    ///
+    /// Controls whether children that extend beyond this View's bounds are visible
+    /// or clipped. Essential for scroll containers and fixed-size panels.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Create a clipped container (for scrollable content)
+    /// Style::new()
+    ///     .width(300.0)
+    ///     .height(200.0)
+    ///     .overflow(Overflow::Hidden);
+    ///
+    /// // Allow content to overflow (default behavior)
+    /// Style::new()
+    ///     .overflow(Overflow::Visible);
+    /// ```
+    #[inline]
+    pub const fn overflow(mut self, overflow: Overflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
+    /// Enables offscreen-texture caching for a `Overflow::Scroll` container.
+    ///
+    /// Only meaningful when combined with `Overflow::Scroll`. See
+    /// [`Style::cache_scroll_content`](Self::cache_scroll_content) for the
+    /// trade-offs.
+    #[inline]
+    pub const fn cache_scroll_content(mut self, enabled: bool) -> Self {
+        self.cache_scroll_content = enabled;
+        self
+    }
+
+    /// Sets a clip shape for children of this view.
+    ///
+    /// Children are clipped to the specified shape using GPU stencil operations.
+    /// The clip shape uses the view's bounds and corner radii.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Circular avatar container
+    /// Style::new()
+    ///     .size(96.0, 96.0)
+    ///     .clip_shape(Shape::Ellipse)
+    ///
+    /// // Hexagonal clip mask
+    /// Style::new()
+    ///     .size(100.0, 100.0)
+    ///     .clip_shape(Shape::hexagon())
+    /// ```
+    #[inline]
+    pub fn clip_shape(mut self, shape: Shape) -> Self {
+        self.clip_shape = Some(shape);
+        self
+    }
+
+    /// Sets an alpha mask shape for feathered/gradient clipping of children.
+    ///
+    /// Children are rendered to an offscreen texture, then composited with
+    /// the mask shape's smooth SDF falloff. Use [`alpha_mask_feather`](Self::alpha_mask_feather)
+    /// to control edge softness.
+    ///
+    /// For hard-edge clipping, prefer [`clip_shape`](Self::clip_shape) instead.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// Style::new()
+    ///     .size(200.0, 200.0)
+    ///     .alpha_mask(Shape::Ellipse)
+    ///     .alpha_mask_feather(12.0)
+    /// ```
+    #[inline]
+    pub fn alpha_mask(mut self, shape: Shape) -> Self {
+        self.alpha_mask = Some(shape);
+        self
+    }
+
+    /// Sets the feather width for the alpha mask edge in logical pixels.
+    ///
+    /// Controls how many pixels the mask transitions from opaque to transparent.
+    /// Default is 1.0 (anti-aliased edge). Use 0.0 for the sharpest possible
+    /// edge, or higher values (8-20) for a soft vignette-like fade.
+    #[inline]
+    pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
+        self.alpha_mask_feather = pixels;
+        self
+    }
+
+    /// Enables backdrop blur effect with the specified blur amount.
+    ///
+    /// This applies a blur to content behind this element, similar to
+    /// CSS `backdrop-filter: blur()`.
+    #[inline]
+    pub const fn backdrop(mut self, blur: f32) -> Self {
+        self.backdrop = true;
+        self.backdrop_blur = blur;
+        self
+    }
+
+    /// Ramps the backdrop blur from sharp to the [`backdrop`](Self::backdrop)
+    /// radius across the element — `BlurRamp::vertical()` creates a progressive
+    /// scrim under a toolbar, sharp at its bottom edge and soft at its top.
+    /// Has no effect without `backdrop`.
+    pub const fn backdrop_ramp(mut self, ramp: BlurRamp) -> Self {
+        self.backdrop_ramp = Some(ramp);
+        self
+    }
+
+    /// Sets the opacity of everything this view's own box paints
+    /// (0.0 = invisible, 1.0 = as painted): fill, image, gradient, border and
+    /// shadows fade together. Override-layer opacity (from hover/pressed/
+    /// disabled styles) stacks on top.
+    #[inline]
+    pub const fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    // === Transform Builders ===
+
+    /// Sets the z-index for depth ordering.
+    ///
+    /// Higher z-index values render on top of lower values. Elements with
+    /// equal z-index maintain their tree order (later siblings on top).
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Popup overlay that renders above other content
+    /// Style::new()
+    ///     .z_index(100.0)
+    ///     .background(Color::WHITE);
+    ///
+    /// // Background element
+    /// Style::new()
+    ///     .z_index(-1.0)
+    ///     .background(Color::GRAY);
+    /// ```
+    #[inline]
+    pub const fn z_index(mut self, z: f32) -> Self {
+        self.z_index = z;
+        self
+    }
+
+    /// Sets horizontal skew/shear for slanted geometry.
+    ///
+    /// Positive values slant the shape to the right, negative to the left.
+    /// A value of 0.3 creates a noticeable slant effect.
+    #[inline]
+    pub const fn skew(mut self, skew_x: f32) -> Self {
+        self.skew_x = skew_x;
+        self
+    }
+
+    /// Sets rotation angle in radians.
+    #[inline]
+    pub const fn rotate(mut self, radians: f32) -> Self {
+        self.rotation = radians;
+        self
+    }
+
+    /// Sets rotation angle in degrees.
+    #[inline]
+    pub fn rotate_degrees(mut self, degrees: f32) -> Self {
+        self.rotation = degrees * std::f32::consts::PI / 180.0;
+        self
+    }
+
+    /// Sets both skew and rotation for complex transforms.
+    #[inline]
+    pub const fn transform(mut self, skew_x: f32, rotation: f32) -> Self {
+        self.skew_x = skew_x;
+        self.rotation = rotation;
+        self
+    }
+
+    /// Sets the transform origin as normalized coordinates.
+    ///
+    /// The origin determines the pivot point for rotation and skew transforms.
+    /// Coordinates are normalized where (0,0) is top-left and (1,1) is bottom-right.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal position (0.0 = left, 0.5 = center, 1.0 = right)
+    /// * `y` - Vertical position (0.0 = top, 0.5 = center, 1.0 = bottom)
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // Rotate around top-left corner (expanding menu effect)
+    /// Style::new()
+    ///     .transform_origin(0.0, 0.0)
+    ///     .rotate_degrees(15.0);
+    ///
+    /// // Rotate around bottom-center (pendulum effect)
+    /// Style::new()
+    ///     .transform_origin(0.5, 1.0)
+    ///     .rotate_degrees(10.0);
+    /// ```
+    #[inline]
+    pub const fn transform_origin(mut self, x: f32, y: f32) -> Self {
+        self.transform_origin = [x, y];
+        self
+    }
+
+    /// Sets translation offset in pixels.
+    ///
+    /// Translation is applied after layout, shifting the rendered element
+    /// without affecting layout. Useful for hover "lift" or press "push" effects.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Lift element up on hover
+    /// StyleOverride::new().translation(0.0, -4.0)
+    ///
+    /// // Push element down on press
+    /// StyleOverride::new().translation(0.0, 2.0)
+    /// ```
+    #[inline]
+    pub const fn translation(mut self, x: f32, y: f32) -> Self {
+        self.translation = [x, y];
+        self
+    }
+
+    /// Sets the cascading subtree scale factor.
+    ///
+    /// All descendant views' positions, sizes, corner radii, border widths,
+    /// and font sizes are multiplied by this factor during rendering. Layout
+    /// is not affected — this is a paint-phase-only transform.
+    ///
+    /// Composes multiplicatively: parent `subtree_scale(2.0)` + child
+    /// `subtree_scale(0.5)` = effective 1.0 for grandchildren.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Zoom a canvas container to 150%
+    /// Style::new()
+    ///     .subtree_scale(1.5)
+    ///     .fill()
+    /// ```
+    #[inline]
+    pub const fn subtree_scale(mut self, scale: f32) -> Self {
+        self.subtree_scale = scale;
+        self
+    }
+
+    /// Sets the opacity of this view and its whole subtree.
+    ///
+    /// See [`subtree_opacity`](Self::subtree_opacity) for how it differs from
+    /// the box-only [`opacity`](Self::opacity).
+    #[inline]
+    pub const fn subtree_opacity(mut self, opacity: f32) -> Self {
+        self.subtree_opacity = opacity;
+        self
+    }
+
+    /// Sets the default text color for this view's text content.
+    ///
+    /// When set, this overrides the TextContent.color during rendering.
+    /// Useful for interactive states that need to change text color on
+    /// hover, press, or disabled states.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Change text to white on hover
+    /// StyleOverride::new()
+    ///     .background(Color::hex(0x3B82F6))
+    ///     .text_color(Color::WHITE)
+    /// ```
+    #[inline]
+    pub const fn text_color(mut self, color: Color) -> Self {
+        self.text_color = Some(color);
+        self
+    }
+
+    // === 3D Transform Builders ===
+
+    /// Sets 3D rotation using the Rotation3D type.
+    ///
+    /// When set, this takes precedence over the 2D `rotation` field.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Rotation3D};
+    ///
+    /// // Card flip animation around Y axis
+    /// Style::new()
+    ///     .rotation_3d(Rotation3D::rotate_y(45.0));
+    ///
+    /// // Tilted panel
+    /// Style::new()
+    ///     .rotation_3d(Rotation3D::euler(15.0, 30.0, 0.0));
+    /// ```
+    #[inline]
+    pub const fn rotation_3d(mut self, rotation: Rotation3D) -> Self {
+        self.rotation_3d = rotation;
+        self
+    }
+
+    /// Sets 3D rotation around the Y axis (yaw).
+    ///
+    /// Convenience method for the common card flip pattern.
+    #[inline]
+    pub fn rotate_y(mut self, degrees: f32) -> Self {
+        self.rotation_3d = Rotation3D::rotate_y(degrees);
+        self
+    }
+
+    /// Sets 3D rotation around the X axis (pitch).
+    ///
+    /// Tilts the element forward or backward.
+    #[inline]
+    pub fn rotate_x(mut self, degrees: f32) -> Self {
+        self.rotation_3d = Rotation3D::rotate_x(degrees);
+        self
+    }
+
+    /// Sets 3D scale factors.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Horizontal scale (1.0 = normal)
+    /// * `y` - Vertical scale (1.0 = normal)
+    /// * `z` - Depth scale (1.0 = normal, affects 3D rotations)
+    #[inline]
+    pub const fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.scale_3d = [x, y, z];
+        self
+    }
+
+    /// Sets uniform 3D scale.
+    #[inline]
+    pub const fn scale_uniform(mut self, scale: f32) -> Self {
+        self.scale_3d = [scale, scale, scale];
+        self
+    }
+
+    /// Sets the 3D transform origin: x/y normalized (0-1), z in logical px.
+    ///
+    /// Combines X, Y, and Z components for the pivot point of 3D transforms.
+    /// A non-zero z lifts the rotation pivot off the view's plane (CSS
+    /// `transform-origin`'s z component, a length — never a percentage).
+    #[inline]
+    pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.transform_origin = [x, y];
+        self.transform_origin_z = z;
+        self
+    }
+
+    /// Declares a perspective camera for this view's descendants
+    /// (CSS `perspective: <px>` on a container).
+    ///
+    /// Descendants with 3D rotations foreshorten toward one shared
+    /// vanishing point — this view's center unless moved with
+    /// [`perspective_origin`](Self::perspective_origin). Distances of
+    /// 500–1200 px feel like CSS; smaller exaggerates. Values are clamped
+    /// to at least 1 px (a camera on the picture plane has no meaningful
+    /// projection).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lumina::{Rotation3D, Style};
+    ///
+    /// // Launcher fold: the container declares the camera,
+    /// // edge icons rotate away and foreshorten toward its center.
+    /// let launcher = Style::new().perspective(800.0);
+    /// let folded_icon = Style::new().rotation_3d(Rotation3D::rotate_x(60.0));
+    /// ```
+    #[inline]
+    pub fn perspective(mut self, distance: f32) -> Self {
+        self.perspective = Some(distance.max(1.0));
+        self
+    }
+
+    /// Moves the vanishing point of [`perspective`](Self::perspective),
+    /// normalized over this view's rect: (0,0) top-left, (0.5,0.5) center
+    /// (default), (1,1) bottom-right (CSS `perspective-origin`).
+    #[inline]
+    pub const fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        self.perspective_origin = [x, y];
+        self
+    }
+
+    /// Sets the material ID for shared effects.
+    ///
+    /// Materials allow multiple elements to share the same visual effects
+    /// (border, shadow, gradient, texture, backdrop blur) without duplicating
+    /// the data for each quad.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Material ID from a MaterialCache. 0 = no material.
+    #[inline]
+    pub const fn material(mut self, id: u32) -> Self {
+        self.material_id = id;
+        self
+    }
+
+    /// Sets an inline material for advanced optical effects.
+    ///
+    /// This method allows using [`Material`] features (displacement, specular,
+    /// inset shadows, dynamic lighting) directly in the View/Style API without
+    /// manual pre-registration.
+    ///
+    /// The material is automatically registered with the compositor during
+    /// quad conversion.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use lumina::{Style, Material, SurfaceEffect, Color};
+    ///
+    /// // Glass panel with shimmer effect
+    /// Style::new()
+    ///     .background(Color::WHITE.with_alpha(0.2))
+    ///     .corner_radius(Radius::Xl)
+    ///     .with_material(
+    ///         Material::new()
+    ///             .surface_effect(SurfaceEffect::Shimmer, 0.1)
+    ///             .specular(0.4, 16.0)
+    ///     );
+    ///
+    /// // Force field button
+    /// Style::new()
+    ///     .with_material(Material::energy_field());
+    /// ```
+    #[inline]
+    pub fn with_material(mut self, material: Material) -> Self {
+        self.inline_material = Some(Box::new(material));
+        self
+    }
+}
