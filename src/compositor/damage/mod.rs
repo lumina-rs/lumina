@@ -590,4 +590,189 @@ mod tests {
         let dmg5 = state.finish_items();
         state.record_stats_and_clear(dmg5, (400, 300), 0, 1);
     }
+
+    #[test]
+    fn pre_backdrop_damage_diffs_prefix_only_and_gates_transient_damage_by_cut() {
+        let globals = SceneFrameGlobals {
+            physical_size: (400, 300),
+            scale_bits: 1.0f32.to_bits(),
+            clear_color_bits: SceneFrameGlobals::encode_color(wgpu::Color::BLACK),
+            blend_space: BlendSpace::Linear,
+            text_blend_space: BlendSpace::Linear,
+            debug_mode: 0,
+            preferences: crate::api::SystemPreferences::default(),
+            feedback_enabled: false,
+            clipped_path: true,
+        };
+        let bg = item(1, 0, 0, 100, 100);
+        let mid = item(2, 120, 20, 40, 40);
+        let fg = item(3, 250, 150, 30, 30);
+
+        let mut state = SceneDamageState::new(400, 300);
+
+        // Frame 1: seed persistent scene with [bg, mid, fg].
+        state.begin_frame(globals);
+        state.push_item(bg);
+        let cut1 = state.current_item_index();
+        assert_eq!(cut1, 1);
+        state.push_item(mid);
+        state.push_item(fg);
+        let dmg1 = state.finish_items();
+        state.record_stats_and_clear(dmg1, (400, 300), 0, 1);
+        state.mark_persistent_scene_valid();
+
+        // Frame 2: only `fg` (after cut = 2) changes -> pre_backdrop_damage(2, 2) must be empty.
+        state.begin_frame(globals);
+        state.push_item(bg);
+        state.push_item(mid);
+        let cut2 = state.current_item_index();
+        assert_eq!(cut2, 2);
+        let pre_clean = state.pre_backdrop_damage(2, cut2, (400, 300));
+        assert!(pre_clean.is_empty());
+        state.push_item(item(99, 260, 150, 30, 30));
+        // Transient damage recorded AFTER cut2 must not pollute pre_backdrop_damage(2, cut2).
+        state.push_transient_damage(DamageRegion::new(300, 200, 20, 20));
+        assert!(state.pre_backdrop_damage(2, cut2, (400, 300)).is_empty());
+        let dmg2 = state.finish_items();
+        state.record_stats_and_clear(dmg2, (400, 300), 1, 0);
+
+        // Frame 3: transient damage BEFORE cut2 IS included in pre_backdrop_damage.
+        state.begin_frame(globals);
+        state.push_item(bg);
+        let transient = DamageRegion::new(15, 15, 25, 25);
+        state.push_transient_damage(transient);
+        state.push_item(mid);
+        let cut3 = state.current_item_index();
+        assert_eq!(state.pre_backdrop_damage(2, cut3, (400, 300)), transient);
+        state.push_item(item(99, 260, 150, 30, 30));
+        let dmg3 = state.finish_items();
+        assert_eq!(dmg3.0, transient);
+        state.record_stats_and_clear(dmg3, (400, 300), 0, 1);
+
+        // Frame 4: mutating an item inside prefix damages only that item's old & new bounds.
+        state.begin_frame(globals);
+        state.push_item(bg);
+        state.push_item(item(200, 130, 20, 40, 40));
+        let pre_mut = state.pre_backdrop_damage(2, 2, (400, 300));
+        assert_eq!(pre_mut, DamageRegion::new(120, 20, 50, 40));
+    }
+
+    #[test]
+    fn record_stats_and_explicit_frame_reset_history_and_report_metrics() {
+        let globals = SceneFrameGlobals {
+            physical_size: (200, 100),
+            scale_bits: 1.0f32.to_bits(),
+            clear_color_bits: SceneFrameGlobals::encode_color(wgpu::Color::BLACK),
+            blend_space: BlendSpace::Srgb,
+            text_blend_space: BlendSpace::Srgb,
+            debug_mode: 0,
+            preferences: crate::api::SystemPreferences::default(),
+            feedback_enabled: false,
+            clipped_path: false,
+        };
+        let mut state = SceneDamageState::new(200, 100);
+
+        // Frame 1: full redraw when persistent scene is invalid.
+        state.begin_frame(globals);
+        state.push_item(item(1, 10, 10, 20, 20));
+        let full = state.finish_items();
+        state.record_stats_and_clear(full, (200, 100), 0, 2);
+        state.mark_persistent_scene_valid();
+        let s1 = state.stats();
+        assert!(s1.full_redraw);
+        assert_eq!(s1.region_count, 1);
+        assert!((s1.area_fraction - 1.0).abs() < 1e-6);
+        assert_eq!(s1.blur_cache_misses, 2);
+
+        // Frame 2: clean frame reports zero regions and 0.0 area_fraction.
+        state.begin_frame(globals);
+        state.push_item(item(1, 10, 10, 20, 20));
+        let clean = state.finish_items();
+        assert!(clean.is_empty());
+        state.record_stats_and_clear(clean, (200, 100), 3, 0);
+        let s2 = state.stats();
+        assert!(!s2.full_redraw);
+        assert_eq!(s2.region_count, 0);
+        assert_eq!(s2.area_fraction, 0.0);
+        assert_eq!(s2.blur_cache_hits, 3);
+
+        // Frame 3: partial damage + expand_frame_damage.
+        state.begin_frame(globals);
+        state.push_item(item(2, 10, 10, 20, 20));
+        let partial = state.finish_items();
+        assert_eq!(partial.0, DamageRegion::new(10, 10, 20, 20));
+        let expanded = state.expand_frame_damage(DamageRegion::new(30, 10, 20, 20));
+        assert_eq!(expanded.0, DamageRegion::new(10, 10, 40, 20));
+        state.record_stats_and_clear(expanded, (200, 100), 1, 1);
+        let s3 = state.stats();
+        assert!(!s3.full_redraw);
+        // 40 * 20 / (200 * 100) = 800 / 20000 = 0.04
+        assert!((s3.area_fraction - 0.04).abs() < 1e-5);
+
+        // Explicit frame resets prev_items so next automatic frame starts with a full redraw.
+        let exp = PhysicalDamage(DamageRegion::new(0, 0, 50, 20));
+        state.record_explicit_frame(exp, (200, 100), 2, 1);
+        let se = state.stats();
+        assert!(!se.full_redraw);
+        assert_eq!(se.region_count, 1);
+        assert!((se.area_fraction - 0.05).abs() < 1e-5);
+        assert_eq!(se.blur_cache_hits, 2);
+        assert_eq!(se.blur_cache_misses, 1);
+
+        state.begin_frame(globals);
+        state.push_item(item(2, 10, 10, 20, 20));
+        let after_explicit = state.finish_items();
+        assert!(after_explicit.is_full_viewport(200, 100));
+    }
+
+    #[test]
+    fn begin_frame_forces_full_redraw_on_feedback_or_resize_or_path_switch() {
+        let make = |size: (u32, u32), feedback: bool, clipped: bool| SceneFrameGlobals {
+            physical_size: size,
+            scale_bits: 1.0f32.to_bits(),
+            clear_color_bits: SceneFrameGlobals::encode_color(wgpu::Color::BLACK),
+            blend_space: BlendSpace::Linear,
+            text_blend_space: BlendSpace::Linear,
+            debug_mode: 0,
+            preferences: crate::api::SystemPreferences::default(),
+            feedback_enabled: feedback,
+            clipped_path: clipped,
+        };
+        let q = item(7, 10, 10, 20, 20);
+        let mut state = SceneDamageState::new(200, 200);
+
+        // Prime persistent scene.
+        state.begin_frame(make((200, 200), false, false));
+        state.push_item(q);
+        let d = state.finish_items();
+        state.record_stats_and_clear(d, (200, 200), 0, 0);
+        state.mark_persistent_scene_valid();
+
+        // Feedback enabled forces full redraw even with identical item.
+        state.begin_frame(make((200, 200), true, false));
+        state.push_item(q);
+        let d_fb = state.finish_items();
+        assert!(d_fb.is_full_viewport(200, 200));
+        state.record_stats_and_clear(d_fb, (200, 200), 0, 0);
+
+        // Returning to non-feedback changes globals -> full redraw, then steady.
+        state.begin_frame(make((200, 200), false, false));
+        state.push_item(q);
+        let d_off = state.finish_items();
+        assert!(d_off.is_full_viewport(200, 200));
+        state.record_stats_and_clear(d_off, (200, 200), 0, 0);
+
+        // Switching clipped_path forces full redraw.
+        state.begin_frame(make((200, 200), false, true));
+        state.push_item(q);
+        let d_clip = state.finish_items();
+        assert!(d_clip.is_full_viewport(200, 200));
+        state.record_stats_and_clear(d_clip, (200, 200), 0, 0);
+
+        // Resize via begin_frame forces full redraw at new dimensions.
+        state.begin_frame(make((320, 240), false, true));
+        state.push_item(q);
+        let d_res = state.finish_items();
+        assert!(d_res.is_full_viewport(320, 240));
+    }
 }

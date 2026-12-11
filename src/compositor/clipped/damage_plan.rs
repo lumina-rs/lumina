@@ -1648,3 +1648,478 @@ fn uv_rect_to_physical(uv: [f32; 4], width: u32, height: u32) -> DamageRegion {
     let y1 = (uv[1] + uv[3]) * height as f32;
     DamageRegion::from_f32_bounds(x0, y0, x1, y1).clamp(width, height)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{CapStyle, Color, Quad, Shape};
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+    use crate::backend::pipelines::RegionIndexAllocator;
+    use crate::compositor::backdrop::BackdropRegion;
+    use crate::compositor::config::BackdropConfig;
+    use crate::compositor::state::BlurCacheEntry;
+    use crate::layout::{AlphaMaskRegion, IsolatedLayer};
+
+    fn empty_phase_cuts() -> PhaseCuts {
+        PhaseCuts {
+            main: Vec::new(),
+            screen: Vec::new(),
+            shared: Vec::new(),
+            overlay: Vec::new(),
+            scroll: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn fold_clip_into_item_intersects_bounds_and_mixes_fingerprint() {
+        let base = PaintedItem {
+            fingerprint: 0xDEAD_BEEF,
+            bounds: DamageRegion::new(10, 10, 80, 60),
+        };
+        let clip_a = DamageRegion::new(30, 20, 40, 40);
+        let folded_a = fold_clip_into_item(base, 111, &clip_a);
+        assert_eq!(folded_a.bounds, DamageRegion::new(30, 20, 40, 40));
+        assert_ne!(folded_a.fingerprint, base.fingerprint);
+
+        // Distinct clip fingerprint produces distinct item fingerprint.
+        let folded_b = fold_clip_into_item(base, 222, &clip_a);
+        assert_ne!(folded_a.fingerprint, folded_b.fingerprint);
+
+        // Disjoint clip yields empty bounds.
+        let disjoint = DamageRegion::new(200, 200, 10, 10);
+        assert!(fold_clip_into_item(base, 111, &disjoint).bounds.is_empty());
+    }
+
+    #[test]
+    fn hash_alpha_mask_distinguishes_geometry_feather_and_shape_variants() {
+        let base = AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: [10.0, 20.0, 100.0, 50.0],
+            corner_radii: [8.0; 4],
+            feather: 1.0,
+        };
+        let h_rr = hash_alpha_mask(&base);
+
+        let mut ellipse = base.clone();
+        ellipse.shape = Shape::Ellipse;
+        let h_ellipse = hash_alpha_mask(&ellipse);
+
+        let mut feather = base.clone();
+        feather.feather = 2.0;
+        let h_feather = hash_alpha_mask(&feather);
+
+        let mut radii = base.clone();
+        radii.corner_radii[0] = 12.0;
+        let h_radii = hash_alpha_mask(&radii);
+
+        let poly_a = AlphaMaskRegion {
+            shape: Shape::triangle_custom((0.0, 0.0), (1.0, 0.0), (0.5, 1.0)),
+            ..base.clone()
+        };
+        let poly_b = AlphaMaskRegion {
+            shape: Shape::triangle_custom((0.0, 0.0), (1.0, 0.0), (0.6, 1.0)),
+            ..base.clone()
+        };
+
+        let line_a = AlphaMaskRegion {
+            shape: Shape::Line {
+                start: (0.0, 0.0),
+                end: (1.0, 1.0),
+                cap: CapStyle::Round,
+                thickness: 2.0,
+            },
+            ..base.clone()
+        };
+        let line_b = AlphaMaskRegion {
+            shape: Shape::Line {
+                start: (0.0, 0.0),
+                end: (1.0, 1.0),
+                cap: CapStyle::Flat,
+                thickness: 2.0,
+            },
+            ..base.clone()
+        };
+
+        let arc_a = AlphaMaskRegion {
+            shape: Shape::Arc {
+                start_angle: 0.0,
+                sweep_angle: 1.5,
+                inner_radius: 0.2,
+                outer_radius: 0.8,
+            },
+            ..base.clone()
+        };
+        let arc_b = AlphaMaskRegion {
+            shape: Shape::Arc {
+                start_angle: 0.0,
+                sweep_angle: 2.0,
+                inner_radius: 0.2,
+                outer_radius: 0.8,
+            },
+            ..base
+        };
+
+        assert_ne!(h_rr, h_ellipse);
+        assert_ne!(h_rr, h_feather);
+        assert_ne!(h_rr, h_radii);
+        assert_ne!(hash_alpha_mask(&poly_a), hash_alpha_mask(&poly_b));
+        assert_ne!(hash_alpha_mask(&line_a), hash_alpha_mask(&line_b));
+        assert_ne!(hash_alpha_mask(&arc_a), hash_alpha_mask(&arc_b));
+        assert_ne!(h_rr, hash_alpha_mask(&poly_a));
+        assert_ne!(hash_alpha_mask(&line_a), hash_alpha_mask(&arc_a));
+    }
+
+    #[test]
+    fn isolated_layer_composite_bounds_clamps_and_handles_offscreen() {
+        let make_layer = |bounds: [f32; 4]| IsolatedLayer {
+            sum: 1,
+            id: 1,
+            bounds,
+            weight: 1.0,
+            corner_radii: [0.0; 4],
+            last: true,
+        };
+
+        // On-screen layer at 2x scale.
+        let on = isolated_layer_composite_bounds(
+            &make_layer([10.0, 20.0, 50.0, 30.0]),
+            2.0,
+            2048,
+            (400, 300),
+        );
+        assert_eq!(on, DamageRegion::new(20, 40, 100, 60));
+
+        // Partially off-screen layer clamps cleanly to viewport.
+        let clipped = isolated_layer_composite_bounds(
+            &make_layer([-10.0, 120.0, 50.0, 100.0]),
+            2.0,
+            2048,
+            (400, 300),
+        );
+        assert_eq!(clipped, DamageRegion::new(0, 240, 80, 60));
+
+        // Completely off-screen layer returns empty.
+        let off = isolated_layer_composite_bounds(
+            &make_layer([500.0, 500.0, 40.0, 40.0]),
+            1.0,
+            2048,
+            (400, 300),
+        );
+        assert!(off.is_empty());
+    }
+
+    #[test]
+    fn uv_rect_to_physical_maps_and_clamps() {
+        assert_eq!(
+            uv_rect_to_physical([0.5, 0.25, 0.25, 0.5], 400, 200),
+            DamageRegion::new(200, 50, 100, 100)
+        );
+        assert_eq!(
+            uv_rect_to_physical([-0.2, 0.9, 1.5, 0.5], 400, 200),
+            DamageRegion::new(0, 180, 400, 20)
+        );
+    }
+
+    fn plain_group(strata: Vec<Stratum>) -> ClippedGroupRange {
+        ClippedGroupRange {
+            clip_rect: None,
+            has_stencil: false,
+            has_alpha_mask: false,
+            alpha_mask: None,
+            filter: None,
+            stencil_start: 0,
+            stencil_count: 0,
+            strata,
+            overlay_index: None,
+            screen_layer: None,
+            shared_element: false,
+            isolated_layer: None,
+            scroll_container_key: None,
+            z_band: 0,
+            #[cfg(feature = "text")]
+            filter_text: Vec::new(),
+            #[cfg(feature = "text")]
+            layer_text: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn plan_clipped_damage_none_clear_color_invalidates_and_returns_full_damage() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 150).software(),
+        ))
+        .expect("headless context");
+        let uniforms = SdfFrameUniforms::new([200.0, 150.0], 0.0, None);
+        let text_plan = ClippedTextPlan {
+            bands: vec![vec![BandText::default()]],
+            scroll: Vec::new(),
+        };
+        let phase_cuts = empty_phase_cuts();
+        let empty_direct = HashSet::new();
+
+        let comp = ctx.compositor_mut();
+        comp.state.scene_damage.mark_persistent_scene_valid();
+        assert!(comp.state.scene_damage.is_persistent_scene_valid());
+
+        let plan = comp
+            .plan_clipped_damage(
+                None,
+                &uniforms,
+                None,
+                &[],
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                &[],
+                &[],
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("plan with None clear_color");
+
+        assert!(plan.scene_damage.is_full_viewport(200, 150));
+        assert!(plan.cached_blur_slots.is_empty());
+        assert!(plan.scene_item_cuts.is_empty());
+        assert!(!comp.state.scene_damage.is_persistent_scene_valid());
+    }
+
+    #[test]
+    fn plan_clipped_damage_automatic_diff_and_scene_backdrop_cache_classification() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 200).software(),
+        ))
+        .expect("headless context");
+        let uniforms = SdfFrameUniforms::new([200.0, 200.0], 0.0, None);
+        let text_plan = ClippedTextPlan {
+            bands: vec![vec![BandText::default()]],
+            scroll: Vec::new(),
+        };
+        let phase_cuts = empty_phase_cuts();
+        let empty_direct = HashSet::new();
+
+        // Quads: [0] pre-backdrop quad overlapping backdrop [100..140, 100..140],
+        //        [1] post-backdrop foreground quad at [10..30, 10..30].
+        let pre_quad_a = Quad::new()
+            .at(95.0, 95.0)
+            .size(50.0, 50.0)
+            .background(Color::RED)
+            .to_instance(ctx.compositor_mut());
+        let pre_quad_b = Quad::new()
+            .at(95.0, 95.0)
+            .size(50.0, 50.0)
+            .background(Color::GREEN)
+            .to_instance(ctx.compositor_mut());
+        let post_quad_a = Quad::new()
+            .at(10.0, 10.0)
+            .size(20.0, 20.0)
+            .background(Color::BLUE)
+            .to_instance(ctx.compositor_mut());
+        let post_quad_b = Quad::new()
+            .at(14.0, 10.0)
+            .size(20.0, 20.0)
+            .background(Color::BLUE)
+            .to_instance(ctx.compositor_mut());
+
+        let cfg = BackdropConfig {
+            blur_radius: 4.0,
+            ..Default::default()
+        };
+        let region = BackdropRegion::new(100.0, 100.0, 40.0, 40.0, cfg);
+
+        let mut alloc = RegionIndexAllocator::new(4);
+        alloc.begin_frame();
+        let region_idx = alloc.allocate().expect("region index");
+
+        let group = plain_group(vec![
+            Stratum {
+                start: 0,
+                count: 1,
+                backdrop_regions: vec![region],
+                region_indices: vec![region_idx],
+            },
+            Stratum {
+                start: 1,
+                count: 1,
+                backdrop_regions: Vec::new(),
+                region_indices: Vec::new(),
+            },
+        ]);
+
+        let device = ctx.device().clone();
+        let comp = ctx.compositor_mut();
+        comp.set_max_backdrop_regions(&device, 4)
+            .expect("init region blur pool");
+        let placement = slot_placement(
+            comp.resources.as_ref().expect("resources"),
+            comp.state.scale_factor,
+        )
+        .expect("slot placement");
+        let expanded =
+            ExpandedRect::for_backdrop([100.0, 100.0, 40.0, 40.0], &region.config, (200.0, 200.0));
+        let placed = placement.place(&expanded, region.config.capture_scale);
+        let source_uv = expanded.source_uv_rect((200.0, 200.0));
+        let sigma_slot = region.config.blur_radius * placed.texel_scale;
+
+        // Frame 1: cold cache -> full damage, blur miss, records cut = 1 (one pre-backdrop quad).
+        comp.frame_number = 1;
+        comp.state.scaled_quad_buffer = vec![pre_quad_a, post_quad_a];
+        let plan1 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                &[],
+                &[],
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 1");
+        assert!(plan1.scene_damage.is_full_viewport(200, 200));
+        assert!(plan1.cached_blur_slots.is_empty());
+        assert_eq!(plan1.scene_item_cuts.get(&0), Some(&1));
+
+        // Simulate Frame 1 completing: persistent scene valid and slot 0 populated in blur_cache.
+        comp.state.scene_damage.mark_persistent_scene_valid();
+        comp.state.blur_cache.insert(
+            0,
+            BlurCacheEntry {
+                result_in_a: true,
+                algorithm: region.config.algorithm,
+                radius: sigma_slot,
+                filter_space: region.config.filter_space,
+                source_rect: source_uv,
+                dest_rect: placed.dest_rect,
+                progressive: None,
+                texel_scale: placed.texel_scale,
+                source_is_scene: true,
+                scene_item_cut: 1,
+                generation: 1,
+            },
+        );
+
+        // Frame 2: identical scene -> clean damage and blur cache HIT.
+        comp.frame_number = 2;
+        let plan2 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                &[],
+                &[],
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 2");
+        assert!(plan2.scene_damage.is_empty());
+        assert!(plan2.cached_blur_slots.contains(&0));
+
+        // Frame 3: only post-backdrop quad moves -> backdrop slot 0 MUST still HIT because
+        // pre-backdrop prefix [0..1] is untouched!
+        comp.frame_number = 3;
+        comp.state.scaled_quad_buffer = vec![pre_quad_a, post_quad_b];
+        let plan3 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                &[],
+                &[],
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 3");
+        assert!(
+            plan3.cached_blur_slots.contains(&0),
+            "mutating a post-backdrop quad must not invalidate pre-backdrop blur slot"
+        );
+        assert_eq!(plan3.scene_damage.0, DamageRegion::new(8, 8, 28, 24));
+
+        // Frame 4: pre-backdrop quad overlapping source_uv mutates -> blur cache MISS
+        // and scene_damage covers the capture halo S_R.
+        comp.frame_number = 4;
+        comp.state.scaled_quad_buffer = vec![pre_quad_b, post_quad_b];
+        let plan4 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                &[],
+                &[],
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 4");
+        assert!(
+            plan4.cached_blur_slots.is_empty(),
+            "mutating pre-backdrop quad overlapping source_uv must miss blur cache"
+        );
+        let capture_rect = uv_rect_to_physical(source_uv, 200, 200);
+        assert!(
+            plan4.scene_damage.0.x <= capture_rect.x
+                && plan4.scene_damage.0.y <= capture_rect.y
+                && plan4.scene_damage.0.x + plan4.scene_damage.0.width
+                    >= capture_rect.x + capture_rect.width
+                && plan4.scene_damage.0.y + plan4.scene_damage.0.height
+                    >= capture_rect.y + capture_rect.height,
+            "miss scene_damage {:?} must cover capture halo {:?}",
+            plan4.scene_damage.0,
+            capture_rect
+        );
+    }
+}

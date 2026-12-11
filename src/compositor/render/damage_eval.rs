@@ -675,3 +675,294 @@ fn region_physical_geometry(
     ];
     (phys_rect, scissor_rect, radii)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{Color, Quad};
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+    use crate::compositor::config::BackdropConfig;
+    use crate::compositor::state::BlurCacheEntry;
+
+    #[test]
+    fn uv_rect_to_physical_damage_maps_and_clamps() {
+        let r = uv_rect_to_physical_damage([0.25, 0.5, 0.5, 0.25], 200, 100);
+        assert_eq!(r, DamageRegion::new(50, 50, 100, 25));
+
+        // Overshooting UVs clamp cleanly to viewport bounds.
+        let clamped = uv_rect_to_physical_damage([-0.1, 0.8, 1.5, 0.5], 200, 100);
+        assert_eq!(clamped, DamageRegion::new(0, 80, 200, 20));
+    }
+
+    #[test]
+    fn region_physical_geometry_scales_and_pads_displacement() {
+        let cfg = BackdropConfig {
+            displacement_shape: 0,
+            displacement_strength: 0.0,
+            ..Default::default()
+        };
+        let mut region = BackdropRegion::new(10.0, 20.0, 50.0, 30.0, cfg);
+        region.corner_radii = [4.0, 6.0, 8.0, 10.0];
+
+        let (phys, scissor, radii) = region_physical_geometry(&region, 2.0, 400, 300);
+        assert_eq!(phys, [20, 40, 100, 60]);
+        assert_eq!(scissor, phys);
+        assert_eq!(radii, [8.0, 12.0, 16.0, 20.0]);
+
+        // With active displacement, scissor expands by displacement_padding * scale and clamps.
+        let disp_cfg = BackdropConfig {
+            displacement_shape: 1,
+            displacement_strength: 12.0,
+            ..Default::default()
+        };
+        let disp_region = BackdropRegion::new(2.0, 2.0, 40.0, 40.0, disp_cfg);
+        let (phys2, scissor2, _) = region_physical_geometry(&disp_region, 2.0, 400, 300);
+        assert_eq!(phys2, [4, 4, 80, 80]);
+        assert!(
+            scissor2[2] > phys2[2] || scissor2[3] > phys2[3],
+            "displacement must expand scissor rect beyond phys_rect"
+        );
+        assert!(scissor2[0] + scissor2[2] <= 400);
+        assert!(scissor2[1] + scissor2[3] <= 300);
+    }
+
+    #[test]
+    fn compute_simple_frame_damage_explicit_and_automatic_paths() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 160).software(),
+        ))
+        .expect("headless context");
+        let uniforms = SdfFrameUniforms::new([200.0, 160.0], 0.0, None);
+        #[cfg(feature = "text")]
+        let empty_text = HashMap::new();
+
+        let q1 = Quad::new()
+            .at(20.0, 20.0)
+            .size(30.0, 20.0)
+            .background(Color::RED)
+            .to_instance(ctx.compositor_mut());
+        let q2 = Quad::new()
+            .at(40.0, 20.0)
+            .size(30.0, 20.0)
+            .background(Color::RED)
+            .to_instance(ctx.compositor_mut());
+
+        let data1 = SortedRenderData::from_quads(&[q1]);
+        let data2 = SortedRenderData::from_quads(&[q2]);
+
+        let comp = ctx.compositor_mut();
+
+        // Explicit damage while persistent scene is invalid -> forced full redraw.
+        let small = DamageRegion::new(5, 5, 10, 10);
+        let d_uninit = comp
+            .compute_simple_frame_damage(
+                Some(&small),
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data1,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("explicit uninit");
+        assert!(d_uninit.is_full_viewport(200, 160));
+
+        // Once persistent scene is valid, explicit damage passes through directly.
+        comp.state.scene_damage.mark_persistent_scene_valid();
+        let d_exp = comp
+            .compute_simple_frame_damage(
+                Some(&small),
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data1,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("explicit valid");
+        assert_eq!(d_exp.0, small);
+
+        // Automatic Frame 1 after explicit frame -> full redraw.
+        let d_auto1 = comp
+            .compute_simple_frame_damage(
+                None,
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data1,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("auto 1");
+        assert!(d_auto1.is_full_viewport(200, 160));
+
+        // Automatic Frame 2 with identical quad -> clean (empty damage).
+        let d_auto2 = comp
+            .compute_simple_frame_damage(
+                None,
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data1,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("auto 2");
+        assert!(d_auto2.is_empty());
+
+        // Automatic Frame 3 with moved quad -> union of old [18..52, 18..42] and new [38..72, 18..42].
+        let d_auto3 = comp
+            .compute_simple_frame_damage(
+                None,
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data2,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("auto 3");
+        assert_eq!(d_auto3.0, DamageRegion::new(18, 18, 54, 24));
+    }
+
+    #[test]
+    fn compute_backdrop_frame_damage_blur_cache_hit_miss_and_caustic_expansion() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 200).software(),
+        ))
+        .expect("headless context");
+        let uniforms = SdfFrameUniforms::new([200.0, 200.0], 0.0, None);
+        #[cfg(feature = "text")]
+        let empty_text = HashMap::new();
+
+        let bg = Quad::new()
+            .at(0.0, 0.0)
+            .size(200.0, 200.0)
+            .background(Color::BLUE)
+            .to_instance(ctx.compositor_mut());
+        let data = SortedRenderData::from_quads(&[bg]);
+
+        let cfg = BackdropConfig {
+            blur_radius: 4.0,
+            ..Default::default()
+        };
+        let region = BackdropRegion::new(100.0, 100.0, 40.0, 40.0, cfg);
+        let expanded =
+            ExpandedRect::for_backdrop([100.0, 100.0, 40.0, 40.0], &region.config, (200.0, 200.0));
+        let source_uv = expanded.source_uv_rect((200.0, 200.0));
+        let placed = PlacedRegion {
+            dest_rect: [0.0, 0.0, 64.0, 64.0],
+            texel_scale: 1.0,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+        };
+
+        let comp = ctx.compositor_mut();
+        comp.state.scene_damage.mark_persistent_scene_valid();
+        comp.state
+            .scene_damage
+            .mark_persistent_backdrop_scene_valid();
+        comp.state.blur_cache.insert(
+            0,
+            BlurCacheEntry {
+                result_in_a: true,
+                algorithm: region.config.algorithm,
+                radius: region.config.blur_radius,
+                filter_space: region.config.filter_space,
+                source_rect: source_uv,
+                dest_rect: placed.dest_rect,
+                progressive: None,
+                texel_scale: placed.texel_scale,
+                source_is_scene: false,
+                scene_item_cut: 0,
+                generation: 1,
+            },
+        );
+
+        // 1. Disjoint explicit damage -> cache HIT, scn_dmg equals explicit damage.
+        let disjoint = DamageRegion::new(0, 0, 20, 20);
+        let (out_hit, scn_hit, cached_hit) = comp
+            .compute_backdrop_frame_damage(
+                Some(&disjoint),
+                wgpu::Color::BLACK,
+                &uniforms,
+                0.0,
+                false,
+                None,
+                &data,
+                #[cfg(feature = "text")]
+                &empty_text,
+                std::slice::from_ref(&region),
+                std::slice::from_ref(&expanded),
+                std::slice::from_ref(&placed),
+                &[],
+                false,
+            )
+            .expect("explicit hit");
+        assert!(cached_hit.contains(&0));
+        assert_eq!(out_hit.0, disjoint);
+        assert_eq!(scn_hit.0, disjoint);
+
+        // 2. Caustic shadows expand scn_dmg by CAUSTIC_SHADOW_SAMPLE_RADIUS_PX around out_dmg.
+        let (out_caustic, scn_caustic, cached_caustic) = comp
+            .compute_backdrop_frame_damage(
+                Some(&disjoint),
+                wgpu::Color::BLACK,
+                &uniforms,
+                0.0,
+                false,
+                None,
+                &data,
+                #[cfg(feature = "text")]
+                &empty_text,
+                std::slice::from_ref(&region),
+                std::slice::from_ref(&expanded),
+                std::slice::from_ref(&placed),
+                &[],
+                true,
+            )
+            .expect("explicit caustic");
+        assert!(cached_caustic.contains(&0));
+        assert_eq!(out_caustic.0, disjoint);
+        assert_eq!(
+            scn_caustic.0,
+            disjoint
+                .expand(CAUSTIC_SHADOW_SAMPLE_RADIUS_PX)
+                .clamp(200, 200)
+        );
+
+        // 3. Explicit damage overlapping source_uv -> cache MISS, scn_dmg includes capture_phys
+        //    and out_dmg includes the backdrop composite rect [100..140, 100..140].
+        let overlapping = DamageRegion::new(110, 110, 10, 10);
+        let (out_miss, scn_miss, cached_miss) = comp
+            .compute_backdrop_frame_damage(
+                Some(&overlapping),
+                wgpu::Color::BLACK,
+                &uniforms,
+                0.0,
+                false,
+                None,
+                &data,
+                #[cfg(feature = "text")]
+                &empty_text,
+                std::slice::from_ref(&region),
+                std::slice::from_ref(&expanded),
+                std::slice::from_ref(&placed),
+                &[],
+                false,
+            )
+            .expect("explicit miss");
+        assert!(cached_miss.is_empty());
+        let expected_capture = uv_rect_to_physical_damage(source_uv, 200, 200);
+        assert_eq!(
+            scn_miss.0,
+            overlapping.union(&expected_capture).clamp(200, 200)
+        );
+        assert_eq!(out_miss.0, DamageRegion::new(100, 100, 40, 40));
+    }
+}
