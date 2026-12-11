@@ -365,7 +365,7 @@ impl View {
     #[inline]
     pub fn text_align(mut self, align: TextAlign) -> Self {
         let tc = self.text_content_mut();
-        tc.align = align;
+        tc.align = Some(align);
         self
     }
 
@@ -375,7 +375,7 @@ impl View {
     #[inline]
     pub fn text_valign(mut self, valign: TextValign) -> Self {
         let tc = self.text_content_mut();
-        tc.valign = valign;
+        tc.valign = Some(valign);
         self
     }
 
@@ -394,8 +394,8 @@ impl View {
     #[inline]
     pub fn text_centered(mut self) -> Self {
         let tc = self.text_content_mut();
-        tc.align = TextAlign::Center;
-        tc.valign = TextValign::Center;
+        tc.align = Some(TextAlign::Center);
+        tc.valign = Some(TextValign::Center);
         self
     }
 

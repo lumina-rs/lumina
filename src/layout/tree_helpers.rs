@@ -824,8 +824,8 @@ fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
         tc.font_size.to_bits().hash(hasher);
         tc.line_height.to_bits().hash(hasher);
         std::mem::discriminant(&tc.overflow).hash(hasher);
-        std::mem::discriminant(&tc.align).hash(hasher);
-        std::mem::discriminant(&tc.valign).hash(hasher);
+        tc.align.hash(hasher);
+        tc.valign.hash(hasher);
         tc.color.is_some().hash(hasher);
         if let Some(ref c) = tc.color {
             c.r.to_bits().hash(hasher);

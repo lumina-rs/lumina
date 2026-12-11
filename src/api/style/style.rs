@@ -1007,7 +1007,7 @@ impl Style {
         self
     }
 
-    /// Centers children on both axes.
+    /// Centers children (and direct text on leaf views) on both axes.
     #[inline]
     pub const fn center(mut self) -> Self {
         self.justify_content = JustifyContent::Center;

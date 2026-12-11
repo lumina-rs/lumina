@@ -345,6 +345,118 @@ mod tests {
         assert!((items[0].y - 80.0).abs() < 0.1);
     }
 
+    // === Flex-derived alignment on leaf text views ===
+
+    #[test]
+    fn style_center_centers_leaf_text_within_fixed_and_min_width_boxes() {
+        // Fixed square badge (e.g. a 18x18 step pill with a single digit).
+        let badge = View::new()
+            .style(Style::new().width(18.0).height(18.0).center())
+            .text("1")
+            .font_size(10.0)
+            .line_height(12.0);
+        let tree = make_tree_with_text(badge, 100.0, 100.0);
+        let items = flat_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        let text_w = 10.0 * 0.6;
+        assert!((items[0].x - (18.0 - text_w) / 2.0).abs() < 0.1);
+        assert!((items[0].y - (18.0 - 12.0) / 2.0).abs() < 0.1);
+
+        // Min-width pill with symmetric padding: text must center inside the
+        // extra space added by `min_width`, not hug `padding_left`.
+        let pill = View::new()
+            .style(
+                Style::new()
+                    .min_width(54.0)
+                    .padding_vh(Space::Px(2.0), Space::Px(6.0))
+                    .center(),
+            )
+            .text("Hi")
+            .font_size(10.0)
+            .line_height(12.0);
+        let tree = make_tree_with_text(pill, 100.0, 100.0);
+        let items = flat_text(&tree, None, true);
+        assert_eq!(items.len(), 1);
+        let text_w = 2.0 * 10.0 * 0.6;
+        let expected_x = 6.0 + ((54.0 - 12.0) - text_w) / 2.0;
+        assert!((items[0].x - expected_x).abs() < 0.1);
+    }
+
+    #[test]
+    fn flex_axes_align_leaf_text_in_row_and_column() {
+        use crate::api::{AlignItems, JustifyContent};
+
+        // Row: justify -> horizontal, align -> vertical.
+        let row_end_top = View::new()
+            .style(
+                Style::new()
+                    .row()
+                    .width(200.0)
+                    .height(100.0)
+                    .justify(JustifyContent::End)
+                    .align(AlignItems::Start),
+            )
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0);
+        let tree = make_tree_with_text(row_end_top, 200.0, 100.0);
+        let items = flat_text(&tree, None, true);
+        let text_w = 2.0 * 16.0 * 0.6;
+        assert!((items[0].x - (200.0 - text_w)).abs() < 0.1);
+        assert!((items[0].y - 0.0).abs() < 0.1);
+
+        // Column: align -> horizontal, justify -> vertical.
+        let col_center_bottom = View::new()
+            .style(
+                Style::new()
+                    .column()
+                    .width(200.0)
+                    .height(100.0)
+                    .align(AlignItems::Center)
+                    .justify(JustifyContent::End),
+            )
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0);
+        let tree = make_tree_with_text(col_center_bottom, 200.0, 100.0);
+        let items = flat_text(&tree, None, true);
+        assert!((items[0].x - (200.0 - text_w) / 2.0).abs() < 0.1);
+        assert!((items[0].y - (100.0 - 20.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn explicit_text_align_overrides_flex_centering() {
+        let view = View::new()
+            .style(Style::new().width(200.0).height(100.0).center())
+            .text("Hi")
+            .font_size(16.0)
+            .line_height(20.0)
+            .text_align(TextAlign::Start)
+            .text_valign(TextValign::Top);
+        let tree = make_tree_with_text(view, 200.0, 100.0);
+        let items = flat_text(&tree, None, true);
+        assert!((items[0].x - 0.0).abs() < 0.001);
+        assert!((items[0].y - 0.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn default_row_and_column_styles_preserve_start_horizontal_and_center_vertical() {
+        for style in [
+            Style::new().width(200.0).height(100.0),
+            Style::new().column().width(200.0).height(100.0),
+        ] {
+            let view = View::new()
+                .style(style)
+                .text("Hi")
+                .font_size(16.0)
+                .line_height(20.0);
+            let tree = make_tree_with_text(view, 200.0, 100.0);
+            let items = flat_text(&tree, None, true);
+            assert!((items[0].x - 0.0).abs() < 0.001);
+            assert!((items[0].y - 40.0).abs() < 0.1);
+        }
+    }
+
     // === Z-index accumulation ===
 
     #[test]

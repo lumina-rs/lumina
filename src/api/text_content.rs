@@ -1189,10 +1189,19 @@ pub struct TextContent {
     /// including hover/pressed style overrides. Falls back to [`Color::BLACK`]
     /// if no ancestor provides a color.
     pub color: Option<Color>,
-    /// Horizontal alignment within the View.
-    pub align: TextAlign,
-    /// Vertical alignment within the View.
-    pub valign: TextValign,
+    /// Explicit horizontal alignment within the View.
+    ///
+    /// When `None` (default), leaf text follows the view's flex alignment on
+    /// the horizontal axis (`justify_content` in rows, `align_items` in
+    /// columns, including [`Style::center`](crate::api::Style::center)),
+    /// falling back to [`TextAlign::Start`].
+    pub align: Option<TextAlign>,
+    /// Explicit vertical alignment within the View.
+    ///
+    /// When `None` (default), leaf text follows the view's flex alignment on
+    /// the vertical axis (`align_items` in rows, `justify_content` in
+    /// columns), falling back to [`TextValign::Center`].
+    pub valign: Option<TextValign>,
     /// Overflow behavior when text exceeds bounds.
     pub overflow: TextOverflow,
     /// Optional drop shadow effect.
@@ -1323,8 +1332,8 @@ impl Default for TextContent {
             font_size: body.size,
             line_height: body.line_height,
             color: None,
-            align: TextAlign::default(),
-            valign: TextValign::default(),
+            align: None,
+            valign: None,
             overflow: TextOverflow::default(),
             shadow: None,
             outline: None,
@@ -1454,17 +1463,17 @@ impl TextContent {
         self
     }
 
-    /// Sets the horizontal text alignment.
+    /// Sets the horizontal text alignment, overriding flex alignment.
     #[inline]
     pub fn align(mut self, align: TextAlign) -> Self {
-        self.align = align;
+        self.align = Some(align);
         self
     }
 
-    /// Sets the vertical text alignment.
+    /// Sets the vertical text alignment, overriding flex alignment.
     #[inline]
     pub fn valign(mut self, valign: TextValign) -> Self {
-        self.valign = valign;
+        self.valign = Some(valign);
         self
     }
 
@@ -1473,9 +1482,83 @@ impl TextContent {
     /// Shorthand for `.align(TextAlign::Center).valign(TextValign::Center)`.
     #[inline]
     pub fn centered(mut self) -> Self {
-        self.align = TextAlign::Center;
-        self.valign = TextValign::Center;
+        self.align = Some(TextAlign::Center);
+        self.valign = Some(TextValign::Center);
         self
+    }
+
+    /// Resolves effective horizontal text alignment against the owning view's
+    /// flex [`Style`](crate::api::Style).
+    ///
+    /// Explicit [`align`](Self::align) always wins. When `None`, direct text
+    /// on a view behaves like a single anonymous flex item along the
+    /// horizontal axis so `.center()`, `.justify(End)`, and `.column().align(Center)`
+    /// position leaf text consistently with flex children.
+    pub fn resolved_align(&self, style: &crate::api::Style) -> TextAlign {
+        use crate::api::style::{AlignItems, FlexDirection, JustifyContent};
+
+        if let Some(align) = self.align {
+            return align;
+        }
+        match style.flex_direction {
+            FlexDirection::Row => match style.justify_content {
+                JustifyContent::Center
+                | JustifyContent::SpaceAround
+                | JustifyContent::SpaceEvenly => TextAlign::Center,
+                JustifyContent::End => TextAlign::End,
+                JustifyContent::Start | JustifyContent::SpaceBetween => TextAlign::Start,
+            },
+            FlexDirection::RowReverse => match style.justify_content {
+                JustifyContent::Center
+                | JustifyContent::SpaceAround
+                | JustifyContent::SpaceEvenly => TextAlign::Center,
+                JustifyContent::Start | JustifyContent::SpaceBetween => TextAlign::End,
+                JustifyContent::End => TextAlign::Start,
+            },
+            FlexDirection::Column | FlexDirection::ColumnReverse => match style.align_items {
+                AlignItems::Center => TextAlign::Center,
+                AlignItems::End => TextAlign::End,
+                AlignItems::Start | AlignItems::Stretch => TextAlign::Start,
+            },
+        }
+    }
+
+    /// Resolves effective vertical text alignment against the owning view's
+    /// flex [`Style`](crate::api::Style).
+    ///
+    /// Explicit [`valign`](Self::valign) always wins. When `None`, explicit
+    /// flex alignments on the vertical axis take effect while default flex
+    /// values (`AlignItems::Stretch` in rows, `JustifyContent::Start` in
+    /// columns) preserve [`TextValign::Center`].
+    pub fn resolved_valign(&self, style: &crate::api::Style) -> TextValign {
+        use crate::api::style::{AlignItems, FlexDirection, JustifyContent};
+
+        if let Some(valign) = self.valign {
+            return valign;
+        }
+        match style.flex_direction {
+            FlexDirection::Row | FlexDirection::RowReverse => match style.align_items {
+                AlignItems::Start => TextValign::Top,
+                AlignItems::End => TextValign::Bottom,
+                AlignItems::Center | AlignItems::Stretch => TextValign::Center,
+            },
+            FlexDirection::Column => match style.justify_content {
+                JustifyContent::End => TextValign::Bottom,
+                JustifyContent::Start
+                | JustifyContent::Center
+                | JustifyContent::SpaceBetween
+                | JustifyContent::SpaceAround
+                | JustifyContent::SpaceEvenly => TextValign::Center,
+            },
+            FlexDirection::ColumnReverse => match style.justify_content {
+                JustifyContent::End => TextValign::Top,
+                JustifyContent::Start
+                | JustifyContent::Center
+                | JustifyContent::SpaceBetween
+                | JustifyContent::SpaceAround
+                | JustifyContent::SpaceEvenly => TextValign::Center,
+            },
+        }
     }
 
     /// Sets the overflow behavior.
@@ -1683,8 +1766,8 @@ mod tests {
         assert!((content.line_height - 14.0 * 1.4).abs() < 1e-4);
         assert_eq!(content.weight, Some(FontWeight::Normal));
         assert_eq!(content.color, None);
-        assert_eq!(content.align, TextAlign::Start);
-        assert_eq!(content.valign, TextValign::Center);
+        assert_eq!(content.align, None);
+        assert_eq!(content.valign, None);
         assert_eq!(content.overflow, TextOverflow::Wrap { max_lines: None });
     }
 
@@ -1726,16 +1809,16 @@ mod tests {
         assert_eq!(content.text, "Hello");
         assert_eq!(content.font_size, 16.0);
         assert_eq!(content.color, Some(Color::WHITE));
-        assert_eq!(content.align, TextAlign::Center);
-        assert_eq!(content.valign, TextValign::Top);
+        assert_eq!(content.align, Some(TextAlign::Center));
+        assert_eq!(content.valign, Some(TextValign::Top));
         assert_eq!(content.overflow, TextOverflow::Ellipsis);
     }
 
     #[test]
     fn centered_shorthand() {
         let content = TextContent::new("Test").centered();
-        assert_eq!(content.align, TextAlign::Center);
-        assert_eq!(content.valign, TextValign::Center);
+        assert_eq!(content.align, Some(TextAlign::Center));
+        assert_eq!(content.valign, Some(TextValign::Center));
     }
 
     #[test]
@@ -1916,7 +1999,7 @@ mod tests {
         assert_eq!(content.text, "Styled Text");
         assert_eq!(content.font_size, 24.0);
         assert_eq!(content.color, Some(Color::WHITE));
-        assert_eq!(content.align, TextAlign::Center);
+        assert_eq!(content.align, Some(TextAlign::Center));
         assert!(content.shadow.is_some());
         assert!(content.outline.is_some());
     }
@@ -2200,7 +2283,7 @@ mod tests {
         assert_eq!(content.font_size, 18.0);
         assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.font_family, Some("Inter".to_string()));
-        assert_eq!(content.align, TextAlign::Center);
+        assert_eq!(content.align, Some(TextAlign::Center));
     }
 
     // === Letter Spacing Tests ===

@@ -1559,12 +1559,12 @@ fn emit_node_text(
     ) * geom.accumulated_scale;
     let text_height = text_height_base * geom.accumulated_scale;
 
-    let local_text_x = match tc.align {
+    let local_text_x = match tc.resolved_align(&view.style) {
         TextAlign::Start => insets_scaled[3],
         TextAlign::Center => insets_scaled[3] + (content_width - text_width) / 2.0,
         TextAlign::End => insets_scaled[3] + content_width - text_width,
     };
-    let local_text_y = match tc.valign {
+    let local_text_y = match tc.resolved_valign(&view.style) {
         TextValign::Top => insets_scaled[0],
         TextValign::Center => insets_scaled[0] + (content_height - text_height) / 2.0,
         TextValign::Bottom => insets_scaled[0] + content_height - text_height,

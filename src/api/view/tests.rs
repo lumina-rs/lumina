@@ -262,22 +262,22 @@ fn view_text_color_creates_text_content_if_missing() {
 fn view_text_align_sets_alignment() {
     let view = View::new().text("Test").text_align(TextAlign::Center);
     let tc = view.text_content().expect("should have text content");
-    assert_eq!(tc.align, TextAlign::Center);
+    assert_eq!(tc.align, Some(TextAlign::Center));
 }
 
 #[test]
 fn view_text_valign_sets_vertical_alignment() {
     let view = View::new().text("Test").text_valign(TextValign::Bottom);
     let tc = view.text_content().expect("should have text content");
-    assert_eq!(tc.valign, TextValign::Bottom);
+    assert_eq!(tc.valign, Some(TextValign::Bottom));
 }
 
 #[test]
 fn view_text_centered_sets_both_alignments() {
     let view = View::new().text("Test").text_centered();
     let tc = view.text_content().expect("should have text content");
-    assert_eq!(tc.align, TextAlign::Center);
-    assert_eq!(tc.valign, TextValign::Center);
+    assert_eq!(tc.align, Some(TextAlign::Center));
+    assert_eq!(tc.valign, Some(TextValign::Center));
 }
 
 #[test]
@@ -899,7 +899,7 @@ fn view_text_styling_full_chain() {
     assert_eq!(tc.text, "Styled Button");
     assert!((tc.font_size - 22.0).abs() < 0.001);
     assert_eq!(tc.color, Some(Color::WHITE));
-    assert_eq!(tc.align, TextAlign::Center);
+    assert_eq!(tc.align, Some(TextAlign::Center));
     assert!(tc.shadow.is_some());
     assert!(tc.outline.is_some());
 }
