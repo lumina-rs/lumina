@@ -31,8 +31,10 @@
 //! A reference is anything that implements `specimen::Renderer`. The two
 //! kinds here run outside this process and link nothing into lumina:
 //!
-//! - `browser.rs`: a page that draws the sheet on canvases in headless
-//!   Chrome or Chromium (`LUMINA_CHROME` names the binary).
+//! - `browser.rs`: a page that draws the sheet on canvases in headless Chrome
+//!   (`LUMINA_CHROME`), headless Firefox (`LUMINA_FIREFOX`), and on macOS an
+//!   offscreen `WKWebView` (`scripts/text_reference_webkit.swift`, Safari's
+//!   WebKit engine).
 //! - `script.rs`: a script in a language the platform ships, handed the
 //!   sheet as a manifest (`manifest.rs`). Linux has
 //!   `scripts/text_reference_pango.py`, Pango and cairo over FreeType; macOS
@@ -75,7 +77,10 @@ const SCALES: [u32; 2] = [1, 2];
 
 /// The references this platform has.
 fn references() -> Vec<Box<dyn Renderer>> {
-    let mut references: Vec<Box<dyn Renderer>> = vec![Box::new(browser::Browser::default())];
+    let mut references: Vec<Box<dyn Renderer>> = vec![
+        Box::new(browser::Browser::chrome()),
+        Box::new(browser::Browser::firefox()),
+    ];
     #[cfg(target_os = "linux")]
     {
         references.push(Box::new(script::Script::pango("grayscale")));
@@ -83,6 +88,7 @@ fn references() -> Vec<Box<dyn Renderer>> {
     }
     #[cfg(target_os = "macos")]
     {
+        references.push(Box::new(browser::Browser::webkit()));
         references.push(Box::new(script::Script::core_text("smoothed")));
         references.push(Box::new(script::Script::core_text("unsmoothed")));
     }

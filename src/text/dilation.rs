@@ -109,7 +109,12 @@ mod tests {
                 "{webkit:?} {moz:?}"
             );
         }
-        for (webkit, moz) in [("antialiased", "auto"), ("none", ""), ("", "grayscale")] {
+        for (webkit, moz) in [
+            ("antialiased", "auto"),
+            ("none", ""),
+            ("", "grayscale"),
+            ("grayscale", "grayscale"),
+        ] {
             assert_eq!(
                 dilated.on_a_page(webkit, moz),
                 GlyphDilation::Undilated,
