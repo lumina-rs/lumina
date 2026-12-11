@@ -209,7 +209,7 @@
     </div>
 
     <!-- Trunk injects WASM here -->
-    <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" />
+    <link data-trunk rel="rust" href="Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals" />
 
     <script>
         // Hide loading indicator once WASM is ready

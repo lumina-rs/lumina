@@ -33,3 +33,10 @@ features = [
     "EventTarget",
     "AddEventListenerOptions",
 ]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
