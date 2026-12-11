@@ -245,6 +245,11 @@ impl ViewTree {
             if let Some(size) = self.size_springs.get_mut(key) {
                 size.spring.update(dt);
             }
+            // Spring ticks advance without a tree rebuild and often leave
+            // fixed-size ancestors' own bounds unchanged, so without marking
+            // the moving key dirty those ancestors would replay frame 1's
+            // cached fragment until something else moves them.
+            self.scene_cache.invalidate_key(key);
         }
         let animated = self.size_pins(&moving, &natural_bases);
         self.relayout_pinned(width, height, &animated, text_measurer)?;
@@ -288,11 +293,15 @@ impl ViewTree {
         for (key, size, transition) in natural {
             let spring = match springs.remove(&key) {
                 Some(mut spring) => {
+                    let was_animating = spring.is_animating();
                     match transition {
                         Some((transition, axes)) if !reduce => {
                             spring.aim(size, transition, axes, start)
                         }
                         _ => spring.land(size),
+                    }
+                    if was_animating && !spring.is_animating() {
+                        self.scene_cache.invalidate_key(&key);
                     }
                     spring
                 }

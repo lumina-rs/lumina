@@ -609,3 +609,109 @@ fn percentage_sized_animating_child_does_not_inflate_auto_basis_flex_ancestor() 
             .expect("layout");
     }
 }
+
+#[test]
+fn size_spring_invalidates_cached_ancestor_scene_fragments_until_landing() {
+    // Mirrors an artboard shrinking from Desktop (800px) to Mobile (390px)
+    // with a ProgressBar fill inside a fixed-height track. On frame 1 after
+    // the artboard shrinks, the fill's size spring is still near the old width
+    // and the ancestor fragment caches that intermediate quad. Subsequent
+    // spring ticks happen with no rebuild and no change to the ancestor's own
+    // bounds, so `animate_sizes` must invalidate the scene cache for the
+    // moving view — otherwise the cached ancestor replays the stale wide quad
+    // forever until something else moves it (like panning the canvas).
+    let build_canvas = |artboard_w: f32| {
+        View::new()
+            .key("canvas")
+            .style(Style::new().width(1000.0).height(200.0))
+            .child(
+                View::new()
+                    .key("artboard")
+                    .style(
+                        Style::new()
+                            .width(artboard_w)
+                            .height(100.0)
+                            .background(Color::WHITE),
+                    )
+                    .child(
+                        View::new()
+                            .style(
+                                Style::new()
+                                    .width_percent(100.0)
+                                    .height(8.0)
+                                    .background(Color::BLACK),
+                            )
+                            .child(
+                                View::new()
+                                    .style(
+                                        Style::new()
+                                            .width_percent(67.0)
+                                            .height_percent(100.0)
+                                            .background(Color::BLUE),
+                                    )
+                                    .animate_size(),
+                            ),
+                    ),
+            )
+    };
+
+    let blue_quad_width = |scene: &crate::layout::SceneOutput| -> f32 {
+        scene
+            .quad_groups
+            .iter()
+            .flat_map(|g| g.quads.iter())
+            .find(|q| q.style.background == Color::BLUE)
+            .expect("fill quad present in scene")
+            .size[0]
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(
+        View::new()
+            .style(Style::new().width(1000.0).height(200.0))
+            .child(build_canvas(800.0)),
+    )
+    .expect("tree");
+    // Prime the component subtree via patch_subtree so auto-keys stabilize
+    // under the component's key prefix, just as `component("canvas", ...)` does.
+    tree.patch_subtree("canvas", build_canvas(800.0))
+        .expect("prime patch");
+    ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+        .expect("layout");
+    let initial_scene = tree.generate_clipped_scene(&ctx, 1.0);
+    assert!(
+        (blue_quad_width(&initial_scene) - 536.0).abs() < 1.0,
+        "initial fill quad should be 67% of 800 = 536, got {}",
+        blue_quad_width(&initial_scene)
+    );
+
+    // Shrink the artboard to Mobile width (390px) via patch_subtree, matching
+    // how lumina-builder updates the canvas component.
+    tree.patch_subtree("canvas", build_canvas(390.0))
+        .expect("patch");
+    ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+        .expect("layout");
+    assert!(
+        tree.has_animating_sizes(),
+        "fill should spring from 536px toward 261.3px"
+    );
+    let _frame1_scene = tree.generate_clipped_scene(&ctx, 1.0);
+
+    // Drive the spring to rest with no rebuilds and no ancestor movement.
+    let mut steps = 0;
+    let mut last_scene = _frame1_scene;
+    while tree.has_animating_sizes() {
+        ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+            .expect("layout");
+        last_scene = tree.generate_clipped_scene(&ctx, 1.0);
+        steps += 1;
+        assert!(steps < 600, "size spring never settled");
+    }
+
+    let expected = 390.0 * 0.67;
+    let rendered = blue_quad_width(&last_scene);
+    assert!(
+        (rendered - expected).abs() < 1.0,
+        "settled fill quad must match Mobile width ({expected}), got {rendered} (stale cached fragment!)"
+    );
+}
