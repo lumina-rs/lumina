@@ -2262,19 +2262,22 @@ fn styled_span_buffer_edit_geometry_and_hit_test() {
     let hit = renderer.hit_test(&buffer, x6 + 1.0, y6 + h6 * 0.5);
     assert!(hit.is_some(), "hit_test should succeed on styled span line");
 
-    let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
-        &buffer,
-        [0.0, 0.0],
-        1.0 / renderer.scale_factor(),
-        Some((3, 12)),
-    );
-    assert_eq!(layout.runs.len(), 2, "two lines should produce two runs");
-    assert!(
-        layout.runs[0].bounds.height > layout.runs[1].bounds.height,
-        "line with 32px span should be taller than 16px line: {} vs {}",
-        layout.runs[0].bounds.height,
-        layout.runs[1].bounds.height
-    );
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    {
+        let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+            &buffer,
+            [0.0, 0.0],
+            1.0 / renderer.scale_factor(),
+            Some((3, 12)),
+        );
+        assert_eq!(layout.runs.len(), 2, "two lines should produce two runs");
+        assert!(
+            layout.runs[0].bounds.height > layout.runs[1].bounds.height,
+            "line with 32px span should be taller than 16px line: {} vs {}",
+            layout.runs[0].bounds.height,
+            layout.runs[1].bounds.height
+        );
+    }
 }
 
 #[test]

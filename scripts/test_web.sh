@@ -11,4 +11,4 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
 export WASM_BINDGEN_USE_BROWSER=1
-exec cargo test --lib --target wasm32-unknown-unknown --no-default-features --features webgpu "$@"
+exec cargo test --lib --target wasm32-unknown-unknown --no-default-features --features text,webgpu "$@"
