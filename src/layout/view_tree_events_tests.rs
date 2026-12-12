@@ -2620,6 +2620,119 @@ mod escape_dismiss {
     }
 
     #[test]
+    fn capturing_press_outside_non_blocking_overlay_dismisses_it() {
+        // Clicking a view that returns ConsumeAndCapture (canvas marquee/pan,
+        // slider, split divider) while a non-blocking menu dropdown is open
+        // captures the pointer on Down; PointerUp then routes straight to the
+        // capturing view, so the overlay must dismiss rather than stay open.
+        let calls = calls();
+        let canvas = View::new()
+            .key("canvas")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture);
+        let mut tree = ViewTree::new(canvas).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree.set_overlay(overlay("menu", false, false)); // 80x80 at origin, non-blocking
+        tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["menu"], calls.clone()))));
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(200.0, 150.0),
+            PointerEventKind::Down,
+        );
+        assert!(
+            tree.overlay("menu").is_some_and(|o| o.is_closing),
+            "non-blocking menu must dismiss as soon as an outside press captures the pointer"
+        );
+        assert_eq!(*calls.lock().unwrap(), vec!["menu".to_string()]);
+
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(200.0, 150.0),
+            PointerEventKind::Up,
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["menu".to_string()],
+            "release must not double-fire backdrop dismissal"
+        );
+    }
+
+    #[test]
+    fn draggable_widget_click_outside_non_blocking_overlay_dismisses_it() {
+        // Draggable views (such as widgets on lumina-builder's canvas) capture
+        // the pointer on Down inside handle_pointer_down even when on_pointer_down
+        // only returns Consume. Clicking one must still dismiss an open menu.
+        let calls = calls();
+        let item = View::new()
+            .key("widget")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_pointer_down(|_| EventResult::Consume)
+            .draggable(crate::DragData::new("payload"));
+        let mut tree = ViewTree::new(item).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree.set_overlay(overlay("menu", false, false));
+        tree.set_overlay_resolver(Some(Box::new(StubResolver::new(&["menu"], calls.clone()))));
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(200.0, 150.0),
+            PointerEventKind::Down,
+        );
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(200.0, 150.0),
+            PointerEventKind::Up,
+        );
+
+        assert!(
+            tree.overlay("menu").is_some_and(|o| o.is_closing),
+            "clicking a draggable widget outside a non-blocking menu must dismiss it"
+        );
+        assert_eq!(*calls.lock().unwrap(), vec!["menu".to_string()]);
+    }
+
+    #[test]
+    fn capturing_gesture_release_does_not_dismiss_overlay_opened_mid_gesture() {
+        // An edge-pan or drag that opens an overlay mid-gesture must not have
+        // its own PointerUp dismiss the newly presented overlay.
+        let calls = calls();
+        let canvas = View::new()
+            .key("edge")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_pointer_down(|_| EventResult::ConsumeAndCapture);
+        let mut tree = ViewTree::new(canvas).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        tree.set_overlay_resolver(Some(Box::new(StubResolver::new(
+            &["drawer"],
+            calls.clone(),
+        ))));
+        let mut state = InteractionContext::new();
+
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(10.0, 150.0),
+            PointerEventKind::Down,
+        );
+        // Gesture presents a drawer overlay while holding capture.
+        tree.set_overlay(overlay("drawer", true, true));
+
+        tree.handle_pointer_event(
+            &mut state,
+            PointerEvent::new(200.0, 150.0),
+            PointerEventKind::Up,
+        );
+
+        assert!(
+            tree.overlay("drawer").is_some_and(|o| !o.is_closing),
+            "releasing a capture that opened an overlay must keep the overlay open"
+        );
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn escape_without_overlay_falls_through_to_focused_view() {
         let fired = Arc::new(AtomicBool::new(false));
         let flag = fired.clone();

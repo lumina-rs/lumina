@@ -586,6 +586,7 @@ impl ViewTree {
         // routing would misdeliver it, so every tree gets the cancel; trees
         // with no press in flight treat it as a no-op.
         if kind == PointerEventKind::Cancel {
+            self.outside_press_overlays.clear();
             let mut handled = false;
             for i in (0..self.overlays.len()).rev() {
                 handled |= self.overlays[i].tree.handle_pointer_cancel(state, &event);
@@ -614,6 +615,9 @@ impl ViewTree {
         // (by bounds, or by blocking) and the surface would freeze under the
         // finger. Capture outranks whatever has since been laid on top.
         if self.captured_view.is_some() {
+            if kind == PointerEventKind::Up {
+                self.dismiss_outside_press_overlays(state);
+            }
             return self.handle_pointer_event_internal(state, event, kind);
         }
 
@@ -623,15 +627,20 @@ impl ViewTree {
             self.release_hover_across_trees(state, &event);
         }
 
+        if matches!(kind, PointerEventKind::Down | PointerEventKind::Up) {
+            self.outside_press_overlays.clear();
+        }
+
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
             let blocks_pointer = self.overlays[i].blocks_pointer;
 
             if self.layer_takes_pointer(i, event.x, event.y) {
-                if kind == PointerEventKind::Down
-                    && let Some(old) = state.focused().map(str::to_owned)
-                {
-                    self.blur_outside_overlay(i, &old);
+                if kind == PointerEventKind::Down {
+                    self.outside_press_overlays.clear();
+                    if let Some(old) = state.focused().map(str::to_owned) {
+                        self.blur_outside_overlay(i, &old);
+                    }
                 }
                 // Pass screen coordinates directly to the overlay tree.
                 // The overlay tree's node_at() already applies inverse_transform
@@ -648,22 +657,13 @@ impl ViewTree {
             // dismiss on outside click while still letting events reach the main tree.
             if kind == PointerEventKind::Up {
                 let key = self.overlays[i].key.clone();
-                if let Some(resolver) = self.overlay_resolver.take() {
-                    let should_dismiss = resolver.handle_backdrop_click(self, &key);
-                    self.overlay_resolver = Some(resolver);
-                    if should_dismiss {
-                        // Close-animate rather than removing instantly, so the
-                        // exit transition plays (a sheet slides back down, a
-                        // drawer slides out). `update_overlay_animations` drops it
-                        // once the spring settles.
-                        self.close_overlay(&key);
-                        state.set_focus_visible(false);
-                        self.reconcile_overlay_focus(state);
-                    }
-                }
+                self.dismiss_overlay_on_outside_click(state, &key);
             }
 
             if blocks_pointer {
+                if kind == PointerEventKind::Down {
+                    self.outside_press_overlays.clear();
+                }
                 // Nothing under a blocking layer stays hovered. A move has
                 // already released it above; a press or release that arrives
                 // without one (a touch tap) releases it here.
@@ -672,10 +672,53 @@ impl ViewTree {
                 state.set_hovered(None::<&str>);
                 return true;
             }
+
+            if kind == PointerEventKind::Down && !self.overlays[i].is_closing {
+                self.outside_press_overlays
+                    .push(self.overlays[i].key.clone());
+            }
         }
 
         // Route to main tree
-        self.handle_pointer_event_internal(state, event, kind)
+        let handled = self.handle_pointer_event_internal(state, event, kind);
+        // When a press or move outside a non-blocking overlay captures the
+        // pointer (canvas marquee/pan, draggable widget, slider, pan gesture),
+        // subsequent events bypass the overlay loop above. Dismiss the
+        // overlays that were already open and missed at Down immediately so
+        // they neither float over the drag nor survive release.
+        if self.captured_view.is_some() && !self.outside_press_overlays.is_empty() {
+            self.dismiss_outside_press_overlays(state);
+        }
+        handled
+    }
+
+    fn dismiss_outside_press_overlays(&mut self, state: &mut super::InteractionContext) {
+        let keys = std::mem::take(&mut self.outside_press_overlays);
+        for key in keys {
+            if self.overlays.iter().any(|o| o.key == key && !o.is_closing) {
+                self.dismiss_overlay_on_outside_click(state, &key);
+            }
+        }
+    }
+
+    fn dismiss_overlay_on_outside_click(
+        &mut self,
+        state: &mut super::InteractionContext,
+        key: &str,
+    ) {
+        if let Some(resolver) = self.overlay_resolver.take() {
+            let should_dismiss = resolver.handle_backdrop_click(self, key);
+            self.overlay_resolver = Some(resolver);
+            if should_dismiss {
+                // Close-animate rather than removing instantly, so the
+                // exit transition plays (a sheet slides back down, a
+                // drawer slides out). `update_overlay_animations` drops it
+                // once the spring settles.
+                self.close_overlay(key);
+                state.set_focus_visible(false);
+                self.reconcile_overlay_focus(state);
+            }
+        }
     }
 
     /// Whether overlay layer `i` takes a pointer at these screen coordinates.

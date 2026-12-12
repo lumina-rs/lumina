@@ -261,6 +261,13 @@ pub struct ViewTree {
     pub(super) press_feedback: super::view_tree_events::PressFeedback,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
+    /// Non-blocking overlays already open when a main-tree press landed outside
+    /// their bounds. If that press captures the pointer (`ConsumeAndCapture`,
+    /// `draggable`, or a `PanGesture`), capture bypasses the `PointerUp`
+    /// overlay loop, so these overlays are dismissed explicitly instead of
+    /// staying stuck open. Overlays opened *during* the gesture are absent here
+    /// and are never dismissed by the gesture's own release.
+    pub(super) outside_press_overlays: Vec<String>,
     /// The key of the scroller the current scroll gesture latched onto. Held
     /// by key so it survives the rebuilds scrolling causes.
     pub(super) scroll_latch: Option<Cow<'static, str>>,
@@ -548,6 +555,7 @@ impl ViewTree {
             press_owner: None,
             press_feedback: Default::default(),
             captured_view: None,
+            outside_press_overlays: Vec::new(),
             scroll_latch: None,
             drag_interaction: None,
             pan_interaction: None,
