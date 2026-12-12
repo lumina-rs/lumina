@@ -516,15 +516,16 @@ impl ViewTree {
             return;
         }
 
-        // Either view may be in a layer in this tree's Tab order.
+        // Either view may live in an overlay tree; blur searches closing layers
+        // too so dismissing an overlay still fires `on_blur` on its focused view.
         if let Some(old) = &old_key
-            && let Some(tree) = self.tree_holding(old)
+            && let Some(tree) = self.tree_holding_any(old)
             && let Some(old_id) = tree.find_view_by_key(old)
         {
             let _ = tree.call_focus_handler(old_id, |h| h.on_blur.as_ref());
         }
         if let Some(new) = new_key_str
-            && let Some(tree) = self.tree_holding(new)
+            && let Some(tree) = self.tree_holding_live(new)
             && let Some(new_id) = tree.find_view_by_key(new)
         {
             let _ = tree.call_focus_handler(new_id, |h| h.on_focus.as_ref());
@@ -565,7 +566,12 @@ impl ViewTree {
         event: PointerEvent,
         kind: PointerEventKind,
     ) -> bool {
-        crate::api::batch(|| self.handle_pointer_event_batched(state, event, kind))
+        crate::api::batch(|| {
+            if kind == PointerEventKind::Down {
+                self.reconcile_overlay_focus(state);
+            }
+            self.handle_pointer_event_batched(state, event, kind)
+        })
     }
 
     fn handle_pointer_event_batched(
@@ -595,7 +601,7 @@ impl ViewTree {
             if self.overlays[i].tree.captured().is_some() {
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event(state, event, kind);
+                    .handle_pointer_event_batched(state, event, kind);
                 return true;
             }
         }
@@ -622,13 +628,18 @@ impl ViewTree {
             let blocks_pointer = self.overlays[i].blocks_pointer;
 
             if self.layer_takes_pointer(i, event.x, event.y) {
+                if kind == PointerEventKind::Down
+                    && let Some(old) = state.focused().map(str::to_owned)
+                {
+                    self.blur_outside_overlay(i, &old);
+                }
                 // Pass screen coordinates directly to the overlay tree.
                 // The overlay tree's node_at() already applies inverse_transform
                 // using the tree's RenderTransform, so we must NOT transform here
                 // to avoid double-inverse-transformation.
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event(state, event, kind);
+                    .handle_pointer_event_batched(state, event, kind);
                 return true;
             }
 
@@ -646,6 +657,8 @@ impl ViewTree {
                         // drawer slides out). `update_overlay_animations` drops it
                         // once the spring settles.
                         self.close_overlay(&key);
+                        state.set_focus_visible(false);
+                        self.reconcile_overlay_focus(state);
                     }
                 }
             }
@@ -1450,7 +1463,10 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: KeyEvent,
     ) -> bool {
-        crate::api::batch(|| self.handle_key_event_batched(state, event))
+        crate::api::batch(|| {
+            self.reconcile_overlay_focus(state);
+            self.handle_key_event_batched(state, event)
+        })
     }
 
     fn handle_key_event_batched(
@@ -1471,15 +1487,32 @@ impl ViewTree {
         // only if that declines does Escape fall back to dismissing the
         // overlay itself.
         if let Some(i) = self.focus_trap_layer() {
+            if let KeyEvent::Down {
+                key: Key::Tab,
+                modifiers,
+                ..
+            } = &event
+                && let Some(old) = state.focused().map(str::to_owned)
+                && self.overlays[i]
+                    .tree
+                    .next_tab_stop(state, modifiers.shift)
+                    .is_some()
+            {
+                self.blur_outside_overlay(i, &old);
+            }
             // Overlays share the external InteractionContext
-            if self.overlays[i].tree.handle_key_event(state, event) {
+            if self.overlays[i].tree.handle_key_event_batched(state, event) {
                 return true;
             }
             // The trapped overlay's subtree didn't consume the event. Escape
             // dismisses this tree's topmost dismissible overlay; any other key
             // is swallowed, because focus is trapped and must not leak to the
             // main tree below.
-            return is_escape_down && self.dismiss_topmost_overlay();
+            if is_escape_down && self.dismiss_topmost_overlay() {
+                self.reconcile_overlay_focus(state);
+                return true;
+            }
+            return false;
         }
 
         if self.handle_key_event_internal(state, event) {
@@ -1489,16 +1522,21 @@ impl ViewTree {
         // No focus-trapping overlay consumed the event. Escape can still dismiss a
         // non-trapping blocker (e.g. a context menu) once the focused view has had
         // its chance and declined.
-        is_escape_down && self.dismiss_topmost_overlay()
+        if is_escape_down && self.dismiss_topmost_overlay() {
+            self.reconcile_overlay_focus(state);
+            return true;
+        }
+        false
     }
 
-    /// The index of the topmost overlay that traps focus. Every key goes to
-    /// that layer alone, so nothing beneath it — lower layers, the main tree —
-    /// can be reached from the keyboard.
+    /// The index of the topmost live overlay that traps focus. Every key goes
+    /// to that layer alone, so nothing beneath it — lower layers, the main
+    /// tree — can be reached from the keyboard. Closing layers release the
+    /// trap immediately so focus can return beneath them while they animate out.
     pub(super) fn focus_trap_layer(&self) -> Option<usize> {
         self.overlays
             .iter()
-            .rposition(|layer| layer.focus == OverlayFocus::Trapped)
+            .rposition(|layer| layer.focus == OverlayFocus::Trapped && !layer.is_closing)
     }
 
     fn handle_key_event_internal(
@@ -1795,6 +1833,21 @@ impl ViewTree {
         ring
     }
 
+    /// Fires `on_blur` on `key` when it lives outside `self.overlays[overlay_idx]`
+    /// so cross-tree focus transitions deliver `on_blur` before the overlay's
+    /// `on_focus`.
+    fn blur_outside_overlay(&self, overlay_idx: usize, key: &str) {
+        if self.overlays[overlay_idx]
+            .tree
+            .tree_holding_any(key)
+            .is_none()
+            && let Some(holder) = self.tree_holding_any(key)
+            && let Some(old_id) = holder.find_view_by_key(key)
+        {
+            let _ = holder.call_focus_handler(old_id, |h| h.on_blur.as_ref());
+        }
+    }
+
     /// This tree, or the tree of a layer in its Tab order, whichever holds
     /// the view keyed `key`.
     fn tree_holding(&self, key: &str) -> Option<&ViewTree> {
@@ -1803,6 +1856,112 @@ impl ViewTree {
         }
         self.layers_in_tab_order()
             .find_map(|(index, _)| self.overlays[index].tree.tree_holding(key))
+    }
+
+    /// This tree, or any live (non-closing, focus-reachable) overlay tree,
+    /// whichever holds the view keyed `key`.
+    fn tree_holding_live(&self, key: &str) -> Option<&ViewTree> {
+        if self.find_view_by_key(key).is_some() {
+            return Some(self);
+        }
+        self.overlays
+            .iter()
+            .filter(|layer| layer.focus != OverlayFocus::Unreachable && !layer.is_closing)
+            .find_map(|layer| layer.tree.tree_holding_live(key))
+    }
+
+    /// This tree, or any overlay tree (including closing and trapped layers),
+    /// whichever holds the view keyed `key`.
+    fn tree_holding_any(&self, key: &str) -> Option<&ViewTree> {
+        if self.find_view_by_key(key).is_some() {
+            return Some(self);
+        }
+        self.overlays
+            .iter()
+            .find_map(|layer| layer.tree.tree_holding_any(key))
+    }
+
+    /// Returns `key` if a live tree outside the overlay named `key` holds a
+    /// focusable view with that key (the trigger that registered the overlay).
+    fn focusable_anchor_key(&self, key: &str) -> Option<std::borrow::Cow<'static, str>> {
+        if let Some(id) = self.find_view_by_key(key)
+            && let Some(view) = self.view_at(id)
+            && self.is_view_focusable(view)
+        {
+            return Some(std::borrow::Cow::Owned(key.to_owned()));
+        }
+        self.overlays
+            .iter()
+            .filter(|layer| {
+                layer.key != key && layer.focus != OverlayFocus::Unreachable && !layer.is_closing
+            })
+            .find_map(|layer| layer.tree.focusable_anchor_key(key))
+    }
+
+    /// Reconciles overlay focus-return entries against the current overlay
+    /// stack, recording return targets for newly opened focus-reachable
+    /// overlays and restoring focus when a tracked overlay closes or disappears
+    /// while focus sits inside it.
+    pub(crate) fn reconcile_overlay_focus(&self, state: &mut super::InteractionContext) {
+        let closing_indices: Vec<usize> = state
+            .overlay_focus_return
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (overlay_key, _))| {
+                let still_live = self.overlays.iter().any(|o| {
+                    o.key == *overlay_key && o.focus != OverlayFocus::Unreachable && !o.is_closing
+                });
+                (!still_live).then_some(idx)
+            })
+            .collect();
+
+        // Process closing overlays before newly opened ones so a replacement
+        // overlay opened in the same frame captures the restored target instead
+        // of the departing overlay's interior key.
+        if !closing_indices.is_empty() {
+            let mut closed = Vec::with_capacity(closing_indices.len());
+            for &idx in closing_indices.iter().rev() {
+                closed.push(state.overlay_focus_return.remove(idx));
+            }
+
+            if let Some(focused) = state.focused().map(str::to_owned)
+                && self.tree_holding_live(&focused).is_none()
+            {
+                let restore = closed.iter().find_map(|(_, ret)| {
+                    let key = ret.as_deref()?;
+                    let holder = self.tree_holding_live(key)?;
+                    let id = holder.find_view_by_key(key)?;
+                    let view = holder.view_at(id)?;
+                    holder
+                        .is_view_focusable(view)
+                        .then(|| std::borrow::Cow::Owned(key.to_owned()))
+                });
+                self.change_focus(state, restore);
+            }
+        }
+
+        for overlay in &self.overlays {
+            if overlay.focus == OverlayFocus::Unreachable || overlay.is_closing {
+                continue;
+            }
+            if state
+                .overlay_focus_return
+                .iter()
+                .any(|(k, _)| k == &overlay.key)
+            {
+                continue;
+            }
+
+            let return_target = match state.focused() {
+                Some(focused) if overlay.tree.find_view_by_key(focused).is_none() => {
+                    Some(std::borrow::Cow::Owned(focused.to_owned()))
+                }
+                _ => self.focusable_anchor_key(&overlay.key),
+            };
+            state
+                .overlay_focus_return
+                .push((overlay.key.clone(), return_target));
+        }
     }
 
     /// Spatial navigation that doesn't mutate internal focus state.

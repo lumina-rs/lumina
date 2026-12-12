@@ -80,6 +80,10 @@ pub struct InteractionContext {
     /// True if focus came from keyboard navigation (show focus ring).
     focus_visible: bool,
 
+    /// Open, focus-reachable overlay keys in open order, paired with the focus
+    /// key to restore when each overlay closes while focus sits inside it.
+    pub(super) overlay_focus_return: Vec<(String, Option<Cow<'static, str>>)>,
+
     /// Set by a press on the focused editable view, taken by the next
     /// platform output: the soft keyboard is to be shown again.
     ime_summon: std::cell::Cell<bool>,
@@ -168,6 +172,7 @@ impl InteractionContext {
             hovered: Vec::new(),
             focused: None,
             focus_visible: false,
+            overlay_focus_return: Vec::new(),
             ime_summon: std::cell::Cell::new(false),
             pressed: HashSet::new(),
             selected: HashSet::new(),
@@ -192,6 +197,7 @@ impl InteractionContext {
         self.hovered.clear();
         self.focused = None;
         self.focus_visible = false;
+        self.overlay_focus_return.clear();
         self.pressed.clear();
         self.selected.clear();
         self.disabled.clear();

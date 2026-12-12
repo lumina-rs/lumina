@@ -161,6 +161,7 @@ impl InteractionContext {
         let flip_bounds = tree.animate_sizes(width, height, dt, text_measurer)?;
         tree.finish_layout_with_text(text_measurer);
         tree.layout_overlays_with_text(width, height, text_measurer)?;
+        tree.reconcile_overlay_focus(self);
 
         let ambient = tree.design_tokens().motion.transition();
         self.init_animations_from_tree(tree, ambient);

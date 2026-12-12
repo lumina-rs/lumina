@@ -263,3 +263,319 @@ fn focus_crossing_into_a_layer_blurs_and_focuses() {
         ]
     );
 }
+
+/// Dismissing a trapped overlay via Escape restores focus to the control that
+/// held it before the overlay opened, firing blur on the overlay control and
+/// focus on the restored control, and immediately releases the Tab trap while
+/// the exit animation runs.
+#[test]
+fn escape_dismiss_restores_focus_and_releases_trap_while_closing() {
+    use super::OverlayResolver;
+
+    struct AlwaysDismiss;
+    impl OverlayResolver for AlwaysDismiss {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            Vec::new()
+        }
+
+        fn handle_escape(&self, _tree: &ViewTree, _overlay_key: &str) -> bool {
+            true
+        }
+    }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sees = |what: &'static str| {
+        let seen = seen.clone();
+        move || {
+            seen.borrow_mut().push(what);
+            EventResult::Consume
+        }
+    };
+
+    let trigger = stop("trigger")
+        .on_focus(sees("trigger focused"))
+        .on_blur(sees("trigger blurred"));
+    let after = stop("after");
+    let mut tree = tree_of(vec![trigger, after]);
+    tree.set_overlay_resolver(Some(Box::new(AlwaysDismiss)));
+
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "trigger");
+    seen.borrow_mut().clear();
+
+    let modal_ok = stop("ok")
+        .on_focus(sees("ok focused"))
+        .on_blur(sees("ok blurred"));
+    tree.set_overlay(layer("modal", OverlayFocus::Trapped, vec![modal_ok]).blocks_pointer(true));
+
+    // Tab enters the modal and records "trigger" as the return target.
+    assert_eq!(tab(&mut tree, &mut state), "ok");
+    assert!(state.is_focus_visible());
+
+    // Escape dismisses the modal (is_closing = true, still animating out).
+    assert!(tree.handle_key_event(
+        &mut state,
+        KeyEvent::down(Key::Escape, Modifiers::default()),
+    ));
+    assert_eq!(
+        state.focused(),
+        Some("trigger"),
+        "focus must return to the trigger immediately on Escape"
+    );
+    assert!(
+        state.is_focus_visible(),
+        "keyboard dismissal preserves focus-visible on the restored control"
+    );
+    assert_eq!(
+        *seen.borrow(),
+        [
+            "trigger blurred",
+            "ok focused",
+            "ok blurred",
+            "trigger focused"
+        ]
+    );
+
+    // While the modal is still closing, Tab navigates the main tree instead of
+    // re-entering the closing trap.
+    assert_eq!(tab(&mut tree, &mut state), "after");
+}
+
+/// Closing an overlay by clearing its visibility (via `layout_frame`) restores
+/// focus immediately when the overlay begins closing, and falls back to the
+/// overlay's focusable anchor view when nothing was focused before open.
+#[test]
+fn layout_frame_overlay_close_restores_anchor_and_pre_open_focus() {
+    use super::OverlayResolver;
+    use std::cell::Cell;
+
+    struct TogglePopover {
+        open: Rc<Cell<bool>>,
+    }
+    impl OverlayResolver for TogglePopover {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            if !self.open.get() {
+                return Vec::new();
+            }
+            vec![
+                layer(
+                    "guide-trigger",
+                    OverlayFocus::Trapped,
+                    vec![stop("guide-close"), stop("guide-next")],
+                )
+                .blocks_pointer(true),
+            ]
+        }
+    }
+
+    struct DummyMeasurer;
+    impl crate::layout::TextMeasurer for DummyMeasurer {
+        fn measure_text(
+            &mut self,
+            _text: &str,
+            _font_size: f32,
+            line_height: f32,
+            _max_width: Option<f32>,
+            _font_weight: Option<u16>,
+            _font_family: Option<&str>,
+        ) -> (f32, f32) {
+            (40.0, line_height)
+        }
+    }
+
+    let open = Rc::new(Cell::new(true));
+    let mut tree = tree_of(vec![stop("before"), stop("guide-trigger"), stop("after")]);
+    tree.set_overlay_resolver(Some(Box::new(TogglePopover { open: open.clone() })));
+
+    let mut state = InteractionContext::new();
+    // Opened with nothing focused (e.g. F1 shortcut): anchor "guide-trigger"
+    // becomes the fallback return target.
+    state
+        .layout_frame(&mut tree, 400.0, 300.0, 0.0, &mut DummyMeasurer)
+        .expect("layout open");
+    assert_eq!(tab(&mut tree, &mut state), "guide-close");
+
+    // Close programmatically (like clicking Done/Close): layout marks the
+    // layer closing and immediately restores focus to the trigger.
+    open.set(false);
+    state
+        .layout_frame(&mut tree, 400.0, 300.0, 0.0, &mut DummyMeasurer)
+        .expect("layout close");
+    assert_eq!(state.focused(), Some("guide-trigger"));
+}
+
+/// Nested overlays unwind focus one level at a time, and closing parent and
+/// child together unwinds all the way to the first still-live return target.
+#[test]
+fn nested_overlays_unwind_focus_to_parent_and_then_main_tree() {
+    let mut tree = tree_of(vec![stop("open-prefs")]);
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "open-prefs");
+
+    // Open modal while "open-prefs" has focus.
+    tree.set_overlay(layer(
+        "prefs-modal",
+        OverlayFocus::Trapped,
+        vec![stop("theme-select")],
+    ));
+    assert_eq!(tab(&mut tree, &mut state), "theme-select");
+
+    // Open child dropdown while "theme-select" inside the modal has focus.
+    tree.set_overlay(
+        layer("prefs-dropdown", OverlayFocus::Trapped, vec![stop("dark")]).parent("prefs-modal"),
+    );
+    assert_eq!(tab(&mut tree, &mut state), "dark");
+
+    // Closing the dropdown restores focus to "theme-select" inside the modal.
+    tree.close_overlay("prefs-dropdown");
+    tree.reconcile_overlay_focus(&mut state);
+    assert_eq!(state.focused(), Some("theme-select"));
+
+    // Re-open child dropdown, focus inside it, then close parent + child
+    // together: focus unwinds past the closing modal back to "open-prefs".
+    tree.remove_overlay("prefs-dropdown");
+    tree.set_overlay(
+        layer("prefs-dropdown", OverlayFocus::Trapped, vec![stop("dark")]).parent("prefs-modal"),
+    );
+    assert_eq!(tab(&mut tree, &mut state), "dark");
+
+    tree.close_overlay("prefs-dropdown");
+    tree.close_overlay("prefs-modal");
+    tree.reconcile_overlay_focus(&mut state);
+    assert_eq!(state.focused(), Some("open-prefs"));
+}
+
+/// When an overlay closes and a replacement overlay opens on the same frame,
+/// the replacement captures the restored target rather than the dead interior
+/// control from the closing overlay.
+#[test]
+fn replacing_overlay_captures_restored_focus_not_departing_control() {
+    let mut tree = tree_of(vec![stop("guide-trigger")]);
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "guide-trigger");
+
+    tree.set_overlay(layer(
+        "guide",
+        OverlayFocus::Trapped,
+        vec![stop("shortcuts-btn")],
+    ));
+    assert_eq!(tab(&mut tree, &mut state), "shortcuts-btn");
+
+    // Close "guide" and open "shortcuts-modal" in the same step.
+    tree.close_overlay("guide");
+    tree.set_overlay(layer(
+        "shortcuts-modal",
+        OverlayFocus::Trapped,
+        vec![stop("modal-close")],
+    ));
+    tree.reconcile_overlay_focus(&mut state);
+    assert_eq!(state.focused(), Some("guide-trigger"));
+
+    assert_eq!(tab(&mut tree, &mut state), "modal-close");
+
+    // Closing "shortcuts-modal" returns focus cleanly to "guide-trigger".
+    tree.close_overlay("shortcuts-modal");
+    tree.reconcile_overlay_focus(&mut state);
+    assert_eq!(state.focused(), Some("guide-trigger"));
+}
+
+/// If the control that opened an overlay was removed before the overlay
+/// closes, focus clears cleanly instead of stranding on a dead key.
+#[test]
+fn overlay_close_clears_focus_when_return_target_is_gone() {
+    let mut tree = tree_of(vec![stop("item-delete"), stop("other")]);
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "item-delete");
+
+    tree.set_overlay(layer(
+        "confirm-delete",
+        OverlayFocus::Trapped,
+        vec![stop("confirm")],
+    ));
+    assert_eq!(tab(&mut tree, &mut state), "confirm");
+
+    // Item is deleted and modal closes.
+    tree.set_root(
+        View::new()
+            .style(Style::new().width(400.0).height(300.0).column())
+            .children(vec![stop("other")]),
+    )
+    .expect("rebuild");
+    tree.close_overlay("confirm-delete");
+    tree.reconcile_overlay_focus(&mut state);
+
+    assert_eq!(state.focused(), None);
+}
+
+/// Dismissing a blocking overlay via outside backdrop click restores focus
+/// without turning keyboard focus-visible on.
+#[test]
+fn backdrop_click_dismiss_restores_focus_without_focus_visible() {
+    use super::OverlayResolver;
+    use crate::api::events::{PointerEvent, PointerEventKind};
+
+    struct BackdropDismiss;
+    impl OverlayResolver for BackdropDismiss {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            Vec::new()
+        }
+
+        fn handle_backdrop_click(&self, _tree: &ViewTree, _overlay_key: &str) -> bool {
+            true
+        }
+    }
+
+    let mut tree = tree_of(vec![stop("trigger")]);
+    tree.set_overlay_resolver(Some(Box::new(BackdropDismiss)));
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "trigger");
+
+    let mut pop_tree = ViewTree::new(
+        View::new()
+            .style(Style::new().width(100.0).height(60.0).column())
+            .child(stop("inside")),
+    )
+    .expect("popover tree");
+    pop_tree.compute_layout(100.0, 60.0).expect("layout");
+    tree.set_overlay(
+        OverlayLayer::new("popover", pop_tree)
+            .blocks_pointer(true)
+            .focus(OverlayFocus::Trapped),
+    );
+
+    assert_eq!(tab(&mut tree, &mut state), "inside");
+    assert!(state.is_focus_visible());
+
+    // Click outside the 100x60 popover (at 300, 250).
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(300.0, 250.0),
+        PointerEventKind::Down,
+    );
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(300.0, 250.0),
+        PointerEventKind::Up,
+    );
+
+    assert_eq!(state.focused(), Some("trigger"));
+    assert!(
+        !state.is_focus_visible(),
+        "pointer backdrop dismiss must not show a keyboard focus ring"
+    );
+}
