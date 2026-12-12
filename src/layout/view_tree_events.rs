@@ -2121,9 +2121,14 @@ impl ViewTree {
     /// Checks if a view is focusable.
     ///
     /// A view is focusable if:
-    /// 1. `focusable` is not explicitly `Some(false)`, AND
-    /// 2. Has `on_click`, `on_focus`, `on_key_down`, or an interactive Role
+    /// 1. It is not marked `a11y_disabled(true)` (matching web `a11y/web.rs`),
+    /// 2. `focusable` is not explicitly `Some(false)`, AND
+    /// 3. Has `on_click`, `on_focus`, `on_key_down`, or an interactive Role
     pub(crate) fn is_view_focusable(&self, view: &View) -> bool {
+        if view.a11y().disabled {
+            return false;
+        }
+
         // Explicit override takes precedence
         if let Some(focusable) = view.focusable {
             return focusable;

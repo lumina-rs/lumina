@@ -1473,6 +1473,45 @@ fn plain_view_is_not_focusable() {
 }
 
 #[test]
+fn disabled_interactive_view_is_not_focusable() {
+    let disabled_role = View::new()
+        .key("disabled-role")
+        .role(crate::a11y::Role::Button)
+        .a11y_disabled(true)
+        .style(Style::new().width(100.0).height(40.0));
+    let disabled_role_id = disabled_role.id();
+
+    let disabled_explicit = View::new()
+        .key("disabled-explicit")
+        .role(crate::a11y::Role::Button)
+        .focusable(true)
+        .a11y_disabled(true)
+        .style(Style::new().width(100.0).height(40.0));
+    let disabled_explicit_id = disabled_explicit.id();
+
+    let enabled = View::new()
+        .key("enabled")
+        .role(crate::a11y::Role::Button)
+        .style(Style::new().width(100.0).height(40.0));
+    let enabled_id = enabled.id();
+
+    let root = View::new()
+        .style(Style::new().width(400.0).height(300.0))
+        .child(disabled_role)
+        .child(disabled_explicit)
+        .child(enabled);
+    let mut tree = super::ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+
+    assert!(!tree.is_focusable(disabled_role_id));
+    assert!(!tree.is_focusable(disabled_explicit_id));
+    assert!(tree.is_focusable(enabled_id));
+
+    let ctx = crate::InteractionContext::new();
+    assert_eq!(tree.focus_next(&ctx, false), Some(enabled_id));
+}
+
+#[test]
 fn focusable_false_overrides_handlers() {
     let btn = View::new()
         .key("btn")
