@@ -162,6 +162,7 @@ impl ViewTree {
             };
             self.overlays.insert(insert_pos, layer);
         }
+        self.overlays_need_text_layout = true;
     }
 
     /// The index just past `parent_key` and every layer descending from it,

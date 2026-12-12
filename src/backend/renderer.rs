@@ -2710,6 +2710,31 @@ impl<'window> Renderer<'window> {
         }
     }
 
+    /// Runs text-measured layout on any overlays installed after
+    /// [`layout_view_tree`](Self::layout_view_tree) (e.g., from an `after_layout` hook).
+    ///
+    /// Returns `Ok(true)` when at least one pending overlay was laid out.
+    pub fn layout_pending_overlays(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        width: f32,
+        height: f32,
+    ) -> Result<bool, crate::layout::LayoutError> {
+        #[cfg(feature = "text")]
+        {
+            let text_renderer = self
+                .compositor
+                .text_renderer_mut()
+                .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
+            tree.layout_pending_overlays_with_text(width, height, text_renderer)
+        }
+        #[cfg(not(feature = "text"))]
+        match self.text_measurer.as_mut() {
+            Some(measurer) => tree.layout_pending_overlays_with_text(width, height, measurer),
+            None => tree.layout_pending_overlays_with_text(width, height, &mut ZeroTextMeasurer),
+        }
+    }
+
     // ========================================================================
     // Feedback Effect API
     // ========================================================================

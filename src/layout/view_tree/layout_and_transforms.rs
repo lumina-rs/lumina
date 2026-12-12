@@ -167,8 +167,33 @@ impl ViewTree {
                 .tree
                 .compute_layout_with_text_internal(ow, oh, text_measurer)?;
         }
+        self.overlays_need_text_layout = false;
 
         Ok(())
+    }
+
+    /// Re-runs text-measured layout on overlays if [`set_overlay`](Self::set_overlay)
+    /// installed or replaced an overlay after the main layout pass.
+    ///
+    /// Returns `Ok(true)` when overlay layout ran and `Ok(false)` on the fast
+    /// path when overlays are already up to date.
+    pub fn layout_pending_overlays_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<bool, LayoutError> {
+        if !self.overlays_need_text_layout {
+            return Ok(false);
+        }
+        for overlay in &mut self.overlays {
+            let (ow, oh) = overlay.layout_size.unwrap_or((width, height));
+            overlay
+                .tree
+                .compute_layout_with_text_internal(ow, oh, text_measurer)?;
+        }
+        self.overlays_need_text_layout = false;
+        Ok(true)
     }
 
     /// Internal layout computation without overlay resolution.

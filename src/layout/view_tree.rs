@@ -466,6 +466,9 @@ pub struct ViewTree {
     pub(super) overlay_resolver: Option<Box<dyn OverlayResolver>>,
     /// Keys of overlays managed by the resolver (so cleanup doesn't remove manual overlays).
     resolver_overlay_keys: HashSet<String>,
+    /// Set when `set_overlay` installs or replaces an overlay after layout so
+    /// the host can run text measurement on it before rendering the frame.
+    overlays_need_text_layout: bool,
 
     // === Screen Transition ===
     /// The in-flight screen transition, if any.
@@ -596,6 +599,7 @@ impl ViewTree {
             overlays: Vec::new(),
             overlay_resolver: None,
             resolver_overlay_keys: HashSet::new(),
+            overlays_need_text_layout: false,
             // Screen transition
             screen_transition: None,
             shared_element_transition: None,
