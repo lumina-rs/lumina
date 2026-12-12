@@ -11,6 +11,23 @@ repository = "https://github.com/lumina-rs/lumina"
 keywords = ["ui", "gpu", "wgpu", "graphics", "compositor"]
 categories = ["gui", "graphics", "rendering"]
 rust-version = "1.94"
+# Keep internal config, CI, agent instructions, maintainer/planning docs, and
+# developer scripts out of the published crates.io tarball. `docs/reference/LIMITS.md`
+# stays in because `tests/limits_register.rs` reads it during `cargo test`.
+exclude = [
+    ".cargo/",
+    ".claude/",
+    ".github/",
+    "CLAUDE.md",
+    "RELEASING.md",
+    "deny.toml",
+    "docs/*",
+    "!docs/reference/",
+    "docs/reference/*",
+    "!docs/reference/LIMITS.md",
+    "proptest-regressions/",
+    "scripts/",
+]
 
 [lib]
 name = "lumina"
