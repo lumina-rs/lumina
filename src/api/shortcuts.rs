@@ -33,6 +33,7 @@
 /// The `Primary` modifier automatically maps to Ctrl on Windows/Linux
 /// and Cmd on macOS, following platform conventions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Modifier {
     /// Ctrl on Windows/Linux, Cmd on macOS.
     /// Use this for standard shortcuts like Save, Open, Copy, etc.
@@ -110,6 +111,7 @@ impl Modifier {
 
 /// A physical keyboard key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Key {
     // Letters
     /// The A key
@@ -441,6 +443,7 @@ impl Key {
 /// let copy = Shortcut::copy();  // Ctrl+C / Cmd+C
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Shortcut {
     /// The modifier keys required for this shortcut.
     pub modifiers: Vec<Modifier>,
@@ -603,6 +606,28 @@ impl Shortcut {
             && shift == expected_shift
             && alt == expected_alt
             && cmd == expected_cmd
+    }
+
+    /// Returns a copy with modifiers sorted in a canonical, platform-independent
+    /// order and deduplicated, so equivalent combinations compare and hash identically
+    /// regardless of declaration order.
+    pub fn normalized(&self) -> Self {
+        fn canonical_rank(m: Modifier) -> u8 {
+            match m {
+                Modifier::Primary => 0,
+                Modifier::Ctrl => 1,
+                Modifier::Alt => 2,
+                Modifier::Shift => 3,
+                Modifier::Cmd => 4,
+            }
+        }
+        let mut modifiers = self.modifiers.clone();
+        modifiers.sort_by_key(|m| canonical_rank(*m));
+        modifiers.dedup();
+        Self {
+            modifiers,
+            key: self.key,
+        }
     }
 
     /// Get the display string for this shortcut.
@@ -1206,5 +1231,19 @@ mod tests {
 
         let actions: Vec<_> = registry.iter().map(|(_, a)| *a).collect();
         assert_eq!(actions, ["save", "open2", "copy", "paste"]);
+    }
+
+    #[test]
+    fn test_shortcut_normalized_canonicalizes_modifier_order_and_dupes() {
+        let a = Shortcut::with_modifiers(
+            [Modifier::Shift, Modifier::Primary, Modifier::Shift],
+            Key::G,
+        );
+        let b = Shortcut::with_modifiers([Modifier::Primary, Modifier::Shift], Key::G);
+        assert_eq!(a.normalized(), b.normalized());
+        assert_eq!(
+            a.normalized().modifiers,
+            vec![Modifier::Primary, Modifier::Shift]
+        );
     }
 }
