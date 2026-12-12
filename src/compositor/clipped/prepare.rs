@@ -500,23 +500,22 @@ impl Compositor {
                 .chain(lifted_piece);
 
             for (instances, overlay_index, shared_element) in pieces {
-                // Split plain groups straddling a z-band cut so text interleaves
-                // between bands; isolation groups composite atomically and stay whole.
+                // Split groups straddling a z-band cut so text and scroll
+                // containers interleave between bands (including rounded
+                // alpha-masked clips such as artboard frames); filter and
+                // isolated layers must still composite atomically.
                 let cuts = phases.phase_cuts.for_group(
                     overlay_index,
                     group.screen_layer,
                     shared_element,
                     group.scroll_container_key.as_deref(),
                 );
-                let bandable = !cuts.is_empty()
-                    && group.filter.is_none()
-                    && group.alpha_mask.is_none()
-                    && group.isolated_layer.is_none();
-                let straddles_cut = bandable
-                    && instances.windows(2).any(|w| {
-                        crate::compositor::z_band::band_of(cuts, w[0].position[2])
-                            != crate::compositor::z_band::band_of(cuts, w[1].position[2])
-                    });
+                let straddles_cut = group_straddles_z_band(
+                    cuts,
+                    group.filter.is_some(),
+                    group.isolated_layer.is_some(),
+                    &instances,
+                );
 
                 if straddles_cut {
                     let mut buckets: BTreeMap<u32, Vec<QuadInstance>> = BTreeMap::new();
@@ -1251,5 +1250,49 @@ impl Compositor {
             scroll_rtt_geometry,
             screen_snapshot_hits,
         })
+    }
+}
+
+/// Returns `true` when a quad group should be split across z-band `cuts`.
+///
+/// Filter and isolated layers composite their whole subtree atomically and
+/// cannot split. Alpha-masked rounded clips (e.g. rounded cards/artboards)
+/// can split cleanly because each band reapplies the same mask region.
+fn group_straddles_z_band(
+    cuts: &[f32],
+    has_filter: bool,
+    has_isolated_layer: bool,
+    instances: &[QuadInstance],
+) -> bool {
+    if cuts.is_empty() || has_filter || has_isolated_layer {
+        return false;
+    }
+    instances.windows(2).any(|w| {
+        crate::compositor::z_band::band_of(cuts, w[0].position[2])
+            != crate::compositor::z_band::band_of(cuts, w[1].position[2])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad_at_z(z: f32) -> QuadInstance {
+        let mut q = QuadInstance::default();
+        q.position[2] = z;
+        q
+    }
+
+    #[test]
+    fn alpha_masked_group_straddling_cut_splits_across_z_bands() {
+        // A rounded container (alpha_mask) with z=0 page quads and z=21/22
+        // modal overlay quads around a scroll-container cut at z=0.0 must
+        // split so the overlay paints in band 1 above the scroll container.
+        let cuts = [0.0_f32];
+        let instances = [quad_at_z(0.0), quad_at_z(21.0), quad_at_z(22.0)];
+        assert!(group_straddles_z_band(&cuts, false, false, &instances));
+        // Filter and isolated layers stay atomic.
+        assert!(!group_straddles_z_band(&cuts, true, false, &instances));
+        assert!(!group_straddles_z_band(&cuts, false, true, &instances));
     }
 }
