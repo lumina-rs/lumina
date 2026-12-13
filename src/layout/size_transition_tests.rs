@@ -715,3 +715,252 @@ fn size_spring_invalidates_cached_ancestor_scene_fragments_until_landing() {
         "settled fill quad must match Mobile width ({expected}), got {rendered} (stale cached fragment!)"
     );
 }
+
+#[test]
+fn nested_percentage_animating_child_tracks_animating_ancestor_reciprocally() {
+    use std::time::Duration;
+    let spring = Transition::spring(Duration::from_millis(220), 0.0);
+    let build = |sidebar_w: f32| {
+        View::new()
+            .style(
+                Style::new()
+                    .row()
+                    .gap(Space::Px(0.0))
+                    .width(1000.0)
+                    .height(200.0),
+            )
+            .children(vec![
+                View::new()
+                    .key("sidebar")
+                    .style(
+                        Style::new()
+                            .width(sidebar_w)
+                            .height_percent(100.0)
+                            .flex_shrink(0.0),
+                    )
+                    .width_transition(spring),
+                View::new()
+                    .key("main")
+                    .style(
+                        Style::new()
+                            .row()
+                            .gap(Space::Px(0.0))
+                            .flex_grow(1.0)
+                            .min_width(0.0)
+                            .height_percent(100.0),
+                    )
+                    .children(vec![
+                        View::new()
+                            .key("inner-first")
+                            .style(
+                                Style::new()
+                                    .width_percent(67.0)
+                                    .flex_grow(1.0)
+                                    .flex_shrink(1.0)
+                                    .height_percent(100.0),
+                            )
+                            .width_transition(spring)
+                            .child(
+                                View::new()
+                                    .key("track")
+                                    .style(Style::new().width_percent(100.0).height(8.0))
+                                    .child(
+                                        View::new()
+                                            .key("fill")
+                                            .style(
+                                                Style::new()
+                                                    .width_percent(65.0)
+                                                    .height_percent(100.0),
+                                            )
+                                            .animate_size(),
+                                    ),
+                            ),
+                        View::new()
+                            .key("inner-second")
+                            .style(
+                                Style::new()
+                                    .width_percent(33.0)
+                                    .flex_grow(1.0)
+                                    .flex_shrink(1.0)
+                                    .height_percent(100.0),
+                            )
+                            .width_transition(spring),
+                    ]),
+            ])
+    };
+
+    let unrounded_w = |tree: &ViewTree, key: &str| -> f32 {
+        let id = tree.find_view_by_key(key).expect("key");
+        let node = tree.get_node_for_view(id).expect("node");
+        tree.layout
+            .get_unrounded_layout(node)
+            .expect("layout")
+            .size
+            .width
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(200.0)).expect("tree");
+    ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+        .expect("initial layout");
+    let open_first = unrounded_w(&tree, "inner-first");
+    let open_second = unrounded_w(&tree, "inner-second");
+    let open_fill = unrounded_w(&tree, "fill");
+
+    // Collapse sidebar 200 -> 0.
+    tree.set_root(build(0.0)).expect("collapse");
+    let mut collapse_first = Vec::new();
+    let mut collapse_fill = Vec::new();
+    loop {
+        ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+            .expect("collapse step");
+        let main_w = unrounded_w(&tree, "main");
+        let f_w = unrounded_w(&tree, "inner-first");
+        let s_w = unrounded_w(&tree, "inner-second");
+        let fill_w = unrounded_w(&tree, "fill");
+        assert!(
+            ((f_w + s_w) - main_w).abs() <= 0.1,
+            "inner panes ({f_w} + {s_w}) must fill main ({main_w}) with no gap or overflow"
+        );
+        collapse_first.push(f_w);
+        collapse_fill.push(fill_w);
+        if !tree.has_animating_sizes() {
+            break;
+        }
+        assert!(collapse_first.len() < 600, "collapse never settled");
+    }
+    let closed_first = *collapse_first.last().unwrap();
+    let closed_second = unrounded_w(&tree, "inner-second");
+    let closed_fill = *collapse_fill.last().unwrap();
+    assert!(closed_first > open_first + 100.0);
+    assert!(closed_second > open_second + 50.0);
+    assert!(
+        collapse_first.windows(2).all(|w| w[1] >= w[0] - 1e-4),
+        "inner-first must widen monotonically on collapse: {collapse_first:?}"
+    );
+    assert!(
+        collapse_fill.windows(2).all(|w| w[1] >= w[0] - 1e-4),
+        "progress fill must widen monotonically on collapse: {collapse_fill:?}"
+    );
+
+    // Expand sidebar 0 -> 200.
+    tree.set_root(build(200.0)).expect("expand");
+    let mut expand_first = Vec::new();
+    let mut expand_fill = Vec::new();
+    loop {
+        ctx.layout_frame(&mut tree, 1000.0, 200.0, DT, &mut NoText)
+            .expect("expand step");
+        let main_w = unrounded_w(&tree, "main");
+        let f_w = unrounded_w(&tree, "inner-first");
+        let s_w = unrounded_w(&tree, "inner-second");
+        let fill_w = unrounded_w(&tree, "fill");
+        assert!(
+            ((f_w + s_w) - main_w).abs() <= 0.1,
+            "inner panes ({f_w} + {s_w}) must fill main ({main_w}) on expand"
+        );
+        expand_first.push(f_w);
+        expand_fill.push(fill_w);
+        if !tree.has_animating_sizes() {
+            break;
+        }
+        assert!(expand_first.len() < 600, "expand never settled");
+    }
+    assert!(
+        expand_first.windows(2).all(|w| w[1] <= w[0] + 1e-4),
+        "inner-first must narrow monotonically on expand: {expand_first:?}"
+    );
+    assert!(
+        expand_fill.windows(2).all(|w| w[1] <= w[0] + 1e-4),
+        "progress fill must narrow monotonically on expand: {expand_fill:?}"
+    );
+
+    // Reciprocity: same frame count and mirror-image trajectory.
+    assert_eq!(
+        collapse_first.len(),
+        expand_first.len(),
+        "collapse and expand must take the same number of frames"
+    );
+    let sum_first = open_first + closed_first;
+    for (i, (c, e)) in collapse_first.iter().zip(expand_first.iter()).enumerate() {
+        assert!(
+            ((c + e) - sum_first).abs() <= 0.1,
+            "frame {i}: collapse={c}, expand={e}, expected sum ≈ {sum_first}"
+        );
+    }
+    let sum_fill = open_fill + closed_fill;
+    for (i, (c, e)) in collapse_fill.iter().zip(expand_fill.iter()).enumerate() {
+        assert!(
+            ((c + e) - sum_fill).abs() <= 0.1,
+            "frame {i}: fill collapse={c}, expand={e}, expected sum ≈ {sum_fill}"
+        );
+    }
+}
+
+#[test]
+fn nested_independent_change_animates_alongside_outer_spring() {
+    use std::time::Duration;
+    let spring = Transition::spring(Duration::from_millis(220), 0.0);
+    let build = |sidebar_w: f32, fill_pct: f32| {
+        View::new()
+            .style(
+                Style::new()
+                    .row()
+                    .gap(Space::Px(0.0))
+                    .width(1000.0)
+                    .height(100.0),
+            )
+            .children(vec![
+                View::new()
+                    .key("sidebar")
+                    .style(
+                        Style::new()
+                            .width(sidebar_w)
+                            .height_percent(100.0)
+                            .flex_shrink(0.0),
+                    )
+                    .width_transition(spring),
+                View::new()
+                    .key("main")
+                    .style(
+                        Style::new()
+                            .flex_grow(1.0)
+                            .min_width(0.0)
+                            .height_percent(100.0),
+                    )
+                    .child(
+                        View::new()
+                            .key("fill")
+                            .style(Style::new().width_percent(fill_pct).height(8.0))
+                            .width_transition(spring),
+                    ),
+            ])
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(200.0, 65.0)).expect("tree");
+    ctx.layout_frame(&mut tree, 1000.0, 100.0, DT, &mut NoText)
+        .expect("initial");
+    // 65% of 800 = 520px.
+    let start_fill = bounds(&tree, "fill").width;
+    assert!((start_fill - 520.0).abs() <= 1.0);
+
+    // Simultaneously collapse sidebar (800 -> 1000) and drop fill (65% -> 25% = 250px).
+    tree.set_root(build(0.0, 25.0)).expect("rebuild");
+    ctx.layout_frame(&mut tree, 1000.0, 100.0, DT, &mut NoText)
+        .expect("frame 1");
+    let frame1_fill = bounds(&tree, "fill").width;
+    // Must start smoothly from ~520px toward 250px, not jump down to 520 * (800/1000) = 416px.
+    assert!(
+        frame1_fill > 490.0 && frame1_fill < start_fill,
+        "frame 1 fill must step smoothly from {start_fill}, got {frame1_fill}"
+    );
+
+    let mut steps = 0;
+    while tree.has_animating_sizes() {
+        ctx.layout_frame(&mut tree, 1000.0, 100.0, DT, &mut NoText)
+            .expect("step");
+        steps += 1;
+        assert!(steps < 600);
+    }
+    assert!((bounds(&tree, "fill").width - 250.0).abs() <= 1.0);
+}

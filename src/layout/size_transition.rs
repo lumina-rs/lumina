@@ -43,7 +43,7 @@ use super::presence::collect_presence_children;
 use super::text_measurer::TextMeasurer;
 use super::types::{LayoutError, Rect};
 use super::view_tree::ViewTree;
-use crate::api::{SizeAxes, Transition, ViewId};
+use crate::api::{SizeAxes, Transition, View, ViewId};
 use crate::math::Spring;
 
 /// A change of natural size below this (logical px, per axis) lands at once
@@ -51,54 +51,92 @@ use crate::math::Spring;
 const RESIZE_EPSILON: f32 = 0.5;
 
 /// A view pinned for one pass: its width and height, `None` for an axis left
-/// as written, plus the parent's natural percentage basis `[width, height]`
+/// as written, plus the parent's percentage basis `[width, height]`
 /// for resolving percentage pins without turning them into intrinsic pixels.
 type Pin = (ViewId, [Option<f32>; 2], [Option<f32>; 2]);
+
+struct NaturalEntry {
+    key: Cow<'static, str>,
+    id: ViewId,
+    depth: usize,
+    natural: Vec2,
+    natural_parent_basis: [Option<f32>; 2],
+    transition: Option<(Transition, SizeAxes)>,
+}
+
+struct MovingView {
+    key: Cow<'static, str>,
+    id: ViewId,
+    depth: usize,
+    natural_parent_basis: [Option<f32>; 2],
+}
+
+struct PendingCandidate {
+    key: Cow<'static, str>,
+    id: ViewId,
+    depth: usize,
+    natural: Vec2,
+    natural_parent_basis: [Option<f32>; 2],
+    transition: Transition,
+    axes: SizeAxes,
+    already_confirmed: bool,
+}
 
 /// One view's size spring: `current` is the size it is painted at, `target`
 /// its natural size.
 #[derive(Debug, Clone)]
 pub(crate) struct SizeSpring {
     spring: Spring,
+    /// Parent percentage-resolution basis `[width, height]` from the last
+    /// painted layout, used when holding a percentage-sized view at its
+    /// previous painted size.
+    painted_parent_basis: [Option<f32>; 2],
 }
 
 impl SizeSpring {
-    fn at_rest(size: Vec2) -> Self {
+    fn at_rest(size: Vec2, painted_parent_basis: [Option<f32>; 2]) -> Self {
         Self {
             spring: Spring::new(size),
+            painted_parent_basis,
         }
     }
 
-    /// Points the spring at this frame's natural size. `start` is whether a
-    /// change may start the spring rather than land at once. Axes disabled in
-    /// `axes` land immediately so unrelated container resizes (such as a
-    /// split-view divider drag around a height-animated accordion) never lag.
-    fn aim(&mut self, natural: Vec2, transition: Transition, axes: SizeAxes, start: bool) {
+    /// Points the spring at this frame's natural size. `start` is per-axis
+    /// whether a change may start the spring rather than land at once. Axes
+    /// disabled in `axes` land immediately so unrelated container resizes
+    /// (such as a split-view divider drag around a height-animated accordion)
+    /// never lag.
+    fn aim(&mut self, natural: Vec2, transition: Transition, axes: SizeAxes, start: [bool; 2]) {
         self.spring.transition = transition;
-        let aim_axis =
-            |current: &mut f32, target: &mut f32, velocity: &mut f32, nat: f32, on: bool| {
-                if !on {
-                    *current = nat;
-                    *target = nat;
-                    *velocity = 0.0;
-                    return;
-                }
-                let axis_animating = (*current - *target).abs() >= 0.001 || velocity.abs() >= 0.001;
-                let moved = (nat - *target).abs() > RESIZE_EPSILON;
-                if axis_animating || (start && moved) {
-                    *target = nat;
-                } else {
-                    *current = nat;
-                    *target = nat;
-                    *velocity = 0.0;
-                }
-            };
+        let aim_axis = |current: &mut f32,
+                        target: &mut f32,
+                        velocity: &mut f32,
+                        nat: f32,
+                        on: bool,
+                        allow_start: bool| {
+            if !on {
+                *current = nat;
+                *target = nat;
+                *velocity = 0.0;
+                return;
+            }
+            let axis_animating = (*current - *target).abs() >= 0.001 || velocity.abs() >= 0.001;
+            let moved = (nat - *target).abs() > RESIZE_EPSILON;
+            if axis_animating || (allow_start && moved) {
+                *target = nat;
+            } else {
+                *current = nat;
+                *target = nat;
+                *velocity = 0.0;
+            }
+        };
         aim_axis(
             &mut self.spring.current.x,
             &mut self.spring.target.x,
             &mut self.spring.velocity.x,
             natural.x,
             axes.width,
+            start[0],
         );
         aim_axis(
             &mut self.spring.current.y,
@@ -106,7 +144,32 @@ impl SizeSpring {
             &mut self.spring.velocity.y,
             natural.y,
             axes.height,
+            start[1],
         );
+    }
+
+    /// Whether either enabled axis moved past `RESIZE_EPSILON` from `current`.
+    fn would_start(&self, natural: Vec2, axes: SizeAxes) -> [bool; 2] {
+        let axis = |current: f32, target: f32, velocity: f32, nat: f32, on: bool| {
+            let animating = (current - target).abs() >= 0.001 || velocity.abs() >= 0.001;
+            on && !animating && (nat - target).abs() > RESIZE_EPSILON
+        };
+        [
+            axis(
+                self.spring.current.x,
+                self.spring.target.x,
+                self.spring.velocity.x,
+                natural.x,
+                axes.width,
+            ),
+            axis(
+                self.spring.current.y,
+                self.spring.target.y,
+                self.spring.velocity.y,
+                natural.y,
+                axes.height,
+            ),
+        ]
     }
 
     /// Puts the spring at rest at `size`.
@@ -114,6 +177,32 @@ impl SizeSpring {
         self.spring.current = size;
         self.spring.target = size;
         self.spring.velocity = Vec2::ZERO;
+    }
+
+    /// Syncs any axis that is not currently animating to its actual painted size,
+    /// so views reflowed by an outer size spring record their painted box rather
+    /// than their natural target.
+    fn sync_resting_axes(&mut self, painted: Vec2) {
+        let sync = |current: &mut f32, target: &mut f32, velocity: &mut f32, val: f32| {
+            let animating = (*current - *target).abs() >= 0.001 || velocity.abs() >= 0.001;
+            if !animating {
+                *current = val;
+                *target = val;
+                *velocity = 0.0;
+            }
+        };
+        sync(
+            &mut self.spring.current.x,
+            &mut self.spring.target.x,
+            &mut self.spring.velocity.x,
+            painted.x,
+        );
+        sync(
+            &mut self.spring.current.y,
+            &mut self.spring.target.y,
+            &mut self.spring.velocity.y,
+            painted.y,
+        );
     }
 
     fn is_animating(&self) -> bool {
@@ -204,22 +293,16 @@ impl ViewTree {
         dt: f32,
         text_measurer: &mut M,
     ) -> Result<Option<HashMap<Cow<'static, str>, Rect>>, LayoutError> {
-        self.aim_size_springs();
-        let moving: Vec<(Cow<'static, str>, ViewId)> = self
-            .size_springs
-            .iter()
-            .filter(|(_, size)| size.is_animating())
-            .filter_map(|(key, _)| Some((key.clone(), self.find_view_by_key(key)?)))
-            .collect();
+        let (entries, moving) = self.aim_size_springs(width, height, text_measurer)?;
         self.sizes_in_motion = !moving.is_empty();
         if moving.is_empty() {
+            for entry in &entries {
+                if let Some(spring) = self.size_springs.get_mut(&entry.key) {
+                    spring.painted_parent_basis = entry.natural_parent_basis;
+                }
+            }
             return Ok(None);
         }
-
-        let natural_bases: Vec<[Option<f32>; 2]> = moving
-            .iter()
-            .map(|(_, id)| self.parent_percentage_basis(*id))
-            .collect();
 
         let flip_keys: Vec<Cow<'static, str>> = collect_presence_children(self.root())
             .into_iter()
@@ -229,7 +312,15 @@ impl ViewTree {
         let flip_bounds = if flip_keys.is_empty() {
             None
         } else {
-            let held = self.size_pins(&moving, &natural_bases);
+            let held_bases: Vec<[Option<f32>; 2]> = moving
+                .iter()
+                .map(|m| {
+                    self.size_springs
+                        .get(&m.key)
+                        .map_or(m.natural_parent_basis, |s| s.painted_parent_basis)
+                })
+                .collect();
+            let held = self.size_pins(&moving, &held_bases);
             self.relayout_pinned(width, height, &held, text_measurer)?;
             Some(
                 flip_keys
@@ -242,18 +333,70 @@ impl ViewTree {
             )
         };
 
-        for (key, _) in &moving {
-            if let Some(size) = self.size_springs.get_mut(key) {
+        for m in &moving {
+            if let Some(size) = self.size_springs.get_mut(&m.key) {
                 size.spring.update(dt);
             }
             // Spring ticks advance without a tree rebuild and often leave
             // fixed-size ancestors' own bounds unchanged, so without marking
             // the moving key dirty those ancestors would replay frame 1's
             // cached fragment until something else moves them.
-            self.scene_cache.invalidate_key(key);
+            self.scene_cache.invalidate_key(&m.key);
         }
-        let animated = self.size_pins(&moving, &natural_bases);
-        self.relayout_pinned(width, height, &animated, text_measurer)?;
+
+        let multi_depth = moving.first().map(|m| m.depth) != moving.last().map(|m| m.depth);
+        if !multi_depth {
+            let natural_bases: Vec<[Option<f32>; 2]> =
+                moving.iter().map(|m| m.natural_parent_basis).collect();
+            let animated = self.size_pins(&moving, &natural_bases);
+            self.relayout_pinned(width, height, &animated, text_measurer)?;
+        } else {
+            // When nested springs genuinely animate at multiple depths at once,
+            // resolve percentage pins at deeper depths against the animated
+            // parent basis produced by shallower pins rather than the natural
+            // pass's target basis.
+            let mut pins: Vec<Pin> = Vec::with_capacity(moving.len());
+            let mut i = 0;
+            while i < moving.len() {
+                let depth = moving[i].depth;
+                let mut end = i + 1;
+                while end < moving.len() && moving[end].depth == depth {
+                    end += 1;
+                }
+                let group = &moving[i..end];
+                let bases: Vec<[Option<f32>; 2]> = if pins.is_empty() {
+                    group.iter().map(|m| m.natural_parent_basis).collect()
+                } else if group.iter().any(|m| self.has_percent_pin(&m.key, m.id)) {
+                    self.relayout_pinned(width, height, &pins, text_measurer)?;
+                    group
+                        .iter()
+                        .map(|m| self.parent_percentage_basis(m.id))
+                        .collect()
+                } else {
+                    group.iter().map(|m| m.natural_parent_basis).collect()
+                };
+                pins.extend(self.size_pins(group, &bases));
+                i = end;
+            }
+            self.relayout_pinned(width, height, &pins, text_measurer)?;
+        }
+
+        // Record painted parent bases and sync any resting axes (such as
+        // descendants reflowed by an outer size spring) to their actual
+        // painted sizes so the next frame's held check compares accurately.
+        for entry in &entries {
+            let painted_basis = self.parent_percentage_basis(entry.id);
+            let painted_size = self
+                .get_node_for_view(entry.id)
+                .and_then(|node| self.layout.get_unrounded_layout(node).ok())
+                .map(|l| Vec2::new(l.size.width, l.size.height));
+            if let Some(spring) = self.size_springs.get_mut(&entry.key) {
+                spring.painted_parent_basis = painted_basis;
+                if let Some(size) = painted_size {
+                    spring.sync_resting_axes(size);
+                }
+            }
+        }
         Ok(flip_bounds)
     }
 
@@ -262,56 +405,262 @@ impl ViewTree {
     /// keeps its record, landed at the natural size, so opting back in moves
     /// from the size it is painted at: a pane that sat out a divider drag
     /// animates the next change from where the drag left it.
-    fn aim_size_springs(&mut self) {
+    ///
+    /// A view at rest whose natural size changed only because a shallower
+    /// animating view reflowed its container does not start a competing spring
+    /// of its own; instead it tracks the shallower spring's reflow on every
+    /// frame.
+    fn aim_size_springs<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(Vec<NaturalEntry>, Vec<MovingView>), LayoutError> {
         let ambient = self.design_tokens().motion.transition();
         let reduce = self.motion_preference().prefers_reduced();
         let start = !self.viewport_changed;
-        type NaturalEntry = (Cow<'static, str>, Vec2, Option<(Transition, SizeAxes)>);
-        let mut natural: Vec<NaturalEntry> = Vec::new();
+        let mut entries: Vec<NaturalEntry> = Vec::new();
         // Read unrounded Taffy layout sizes rather than cumulatively rounded
         // `get_bounds`: translating an ancestor by a fractional pixel (e.g.
         // canvas panning) flips rounded widths by ±1 px even when the view's
         // layout size did not change, which would otherwise exceed
         // `RESIZE_EPSILON` and fire spurious size springs.
-        self.for_each_view(|view| {
-            let Some(key) = view.get_key() else {
-                return;
-            };
+        self.collect_natural_entries(&self.root, 0, ambient, &mut entries);
+
+        let mut old_springs = std::mem::take(&mut self.size_springs);
+        let mut confirmed: Vec<MovingView> = Vec::new();
+        let mut pending: Vec<PendingCandidate> = Vec::new();
+
+        for entry in &entries {
+            match old_springs.remove(&entry.key) {
+                Some(mut spring) => {
+                    let was_animating = spring.is_animating();
+                    match entry.transition {
+                        Some((transition, axes)) if !reduce => {
+                            let would = if start {
+                                spring.would_start(entry.natural, axes)
+                            } else {
+                                [false, false]
+                            };
+                            if was_animating {
+                                // Already-animating axes keep animating and
+                                // retarget; resting axes wait for held-pass
+                                // filtering if they moved.
+                                if would[0] || would[1] {
+                                    // Retarget only axes already in motion;
+                                    // leave resting axes at their painted size
+                                    // until the held pass checks them.
+                                    spring.spring.transition = transition;
+                                    if !axes.width {
+                                        spring.spring.current.x = entry.natural.x;
+                                        spring.spring.target.x = entry.natural.x;
+                                        spring.spring.velocity.x = 0.0;
+                                    } else if (spring.spring.current.x - spring.spring.target.x)
+                                        .abs()
+                                        >= 0.001
+                                        || spring.spring.velocity.x.abs() >= 0.001
+                                    {
+                                        spring.spring.target.x = entry.natural.x;
+                                    }
+                                    if !axes.height {
+                                        spring.spring.current.y = entry.natural.y;
+                                        spring.spring.target.y = entry.natural.y;
+                                        spring.spring.velocity.y = 0.0;
+                                    } else if (spring.spring.current.y - spring.spring.target.y)
+                                        .abs()
+                                        >= 0.001
+                                        || spring.spring.velocity.y.abs() >= 0.001
+                                    {
+                                        spring.spring.target.y = entry.natural.y;
+                                    }
+                                    pending.push(PendingCandidate {
+                                        key: entry.key.clone(),
+                                        id: entry.id,
+                                        depth: entry.depth,
+                                        natural: entry.natural,
+                                        natural_parent_basis: entry.natural_parent_basis,
+                                        transition,
+                                        axes,
+                                        already_confirmed: true,
+                                    });
+                                } else {
+                                    spring.aim(entry.natural, transition, axes, [false, false]);
+                                }
+                                if spring.is_animating() {
+                                    confirmed.push(MovingView {
+                                        key: entry.key.clone(),
+                                        id: entry.id,
+                                        depth: entry.depth,
+                                        natural_parent_basis: entry.natural_parent_basis,
+                                    });
+                                } else {
+                                    self.scene_cache.invalidate_key(&entry.key);
+                                }
+                            } else if would[0] || would[1] {
+                                pending.push(PendingCandidate {
+                                    key: entry.key.clone(),
+                                    id: entry.id,
+                                    depth: entry.depth,
+                                    natural: entry.natural,
+                                    natural_parent_basis: entry.natural_parent_basis,
+                                    transition,
+                                    axes,
+                                    already_confirmed: false,
+                                });
+                            } else {
+                                spring.aim(entry.natural, transition, axes, [false, false]);
+                            }
+                        }
+                        _ => {
+                            spring.land(entry.natural);
+                            if was_animating {
+                                self.scene_cache.invalidate_key(&entry.key);
+                            }
+                        }
+                    }
+                    self.size_springs.insert(entry.key.clone(), spring);
+                }
+                // A view's first frame is at its natural size: arriving is
+                // presence's job.
+                None => {
+                    self.size_springs.insert(
+                        entry.key.clone(),
+                        SizeSpring::at_rest(entry.natural, entry.natural_parent_basis),
+                    );
+                }
+            }
+        }
+
+        if !pending.is_empty() {
+            pending.sort_by_key(|c| c.depth);
+            let needs_filter = !confirmed.is_empty()
+                || pending.first().map(|p| p.depth) != pending.last().map(|p| p.depth);
+            if !needs_filter {
+                for c in pending {
+                    if let Some(spring) = self.size_springs.get_mut(&c.key) {
+                        spring.aim(c.natural, c.transition, c.axes, [true, true]);
+                        if spring.is_animating() && !c.already_confirmed {
+                            confirmed.push(MovingView {
+                                key: c.key,
+                                id: c.id,
+                                depth: c.depth,
+                                natural_parent_basis: c.natural_parent_basis,
+                            });
+                        }
+                    }
+                }
+            } else {
+                let mut i = 0;
+                while i < pending.len() {
+                    let depth = pending[i].depth;
+                    let mut end = i + 1;
+                    while end < pending.len() && pending[end].depth == depth {
+                        end += 1;
+                    }
+                    if confirmed.is_empty() {
+                        for c in &pending[i..end] {
+                            if let Some(spring) = self.size_springs.get_mut(&c.key) {
+                                spring.aim(c.natural, c.transition, c.axes, [true, true]);
+                                if spring.is_animating() && !c.already_confirmed {
+                                    confirmed.push(MovingView {
+                                        key: c.key.clone(),
+                                        id: c.id,
+                                        depth: c.depth,
+                                        natural_parent_basis: c.natural_parent_basis,
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        let held_bases: Vec<[Option<f32>; 2]> = confirmed
+                            .iter()
+                            .map(|m| {
+                                self.size_springs
+                                    .get(&m.key)
+                                    .map_or(m.natural_parent_basis, |s| s.painted_parent_basis)
+                            })
+                            .collect();
+                        let held_pins = self.size_pins(&confirmed, &held_bases);
+                        self.relayout_pinned(width, height, &held_pins, text_measurer)?;
+                        for c in &pending[i..end] {
+                            let held_size = self
+                                .get_node_for_view(c.id)
+                                .and_then(|node| self.layout.get_unrounded_layout(node).ok())
+                                .map(|l| Vec2::new(l.size.width, l.size.height));
+                            if let (Some(held), Some(spring)) =
+                                (held_size, self.size_springs.get_mut(&c.key))
+                            {
+                                let prev = spring.spring.current;
+                                let start_x =
+                                    c.axes.width && (held.x - prev.x).abs() > RESIZE_EPSILON;
+                                let start_y =
+                                    c.axes.height && (held.y - prev.y).abs() > RESIZE_EPSILON;
+                                if start_x || start_y {
+                                    spring.aim(c.natural, c.transition, c.axes, [start_x, start_y]);
+                                    if spring.is_animating() && !c.already_confirmed {
+                                        confirmed.push(MovingView {
+                                            key: c.key.clone(),
+                                            id: c.id,
+                                            depth: c.depth,
+                                            natural_parent_basis: c.natural_parent_basis,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    i = end;
+                }
+            }
+        }
+
+        confirmed.sort_by_key(|m| m.depth);
+        Ok((entries, confirmed))
+    }
+
+    fn collect_natural_entries(
+        &self,
+        view: &View,
+        depth: usize,
+        ambient: Transition,
+        out: &mut Vec<NaturalEntry>,
+    ) {
+        if let Some(key) = view.get_key() {
             let transition = view.size_spring(ambient);
             if (transition.is_some() || self.size_springs.contains_key(key))
                 && let Some(node) = self.get_node_for_view(view.id())
                 && let Ok(layout) = self.layout.get_unrounded_layout(node)
             {
-                natural.push((
-                    Cow::Owned(key.to_owned()),
-                    Vec2::new(layout.size.width, layout.size.height),
+                out.push(NaturalEntry {
+                    key: Cow::Owned(key.to_owned()),
+                    id: view.id(),
+                    depth,
+                    natural: Vec2::new(layout.size.width, layout.size.height),
+                    natural_parent_basis: self.parent_percentage_basis(view.id()),
                     transition,
-                ));
+                });
             }
-        });
-
-        let mut springs = std::mem::take(&mut self.size_springs);
-        for (key, size, transition) in natural {
-            let spring = match springs.remove(&key) {
-                Some(mut spring) => {
-                    let was_animating = spring.is_animating();
-                    match transition {
-                        Some((transition, axes)) if !reduce => {
-                            spring.aim(size, transition, axes, start)
-                        }
-                        _ => spring.land(size),
-                    }
-                    if was_animating && !spring.is_animating() {
-                        self.scene_cache.invalidate_key(&key);
-                    }
-                    spring
-                }
-                // A view's first frame is at its natural size: arriving is
-                // presence's job.
-                None => SizeSpring::at_rest(size),
-            };
-            self.size_springs.insert(key, spring);
         }
+        for child in &view.children {
+            self.collect_natural_entries(child, depth + 1, ambient, out);
+        }
+    }
+
+    /// Whether any currently-pinned axis of `id` has a percentage dimension in
+    /// its authored Taffy style.
+    fn has_percent_pin(&self, key: &str, id: ViewId) -> bool {
+        let Some(pin) = self.size_springs.get(key).map(SizeSpring::pin) else {
+            return false;
+        };
+        let Some(node) = self.get_node_for_view(id) else {
+            return false;
+        };
+        let Ok(style) = self.layout.style(node) else {
+            return false;
+        };
+        (pin[0].is_some() && matches!(style.size.width.expand(), ExpandedDimension::Percent(_)))
+            || (pin[1].is_some()
+                && matches!(style.size.height.expand(), ExpandedDimension::Percent(_)))
     }
 
     /// Natural percentage-resolution basis `[width, height]` of `id`'s parent
@@ -345,17 +694,13 @@ impl ViewTree {
     }
 
     /// The pins that put each of `moving` at its spring's size.
-    fn size_pins(
-        &self,
-        moving: &[(Cow<'static, str>, ViewId)],
-        natural_bases: &[[Option<f32>; 2]],
-    ) -> Vec<Pin> {
+    fn size_pins(&self, moving: &[MovingView], bases: &[[Option<f32>; 2]]) -> Vec<Pin> {
         moving
             .iter()
-            .zip(natural_bases.iter().copied())
-            .filter_map(|((key, id), basis)| {
-                let pin = self.size_springs.get(key)?.pin();
-                (pin != [None, None]).then_some((*id, pin, basis))
+            .zip(bases.iter().copied())
+            .filter_map(|(m, basis)| {
+                let pin = self.size_springs.get(&m.key)?.pin();
+                (pin != [None, None]).then_some((m.id, pin, basis))
             })
             .collect()
     }
