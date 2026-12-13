@@ -77,6 +77,14 @@ pub struct Layout {
     /// run [`taffy::round_layout`] ourselves through [`SafeRoundTree`], which
     /// filters stale hoisted lists against [`Self::live`] and tree ancestry.
     rounded: FastHashMap<NodeId, taffy::Layout>,
+    /// Display scale factor (device pixels per logical pixel) used when
+    /// rounding layout boxes in [`Self::round_tree`].
+    ///
+    /// Rounding in physical pixel space (`scale_factor > 0`) snaps edges to
+    /// `1 / scale_factor` logical steps (e.g. 0.5 pt on 2× Retina), eliminating
+    /// whole-point centering jumps while preserving Taffy's seam-free
+    /// cumulative sibling rounding.
+    scale_factor: f32,
 }
 
 /// Caps a measured text height at `max_lines` lines: the renderer truncates
@@ -97,6 +105,30 @@ impl Layout {
             taffy,
             live: HashSet::new(),
             rounded: FastHashMap::default(),
+            scale_factor: 1.0,
+        }
+    }
+
+    /// Sets the display scale factor used for cumulative device-pixel layout
+    /// rounding. Non-positive or non-finite values fall back to `1.0`.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        self.scale_factor = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+    }
+
+    /// Returns the display scale factor used for layout rounding.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Re-runs the cumulative device-pixel rounding pass over an already
+    /// computed layout tree (e.g. after a display scale factor change).
+    pub fn reround(&mut self, root: NodeId) {
+        if !self.rounded.is_empty() {
+            self.round_tree(root);
         }
     }
 
@@ -408,16 +440,22 @@ impl Layout {
     }
 
     /// Runs Taffy's cumulative pixel-rounding pass through [`SafeRoundTree`],
-    /// populating [`Self::rounded`] without indexing stale hoisted child keys.
+    /// populating [`Self::rounded`] in physical pixels (scaled by
+    /// [`Self::scale_factor`]) without indexing stale hoisted child keys.
     fn round_tree(&mut self, root: NodeId) {
         self.rounded.clear();
         if !self.live.contains(&root) {
             return;
         }
+        let scale = self.scale_factor;
+        let scaled = (scale - 1.0).abs() > f32::EPSILON;
         let mut adapter = SafeRoundTree {
             taffy: &self.taffy,
             live: &self.live,
             rounded: &mut self.rounded,
+            scale: if scaled { scale } else { 1.0 },
+            inv_scale: if scaled { 1.0 / scale } else { 1.0 },
+            scaled,
         };
         taffy::round_layout(&mut adapter, root);
     }
@@ -441,6 +479,40 @@ struct SafeRoundTree<'a> {
     taffy: &'a TaffyTree<NodeContext>,
     live: &'a HashSet<NodeId>,
     rounded: &'a mut FastHashMap<NodeId, taffy::Layout>,
+    scale: f32,
+    inv_scale: f32,
+    scaled: bool,
+}
+
+#[inline]
+fn scale_taffy_layout(layout: taffy::Layout, factor: f32) -> taffy::Layout {
+    let scale_size = |s: taffy::Size<f32>| taffy::Size {
+        width: s.width * factor,
+        height: s.height * factor,
+    };
+    let scale_rect = |r: taffy::Rect<f32>| taffy::Rect {
+        left: r.left * factor,
+        right: r.right * factor,
+        top: r.top * factor,
+        bottom: r.bottom * factor,
+    };
+    let overflow = layout.scrollable_overflow_rect;
+    taffy::Layout {
+        order: layout.order,
+        location: taffy::Point {
+            x: layout.location.x * factor,
+            y: layout.location.y * factor,
+        },
+        size: scale_size(layout.size),
+        scrollbar_size: scale_size(layout.scrollbar_size),
+        border: scale_rect(layout.border),
+        padding: scale_rect(layout.padding),
+        margin: scale_rect(layout.margin),
+        scrollable_overflow_rect: taffy::ScrollableOverflow::new(
+            scale_rect(overflow.rect()),
+            overflow.is_reversed(),
+        ),
+    }
 }
 
 impl SafeRoundTree<'_> {
@@ -509,12 +581,22 @@ impl taffy::TraverseTree for SafeRoundTree<'_> {}
 impl taffy::RoundTree for SafeRoundTree<'_> {
     #[inline(always)]
     fn get_unrounded_layout(&self, node_id: NodeId) -> taffy::Layout {
-        *self.taffy.unrounded_layout(node_id)
+        let layout = *self.taffy.unrounded_layout(node_id);
+        if self.scaled {
+            scale_taffy_layout(layout, self.scale)
+        } else {
+            layout
+        }
     }
 
     #[inline(always)]
     fn set_final_layout(&mut self, node_id: NodeId, layout: &taffy::Layout) {
-        self.rounded.insert(node_id, *layout);
+        let final_layout = if self.scaled {
+            scale_taffy_layout(*layout, self.inv_scale)
+        } else {
+            *layout
+        };
+        self.rounded.insert(node_id, final_layout);
     }
 
     #[inline(always)]
@@ -776,5 +858,118 @@ mod tests {
     fn layout_error_display() {
         let error = LayoutError::ComputationFailed("test error".to_string());
         assert_eq!(error.to_string(), "Layout computation failed: test error");
+    }
+
+    /// At 2× Retina, a 6pt dot centered beside a 14.85pt line-height label
+    /// must land at y = 4.5pt (9 physical px), not round up to 5.0pt (10px).
+    #[test]
+    fn hidpi_rounding_preserves_half_point_centering_at_2x() {
+        let mut layout = Layout::new();
+        layout.set_scale_factor(2.0);
+
+        let dot = layout
+            .create_node(Style {
+                size: Size::from_lengths(6.0, 6.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let text = layout
+            .create_node(Style {
+                size: Size::from_lengths(80.0, 14.85),
+                ..Default::default()
+            })
+            .unwrap();
+        let row = layout
+            .create_node_with_children(
+                Style {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    ..Default::default()
+                },
+                &[dot, text],
+            )
+            .unwrap();
+
+        layout
+            .compute(
+                row,
+                Size {
+                    width: AvailableSpace::Definite(200.0),
+                    height: AvailableSpace::Definite(100.0),
+                },
+            )
+            .unwrap();
+
+        let dot_l = layout.get_layout(dot).unwrap();
+        let text_l = layout.get_layout(text).unwrap();
+        assert_eq!(text_l.size.height, 15.0);
+        assert_eq!(dot_l.location.y, 4.5);
+        assert_eq!(dot_l.size.height, 6.0);
+
+        let dot_mid = dot_l.location.y + dot_l.size.height * 0.5;
+        let text_mid = text_l.location.y + text_l.size.height * 0.5;
+        assert!(
+            (dot_mid - text_mid).abs() < 1e-4,
+            "dot center ({dot_mid}) must match text center ({text_mid}) at 2×"
+        );
+    }
+
+    /// At fractional DPR (1.5×), cumulative device-pixel rounding keeps
+    /// adjacent siblings seam-free with every edge on the physical pixel grid.
+    #[test]
+    fn hidpi_rounding_keeps_siblings_seam_free_at_fractional_scale() {
+        let mut layout = Layout::new();
+        layout.set_scale_factor(1.5);
+
+        let make_col = |layout: &mut Layout| {
+            layout
+                .create_node(Style {
+                    flex_grow: 1.0,
+                    size: Size {
+                        width: Dimension::auto(),
+                        height: Dimension::length(20.0),
+                    },
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let a = make_col(&mut layout);
+        let b = make_col(&mut layout);
+        let c = make_col(&mut layout);
+        let row = layout
+            .create_node_with_children(
+                Style {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    size: Size::from_lengths(100.0, 20.0),
+                    ..Default::default()
+                },
+                &[a, b, c],
+            )
+            .unwrap();
+
+        layout
+            .compute(
+                row,
+                Size {
+                    width: AvailableSpace::Definite(100.0),
+                    height: AvailableSpace::Definite(20.0),
+                },
+            )
+            .unwrap();
+
+        let la = layout.get_layout(a).unwrap();
+        let lb = layout.get_layout(b).unwrap();
+        let lc = layout.get_layout(c).unwrap();
+        for l in [la, lb, lc] {
+            let left_dev = l.location.x * 1.5;
+            let right_dev = (l.location.x + l.size.width) * 1.5;
+            assert!((left_dev - left_dev.round()).abs() < 1e-3);
+            assert!((right_dev - right_dev.round()).abs() < 1e-3);
+        }
+        assert!(((la.location.x + la.size.width) - lb.location.x).abs() < 1e-4);
+        assert!(((lb.location.x + lb.size.width) - lc.location.x).abs() < 1e-4);
+        assert!(((lc.location.x + lc.size.width) - 100.0).abs() < 1e-4);
     }
 }

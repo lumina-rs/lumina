@@ -598,9 +598,9 @@ mod device_pixel_snapping {
         );
     }
 
-    /// A rotated box is not axis-aligned, so it bypasses snapping and keeps its
-    /// sub-pixel (integer-logical) position — its bottom edge stays on the half
-    /// device pixel at 1.5×, unsnapped.
+    /// A rotated subtree is not axis-aligned, so scene-gen bypasses
+    /// `snap_rect_to_device` and preserves sub-pixel post-rotation coordinates
+    /// instead of quantising them to the device grid.
     #[test]
     fn rotated_box_bypasses_snapping() {
         let boxv = View::new().with_style(|s| {
@@ -609,21 +609,59 @@ mod device_pixel_snapping {
                 .top(20.0)
                 .width(201.0)
                 .height(71.0)
-                .rotate(0.1)
                 .background(Color::WHITE)
         });
+        let rotated_parent = View::new()
+            .with_style(|s| s.width(400.0).height(200.0).rotate(0.1))
+            .child(boxv);
         let root = View::new()
             .with_style(|s| s.width(400.0).height(200.0))
-            .child(boxv);
+            .child(rotated_parent);
         let mut tree = ViewTree::new(root).expect("tree");
         tree.set_scale_factor(1.5);
         tree.compute_layout(400.0, 200.0).expect("layout");
 
         let edges = only_quad_edges(&tree);
-        let dev_bottom = edges[3] * 1.5;
+        let dev_left = edges[0] * 1.5;
+        let dev_top = edges[1] * 1.5;
         assert!(
-            (dev_bottom - dev_bottom.round()).abs() > 0.1,
-            "rotated box must keep its unsnapped sub-pixel position (device bottom={dev_bottom})"
+            (dev_left - dev_left.round()).abs() > 0.05 || (dev_top - dev_top.round()).abs() > 0.05,
+            "rotated box must keep its unsnapped sub-pixel position (device left={dev_left}, top={dev_top})"
+        );
+    }
+
+    /// At 2× Retina, a 6pt dot centered beside a 14.85pt Compact Caption label
+    /// lands at 4.5pt (9 physical px) rather than jumping to 5.0pt (10px).
+    #[test]
+    fn dot_and_caption_center_on_device_grid_at_2x() {
+        let dot = View::new()
+            .key("dot")
+            .with_style(|s| s.size(6.0, 6.0).background(Color::WHITE));
+        let label = View::new()
+            .key("label")
+            .with_style(|s| s.width(80.0).height(14.85));
+        let pill = View::new()
+            .key("pill")
+            .with_style(|s| {
+                s.row()
+                    .align(crate::api::AlignItems::Center)
+                    .padding_vh(Space::Px(2.0), Space::Px(8.0))
+            })
+            .children(vec![dot, label]);
+        let root = View::new()
+            .with_style(|s| s.column().width(300.0).height(100.0))
+            .child(pill);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.set_scale_factor(2.0);
+        tree.compute_layout(300.0, 100.0).expect("layout");
+
+        let (_, dot_b) = tree.view_by_key("dot").expect("dot bounds");
+        let (_, lbl_b) = tree.view_by_key("label").expect("label bounds");
+        let dot_mid_px = (dot_b.y + dot_b.height * 0.5) * 2.0;
+        let lbl_mid_px = (lbl_b.y + lbl_b.height * 0.5) * 2.0;
+        assert!(
+            (dot_mid_px - lbl_mid_px).abs() <= 0.5,
+            "dot center ({dot_mid_px}px) and label center ({lbl_mid_px}px) must match within 0.5 device px"
         );
     }
 }

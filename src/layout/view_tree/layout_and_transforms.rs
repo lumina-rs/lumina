@@ -973,7 +973,7 @@ impl ViewTree {
     }
 
     /// Updates the cached root bounds from the current layout.
-    fn update_cached_bounds(&mut self) {
+    pub(in crate::layout) fn update_cached_bounds(&mut self) {
         if let Some(root_node) = self.root_node
             && let Ok(layout) = self.layout.get_layout(root_node)
         {

@@ -1770,7 +1770,7 @@ impl Default for TextRenderer {
 ///
 /// The run's origin (logical, already snapped by [`snap_origin`]), the
 /// letter-spacing advance and the run's baseline are folded into the position
-/// that cosmic-text quantises: it truncates y to a whole physical pixel and
+/// that cosmic-text quantises: it rounds y to the nearest whole physical pixel and
 /// moves the fractional x into the cache key's subpixel bin, so the fraction
 /// shifts the raster instead of the quad. The placement's pen is in absolute
 /// physical pixels. Passing a zero offset and adding the origin afterwards

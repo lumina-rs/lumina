@@ -38,12 +38,14 @@ pub const MAX_PEN_PX: f32 = 2_147_483_648.0;
 
 /// `glyph` on the device pixel grid, its buffer's corner at `offset`.
 ///
-/// What [`LayoutGlyph::physical`] gives at a scale of 1, except that a pen
-/// past [`MAX_PEN_PX`] is held at it: one pixel further and cosmic-text's
-/// arithmetic on the pen's pixel overflows.
+/// Matches [`LayoutGlyph::physical`] horizontally (quarter-pixel subpixel
+/// bins), clamps pens past [`MAX_PEN_PX`] so cosmic-text's `i32` arithmetic
+/// cannot overflow, and rounds `pen_y` to the nearest whole device pixel
+/// rather than truncating toward zero (which biases every positive-y baseline
+/// upward by up to 1 physical pixel).
 pub(super) fn on_pixel_grid(glyph: &LayoutGlyph, offset: (f32, f32)) -> PhysicalGlyph {
     let pen_x = glyph.x + glyph.font_size * glyph.x_offset + offset.0;
-    let pen_y = (glyph.y - glyph.font_size * glyph.y_offset + offset.1).trunc();
+    let pen_y = (glyph.y - glyph.font_size * glyph.y_offset + offset.1).round();
     let (cache_key, x, y) = CacheKey::new(
         glyph.font_id,
         glyph.glyph_id,
@@ -210,11 +212,12 @@ mod tests {
         glyphs
     }
 
-    /// Within the pen's reach the grid is cosmic-text's own, bit for bit:
-    /// either side of zero, between pixels, and on the eighths where a
-    /// subpixel bin ends.
+    /// Horizontally, the grid matches cosmic-text's quarter-pixel subpixel
+    /// bins bit for bit; vertically, `pen_y` rounds to the nearest whole
+    /// device pixel (keeping `y_bin == Zero` without cosmic-text's upward
+    /// `.trunc()` bias).
     #[test]
-    fn a_glyph_is_put_on_the_grid_as_cosmic_text_puts_it() {
+    fn a_glyph_is_put_on_the_grid_with_rounded_baseline() {
         let offsets = [
             (0.0, 0.0),
             (10.3, 20.7),
@@ -229,14 +232,30 @@ mod tests {
             for offset in offsets {
                 let ours = on_pixel_grid(&glyph, offset);
                 let theirs = glyph.physical(offset, 1.0);
+                let expected_y =
+                    (glyph.y - glyph.font_size * glyph.y_offset + offset.1).round() as i32;
                 assert_eq!(
                     (ours.cache_key, ours.x, ours.y),
-                    (theirs.cache_key, theirs.x, theirs.y),
+                    (theirs.cache_key, theirs.x, expected_y),
                     "glyph {} at {offset:?}",
                     glyph.glyph_id
                 );
+                assert_eq!(ours.cache_key.y_bin, SubpixelBin::Zero);
             }
         }
+    }
+
+    /// Fractional baselines near the next pixel (e.g. 42.853 px at 2× Retina)
+    /// round to 43 instead of truncating down to 42.
+    #[test]
+    fn baseline_y_rounds_to_nearest_device_pixel() {
+        let glyph = &shaped_glyphs()[0];
+        let placed = on_pixel_grid(glyph, (0.0, 42.853));
+        assert_eq!(placed.y, 43);
+        assert_eq!(placed.cache_key.y_bin, SubpixelBin::Zero);
+
+        let low = on_pixel_grid(glyph, (0.0, 42.2));
+        assert_eq!(low.y, 42);
     }
 
     #[test]

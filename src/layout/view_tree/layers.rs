@@ -68,7 +68,7 @@ impl ViewTree {
         // (scale factor at its 1.0 default), and without the real scale the
         // settled-offset snap in `effective_render_transform` and the
         // per-subtree device-pixel snap would round to the wrong grid.
-        layer.tree.scale_factor = self.scale_factor;
+        layer.tree.set_scale_factor(self.scale_factor);
         // Check if layer with this key exists
         if let Some(pos) = self.overlays.iter().position(|o| o.key == layer.key) {
             // Note: Interaction state is managed externally via InteractionContext,
