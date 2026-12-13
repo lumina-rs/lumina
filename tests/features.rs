@@ -76,6 +76,9 @@ mod fade_layers;
 #[path = "features/foreign_texture.rs"]
 mod foreign_texture;
 
+#[path = "features/gpu_canvas.rs"]
+mod gpu_canvas;
+
 #[path = "features/flat_clipped_parity.rs"]
 mod flat_clipped_parity;
 

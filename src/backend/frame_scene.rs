@@ -492,6 +492,10 @@ impl<'r> FrameScene<'r> {
         compositor.note_dropped(Dropped::Image, textures.take_failed_images());
         compositor.note_degraded(Degraded::Image, textures.take_shrunk_images());
 
+        // Paint layout-managed GPU canvases into the frame's encoder before
+        // transformed-tree RTTs or the main compositor pass sample them.
+        textures.paint_pending_canvases(device, queue, encoder, time);
+
         for (inserted, (quads_before, tree)) in std::mem::take(&mut self.transformed_trees)
             .into_iter()
             .enumerate()

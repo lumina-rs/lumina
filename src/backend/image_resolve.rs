@@ -71,6 +71,12 @@ pub(crate) fn resolve_images(
                 }
             }
         }
+        for request in tree.collect_gpu_canvas_requests(scale) {
+            if let Some(id) = textures.prepare_canvas(device, layout, &request) {
+                resolved.insert(request.view_id, id);
+            }
+        }
+        textures.mark_canvas_resolve_ran();
         tree.apply_image_textures(&resolved);
     }
     textures.finish_image_resolve();

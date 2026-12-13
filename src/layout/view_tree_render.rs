@@ -8,7 +8,8 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::{
-    ContinuousAnimation, ImageFit, Quad, RasterImageSource, Style, SvgImageSource, View, ViewId,
+    ContinuousAnimation, GpuCanvas, ImageFit, Quad, RasterImageSource, Style, SvgImageSource, View,
+    ViewId,
 };
 
 use std::borrow::Cow;
@@ -221,6 +222,29 @@ pub struct RasterImageRequest {
     pub fit: ImageFit,
 }
 
+/// A request to prepare and paint a view's [`GpuCanvas`] at its laid-out
+/// physical size.
+///
+/// Produced by [`ViewTree::collect_gpu_canvas_requests`]. The resolve pass
+/// ensures the backing texture matches `(width, height)`, writes its texture id
+/// into the view's style via [`ViewTree::apply_image_textures`], and queues the
+/// canvas to paint before the frame composites.
+#[derive(Debug, Clone)]
+pub struct GpuCanvasRequest {
+    /// The view carrying the GPU canvas.
+    pub view_id: ViewId,
+    /// The canvas handle.
+    pub canvas: GpuCanvas,
+    /// Target width in physical pixels.
+    pub width: u32,
+    /// Target height in physical pixels.
+    pub height: u32,
+    /// Laid-out view dimensions `[width, height]` in logical pixels.
+    pub logical_size: [f32; 2],
+    /// Effective scale factor (`DPI scale × ancestor subtree_scale`).
+    pub scale_factor: f32,
+}
+
 impl ViewTree {
     /// Collects one decode request per view that has a raster image source,
     /// from the main tree, every overlay tree, and both screens of an
@@ -283,6 +307,33 @@ impl ViewTree {
             screens
                 .incoming
                 .collect_svg_image_requests_into(scale, requests);
+        }
+    }
+
+    /// Collects one prepare/paint request per view that carries a [`GpuCanvas`]
+    /// and has a non-zero laid-out size, from the main tree, every overlay
+    /// tree, and both screens of an in-flight
+    /// [`ScreenTransition`](super::ScreenTransition).
+    pub fn collect_gpu_canvas_requests(&self, scale: f32) -> Vec<GpuCanvasRequest> {
+        let mut requests = Vec::new();
+        self.collect_gpu_canvas_requests_into(scale, &mut requests);
+        requests
+    }
+
+    fn collect_gpu_canvas_requests_into(&self, scale: f32, requests: &mut Vec<GpuCanvasRequest>) {
+        if self.has_root_node() {
+            collect_gpu_canvas_requests_recursive(self, self.root(), 1.0, scale, requests);
+        }
+        for layer in self.overlays() {
+            layer.tree.collect_gpu_canvas_requests_into(scale, requests);
+        }
+        if let Some(screens) = self.screen_transition.as_deref() {
+            screens
+                .outgoing
+                .collect_gpu_canvas_requests_into(scale, requests);
+            screens
+                .incoming
+                .collect_gpu_canvas_requests_into(scale, requests);
         }
     }
 
@@ -369,6 +420,37 @@ fn collect_svg_requests_recursive(
     }
 }
 
+fn collect_gpu_canvas_requests_recursive(
+    tree: &ViewTree,
+    view: &View,
+    accumulated_scale: f32,
+    dpi_scale: f32,
+    requests: &mut Vec<GpuCanvasRequest>,
+) {
+    let effective_scale = accumulated_scale * dpi_scale;
+    if let Some(canvas) = view.gpu_canvas.as_ref()
+        && let Some(node) = tree.get_node_for_view(view.id())
+        && let Ok(layout) = tree.get_layout(node)
+    {
+        let width = (layout.size.width * effective_scale).round() as u32;
+        let height = (layout.size.height * effective_scale).round() as u32;
+        if width > 0 && height > 0 {
+            requests.push(GpuCanvasRequest {
+                view_id: view.id(),
+                canvas: canvas.clone(),
+                width,
+                height,
+                logical_size: [layout.size.width, layout.size.height],
+                scale_factor: effective_scale,
+            });
+        }
+    }
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    for child in &view.children {
+        collect_gpu_canvas_requests_recursive(tree, child, child_scale, dpi_scale, requests);
+    }
+}
+
 fn collect_raster_requests_recursive(
     tree: &ViewTree,
     view: &View,
@@ -425,12 +507,17 @@ fn apply_image_textures_recursive(
             .svg_image
             .as_ref()
             .is_some_and(|source| source.template);
+        let force_fill = view.gpu_canvas.is_some();
         changed = view.style.texture != texture
             || view.style.texture_mix != 1.0
-            || view.style.texture_is_template != template;
+            || view.style.texture_is_template != template
+            || (force_fill && view.style.image_fit != ImageFit::Fill);
         view.style.texture = texture;
         view.style.texture_mix = 1.0;
         view.style.texture_is_template = template;
+        if force_fill {
+            view.style.image_fit = ImageFit::Fill;
+        }
     }
     let own_key = view.key.clone();
     let key = own_key.as_ref().or(nearest_key);

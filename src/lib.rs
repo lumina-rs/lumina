@@ -96,6 +96,8 @@ pub use api::{
     CLASSIC_STAR_RATIO,
     // Shape primitives
     CalloutConfig,
+    CanvasContext,
+    CanvasFormat,
     CapStyle,
     // Text content types
     CaretInfo,
@@ -140,6 +142,8 @@ pub use api::{
     ForeignTextureError,
     ForeignTextureId,
     GesturePhase,
+    GpuCanvas,
+    GpuCanvasId,
     GridAutoFlow,
     GridPlacement,
     GridTrack,
@@ -341,9 +345,9 @@ pub use engine::{
 pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
     DECELERATION_NORMAL, DEFAULT_RELEASE_THRESHOLD, DISMISS_THRESHOLD, FLING_DECISIVE,
-    FocusDirection, FocusState, INPUT_GRACE_PERIOD, InteractionContext, InteractiveDismiss,
-    LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection, NodeTransform,
-    OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
+    FocusDirection, FocusState, GpuCanvasRequest, INPUT_GRACE_PERIOD, InteractionContext,
+    InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
+    NodeTransform, OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
     RUBBER_BAND_COEFFICIENT, RasterImageRequest, Rect, RenderTransform,
     SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
     ScreenTransitionResolution, ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer,

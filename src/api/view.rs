@@ -16,8 +16,8 @@ use crate::api::text_content::{
 };
 use crate::api::transition::Transition;
 use crate::api::{
-    ChildAnimation, Color, ForeignTextureId, PanGesture, PanPhase, Shape, SizeTransition, Style,
-    TextureId, ViewPresence, ViewTransition,
+    ChildAnimation, Color, ForeignTextureId, GpuCanvas, PanGesture, PanPhase, Shape,
+    SizeTransition, Style, TextureId, ViewPresence, ViewTransition,
 };
 
 mod interaction;
@@ -171,6 +171,10 @@ pub struct View {
     /// tree never serves it from a content cache.
     pub(crate) foreign_texture_id: Option<ForeignTextureId>,
 
+    /// Layout-managed GPU canvas whose backing texture is allocated, resized,
+    /// and painted by Lumina's post-layout resolve and frame-present passes.
+    pub(crate) gpu_canvas: Option<GpuCanvas>,
+
     /// SVG source rasterized at the laid-out size by the post-layout resolve
     /// pass (None for most views to save memory).
     pub(crate) svg_image: Option<SvgImageSource>,
@@ -279,6 +283,7 @@ impl View {
             pan: None,
             animation: None,
             foreign_texture_id: None,
+            gpu_canvas: None,
             svg_image: None,
             raster_image: None,
             presence: None,
@@ -352,6 +357,7 @@ impl View {
         self.drag = None;
         self.animation = None;
         self.foreign_texture_id = None;
+        self.gpu_canvas = None;
         self.svg_image = None;
         self.raster_image = None;
         self.presence = None;
@@ -589,6 +595,31 @@ impl View {
             .texture(id.texture(), 1.0)
             .image_fit(crate::api::ImageFit::Fill);
         self.foreign_texture_id = Some(id);
+        self.gpu_canvas = None;
+        self
+    }
+
+    /// Renders custom `wgpu` content directly into a layout-managed backing
+    /// texture sized to this view's physical box.
+    ///
+    /// Unlike [`foreign_texture`](Self::foreign_texture), Lumina owns the
+    /// texture's lifecycle: the post-layout resolve pass
+    /// (`Renderer::resolve_images` / `HeadlessContext::resolve_images`)
+    /// allocates and resizes the texture as layout or DPI changes, the frame
+    /// invokes `canvas`'s painter before compositing, and the texture is freed
+    /// once no view shows `canvas`.
+    ///
+    /// A view shows one primary texture source: this replaces any
+    /// [`foreign_texture`](Self::foreign_texture), [`svg_image`](Self::svg_image),
+    /// or [`raster_image`](Self::raster_image). Like [`foreign_texture`](Self::foreign_texture),
+    /// content caches never freeze a GPU canvas.
+    #[inline]
+    pub fn gpu_canvas(mut self, canvas: GpuCanvas) -> Self {
+        self.style.image_fit = crate::api::ImageFit::Fill;
+        self.gpu_canvas = Some(canvas);
+        self.foreign_texture_id = None;
+        self.svg_image = None;
+        self.raster_image = None;
         self
     }
 
@@ -680,6 +711,7 @@ impl View {
             template,
         });
         self.raster_image = None;
+        self.gpu_canvas = None;
         self
     }
 
@@ -720,6 +752,7 @@ impl View {
             data,
         });
         self.svg_image = None;
+        self.gpu_canvas = None;
         self
     }
 
@@ -1046,6 +1079,7 @@ impl View {
         view.ime_content = self.ime_content;
         view.animation = self.animation.clone();
         view.foreign_texture_id = self.foreign_texture_id;
+        view.gpu_canvas = self.gpu_canvas.clone();
         view.svg_image = self.svg_image.clone();
         view.raster_image = self.raster_image.clone();
         view.presence = self.presence.clone();

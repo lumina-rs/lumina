@@ -27,6 +27,7 @@ pub mod file_drop;
 mod filter;
 mod foreign_texture;
 pub mod gesture;
+mod gpu_canvas;
 pub mod ime;
 pub mod ime_driver;
 mod perspective;
@@ -79,6 +80,7 @@ pub use filter::{
 };
 pub use foreign_texture::{ForeignTextureError, ForeignTextureId};
 pub use gesture::{DEFAULT_PAN_EDGE_WIDTH, PanAxis, PanEdge, PanGesture, PanPhase};
+pub use gpu_canvas::{CanvasContext, CanvasFormat, GpuCanvas, GpuCanvasId};
 pub use ime::{
     ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeState, ImeSurroundingText, PreeditStyle,
 };

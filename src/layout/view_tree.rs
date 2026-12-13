@@ -1601,8 +1601,16 @@ impl LiveContent {
     /// Counts `view` and its descendants.
     fn of(view: &View) -> Self {
         let mut live = Self {
-            continuous_animations: usize::from(view.animation.is_some()),
-            foreign_textures: usize::from(view.foreign_texture_id.is_some()),
+            continuous_animations: usize::from(
+                view.animation.is_some()
+                    || view
+                        .gpu_canvas
+                        .as_ref()
+                        .is_some_and(crate::api::GpuCanvas::is_continuous),
+            ),
+            foreign_textures: usize::from(
+                view.foreign_texture_id.is_some() || view.gpu_canvas.is_some(),
+            ),
         };
         for child in &view.children {
             let below = Self::of(child);

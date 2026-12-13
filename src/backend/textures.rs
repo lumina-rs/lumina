@@ -61,10 +61,11 @@ use super::raster_decode::{
     RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, fit_to_side, ladder_step,
     mip_policy,
 };
-use crate::api::{ImageFit, TextureId};
+use crate::api::{GpuCanvasId, ImageFit, TextureId};
 use crate::cache_budget::{Stamped, evict_unused};
 
 mod array;
+mod canvas;
 mod compressed;
 mod foreign;
 mod frame_targets;
@@ -262,6 +263,18 @@ pub struct TextureManager {
     /// Views of textures another renderer owns, by id (shared with
     /// `textures`). See [`register_foreign`](Self::register_foreign).
     foreign: HashMap<u32, Arc<wgpu::TextureView>>,
+    /// Layout-managed [`GpuCanvas`](crate::api::GpuCanvas) backing textures.
+    canvases: HashMap<GpuCanvasId, canvas::ManagedCanvas>,
+    /// Reverse index from raw texture id to owning [`GpuCanvasId`].
+    canvas_by_texture: HashMap<u32, GpuCanvasId>,
+    /// Canvases prepared since the last frame paint, deduplicated by id.
+    pending_canvases: HashMap<GpuCanvasId, canvas::PendingCanvasPaint>,
+    /// Deterministic paint order matching the first preparation order in the frame.
+    pending_canvas_order: Vec<GpuCanvasId>,
+    /// Monotonic frame pass counter for sweeping unmounted canvases.
+    canvas_pass: u64,
+    /// Whether at least one resolve pass ran since the last canvas sweep.
+    canvas_resolve_ran: bool,
     /// Ids reserved for render targets bound as images, in binding order;
     /// the first `frame_targets_bound` are bound this frame. See
     /// [`bind_frame_target`](Self::bind_frame_target).
@@ -405,6 +418,12 @@ impl TextureManager {
             raster_decoder: None,
             image_pass: 0,
             foreign: HashMap::new(),
+            canvases: HashMap::new(),
+            canvas_by_texture: HashMap::new(),
+            pending_canvases: HashMap::new(),
+            pending_canvas_order: Vec::new(),
+            canvas_pass: 0,
+            canvas_resolve_ran: false,
             frame_target_ids: Vec::new(),
             frame_targets_bound: 0,
             failed_images: 0,
@@ -1350,6 +1369,7 @@ impl TextureManager {
             .get(&id.0)
             .map(|t| (t.width, t.height))
             .or_else(|| self.foreign_dimensions(id))
+            .or_else(|| self.canvas_dimensions(id))
     }
 
     /// Returns the number of loaded textures.
@@ -1377,7 +1397,7 @@ impl TextureManager {
         if id == TextureId::NONE {
             return TextureStamp::None;
         }
-        if self.is_foreign(id) || self.is_frame_target(id) {
+        if self.is_foreign(id) || self.is_frame_target(id) || self.is_canvas(id) {
             return TextureStamp::Dynamic;
         }
         match self.textures.get(&id.0) {

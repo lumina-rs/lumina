@@ -111,7 +111,7 @@ pub use types::{
 };
 pub use view_tree::ViewTree;
 pub(crate) use view_tree_render::intersect_clip_rects;
-pub use view_tree_render::{RasterImageRequest, SvgImageRequest};
+pub use view_tree_render::{GpuCanvasRequest, RasterImageRequest, SvgImageRequest};
 pub use view_tree_winit::{EventResponse, FocusedIme};
 
 #[cfg(test)]
