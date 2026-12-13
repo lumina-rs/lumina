@@ -247,13 +247,30 @@ impl InteractionContext {
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
         tree.layout_main_with_text(width, height, text_measurer)?;
-        let flip_bounds = tree.animate_sizes(width, height, dt, text_measurer)?;
+        let flip_bounds = if !tree.sizes_in_motion
+            && tree.layout_computed_at.is_some()
+            && tree.size_springs_synced_at == tree.layout_computed_at
+        {
+            None
+        } else {
+            let flip = tree.animate_sizes(width, height, dt, text_measurer)?;
+            tree.size_springs_synced_at = if tree.sizes_in_motion {
+                None
+            } else {
+                tree.layout_computed_at
+            };
+            flip
+        };
         tree.finish_layout_with_text(text_measurer);
         tree.layout_overlays_with_text(width, height, text_measurer)?;
         tree.reconcile_overlay_focus(self);
 
         let ambient = tree.design_tokens().motion.transition();
-        self.init_animations_from_tree(tree, ambient);
+        let anim_stamp = (tree.rebuild_counter(), self.instance_epoch, ambient);
+        if tree.animations_synced_at != Some(anim_stamp) {
+            self.init_animations_from_tree(tree, ambient);
+            tree.animations_synced_at = Some(anim_stamp);
+        }
         for overlay in tree.overlays() {
             self.init_animations_from_tree(&overlay.tree, ambient);
         }
@@ -267,7 +284,25 @@ impl InteractionContext {
         // run: ghosts may only be dropped once a re-entering key has read
         // their progress.
         let motion = tree.motion_preference();
-        self.reconcile_presence_against(tree, motion, flip_bounds.as_ref());
+        let presence_stamp = tree
+            .layout_computed_at
+            .map(|l| (l, self.instance_epoch, motion));
+        let can_skip_presence = flip_bounds.is_none()
+            && !tree.sizes_in_motion
+            && tree.presence_ghosts.is_empty()
+            && presence_stamp.is_some()
+            && tree.presence_synced_at == presence_stamp;
+        if !can_skip_presence {
+            self.reconcile_presence_against(tree, motion, flip_bounds.as_ref());
+            tree.presence_synced_at = if flip_bounds.is_none()
+                && !tree.sizes_in_motion
+                && tree.presence_ghosts.is_empty()
+            {
+                presence_stamp
+            } else {
+                None
+            };
+        }
         for overlay in tree.overlays() {
             self.reconcile_presence(&overlay.tree, motion);
         }
@@ -745,10 +780,13 @@ impl ViewTree {
         }
         let result = self.run_layout_with_text(width, height, text_measurer);
         // Restoring marks the nodes dirty but keeps their computed layout, so
-        // this frame still reads the pinned boxes.
+        // this frame still reads the pinned boxes; clear `layout_computed_at`
+        // so the next frame recomputes the natural layout instead of reusing
+        // these pinned bounds.
         for (node, style) in written {
             self.layout.set_style(node, style)?;
         }
+        self.layout_computed_at = None;
         result
     }
 }

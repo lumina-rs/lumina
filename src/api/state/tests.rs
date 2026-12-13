@@ -154,6 +154,32 @@ fn get_untracked_does_not_create_dependency() {
 }
 
 #[test]
+fn with_untracked_borrows_without_tracking_and_version_advances_on_writes() {
+    let signal = Signal::new(vec![1, 2, 3]);
+    let initial_version = signal.version();
+    let run_count = Rc::new(Cell::new(0));
+
+    let _effect = Effect::new({
+        let signal = signal.clone();
+        let run_count = run_count.clone();
+        move || {
+            let len = signal.with_untracked(Vec::len);
+            assert!(len >= 3);
+            run_count.set(run_count.get() + 1);
+        }
+    });
+
+    assert_eq!(run_count.get(), 1);
+    signal.set(vec![1, 2, 3]); // Equal write: version stays unchanged
+    assert_eq!(signal.version(), initial_version);
+
+    signal.set(vec![1, 2, 3, 4]);
+    assert_eq!(signal.version(), initial_version + 1);
+    assert_eq!(run_count.get(), 1); // Untracked borrow did not subscribe
+    assert_eq!(signal.with_untracked(Vec::len), 4);
+}
+
+#[test]
 fn nested_effects_work() {
     let outer_signal = Signal::new(0);
     let inner_signal = Signal::new(0);

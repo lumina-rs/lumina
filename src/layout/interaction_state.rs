@@ -152,6 +152,16 @@ pub struct InteractionContext {
     /// a real change, so the per-pointer-move `set_hovered` with an unchanged
     /// key does not invalidate caches.
     state_changed: bool,
+
+    /// Unique monotonic epoch minted on [`new`](Self::new) and bumped on
+    /// [`clear`](Self::clear) so `ViewTree` layout-frame sync caches can skip
+    /// redundant full-tree walks while remaining sound across contexts and resets.
+    pub(super) instance_epoch: u64,
+}
+
+fn next_interaction_epoch() -> u64 {
+    static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for InteractionContext {
@@ -189,6 +199,7 @@ impl InteractionContext {
             scroll_progress: HashMap::new(),
             time: 0.0,
             state_changed: false,
+            instance_epoch: next_interaction_epoch(),
         }
     }
 
@@ -211,6 +222,7 @@ impl InteractionContext {
         self.cursor_override = None;
         self.scroll_progress.clear();
         self.state_changed = true;
+        self.instance_epoch = next_interaction_epoch();
     }
 
     // =========================================================================

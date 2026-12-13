@@ -182,6 +182,10 @@ impl CachedTextMeasurement {
 /// ViewTree manages the synchronization between the View hierarchy and
 /// the Taffy layout engine, providing methods to compute layout, handle
 /// events, and generate render instances.
+/// Identifies a computed natural text-layout state:
+/// `(rebuild_counter, viewport_width_bits, viewport_height_bits, scale_factor_bits)`.
+pub(super) type LayoutStamp = (u64, u32, u32, u32);
+
 ///
 /// # Text Content Support
 ///
@@ -381,6 +385,20 @@ pub struct ViewTree {
     /// already holds. Set by `compute_layout_with_text_internal`; cleared
     /// where a view's layout style changes without a rebuild.
     layout_synced_at: Option<u64>,
+    /// The `(rebuild_counter, width_bits, height_bits, scale_factor_bits)` stamp
+    /// for which Taffy layout and wrapped text measurements are already computed,
+    /// or `None` when the next text layout must re-run Taffy.
+    pub(super) layout_computed_at: Option<LayoutStamp>,
+    /// The `layout_computed_at` stamp at which size springs last settled with
+    /// no springs in flight; avoids walking the tree in `animate_sizes` on
+    /// unchanged frames.
+    pub(super) size_springs_synced_at: Option<LayoutStamp>,
+    /// `(rebuild_counter, interaction_epoch, ambient_transition)` last synced by
+    /// `init_animations_from_tree`.
+    pub(super) animations_synced_at: Option<(u64, u64, crate::api::Transition)>,
+    /// `(layout_computed_at, interaction_epoch, motion)` last synced by
+    /// `reconcile_presence_against` when no ghosts were active.
+    pub(super) presence_synced_at: Option<(LayoutStamp, u64, crate::MotionPreference)>,
     /// The measurer's [`font_generation`](TextMeasurer::font_generation) at
     /// the latest text layout: the fonts every cached text size, and every
     /// scene fragment positioned by one, was measured against.
@@ -588,6 +606,10 @@ impl ViewTree {
             rebuild_counter: 0,
             reveal_request: None,
             layout_synced_at: None,
+            layout_computed_at: None,
+            size_springs_synced_at: None,
+            animations_synced_at: None,
+            presence_synced_at: None,
             measured_with_fonts: None,
             layout_viewport: None,
             viewport_changed: false,

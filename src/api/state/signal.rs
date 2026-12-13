@@ -82,6 +82,25 @@ impl<T: Clone + 'static> Signal<T> {
         self.inner.value.borrow().clone()
     }
 
+    /// Borrows the current value without cloning or tracking dependencies.
+    ///
+    /// Prefer this over [`get_untracked`](Self::get_untracked) when reading
+    /// large values (such as document or project trees) in per-frame hooks or
+    /// event handlers to avoid deep clones.
+    pub fn with_untracked<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let value = self.inner.value.borrow();
+        f(&value)
+    }
+
+    /// Returns the signal's monotonic write version.
+    ///
+    /// Incremented on every notifying write (`set`, `set_unchecked`, `update`)
+    /// and unchanged across reads or quiet writes. Useful for O(1) cache
+    /// validation alongside [`with_untracked`](Self::with_untracked).
+    pub fn version(&self) -> u64 {
+        self.inner.version.get()
+    }
+
     /// Sets a new value, notifying all observers if the value changed.
     ///
     /// When not inside a [`batch`](super::batch), every dependent effect has

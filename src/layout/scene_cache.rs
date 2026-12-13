@@ -234,6 +234,13 @@ pub struct SceneCache {
     /// Mapping from each key to its nearest keyed ancestor.
     /// Rebuilt during each `build_layout_tree` call.
     pub(super) parent_key_map: ParentKeyMap,
+    /// Reverse adjacency index (`parent_key -> direct keyed children`) derived
+    /// lazily from `parent_key_map` so [`propagate_dirty_to_descendants`] walks
+    /// only the invalidated subtree (`O(subtree)`) instead of scanning every key
+    /// in the tree on every invalidation.
+    children_key_map: HashMap<Cow<'static, str>, Vec<Cow<'static, str>>>,
+    /// True whenever `parent_key_map` changed since `children_key_map` was built.
+    children_index_dirty: bool,
     /// Keys marked dirty during the current frame (style changes from rebuild
     /// + interaction state changes). Includes propagated ancestor keys.
     pub(super) dirty_keys: HashSet<Cow<'static, str>>,
@@ -374,6 +381,7 @@ impl SceneCache {
         parent: Option<Cow<'static, str>>,
     ) {
         self.parent_key_map.insert(key, parent);
+        self.children_index_dirty = true;
     }
 
     /// Returns true if `ancestor` appears in `key`'s keyed-ancestor chain
@@ -410,35 +418,43 @@ impl SceneCache {
         }
     }
 
+    /// Rebuilds the reverse parent → children adjacency index when
+    /// `parent_key_map` has changed since the last descendant walk.
+    fn ensure_children_index(&mut self) {
+        if !self.children_index_dirty {
+            return;
+        }
+        self.children_key_map.clear();
+        for (child, parent) in &self.parent_key_map {
+            if let Some(parent_key) = parent {
+                self.children_key_map
+                    .entry(parent_key.clone())
+                    .or_default()
+                    .push(child.clone());
+            }
+        }
+        self.children_index_dirty = false;
+    }
+
     /// Marks all descendant keys dirty.
     ///
-    /// Walks the parent_key_map to find every key whose ancestor chain
-    /// includes `ancestor_key` and marks it dirty. This ensures cached
-    /// fragments within scroll containers are regenerated with correct
-    /// clip rects rather than using delta-shifted stale clip rects.
+    /// Uses the lazily built reverse adjacency index so each invalidation walks
+    /// only the subtree rooted at `ancestor_key` (`O(subtree)`) rather than
+    /// scanning the full tree. This ensures cached fragments within scroll
+    /// containers are regenerated with correct clip rects without turning
+    /// per-frame texture/transform invalidations quadratic.
     fn propagate_dirty_to_descendants(&mut self, ancestor_key: &str) {
-        let parent_map = &self.parent_key_map;
-        let descendants: Vec<Cow<'static, str>> = parent_map
-            .keys()
-            .filter(|child_key| {
-                let mut current = parent_map
-                    .get(child_key.as_ref())
-                    .and_then(|p| p.as_ref().map(|p| p.as_ref()));
-                while let Some(parent) = current {
-                    if parent == ancestor_key {
-                        return true;
-                    }
-                    current = parent_map
-                        .get(parent)
-                        .and_then(|p| p.as_ref().map(|p| p.as_ref()));
-                }
-                false
-            })
-            .cloned()
-            .collect();
-
-        for desc in descendants {
-            self.dirty_keys.insert(desc);
+        self.ensure_children_index();
+        let Some(direct_children) = self.children_key_map.get(ancestor_key) else {
+            return;
+        };
+        let mut stack: Vec<Cow<'static, str>> = direct_children.clone();
+        while let Some(child) = stack.pop() {
+            if self.dirty_keys.insert(child.clone())
+                && let Some(grandchildren) = self.children_key_map.get(child.as_ref())
+            {
+                stack.extend(grandchildren.iter().cloned());
+            }
         }
     }
 
@@ -501,6 +517,8 @@ impl SceneCache {
     pub(super) fn begin_rebuild(&mut self) {
         self.dirty_keys.clear();
         self.parent_key_map.clear();
+        self.children_key_map.clear();
+        self.children_index_dirty = false;
         self.next_visual_hashes.clear();
         self.animated_keys.clear();
     }
@@ -589,6 +607,7 @@ impl SceneCache {
             &mut self.parent_key_map,
             parent_key,
         );
+        self.children_index_dirty = true;
     }
 
     /// Removes cache entries for keys that no longer exist in the tree.
@@ -596,7 +615,9 @@ impl SceneCache {
         for key in stale_keys {
             self.fragments.remove(key);
             self.prev_visual_hashes.remove(key);
-            self.parent_key_map.remove(key);
+            if self.parent_key_map.remove(key).is_some() {
+                self.children_index_dirty = true;
+            }
         }
     }
 }
@@ -1028,5 +1049,32 @@ mod tests {
         // the current tree (animation may have been removed)
         cache.begin_rebuild();
         assert!(cache.animated_keys.is_empty());
+    }
+
+    #[test]
+    fn invalidate_key_propagates_to_ancestors_and_descendants_via_index() {
+        let mut cache = SceneCache::new();
+        cache.record_parent_key(Cow::Borrowed("root"), None);
+        cache.record_parent_key(Cow::Borrowed("panel"), Some(Cow::Borrowed("root")));
+        cache.record_parent_key(Cow::Borrowed("list"), Some(Cow::Borrowed("panel")));
+        cache.record_parent_key(Cow::Borrowed("row-1"), Some(Cow::Borrowed("list")));
+        cache.record_parent_key(Cow::Borrowed("row-2"), Some(Cow::Borrowed("list")));
+        cache.record_parent_key(Cow::Borrowed("sibling"), Some(Cow::Borrowed("root")));
+
+        cache.invalidate_key("panel");
+        assert!(cache.is_dirty("root"));
+        assert!(cache.is_dirty("panel"));
+        assert!(cache.is_dirty("list"));
+        assert!(cache.is_dirty("row-1"));
+        assert!(cache.is_dirty("row-2"));
+        assert!(!cache.is_dirty("sibling"));
+
+        // Removing a stale child invalidates the lazy index so later
+        // invalidations do not revive removed keys.
+        cache.clear_dirty();
+        cache.remove_stale_keys(&[Cow::Borrowed("row-2")]);
+        cache.invalidate_key("list");
+        assert!(cache.is_dirty("row-1"));
+        assert!(!cache.is_dirty("row-2"));
     }
 }

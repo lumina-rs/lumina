@@ -31,6 +31,7 @@ impl ViewTree {
                 },
             )?;
         }
+        self.layout_computed_at = None;
         self.update_cached_bounds();
         #[cfg(debug_assertions)]
         self.lint_layout();
@@ -236,10 +237,29 @@ impl ViewTree {
             self.text_measurement_cache.clear();
             self.scene_cache.clear_fragments();
             self.layout_synced_at = None;
+            self.layout_computed_at = None;
+        }
+        let target = (
+            self.rebuild_counter,
+            width.to_bits(),
+            height.to_bits(),
+            self.scale_factor.to_bits(),
+        );
+        // When the tree, viewport, fonts, and DPI scale are unchanged since the
+        // last natural text layout, Taffy bounds and wrapped text measurements
+        // are already exact (idle redraws and scroll-only frames hit this path).
+        if self.layout_synced_at == Some(self.rebuild_counter)
+            && self.layout_computed_at == Some(target)
+        {
+            tracing::trace!(
+                rebuild = self.rebuild_counter,
+                "layout unchanged; skipping taffy relayout"
+            );
+            return Ok(());
         }
         // A tree unchanged since the last text layout already has every
         // intrinsic size baked into its taffy styles: this frame is a
-        // relayout (resize, animation, scroll), not a rebuild.
+        // relayout (resize, animation), not a rebuild.
         if self.layout_synced_at == Some(self.rebuild_counter) {
             tracing::trace!(
                 rebuild = self.rebuild_counter,
@@ -258,6 +278,7 @@ impl ViewTree {
         }
 
         self.run_layout_with_text(width, height, text_measurer)?;
+        self.layout_computed_at = Some(target);
         #[cfg(debug_assertions)]
         self.lint_layout();
         Ok(())
@@ -367,6 +388,7 @@ impl ViewTree {
         self.root.style.height = crate::api::Dimension::Px(h);
         // The root's layout style just changed under the built taffy tree.
         self.layout_synced_at = None;
+        self.layout_computed_at = None;
         self.compute_layout_with_text_internal(w, h, text_measurer)
             .ok()?;
         // Uncached: the scratch tree's layout positions change every frame as

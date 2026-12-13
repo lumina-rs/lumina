@@ -834,6 +834,62 @@ mod design_tokens {
     }
 
     #[test]
+    fn unchanged_tree_and_viewport_skips_redundant_text_relayout() {
+        struct CountingMeasurer {
+            calls: usize,
+        }
+        impl TextMeasurer for CountingMeasurer {
+            fn measure_text(
+                &mut self,
+                text: &str,
+                font_size: f32,
+                line_height: f32,
+                max_width: Option<f32>,
+                _font_weight: Option<u16>,
+                _font_family: Option<&str>,
+            ) -> (f32, f32) {
+                self.calls += 1;
+                let char_w = font_size * 0.6;
+                let raw_w = text.len() as f32 * char_w;
+                match max_width {
+                    Some(w) if w > 0.0 && raw_w > w => {
+                        let lines = (raw_w / w).ceil().max(1.0);
+                        (w, lines * line_height)
+                    }
+                    _ => (raw_w, line_height),
+                }
+            }
+        }
+
+        let root = View::new()
+            .style(Style::new().width_percent(1.0))
+            .children(vec![
+                View::new()
+                    .key("wrap")
+                    .text("A long wrapping paragraph that breaks across multiple lines when narrow")
+                    .text_overflow(crate::api::TextOverflow::Wrap { max_lines: None })
+                    .style(Style::new().width_percent(1.0)),
+            ]);
+        let mut tree = ViewTree::new(root).expect("tree");
+        let mut measurer = CountingMeasurer { calls: 0 };
+
+        tree.compute_layout_with_text(120.0, 300.0, &mut measurer)
+            .expect("first layout");
+        let after_first = measurer.calls;
+        assert!(after_first > 0);
+
+        // Second layout with identical tree and viewport must skip Taffy & wrapped re-measure.
+        tree.compute_layout_with_text(120.0, 300.0, &mut measurer)
+            .expect("idle relayout");
+        assert_eq!(measurer.calls, after_first);
+
+        // Resizing viewport must recompute layout and re-measure wrapped text.
+        tree.compute_layout_with_text(200.0, 300.0, &mut measurer)
+            .expect("resized layout");
+        assert!(measurer.calls > after_first);
+    }
+
+    #[test]
     fn explicit_metrics_survive_a_token_change() {
         let root = column(
             View::new()
