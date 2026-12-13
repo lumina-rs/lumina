@@ -15,7 +15,6 @@ use crate::api::{
 };
 
 use super::interaction_state::InteractionContext;
-use super::types::Rect;
 use super::view_tree::{ViewTree, view_at_in};
 
 /// What scroll keyframes without an explicit timeline follow.
@@ -114,8 +113,8 @@ impl ViewTree {
                 .unwrap_or((viewport_id, (0.0, 0.0))),
         };
 
-        let viewport = self.bounds_along_path(viewport_id)?;
-        let element = self.bounds_along_path(id)?;
+        let viewport = self.get_bounds(viewport_id)?;
+        let element = self.get_bounds(id)?;
         let (content_width, content_height) = self.content_size(viewport_id)?;
 
         // Bounds fold the translate into everything beneath the offset node,
@@ -177,7 +176,7 @@ impl ViewTree {
     /// True when the container's content exceeds its extent on `axis`.
     fn scrolls_along(&self, id: ViewId, axis: TimelineAxis) -> bool {
         let (Some(bounds), Some((content_width, content_height))) =
-            (self.bounds_along_path(id), self.content_size(id))
+            (self.get_bounds(id), self.content_size(id))
         else {
             return false;
         };
@@ -195,27 +194,6 @@ impl ViewTree {
             return false;
         };
         above.len() < below.len() && below.starts_with(above)
-    }
-
-    /// Layout-space bounds with every ancestor's current scroll translate
-    /// applied — the same frame `get_bounds` reports — reached in O(depth)
-    /// along `view_paths` rather than by searching the tree.
-    fn bounds_along_path(&self, id: ViewId) -> Option<Rect> {
-        let path = self.view_paths.get(&id)?;
-        let mut view = &self.root;
-        let mut layout = self.get_layout(self.get_node_for_view(view.id())?).ok()?;
-        let (mut x, mut y) = (layout.location.x, layout.location.y);
-        for &index in path {
-            if let Some((scroll_x, scroll_y)) = self.get_scroll_offset_current(view.id()) {
-                x += scroll_x;
-                y += scroll_y;
-            }
-            view = view.children.get(index)?;
-            layout = self.get_layout(self.get_node_for_view(view.id())?).ok()?;
-            x += layout.location.x;
-            y += layout.location.y;
-        }
-        Some(Rect::new(x, y, layout.size.width, layout.size.height))
     }
 }
 

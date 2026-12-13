@@ -175,41 +175,24 @@ fn node_at_recursive(
 /// animation back into itself. Hit-testing ([`node_at`]) is the transform-aware
 /// query; this one answers "where is it laid out."
 pub fn get_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
-    get_bounds_recursive(tree, tree.root(), 0.0, 0.0, view_id)
-}
+    let path = tree.view_paths.get(&view_id)?;
+    let mut view = tree.root();
+    let mut layout = tree.get_layout(tree.get_node_for_view(view.id())?).ok()?;
+    let (mut x, mut y) = (layout.location.x, layout.location.y);
 
-fn get_bounds_recursive(
-    tree: &ViewTree,
-    view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    target_id: ViewId,
-) -> Option<Rect> {
-    let node = tree.get_node_for_view(view.id())?;
-    let layout = tree.get_layout(node).ok()?;
-
-    let x = parent_x + layout.location.x;
-    let y = parent_y + layout.location.y;
-
-    if view.id() == target_id {
-        return Some(Rect::new(x, y, layout.size.width, layout.size.height));
-    }
-
-    // Apply scroll offset to children's coordinate space (matches rendering)
-    let (child_x, child_y) =
+    for &index in path {
+        // Apply scroll offset to children's coordinate space (matches rendering)
         if let Some((scroll_x, scroll_y)) = tree.get_scroll_offset_current(view.id()) {
-            (x + scroll_x, y + scroll_y)
-        } else {
-            (x, y)
-        };
-
-    for child in &view.children {
-        if let Some(rect) = get_bounds_recursive(tree, child, child_x, child_y, target_id) {
-            return Some(rect);
+            x += scroll_x;
+            y += scroll_y;
         }
+        view = view.children.get(index)?;
+        layout = tree.get_layout(tree.get_node_for_view(view.id())?).ok()?;
+        x += layout.location.x;
+        y += layout.location.y;
     }
 
-    None
+    Some(Rect::new(x, y, layout.size.width, layout.size.height))
 }
 
 /// Gets the **screen-space** bounds of a view by its ID.
@@ -224,7 +207,21 @@ fn get_bounds_recursive(
 /// canvas or a mid-slide toast. For layout-space bounds (what FLIP/presence
 /// detection diffs), use [`get_bounds`].
 pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
-    get_rendered_bounds_recursive(tree, tree.root(), PaintFrame::ROOT, view_id)
+    let path = tree.view_paths.get(&view_id)?;
+    let mut view = tree.root();
+    let mut frame = PaintFrame::ROOT;
+
+    for &index in path {
+        let Placement { children, .. } =
+            place(tree, view, &view.style, frame, ScrollPose::Current)?;
+        frame = children;
+        view = view.children.get(index)?;
+    }
+
+    let Placement {
+        bounds, rotation, ..
+    } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
+    Some(painted_aabb(bounds, rotation))
 }
 
 /// One step of a walk that reports every view's [`get_rendered_bounds`] in a
@@ -247,26 +244,6 @@ pub(crate) fn rendered_placement(
         ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
     Some((painted_aabb(bounds, rotation), children))
-}
-
-fn get_rendered_bounds_recursive(
-    tree: &ViewTree,
-    view: &View,
-    frame: PaintFrame,
-    target_id: ViewId,
-) -> Option<Rect> {
-    let Placement {
-        bounds,
-        rotation,
-        children,
-        ..
-    } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
-    if view.id() == target_id {
-        return Some(painted_aabb(bounds, rotation));
-    }
-    view.children
-        .iter()
-        .find_map(|child| get_rendered_bounds_recursive(tree, child, children, target_id))
 }
 
 // ==========================================================================

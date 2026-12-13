@@ -436,6 +436,13 @@ pub struct ViewTree {
     /// `key_to_id`, so the per-frame timeline drive touches only them.
     pub(super) scroll_timeline_views: Vec<ViewId>,
 
+    /// Views carrying any `user_data` payload, in depth-first pre-order.
+    ///
+    /// Maintained alongside `view_paths` so `query_user_data` and
+    /// `query_user_data_views` touch only views that carry user data instead
+    /// of scanning the entire tree on every frame.
+    pub(super) user_data_views: Vec<ViewId>,
+
     /// How many views draw pixels that change without a rebuild.
     ///
     /// Maintained incrementally: initialized by `ViewTree::new` and `set_root`
@@ -619,6 +626,7 @@ impl ViewTree {
             layout_styles_stale: false,
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
+            user_data_views: Vec::new(),
             live_content: initial_live_content,
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
@@ -654,6 +662,7 @@ impl ViewTree {
         let old_all_nodes = self.take_layout_nodes();
         self.key_to_id.clear();
         self.view_paths.clear();
+        self.user_data_views.clear();
 
         // Phase 2: Auto-key assignment
         Self::assign_auto_keys(&mut self.root, &mut String::new());
@@ -699,13 +708,18 @@ impl ViewTree {
         }
         self.reindex_scroll_timelines();
 
-        // Phase 5b: Populate view_paths — maps every ViewId in the tree to
-        // its path (a sequence of child indices) from self.root. Gives
-        // O(depth) id→&View access via `view_at` / `view_at_in` and powers
-        // the O(depth) `patch_subtree` and `find_parent` implementations.
+        // Phase 5b: Populate view_paths and user_data_views in one DFS pass.
+        // view_paths maps every ViewId in the tree to its path from self.root;
+        // user_data_views records the views carrying user_data in depth-first
+        // pre-order so user-data queries skip the rest of the tree.
         {
             let mut path = Vec::new();
-            populate_view_paths(&self.root, &mut path, &mut self.view_paths);
+            populate_view_paths_and_user_data(
+                &self.root,
+                &mut path,
+                &mut self.view_paths,
+                &mut self.user_data_views,
+            );
         }
 
         // Phase 6: Record visual hashes for scene fragment caching
@@ -1055,6 +1069,7 @@ impl ViewTree {
         let old_children_count = old_view.children.len();
         let old_key = old_view.key.clone();
         let old_subtree_live_content = LiveContent::of(old_view);
+        let old_subtree_has_user_data = subtree_has_user_data(old_view);
         let mut old_subtree_keys_vec = Vec::new();
         Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
         let old_subtree_key_set: HashSet<Cow<'static, str>> = old_subtree_keys_vec
@@ -1265,6 +1280,12 @@ impl ViewTree {
             }
         }
         self.reindex_scroll_timelines();
+        let new_subtree_has_user_data =
+            view_at_in(&self.root, &self.view_paths, target_id).is_some_and(subtree_has_user_data);
+        if old_subtree_has_user_data || new_subtree_has_user_data {
+            self.user_data_views.clear();
+            collect_user_data_views(&self.root, &mut self.user_data_views);
+        }
 
         // 11b. Heal transient pointer state. Step 6 invalidated every ViewId
         //      in the replaced subtree; captured_view / press_owner / an
@@ -1399,11 +1420,21 @@ impl ViewTree {
     #[cfg(debug_assertions)]
     fn debug_verify_view_paths(&self) {
         let mut expected: HashMap<ViewId, Vec<usize>> = HashMap::new();
+        let mut expected_user_data: Vec<ViewId> = Vec::new();
         let mut path = Vec::new();
-        populate_view_paths(&self.root, &mut path, &mut expected);
+        populate_view_paths_and_user_data(
+            &self.root,
+            &mut path,
+            &mut expected,
+            &mut expected_user_data,
+        );
         debug_assert_eq!(
             self.view_paths, expected,
             "view_paths out of sync with tree structure",
+        );
+        debug_assert_eq!(
+            self.user_data_views, expected_user_data,
+            "user_data_views out of sync with tree structure",
         );
     }
 
@@ -1518,12 +1549,12 @@ mod layers;
 mod layout_and_transforms;
 mod queries;
 
-/// Iterator over views with user data of a specific type.
+/// Iterator over views with user data of a specific type, including computed bounds.
 ///
 /// Created by [`ViewTree::query_user_data`].
 pub struct QueryUserDataIter<'a, T> {
     tree: &'a ViewTree,
-    stack: Vec<&'a View>,
+    ids: std::slice::Iter<'a, ViewId>,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -1531,16 +1562,39 @@ impl<'a, T: 'static> Iterator for QueryUserDataIter<'a, T> {
     type Item = (ViewId, Option<&'a str>, &'a T, Rect);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(view) = self.stack.pop() {
-            // Push children in reverse order for depth-first traversal
-            for child in view.children.iter().rev() {
-                self.stack.push(child);
-            }
-
-            // Check if this view has matching user data
+        for &id in self.ids.by_ref() {
+            let Some(view) = self.tree.view_at(id) else {
+                continue;
+            };
             if let Some(data) = view.get_user_data::<T>() {
-                let bounds = self.tree.get_bounds(view.id()).unwrap_or_default();
-                return Some((view.id(), view.get_key(), data, bounds));
+                let bounds = self.tree.get_bounds(id).unwrap_or_default();
+                return Some((id, view.get_key(), data, bounds));
+            }
+        }
+        None
+    }
+}
+
+/// Iterator over views with user data of a specific type, without computing layout bounds.
+///
+/// Created by [`ViewTree::query_user_data_views`]. Call [`ViewTree::get_bounds`]
+/// lazily for matching views that need layout geometry.
+pub struct QueryUserDataViewsIter<'a, T> {
+    tree: &'a ViewTree,
+    ids: std::slice::Iter<'a, ViewId>,
+    _phantom: std::marker::PhantomData<T>,
+}
+
+impl<'a, T: 'static> Iterator for QueryUserDataViewsIter<'a, T> {
+    type Item = (ViewId, Option<&'a str>, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for &id in self.ids.by_ref() {
+            let Some(view) = self.tree.view_at(id) else {
+                continue;
+            };
+            if let Some(data) = view.get_user_data::<T>() {
+                return Some((id, view.get_key(), data));
             }
         }
         None
@@ -1602,6 +1656,43 @@ pub(super) fn populate_view_paths(
         path.push(i);
         populate_view_paths(child, path, out);
         path.pop();
+    }
+}
+
+/// Walks `view` in depth-first pre-order, recording every view's path in
+/// `paths` and every view carrying `user_data` in `user_data_views`.
+fn populate_view_paths_and_user_data(
+    view: &View,
+    path: &mut Vec<usize>,
+    paths: &mut HashMap<ViewId, Vec<usize>>,
+    user_data_views: &mut Vec<ViewId>,
+) {
+    paths.insert(view.id(), path.clone());
+    if view.user_data.is_some() {
+        user_data_views.push(view.id());
+    }
+    for (i, child) in view.children.iter().enumerate() {
+        path.push(i);
+        populate_view_paths_and_user_data(child, path, paths, user_data_views);
+        path.pop();
+    }
+}
+
+/// Returns whether `view` or any descendant carries `user_data`.
+fn subtree_has_user_data(view: &View) -> bool {
+    if view.user_data.is_some() {
+        return true;
+    }
+    view.children.iter().any(subtree_has_user_data)
+}
+
+/// Collects every `ViewId` carrying `user_data` under `view` in depth-first pre-order.
+fn collect_user_data_views(view: &View, out: &mut Vec<ViewId>) {
+    if view.user_data.is_some() {
+        out.push(view.id());
+    }
+    for child in &view.children {
+        collect_user_data_views(child, out);
     }
 }
 

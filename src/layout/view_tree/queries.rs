@@ -349,31 +349,29 @@ impl ViewTree {
         view_tree_hit_test::for_each_view(&self.root, f);
     }
 
-    /// Iterates over views with user data of type T.
+    /// Iterates over views with user data of type `T`, along with their layout bounds.
     ///
-    /// Yields (ViewId, &T, Rect) for each view with matching user data.
-    /// The Rect contains computed layout bounds.
-    ///
-    /// # Performance
-    ///
-    /// This walks the entire view tree and attempts downcasts. For frequent
-    /// queries, consider caching results or using stable keys for direct lookup.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // In lumina-ui overlay sync
-    /// for (view_id, key, registration, bounds) in tree.query_user_data::<TooltipRegistration>() {
-    ///     // key is the stable identity across rebuilds (from View::key())
-    ///     if let Some(key) = key {
-    ///         self.update_overlay(key, bounds, registration);
-    ///     }
-    /// }
-    /// ```
+    /// Yields `(ViewId, Option<&str>, &T, Rect)` in depth-first pre-order.
+    /// Backed by the tree's pre-indexed `user_data_views` list and `O(depth)`
+    /// bounds lookup. When most matches do not need bounds, prefer
+    /// [`query_user_data_views`](Self::query_user_data_views) and call
+    /// [`get_bounds`](Self::get_bounds) lazily.
     pub fn query_user_data<T: 'static>(&self) -> QueryUserDataIter<'_, T> {
         QueryUserDataIter {
             tree: self,
-            stack: vec![&self.root],
+            ids: self.user_data_views.iter(),
+            _phantom: std::marker::PhantomData,
+        }
+    }
+
+    /// Iterates over views with user data of type `T` without computing layout bounds.
+    ///
+    /// Yields `(ViewId, Option<&str>, &T)` in depth-first pre-order. Call
+    /// [`get_bounds`](Self::get_bounds) lazily only for views that need geometry.
+    pub fn query_user_data_views<T: 'static>(&self) -> QueryUserDataViewsIter<'_, T> {
+        QueryUserDataViewsIter {
+            tree: self,
+            ids: self.user_data_views.iter(),
             _phantom: std::marker::PhantomData,
         }
     }

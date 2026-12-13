@@ -1681,3 +1681,74 @@ fn query_user_data_returns_view_ids() {
     assert_eq!(*view_id, keyed_id);
     assert_eq!(*key, Some("keyed-btn"));
 }
+
+#[test]
+fn query_user_data_views_tracks_patch_subtree_and_set_root() {
+    let initial = View::new()
+        .key("root")
+        .style(Style::new().column().width(400.0).height(300.0))
+        .child(
+            View::new()
+                .key("first")
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "first".into(),
+                    placement: 0,
+                }),
+        )
+        .child(
+            View::new()
+                .key("slot")
+                .style(Style::new().width(100.0).height(40.0)),
+        )
+        .child(
+            View::new()
+                .key("last")
+                .style(Style::new().width(100.0).height(40.0))
+                .user_data(TooltipRegistration {
+                    content: "last".into(),
+                    placement: 0,
+                }),
+        );
+
+    let mut tree = ViewTree::new(initial).unwrap();
+    fn names(t: &ViewTree) -> Vec<&str> {
+        t.query_user_data_views::<TooltipRegistration>()
+            .map(|(_, _, reg)| reg.content.as_str())
+            .collect()
+    }
+    assert_eq!(names(&tree), vec!["first", "last"]);
+
+    // Patching in a new registration updates the index in depth-first order.
+    let patched_with_data = View::new()
+        .key("slot")
+        .style(Style::new().width(100.0).height(40.0))
+        .user_data(TooltipRegistration {
+            content: "middle".into(),
+            placement: 1,
+        });
+    tree.patch_subtree("slot", patched_with_data).unwrap();
+    assert_eq!(names(&tree), vec!["first", "middle", "last"]);
+
+    // Patching out a registration removes it from the index.
+    let patched_without_data = View::new()
+        .key("slot")
+        .style(Style::new().width(100.0).height(40.0));
+    tree.patch_subtree("slot", patched_without_data).unwrap();
+    assert_eq!(names(&tree), vec!["first", "last"]);
+
+    // Patching a subtree that neither had nor adds user_data leaves the index intact.
+    let patched_still_plain = View::new()
+        .key("slot")
+        .style(Style::new().width(120.0).height(40.0));
+    tree.patch_subtree("slot", patched_still_plain).unwrap();
+    assert_eq!(names(&tree), vec!["first", "last"]);
+
+    // set_root replaces the index cleanly.
+    tree.set_root(View::new().key("new-root").user_data(TooltipRegistration {
+        content: "replaced".into(),
+        placement: 2,
+    }))
+    .unwrap();
+    assert_eq!(names(&tree), vec!["replaced"]);
+}
