@@ -42,6 +42,13 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 /// callouts (7), stars (up to 12-pointed), and most practical UI shapes.
 pub const MAX_POLYGON_VERTICES: usize = 24;
 
+/// Default miter-length-to-half-width limit for [`Shape::polyline`] joins.
+///
+/// Matches SVG 1.1, HTML Canvas 2D, and CSS `stroke-miterlimit` (`4.0`), which
+/// bevels outer miter corners sharper than `2 * asin(1 / 4) ≈ 28.96°` so sharp
+/// hairpins do not spike past the element bounds.
+pub const POLYLINE_MITER_LIMIT: f32 = 4.0;
+
 /// Classic 5-pointed star inner radius ratio (golden ratio based).
 ///
 /// Use with `Shape::star(5, CLASSIC_STAR_RATIO)` for a traditional star.
@@ -1830,9 +1837,22 @@ impl Shape {
 
     /// Create a polyline from connected points.
     ///
-    /// The polyline is rendered as a polygon with proper joins between segments.
-    /// Its outline takes two vertices per point, one on each side, so it holds
-    /// up to `MAX_POLYGON_VERTICES / 2` points: 12 points, 11 segments.
+    /// The polyline is rendered as a polygon with proper joins between segments:
+    /// - [`JoinStyle::Miter`]: sharp outer corner at the exact offset-edge
+    ///   intersection, falling back to a bevel when the miter-to-half-width
+    ///   ratio exceeds [`POLYLINE_MITER_LIMIT`] (interior angle sharper than
+    ///   ≈ 29°).
+    /// - [`JoinStyle::Bevel`]: flat outer corner bridging the incoming and
+    ///   outgoing offset edges (adds one outline vertex per bent corner).
+    /// - [`JoinStyle::Round`]: exact circular arc of radius `width / 2` around
+    ///   each bent vertex using per-vertex polygon corner rounding (one vertex
+    ///   per normal bend, two tangent-capped vertices on ultra-acute hairpins
+    ///   past [`POLYLINE_MITER_LIMIT`]).
+    ///
+    /// Each point takes at least two outline vertices (one per side), so up to
+    /// `MAX_POLYGON_VERTICES / 2` (12) points fit when joins add no extra
+    /// vertices; beveled corners and miter-limit fallbacks consume one extra
+    /// vertex per bend.
     ///
     /// # Arguments
     ///
@@ -1843,8 +1863,8 @@ impl Shape {
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 2 points
-    /// - `ShapeError::TooManyVertices` if the outline needs more than
-    ///   `MAX_POLYGON_VERTICES` vertices (more than 12 points)
+    /// - `ShapeError::TooManyVertices` if the resulting outline needs more than
+    ///   `MAX_POLYGON_VERTICES` vertices
     ///
     /// # Example
     ///
@@ -1859,56 +1879,216 @@ impl Shape {
     pub fn polyline(
         points: &[(f32, f32)],
         width: f32,
-        _join: JoinStyle,
+        join: JoinStyle,
     ) -> Result<Self, ShapeError> {
         if points.len() < 2 {
             return Err(ShapeError::TooFewVertices {
                 count: points.len(),
             });
         }
-        let outline_vertices = points.len() * 2;
-        if outline_vertices > MAX_POLYGON_VERTICES {
+
+        let n = points.len();
+        let half_width = width * 0.5;
+
+        // Unit direction and left normal (+90° in Y-down) for each segment.
+        let mut dirs: Vec<(f32, f32)> = Vec::with_capacity(n - 1);
+        for i in 0..(n - 1) {
+            let dx = points[i + 1].0 - points[i].0;
+            let dy = points[i + 1].1 - points[i].1;
+            let len = dx.hypot(dy);
+            if len > 1e-6 {
+                dirs.push((dx / len, dy / len));
+            } else {
+                dirs.push(dirs.last().copied().unwrap_or((1.0, 0.0)));
+            }
+        }
+        let normals: Vec<(f32, f32)> = dirs.iter().map(|&(dx, dy)| (-dy, dx)).collect();
+
+        // Build both sides in forward polyline order; side_b is reversed when
+        // assembling the closed polygon outline.
+        let mut side_a: Vec<((f32, f32), f32)> = Vec::with_capacity(n);
+        let mut side_b: Vec<((f32, f32), f32)> = Vec::with_capacity(n);
+
+        // Start cap (flat)
+        let p0 = points[0];
+        let n0 = normals[0];
+        side_a.push(((p0.0 + n0.0 * half_width, p0.1 + n0.1 * half_width), 0.0));
+        side_b.push(((p0.0 - n0.0 * half_width, p0.1 - n0.1 * half_width), 0.0));
+
+        // Interior joins
+        for i in 1..(n - 1) {
+            let p = points[i];
+            let d_in = dirs[i - 1];
+            let d_out = dirs[i];
+            let n_in = normals[i - 1];
+            let n_out = normals[i];
+
+            let cross = d_in.0 * d_out.1 - d_in.1 * d_out.0;
+            let dot = (d_in.0 * d_out.0 + d_in.1 * d_out.1).clamp(-1.0, 1.0);
+
+            // Straight continuation: no corner bend.
+            if cross.abs() < 1e-5 && dot >= 0.0 {
+                side_a.push(((p.0 + n_in.0 * half_width, p.1 + n_in.1 * half_width), 0.0));
+                side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
+                continue;
+            }
+
+            // 180° reversal: cap with flat bevel or exact semicircular round join.
+            let denom = 1.0 + dot;
+            if denom < 1e-6 {
+                match join {
+                    JoinStyle::Round => {
+                        let c_a = (
+                            p.0 + (n_in.0 + d_in.0) * half_width,
+                            p.1 + (n_in.1 + d_in.1) * half_width,
+                        );
+                        let c_b = (
+                            p.0 + (-n_in.0 + d_in.0) * half_width,
+                            p.1 + (-n_in.1 + d_in.1) * half_width,
+                        );
+                        side_a.push((c_a, half_width));
+                        side_a.push((c_b, half_width));
+                        side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
+                    }
+                    JoinStyle::Miter | JoinStyle::Bevel => {
+                        side_a.push(((p.0 + n_in.0 * half_width, p.1 + n_in.1 * half_width), 0.0));
+                        side_a.push((
+                            (p.0 + n_out.0 * half_width, p.1 + n_out.1 * half_width),
+                            0.0,
+                        ));
+                        side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
+                    }
+                }
+                continue;
+            }
+
+            // Exact miter offset vector for the +normal side; negate for -normal.
+            let miter_x = (n_in.0 + n_out.0) / denom;
+            let miter_y = (n_in.1 + n_out.1) / denom;
+            let miter_ratio = miter_x.hypot(miter_y);
+
+            // cross > 0 turns toward +n_in, so -normal (side_b) is the outer corner;
+            // cross < 0 turns toward -n_in, so +normal (side_a) is the outer corner.
+            let outer_is_a = cross < 0.0;
+            let outer_sign = if outer_is_a { 1.0_f32 } else { -1.0_f32 };
+            let inner_sign = -outer_sign;
+
+            // Inner corner: exact intersection, clamped at POLYLINE_MITER_LIMIT on
+            // extreme hairpins so it cannot overshoot opposite edges.
+            let inner_scale = if miter_ratio > POLYLINE_MITER_LIMIT {
+                half_width * (POLYLINE_MITER_LIMIT / miter_ratio)
+            } else {
+                half_width
+            };
+            let inner_pt = (
+                p.0 + inner_sign * miter_x * inner_scale,
+                p.1 + inner_sign * miter_y * inner_scale,
+            );
+
+            // Outer corner vertices (in forward polyline order).
+            let mut outer_pts: [((f32, f32), f32); 2] = [((0.0, 0.0), 0.0); 2];
+            let outer_count = match join {
+                JoinStyle::Miter if miter_ratio <= POLYLINE_MITER_LIMIT => {
+                    outer_pts[0] = (
+                        (
+                            p.0 + outer_sign * miter_x * half_width,
+                            p.1 + outer_sign * miter_y * half_width,
+                        ),
+                        0.0,
+                    );
+                    1
+                }
+                JoinStyle::Miter | JoinStyle::Bevel => {
+                    outer_pts[0] = (
+                        (
+                            p.0 + outer_sign * n_in.0 * half_width,
+                            p.1 + outer_sign * n_in.1 * half_width,
+                        ),
+                        0.0,
+                    );
+                    outer_pts[1] = (
+                        (
+                            p.0 + outer_sign * n_out.0 * half_width,
+                            p.1 + outer_sign * n_out.1 * half_width,
+                        ),
+                        0.0,
+                    );
+                    2
+                }
+                JoinStyle::Round if miter_ratio <= POLYLINE_MITER_LIMIT => {
+                    // At the exact miter vertex, sd_polygon_rounded places the
+                    // circular arc of radius `half_width` centered at `p`.
+                    outer_pts[0] = (
+                        (
+                            p.0 + outer_sign * miter_x * half_width,
+                            p.1 + outer_sign * miter_y * half_width,
+                        ),
+                        half_width,
+                    );
+                    1
+                }
+                JoinStyle::Round => {
+                    // Ultra-acute hairpin past the miter limit: two tangent-capped
+                    // vertices at distance `half_width * tan(turn / 4)` along each
+                    // outer edge meet tangentially on the circle `(p, half_width)`.
+                    let turn = dot.acos();
+                    let t = half_width * (turn * 0.25).tan();
+                    outer_pts[0] = (
+                        (
+                            p.0 + outer_sign * n_in.0 * half_width + d_in.0 * t,
+                            p.1 + outer_sign * n_in.1 * half_width + d_in.1 * t,
+                        ),
+                        half_width,
+                    );
+                    outer_pts[1] = (
+                        (
+                            p.0 + outer_sign * n_out.0 * half_width - d_out.0 * t,
+                            p.1 + outer_sign * n_out.1 * half_width - d_out.1 * t,
+                        ),
+                        half_width,
+                    );
+                    2
+                }
+            };
+
+            if outer_is_a {
+                side_a.extend_from_slice(&outer_pts[..outer_count]);
+                side_b.push((inner_pt, 0.0));
+            } else {
+                side_a.push((inner_pt, 0.0));
+                side_b.extend_from_slice(&outer_pts[..outer_count]);
+            }
+        }
+
+        // End cap (flat)
+        let pn = points[n - 1];
+        let nn = normals[n - 2];
+        side_a.push(((pn.0 + nn.0 * half_width, pn.1 + nn.1 * half_width), 0.0));
+        side_b.push(((pn.0 - nn.0 * half_width, pn.1 - nn.1 * half_width), 0.0));
+
+        let total = side_a.len() + side_b.len();
+        if total > MAX_POLYGON_VERTICES {
             return Err(ShapeError::TooManyVertices {
-                count: outline_vertices,
+                count: total,
                 max: MAX_POLYGON_VERTICES,
             });
         }
 
-        // Generate polygon vertices for the polyline stroke
         let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
-        let half_width = width / 2.0;
-        let n = points.len();
-
-        // First pass: compute vertices on one side
-        for i in 0..n {
-            let prev = if i > 0 { Some(points[i - 1]) } else { None };
-            let curr = points[i];
-            let next = if i < n - 1 { Some(points[i + 1]) } else { None };
-
-            let (perp_x, perp_y) = compute_perpendicular(prev, curr, next);
-            vertices[i] = (curr.0 + perp_x * half_width, curr.1 + perp_y * half_width);
+        let mut radii = [0.0f32; MAX_POLYGON_VERTICES];
+        for (idx, (v, r)) in side_a
+            .into_iter()
+            .chain(side_b.into_iter().rev())
+            .enumerate()
+        {
+            vertices[idx] = v;
+            radii[idx] = r;
         }
 
-        // Second pass: compute vertices on the other side (in reverse)
-        for i in 0..n {
-            let ri = n - 1 - i; // Reverse index
-            let prev = if ri > 0 { Some(points[ri - 1]) } else { None };
-            let curr = points[ri];
-            let next = if ri < n - 1 {
-                Some(points[ri + 1])
-            } else {
-                None
-            };
-
-            let (perp_x, perp_y) = compute_perpendicular(prev, curr, next);
-            vertices[n + i] = (curr.0 - perp_x * half_width, curr.1 - perp_y * half_width);
-        }
-
-        let count = (n * 2) as u8;
         Ok(Self::Polygon(Box::new(PolygonShape {
             vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count,
+            radii,
+            count: total as u8,
         })))
     }
 
@@ -2014,48 +2194,6 @@ impl Shape {
         ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
             && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
     }
-}
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-/// Compute perpendicular direction at a point in a polyline.
-fn compute_perpendicular(
-    prev: Option<(f32, f32)>,
-    curr: (f32, f32),
-    next: Option<(f32, f32)>,
-) -> (f32, f32) {
-    // Compute direction vectors
-    let dir_in = prev.map(|p| (curr.0 - p.0, curr.1 - p.1));
-    let dir_out = next.map(|n| (n.0 - curr.0, n.1 - curr.1));
-
-    // Get direction vector (average if at a corner)
-    let (dx, dy) = match (dir_in, dir_out) {
-        (Some(d1), Some(d2)) => {
-            // Average the directions for miter join
-            let avg_x = d1.0 + d2.0;
-            let avg_y = d1.1 + d2.1;
-            let len = (avg_x * avg_x + avg_y * avg_y).sqrt();
-            if len > 0.0001 {
-                (avg_x / len, avg_y / len)
-            } else {
-                (1.0, 0.0)
-            }
-        }
-        (Some(d), None) | (None, Some(d)) => {
-            let len = (d.0 * d.0 + d.1 * d.1).sqrt();
-            if len > 0.0001 {
-                (d.0 / len, d.1 / len)
-            } else {
-                (1.0, 0.0)
-            }
-        }
-        (None, None) => (1.0, 0.0),
-    };
-
-    // Perpendicular: rotate 90 degrees
-    (-dy, dx)
 }
 
 // ============================================================================
@@ -2392,6 +2530,119 @@ mod tests {
             Shape::polyline(&points(13), 0.05, JoinStyle::Miter),
             Err(ShapeError::TooManyVertices {
                 count: 26,
+                max: MAX_POLYGON_VERTICES
+            })
+        );
+    }
+
+    #[test]
+    fn polyline_miter_join_keeps_exact_stroke_width_at_right_angle() {
+        let Shape::Polygon(poly) =
+            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Miter)
+                .expect("right-angle miter")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        assert_eq!(poly.count, 6);
+        let verts = &poly.vertices[..6];
+        // Inner corner at (0.4, 0.6), outer miter tip at (0.6, 0.4) — both exactly
+        // half_width (0.1) from both segments, with zero corner radii.
+        let approx =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        assert!(approx(verts[1], (0.4, 0.6)), "inner corner {:?}", verts[1]);
+        assert!(approx(verts[4], (0.6, 0.4)), "outer miter {:?}", verts[4]);
+        assert!(poly.radii[..6].iter().all(|&r| r == 0.0));
+    }
+
+    #[test]
+    fn polyline_bevel_join_cuts_outer_corner_with_two_vertices() {
+        let Shape::Polygon(poly) =
+            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Bevel)
+                .expect("right-angle bevel")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        // 3 points * 2 + 1 outer bevel corner = 7 vertices.
+        assert_eq!(poly.count, 7);
+        let verts = &poly.vertices[..7];
+        let approx =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        // Inner corner stays at (0.4, 0.6); outer side (reversed) walks
+        // (0.6, 1.0) -> (0.6, 0.5) -> (0.5, 0.4) -> (0.0, 0.4).
+        assert!(approx(verts[1], (0.4, 0.6)), "inner corner {:?}", verts[1]);
+        assert!(approx(verts[4], (0.6, 0.5)), "bevel out {:?}", verts[4]);
+        assert!(approx(verts[5], (0.5, 0.4)), "bevel in {:?}", verts[5]);
+        assert!(poly.radii[..7].iter().all(|&r| r == 0.0));
+    }
+
+    #[test]
+    fn polyline_round_join_sets_half_width_radius_on_outer_miter_only() {
+        let Shape::Polygon(poly) =
+            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Round)
+                .expect("right-angle round")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        assert_eq!(poly.count, 6);
+        let approx =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        // Outer miter at index 4 gets radius == half_width (0.1), so sd_polygon_rounded
+        // centers its circular arc on (0.5, 0.5). Every other vertex stays sharp.
+        assert!(approx(poly.vertices[4], (0.6, 0.4)));
+        assert!((poly.radii[4] - 0.1).abs() < 1e-5);
+        for (i, &r) in poly.radii[..6].iter().enumerate() {
+            if i != 4 {
+                assert_eq!(r, 0.0, "non-outer vertex {i} must have radius 0");
+            }
+        }
+    }
+
+    #[test]
+    fn polyline_miter_limit_falls_back_to_bevel_on_acute_hairpin() {
+        // Interior angle ~11.4° (miter_ratio ~10.05 > POLYLINE_MITER_LIMIT = 4.0).
+        let hairpin = &[(0.0, 0.4), (0.8, 0.5), (0.0, 0.6)];
+        let Shape::Polygon(miter) =
+            Shape::polyline(hairpin, 0.08, JoinStyle::Miter).expect("hairpin miter")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        let Shape::Polygon(bevel) =
+            Shape::polyline(hairpin, 0.08, JoinStyle::Bevel).expect("hairpin bevel")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        // Past the miter limit, Miter produces the exact same 7-vertex beveled outline.
+        assert_eq!(miter.count, 7);
+        assert_eq!(miter.count, bevel.count);
+        for i in 0..7 {
+            assert!((miter.vertices[i].0 - bevel.vertices[i].0).abs() < 1e-5);
+            assert!((miter.vertices[i].1 - bevel.vertices[i].1).abs() < 1e-5);
+        }
+
+        // Round on the same acute hairpin uses 2 tangent-capped vertices with radius half_width.
+        let Shape::Polygon(round) =
+            Shape::polyline(hairpin, 0.08, JoinStyle::Round).expect("hairpin round")
+        else {
+            panic!("polyline produces a polygon");
+        };
+        assert_eq!(round.count, 7);
+        let rounded_count = round.radii[..7]
+            .iter()
+            .filter(|&&r| (r - 0.04).abs() < 1e-5)
+            .count();
+        assert_eq!(rounded_count, 2);
+    }
+
+    #[test]
+    fn polyline_bevel_respects_max_polygon_vertices() {
+        // 10-point zigzag has 8 bends -> 20 + 8 = 28 > 24 vertices under Bevel.
+        let zigzag: Vec<(f32, f32)> = (0..10)
+            .map(|i| (i as f32 / 9.0, if i % 2 == 0 { 0.2 } else { 0.8 }))
+            .collect();
+        assert_eq!(
+            Shape::polyline(&zigzag, 0.04, JoinStyle::Bevel),
+            Err(ShapeError::TooManyVertices {
+                count: 28,
                 max: MAX_POLYGON_VERTICES
             })
         );

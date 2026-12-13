@@ -775,10 +775,25 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** none. "24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12), callouts
   (7), stars (up to 12-pointed), and most practical UI shapes." (audit L31)
 - **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline` past 12 points
-  (its outline takes two vertices a point); `regular_polygon` (24 sides) and `star` (12 points) clamp
-  silently.
+  (its outline takes two vertices a point, plus one extra vertex per beveled or miter-limited bend);
+  `regular_polygon` (24 sides) and `star` (12 points) clamp silently.
 - **Tested by:** `test_polygon_validation`, `test_regular_polygon_vertices`, `test_star_vertices`,
   `polyline_holds_twelve_points_and_refuses_thirteen`
+
+### `POLYLINE_MITER_LIMIT`
+
+`src/api/shape.rs`
+
+- **Value:** `4.0`
+- **Unit:** ratio (outer miter length ÷ half stroke width)
+- **Bounds:** the sharpest corner angle `Shape::polyline` renders with a single miter vertex before
+  falling back to a two-vertex bevel (`JoinStyle::Miter`) or two-vertex tangent-capped arc
+  (`JoinStyle::Round`)
+- **Derived from:** SVG 1.1, HTML Canvas 2D, and CSS `stroke-miterlimit` standard default `4.0`
+  (bevels bends with interior angle below `2 * asin(1 / 4) ≈ 28.96°`)
+- **Past it:** an outer miter past `4.0 × half_width` falls back to a flat bevel (`Miter`) or a
+  two-vertex tangent-capped circular arc (`Round`), and the inner corner clamps to `4.0 × half_width`
+- **Tested by:** `polyline_miter_limit_falls_back_to_bevel_on_acute_hairpin`
 
 ### `CALLOUT_POSITION_MAX`
 

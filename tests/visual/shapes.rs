@@ -700,6 +700,72 @@ fn check_polylines_are_cut_by_their_bounds(scene: &mut Scene) {
     }
 }
 
+/// Three identical 90° L-corners rendered with `Miter`, `Round`, and `Bevel`
+/// joins: probes along the outer corner's 45° diagonal distinguish all three
+/// styles pixel-by-pixel (Miter > Round > Bevel).
+fn check_polyline_joins_distinguish_miter_round_and_bevel(scene: &mut Scene) {
+    let pts = &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)];
+    let width = 0.2;
+    let color = Color::rgb(52, 132, 224);
+    let specs = [
+        (JoinStyle::Miter, [30.0, 100.0, 150.0, 150.0], "miter"),
+        (JoinStyle::Round, [225.0, 100.0, 150.0, 150.0], "round"),
+        (JoinStyle::Bevel, [420.0, 100.0, 150.0, 150.0], "bevel"),
+    ];
+    let placed: Vec<(Placed, Color, &'static str)> = specs
+        .iter()
+        .map(|&(join, rect, name)| {
+            let shape = Shape::polyline(pts, width, join).expect("valid L polyline");
+            (Placed::new(shape, rect), color, name)
+        })
+        .collect();
+
+    let frame = draw(scene, placed.iter().map(|(s, c, _)| (s, *c)));
+    frame.capture("shapes/polyline_joins");
+
+    let is_filled = |x: u32, y: u32| -> bool {
+        let [r, _, b, _] = frame.at(x, y);
+        u16::from(b) > u16::from(r) + 40
+    };
+
+    // Normalized diagonal offsets from the corner vertex (0.5, 0.5) toward the
+    // outer miter tip (0.6, 0.4) on each 150x150 box:
+    // - (0.58, 0.42): distance 0.113 > half_width (0.10) -> Miter only
+    // - (0.56, 0.44): distance 0.085 < 0.10, > bevel (0.0707) -> Miter + Round
+    // - (0.52, 0.48): distance 0.028 < bevel (0.0707) -> all three
+    let probe = |rect: [f32; 4], nx: f32, ny: f32| -> (u32, u32) {
+        (
+            (rect[0] + nx * rect[2]).round() as u32,
+            (rect[1] + ny * rect[3]).round() as u32,
+        )
+    };
+
+    for &(join, rect, name) in &specs {
+        let (tx, ty) = probe(rect, 0.58, 0.42);
+        let (ax, ay) = probe(rect, 0.56, 0.44);
+        let (bx, by) = probe(rect, 0.52, 0.48);
+
+        assert!(is_filled(bx, by), "{name}: inside bevel must be filled");
+        match join {
+            JoinStyle::Miter => {
+                assert!(is_filled(ax, ay), "miter: arc zone must be filled");
+                assert!(is_filled(tx, ty), "miter: outer tip must be filled");
+            }
+            JoinStyle::Round => {
+                assert!(is_filled(ax, ay), "round: inside radius arc must be filled");
+                assert!(
+                    !is_filled(tx, ty),
+                    "round: outside radius arc must be empty"
+                );
+            }
+            JoinStyle::Bevel => {
+                assert!(!is_filled(ax, ay), "bevel: outside flat cut must be empty");
+                assert!(!is_filled(tx, ty), "bevel: outer tip must be empty");
+            }
+        }
+    }
+}
+
 /// Every shape primitive (ellipses, triangles, regular polygons, stars, lines,
 /// callouts, rounded callouts, chevrons/arrows, polylines, and arcs) matches
 /// its documented geometry and area on one shared 600 × 400 harness.
@@ -716,6 +782,7 @@ fn shape_primitives_match_their_geometry() {
     check_rounded_callouts_share_one_pointer_shape(&mut scene);
     check_chevrons_and_arrows_point_their_way(&mut scene);
     check_polylines_are_cut_by_their_bounds(&mut scene);
+    check_polyline_joins_distinguish_miter_round_and_bevel(&mut scene);
     check_arcs_sweep_clockwise_from_twelve(&mut scene);
 }
 

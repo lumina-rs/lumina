@@ -172,6 +172,7 @@ pub use api::{
     // Quad (direct GPU rendering with fluent API)
     OUTLINE_Z_LIFT,
     Overflow,
+    POLYLINE_MITER_LIMIT,
     PanAxis,
     PanEdge,
     PanGesture,
