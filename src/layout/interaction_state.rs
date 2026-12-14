@@ -754,11 +754,18 @@ impl InteractionContext {
             }
         });
 
-        // Insert new entries, snapping value springs to pre-set targets
+        // Insert new entries, snapping value and selected springs to pre-set
+        // targets so newly mounted controls (initial render, overlays, incoming
+        // screen-transition snapshots) start at rest in their initial state
+        // rather than flashing unselected before springing on.
         for (key, mut anim) in new_entries {
             if let Some(&target) = self.values.get(&key) {
                 anim.value.set_target(target);
                 anim.value.snap_to_target();
+            }
+            if self.selected.contains(&key) {
+                anim.selected.set_target(1.0);
+                anim.selected.snap_to_target();
             }
             self.animations.insert(key, anim);
         }
@@ -1024,6 +1031,37 @@ mod tests {
         assert_eq!(anim.selected.position(), 1.0);
         assert_eq!(anim.value.position(), 0.75);
         assert!(!anim.is_animating());
+    }
+
+    #[test]
+    fn init_animations_snaps_preselected_new_views_without_snapping_existing() {
+        use crate::api::{StyleOverride, Transition, View};
+        use crate::layout::ViewTree;
+
+        let build = || {
+            View::new()
+                .key("sw")
+                .selected_style(StyleOverride::new().opacity(1.0))
+        };
+        let tree = ViewTree::new(build()).expect("tree");
+        let mut ctx = InteractionContext::new();
+        ctx.set_selected("sw", true);
+        ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
+        assert_eq!(
+            ctx.get_animation("sw").expect("anim").selected.position(),
+            1.0,
+            "brand-new pre-selected view must start settled at 1.0"
+        );
+
+        // Toggling an already-initialized view must still animate smoothly.
+        ctx.set_selected("sw", false);
+        ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
+        ctx.update_animations(1.0 / 60.0);
+        let mid = ctx.get_animation("sw").expect("anim").selected.position();
+        assert!(
+            mid > 0.0 && mid < 1.0,
+            "existing view toggling off must spring mid-flight, got {mid}"
+        );
     }
 
     #[test]
