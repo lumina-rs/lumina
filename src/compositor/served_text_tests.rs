@@ -3,7 +3,7 @@
 //! anchor, the layout assistive technology reads — exactly as a fresh render
 //! of the same frame would.
 
-use crate::api::text_content::{CaretInfo, TextEditInfo};
+use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
 use crate::api::{Color, Overflow, View};
 use crate::layout::{InteractionContext, Rect, ViewTree};
 use crate::testing::CompositorTestHarness;
@@ -40,7 +40,11 @@ fn tree() -> ViewTree {
                         corner_radius: 1.0,
                         height_padding: 2.0,
                     }),
-                    selection: None,
+                    selection: Some(SelectionInfo {
+                        anchor: 1,
+                        active: 4,
+                        color: Color::BLUE.with_alpha(0.3),
+                    }),
                 }))
                 .with_style(|s| s.width(150.0).height(25.0)),
         );
@@ -88,12 +92,14 @@ fn draw(
 }
 
 /// What the frame recorded of the field's text: its hit-test origin, its
-/// caret, and its layout for assistive technology.
+/// caret, its selection endpoints, and its layout for assistive technology.
 fn records(
     harness: &CompositorTestHarness,
 ) -> (
     Option<[f32; 2]>,
     Option<Rect>,
+    Option<(Rect, Rect)>,
+    Option<(Rect, Rect)>,
     Option<crate::a11y::text_layout::EditTextLayout>,
 ) {
     let compositor = harness.compositor();
@@ -104,6 +110,8 @@ fn records(
             .get("field-text")
             .map(|cache| cache.text_origin),
         compositor.ime_caret_rect(),
+        compositor.ime_selection_rects(),
+        compositor.text_selection_endpoints("field-text"),
         compositor.edit_text_layouts().get(&id).cloned(),
     )
 }
@@ -118,7 +126,18 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
     let mut served_tree = tree();
     draw(&mut served, &mut served_tree, &empty);
     let at_rest = records(&served);
-    assert!(at_rest.0.is_some() && at_rest.1.is_some() && at_rest.2.is_some());
+    assert!(
+        at_rest.0.is_some()
+            && at_rest.1.is_some()
+            && at_rest.2.is_some()
+            && at_rest.3.is_some()
+            && at_rest.4.is_some()
+    );
+    let (rest_start, rest_end) = at_rest.2.expect("selection endpoints at rest");
+    assert!(
+        rest_start.x < rest_end.x,
+        "start handle must sit left of end handle"
+    );
 
     served_tree.set_scroll_offset_by_key("scroller", 0.0, -20.0);
     let cached = served
@@ -141,10 +160,13 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
     fresh_tree.set_scroll_offset_by_key("scroller", 0.0, -20.0);
     draw(&mut fresh, &mut fresh_tree, &empty);
 
-    let (served_hit, served_caret, served_layout) = records(&served);
-    let (fresh_hit, fresh_caret, fresh_layout) = records(&fresh);
+    let (served_hit, served_caret, served_sel, served_key_sel, served_layout) = records(&served);
+    let (fresh_hit, fresh_caret, fresh_sel, fresh_key_sel, fresh_layout) = records(&fresh);
     assert_eq!(served_hit, fresh_hit, "click-to-position rows");
     assert_eq!(served_caret, fresh_caret, "the IME anchor");
+    assert_eq!(served_sel, fresh_sel, "IME selection endpoints");
+    assert_eq!(served_key_sel, fresh_key_sel, "keyed selection endpoints");
+    assert_eq!(served_sel, served_key_sel);
     assert_eq!(
         served_layout, fresh_layout,
         "the layout a screen reader reads"
@@ -153,5 +175,10 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
         served_hit.map(|origin| origin[1]),
         at_rest.0.map(|origin| origin[1] - 20.0),
         "moved with the scroll"
+    );
+    assert_eq!(
+        served_sel.map(|(s, e)| (s.y, e.y)),
+        Some((rest_start.y - 20.0, rest_end.y - 20.0)),
+        "selection endpoints moved with the scroll"
     );
 }

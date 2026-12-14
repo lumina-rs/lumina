@@ -268,7 +268,7 @@ fn test_quad_material_size_alignment() {
         "QuadMaterial size {size} is not 16-byte aligned"
     );
     // Field-by-field breakdown: QUAD_MATERIAL_WGSL_SIZE.
-    assert_eq!(size, 656, "QuadMaterial size changed unexpectedly");
+    assert_eq!(size, 672, "QuadMaterial size changed unexpectedly");
     // Also verify compile-time constant matches
     assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
 }
@@ -439,8 +439,39 @@ fn test_quad_material_field_offsets() {
     assert_eq!(offset_of!(QuadMaterial, backdrop_rim), 624);
     assert_eq!(offset_of!(QuadMaterial, backdrop_rim_fill_color), 640);
 
-    // Final size check (41 rows × 16 bytes = 656 bytes)
-    assert_eq!(std::mem::size_of::<QuadMaterial>(), 656);
+    // Row 41: magnifier / offset sampling transform (16 bytes)
+    assert_eq!(offset_of!(QuadMaterial, backdrop_sample), 656);
+
+    // Final size check (42 rows × 16 bytes = 672 bytes)
+    assert_eq!(std::mem::size_of::<QuadMaterial>(), 672);
+}
+
+#[test]
+fn material_magnifier_round_trips_through_backdrop_config() {
+    use crate::compositor::BackdropConfig;
+
+    let mat = Material::magnifier(1.75, [12.0, 48.0]).build().unwrap();
+    assert_eq!(mat.backdrop_blur_enabled, 1);
+    assert_eq!(mat.backdrop_blur_radius, 0.0);
+    assert_eq!(mat.backdrop_capture_scale, 1.0);
+    assert_eq!(mat.backdrop_sample, [12.0, 48.0, 1.75, 0.0]);
+
+    let decoded = BackdropConfig::from_material(&mat);
+    assert_eq!(decoded.blur_radius, 0.0);
+    assert_eq!(decoded.capture_scale, 1.0);
+    assert_eq!(decoded.sample_offset, [12.0, 48.0]);
+    assert_eq!(decoded.sample_scale, 1.75);
+    assert!(decoded.is_magnifier());
+    assert!(decoded.has_material_effects());
+    assert!(
+        !decoded.uses_solid_fallback(crate::TransparencyPreference::Reduce),
+        "magnifier must stay live under OS reduced transparency"
+    );
+    assert!(
+        decoded
+            .with_reduced_transparency(None)
+            .uses_solid_fallback(crate::TransparencyPreference::default())
+    );
 }
 
 fn cache_on(

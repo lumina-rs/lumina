@@ -94,6 +94,24 @@ impl View {
         self
     }
 
+    /// Registers a long-press handler for touch input.
+    ///
+    /// Fires when a touch contact stays within touch slop for
+    /// [`LONG_PRESS_DURATION`](crate::layout::LONG_PRESS_DURATION) (500 ms) on
+    /// winit/web/Android or when the evdev recognizer emits
+    /// `TouchGesture::LongPress`. Returning [`EventResult::Consume`] suppresses
+    /// click synthesis on finger release; returning
+    /// [`EventResult::ConsumeAndCapture`] additionally captures subsequent
+    /// touch moves on this view (e.g. for touch caret-loupe dragging).
+    #[inline]
+    pub fn on_long_press<F: Fn(&PointerEvent) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.ensure_handlers().on_long_press = Some(Box::new(handler));
+        self
+    }
+
     /// Registers a pointer down handler.
     ///
     /// Returning anything but `Propagate` makes this view the press's owner, so

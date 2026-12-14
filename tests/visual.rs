@@ -177,6 +177,9 @@ mod clipped_backdrop_nested;
 #[path = "visual/clipped_backdrop_overlay.rs"]
 mod clipped_backdrop_overlay;
 
+#[path = "visual/magnifier.rs"]
+mod magnifier;
+
 #[path = "visual/clipped_backdrop_cascade_groups.rs"]
 mod clipped_backdrop_cascade_groups;
 

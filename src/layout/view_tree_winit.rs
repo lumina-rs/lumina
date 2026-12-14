@@ -3,6 +3,10 @@
 //! This module contains methods for handling winit window events,
 //! extracted from view_tree.rs for maintainability.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use web_time::Instant;
 
 use crate::api::PlatformOutput;
@@ -48,6 +52,14 @@ const IME_SURROUNDING_RADIUS: usize = 512;
 /// touch slop (8dp); iOS uses a similar ~10pt allowance.
 pub(super) const TOUCH_SLOP: f32 = 8.0;
 
+/// Hold duration before a stationary touch within [`TOUCH_SLOP`] fires
+/// [`View::on_long_press`](crate::api::View::on_long_press). Matches the
+/// evdev touch recognizer's default (`500 ms`) and Android/iOS conventions.
+pub const LONG_PRESS_DURATION: Duration = Duration::from_millis(500);
+
+/// Internal `InteractionContext` timer key for the active touch long-press.
+const TOUCH_LONG_PRESS_TIMER_KEY: &str = "__lumina_touch_long_press";
+
 /// Which axis a drag from the touch-down point is travelling along, used to
 /// tell a pan recognizer and a scroller apart when both want the sequence.
 /// Ties go to the cross axis of nothing in particular — a perfectly diagonal
@@ -76,6 +88,10 @@ pub(super) struct TouchSequence {
     last: (f32, f32),
     /// What the sequence has resolved into.
     mode: TouchMode,
+    /// Flipped to `true` when the `InteractionContext` long-press timer matures.
+    long_press_due: Rc<Cell<bool>>,
+    /// Guard ensuring long press fires at most once per touch sequence.
+    long_press_fired: bool,
 }
 
 /// How a touch sequence is currently interpreted.
@@ -323,9 +339,10 @@ impl ViewTree {
         PlatformOutput {
             cursor: Some(cursor),
             ime_allowed: ime.is_some(),
-            // Caret geometry comes from text shaping in the compositor's
-            // render path; the Renderer joins it in (`attach_ime_caret`).
+            // Caret and selection geometry come from text shaping in the
+            // compositor's render path; the Renderer joins them in.
             ime_cursor_rect: None,
+            ime_selection_rects: None,
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),
             ime_summon: ime.is_some() && state.take_ime_summon(),
             ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
@@ -672,6 +689,58 @@ impl ViewTree {
         crate::api::batch(|| self.handle_touch_batched(state, id, phase, x, y));
     }
 
+    /// Dispatches a pending touch long-press if its [`LONG_PRESS_DURATION`]
+    /// timer matured while the finger remained within touch slop.
+    ///
+    /// Called automatically by [`Renderer::layout_view_tree`](crate::Renderer::layout_view_tree)
+    /// and on touch moves within slop; standalone `ViewTree` callers that drive
+    /// [`InteractionContext::tick_timers`](super::InteractionContext::tick_timers)
+    /// can call this directly after ticking timers. Returns `true` if a view
+    /// consumed the long-press gesture.
+    pub fn poll_touch_long_press(&mut self, state: &mut super::InteractionContext) -> bool {
+        let pos = match self.active_touch.as_ref() {
+            Some(seq)
+                if seq.mode == TouchMode::Tap
+                    && !seq.long_press_fired
+                    && seq.long_press_due.replace(false) =>
+            {
+                seq.last
+            }
+            _ => return false,
+        };
+        self.fire_touch_long_press(state, pos.0, pos.1)
+    }
+
+    /// Delivers a touch long-press at logical `(x, y)` (from either the
+    /// winit/web long-press timer or evdev's `TouchGesture::LongPress`).
+    pub(super) fn fire_touch_long_press(
+        &mut self,
+        state: &mut super::InteractionContext,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        state.timer_handle().cancel(TOUCH_LONG_PRESS_TIMER_KEY);
+        if let Some(seq) = self.active_touch.as_mut() {
+            if seq.long_press_fired {
+                return false;
+            }
+            seq.long_press_fired = true;
+            seq.long_press_due.set(false);
+        }
+        let event = self.touch_pointer_event(x, y);
+        let result = crate::api::batch(|| self.dispatch_long_press(state, event));
+        if let Some(outcome) = result {
+            if outcome == crate::api::events::EventResult::ConsumeAndCapture
+                && let Some(seq) = self.active_touch.as_mut()
+            {
+                seq.mode = TouchMode::Owned;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     fn handle_touch_batched(
         &mut self,
         state: &mut super::InteractionContext,
@@ -689,11 +758,20 @@ impl ViewTree {
                 if self.active_touch.is_some() {
                     return;
                 }
+                let long_press_due = Rc::new(Cell::new(false));
+                let due_flag = Rc::clone(&long_press_due);
+                state.timer_handle().schedule(
+                    TOUCH_LONG_PRESS_TIMER_KEY,
+                    LONG_PRESS_DURATION,
+                    move || due_flag.set(true),
+                );
                 self.active_touch = Some(TouchSequence {
                     id,
                     start: (x, y),
                     last: (x, y),
                     mode: TouchMode::Tap,
+                    long_press_due,
+                    long_press_fired: false,
                 });
                 self.cursor_position = (x, y);
                 self.buttons_down |= 1;
@@ -725,9 +803,22 @@ impl ViewTree {
 
                 let mode = match mode {
                     TouchMode::Tap if past_slop => {
+                        state.timer_handle().cancel(TOUCH_LONG_PRESS_TIMER_KEY);
+                        if let Some(seq) = self.active_touch.as_ref() {
+                            seq.long_press_due.set(false);
+                        }
                         self.resolve_touch_drag(state, start, x, y, dx, dy)
                     }
-                    TouchMode::Tap | TouchMode::Owned => {
+                    TouchMode::Tap => {
+                        let event = self.touch_pointer_event(x, y);
+                        self.handle_pointer_event(state, event, PointerEventKind::Move);
+                        if let Some(seq) = self.active_touch.as_mut() {
+                            seq.last = (x, y);
+                        }
+                        self.poll_touch_long_press(state);
+                        self.active_touch.as_ref().map_or(mode, |s| s.mode)
+                    }
+                    TouchMode::Owned => {
                         let event = self.touch_pointer_event(x, y);
                         self.handle_pointer_event(state, event, PointerEventKind::Move);
                         mode
@@ -745,6 +836,7 @@ impl ViewTree {
                 let Some(seq) = self.active_touch.take_if(|s| s.id == id) else {
                     return;
                 };
+                state.timer_handle().cancel(TOUCH_LONG_PRESS_TIMER_KEY);
                 let mode = seq.mode;
                 self.cursor_position = (x, y);
                 self.buttons_down &= !1;
@@ -769,6 +861,7 @@ impl ViewTree {
                 let Some(seq) = self.active_touch.take_if(|s| s.id == id) else {
                     return;
                 };
+                state.timer_handle().cancel(TOUCH_LONG_PRESS_TIMER_KEY);
                 let mode = seq.mode;
                 self.buttons_down &= !1;
                 match mode {
@@ -2092,5 +2185,135 @@ mod sheet_scroll_coordination_tests {
         tree.handle_touch(&mut ctx, 2, TouchPhase::Moved, 200.0, 52.0);
         tree.handle_touch(&mut ctx, 2, TouchPhase::Moved, 200.0, 70.0);
         assert!(began(&pan), "the sheet must still respond afterwards");
+    }
+
+    #[test]
+    fn touch_long_press_fires_after_duration_and_suppresses_click() {
+        let long_pressed = Rc::new(Cell::new(0u32));
+        let clicked = Rc::new(Cell::new(0u32));
+        let lp_pos = Rc::new(Cell::new((0.0f32, 0.0f32)));
+
+        let lp_clone = Rc::clone(&long_pressed);
+        let lp_pos_clone = Rc::clone(&lp_pos);
+        let clk_clone = Rc::clone(&clicked);
+
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(100.0))
+            .on_click(move || clk_clone.set(clk_clone.get() + 1))
+            .on_long_press(move |e| {
+                lp_clone.set(lp_clone.get() + 1);
+                lp_pos_clone.set((e.x, e.y));
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 40.0);
+        // Before 500 ms: timer is pending, long press has not fired.
+        ctx.tick_timers(0.3);
+        assert!(!tree.poll_touch_long_press(&mut ctx));
+        assert_eq!(long_pressed.get(), 0);
+
+        // At 500 ms: long press fires once at the contact position.
+        ctx.tick_timers(0.25);
+        assert!(tree.poll_touch_long_press(&mut ctx));
+        assert_eq!(long_pressed.get(), 1);
+        assert_eq!(lp_pos.get(), (50.0, 40.0));
+
+        // Polling again does not double-fire.
+        assert!(!tree.poll_touch_long_press(&mut ctx));
+        assert_eq!(long_pressed.get(), 1);
+
+        // Releasing after a consumed long press must not synthesize on_click.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 40.0);
+        assert_eq!(clicked.get(), 0);
+    }
+
+    #[test]
+    fn touch_moving_past_slop_cancels_long_press() {
+        let long_pressed = Rc::new(Cell::new(0u32));
+        let lp_clone = Rc::clone(&long_pressed);
+
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(100.0))
+            .on_long_press(move |_| {
+                lp_clone.set(lp_clone.get() + 1);
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 40.0);
+        // Move past TOUCH_SLOP (8 px) before 500 ms.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 70.0, 40.0);
+        ctx.tick_timers(1.0);
+        assert!(!tree.poll_touch_long_press(&mut ctx));
+        assert_eq!(long_pressed.get(), 0);
+    }
+
+    #[test]
+    fn touch_release_before_duration_cancels_long_press_and_clicks() {
+        let long_pressed = Rc::new(Cell::new(0u32));
+        let clicked = Rc::new(Cell::new(0u32));
+        let lp_clone = Rc::clone(&long_pressed);
+        let clk_clone = Rc::clone(&clicked);
+
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(100.0))
+            .on_click(move || clk_clone.set(clk_clone.get() + 1))
+            .on_long_press(move |_| {
+                lp_clone.set(lp_clone.get() + 1);
+                EventResult::Consume
+            });
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 40.0);
+        ctx.tick_timers(0.1);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 40.0);
+        ctx.tick_timers(1.0);
+        assert!(!tree.poll_touch_long_press(&mut ctx));
+        assert_eq!(long_pressed.get(), 0);
+        assert_eq!(clicked.get(), 1);
+    }
+
+    #[test]
+    fn touch_long_press_consume_and_capture_owns_subsequent_drags() {
+        let moves = Rc::new(Cell::new(0u32));
+        let scrolled = Rc::new(Cell::new(0u32));
+        let moves_clone = Rc::clone(&moves);
+        let scrolled_clone = Rc::clone(&scrolled);
+
+        let child = View::new()
+            .with_style(|s| s.width(200.0).height(100.0))
+            .on_long_press(|_| EventResult::ConsumeAndCapture)
+            .on_pointer_move(move |_| {
+                moves_clone.set(moves_clone.get() + 1);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(100.0))
+            .on_scroll(move |_| {
+                scrolled_clone.set(scrolled_clone.get() + 1);
+                EventResult::Consume
+            })
+            .child(child);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 40.0);
+        ctx.tick_timers(0.6);
+        assert!(tree.poll_touch_long_press(&mut ctx));
+        moves.set(0);
+
+        // Dragging past slop after ConsumeAndCapture must stay on the capturing
+        // view instead of being stolen by the scroll ancestor.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 80.0);
+        assert_eq!(scrolled.get(), 0);
+        assert_eq!(moves.get(), 1);
     }
 }

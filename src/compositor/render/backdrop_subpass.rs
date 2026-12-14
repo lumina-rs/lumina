@@ -953,6 +953,11 @@ pub(crate) fn blur_region(
         );
     }
 
+    if p.progressive.is_none() && p.sigma_slot <= 0.0 {
+        // Pass 1 copied directly into blur_a; skip all blur passes.
+        return Ok(true);
+    }
+
     match crate::backend::pipelines::plan(p.preference, p.sigma_slot) {
         crate::backend::pipelines::BlurPlan::Gaussian { sigma } => {
             if let Some(ref blur) = resources.blur_pipeline {

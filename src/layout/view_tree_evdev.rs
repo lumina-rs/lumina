@@ -110,6 +110,16 @@ impl ViewTree {
                 self.response(state, consumed)
             }
 
+            InputEvent::TouchGesture(crate::platform::input::TouchGesture::LongPress {
+                x,
+                y,
+                ..
+            }) => {
+                let (x, y) = (self.logical(x), self.logical(y));
+                let consumed = self.fire_touch_long_press(state, x, y);
+                self.response(state, consumed)
+            }
+
             InputEvent::TouchGesture(_)
             | InputEvent::DeviceAdded { .. }
             | InputEvent::DeviceRemoved { .. } => EventResponse::default(),

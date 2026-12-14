@@ -519,6 +519,20 @@ pub struct BackdropConfig {
     /// Brightness offset inside the rim band, in place of
     /// [`brightness`](Self::brightness).
     pub rim_brightness: f32,
+
+    // === Magnifier / Offset Sampling ===
+    /// Scene-space displacement `[dx, dy]` in logical pixels of the sampled
+    /// backdrop region relative to this element's own bounds.
+    ///
+    /// Positive `dy` samples *below* the element (e.g. a touch selection loupe
+    /// floating above a finger). Default: `[0.0, 0.0]`.
+    pub sample_offset: [f32; 2],
+    /// Uniform zoom factor applied to the sampled backdrop (`>= 1.0`).
+    ///
+    /// Values above `1.0` sample a `1 / sample_scale` sub-box centered at the
+    /// element's (possibly offset) center and magnify it uniformly across the
+    /// element without fisheye distortion. Default: `1.0`.
+    pub sample_scale: f32,
 }
 
 impl Default for BackdropConfig {
@@ -551,6 +565,8 @@ impl Default for BackdropConfig {
             rim_width: 0.0,
             rim_fill_color: Color::TRANSPARENT,
             rim_brightness: 0.0,
+            sample_offset: [0.0, 0.0],
+            sample_scale: 1.0,
         }
     }
 }
@@ -1041,14 +1057,56 @@ impl BackdropConfig {
     /// or the user prefers reduced transparency. Every backdrop path decides
     /// by this.
     #[inline]
+    /// Uniform-zoom backdrop magnifier sampling the scene at `offset` (logical
+    /// px from this element's center) and zooming by `scale` (`>= 1.0`), with
+    /// blur disabled and full physical-resolution capture (`capture_scale = 1.0`).
+    pub fn magnifier(scale: f32, offset: [f32; 2]) -> Self {
+        Self {
+            blur_radius: 0.0,
+            capture_scale: 1.0,
+            sample_offset: offset,
+            sample_scale: scale.max(1.0),
+            ..Self::default()
+        }
+    }
+
+    /// Shifts the sampled backdrop region by `offset` (`[dx, dy]` logical px).
+    pub fn sample_offset(mut self, offset: [f32; 2]) -> Self {
+        self.sample_offset = offset;
+        self
+    }
+
+    /// Sets the uniform magnification factor (`>= 1.0`) for backdrop sampling.
+    pub fn sample_scale(mut self, scale: f32) -> Self {
+        self.sample_scale = scale.max(1.0);
+        self
+    }
+
+    /// Returns whether this backdrop acts as an offset or zoomed magnifier.
+    #[inline]
+    pub fn is_magnifier(&self) -> bool {
+        self.sample_scale > 1.001
+            || self.sample_offset[0].abs() > 0.001
+            || self.sample_offset[1].abs() > 0.001
+    }
+
+    /// Returns true if this region should render a solid fallback instead of
+    /// sampling/blurring the backdrop.
+    ///
+    /// Magnifier regions stay live under OS reduced-transparency (they are
+    /// functional accessibility loupes, not decorative glass) unless
+    /// `reduced_transparency` is set explicitly on the config.
+    #[inline]
     pub fn uses_solid_fallback(&self, preference: crate::TransparencyPreference) -> bool {
-        self.reduced_transparency || preference.prefers_reduced()
+        self.reduced_transparency || (preference.prefers_reduced() && !self.is_magnifier())
     }
 
     /// Returns whether this configuration requires the material composite pipeline.
     ///
     /// Material effects are non-default vibrancy, brightness, noise, displacement,
-    /// a glass fill, or a tint. When false the blur composites through a plain blit.
+    /// a glass fill, a tint, a rim, or magnifier sampling (so non-rectangular
+    /// shapes such as `Shape::Ellipse` clip through the SDF material shader).
+    /// When false the blur composites through a plain blit.
     #[inline]
     pub fn has_material_effects(&self) -> bool {
         (self.vibrancy - 1.0).abs() > 0.001
@@ -1058,6 +1116,7 @@ impl BackdropConfig {
             || self.glass_fill_color.a > 0.001
             || self.tint.a > 0.001
             || self.rim_width > 0.001
+            || self.is_magnifier()
     }
 
     /// Returns the pipelines required to render this backdrop configuration.
@@ -1282,6 +1341,12 @@ impl BackdropConfig {
                 material.backdrop_rim_fill_color[2],
                 material.backdrop_rim_fill_color[3],
             ),
+            sample_offset: [material.backdrop_sample[0], material.backdrop_sample[1]],
+            sample_scale: if material.backdrop_sample[2] > 0.0 {
+                material.backdrop_sample[2].max(1.0)
+            } else {
+                1.0
+            },
             solid_fallback_color: (material.backdrop_flags & backdrop_flags::SOLID_FALLBACK_SET
                 != 0)
                 .then(|| {

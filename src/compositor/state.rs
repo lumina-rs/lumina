@@ -1070,6 +1070,9 @@ pub(crate) struct EditTextRecord {
     pub hit: TextHitCache,
     /// The caret's rect, when the text shows one.
     pub caret: Option<crate::layout::Rect>,
+    /// Logical window-space edge rects `(start, end)` for a non-empty text
+    /// selection, in logical text order (`anchor.min(active)` .. `anchor.max(active)`).
+    pub selection_endpoints: Option<(crate::layout::Rect, crate::layout::Rect)>,
     /// The text's layout, filed under the published identity of the view
     /// holding it.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -1090,6 +1093,12 @@ impl EditTextRecord {
             caret.x += dx;
             caret.y += dy;
         }
+        if let Some((start, end)) = &mut moved.selection_endpoints {
+            start.x += dx;
+            start.y += dy;
+            end.x += dx;
+            end.y += dy;
+        }
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some((_, layout)) = &mut moved.layout {
             layout.translate(dx, dy);
@@ -1103,6 +1112,12 @@ impl EditTextRecord {
     /// transition can draw one key twice, and the tree's own walk comes
     /// first).
     pub fn file(self, state: &mut CompositorState) {
+        if let Some(endpoints) = self.selection_endpoints {
+            state
+                .text_selection_endpoints
+                .insert(self.hit_key.clone(), endpoints);
+            state.ime_selection_rects = Some(endpoints);
+        }
         state.text_hit_caches.insert(self.hit_key, self.hit);
         if let Some(caret) = self.caret {
             state.ime_caret_rect = Some(caret);
@@ -1529,6 +1544,18 @@ pub struct CompositorState {
     #[cfg(feature = "text")]
     pub ime_caret_rect: Option<crate::layout::Rect>,
 
+    /// Start and end edge rectangles of the active text selection rendered
+    /// this frame, in logical window coordinates. Filed and cleared alongside
+    /// [`ime_caret_rect`](Self::ime_caret_rect).
+    #[cfg(feature = "text")]
+    pub ime_selection_rects: Option<(crate::layout::Rect, crate::layout::Rect)>,
+
+    /// Per-key logical window-space selection endpoint rects `(start, end)`
+    /// for every keyed text item with a non-empty selection rendered this frame.
+    #[cfg(feature = "text")]
+    pub text_selection_endpoints:
+        std::collections::HashMap<String, (crate::layout::Rect, crate::layout::Rect)>,
+
     /// Cache for text instance generation results (Phase 5 optimization).
     /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
     /// skipping `prepare_buffer()` on cache hits.
@@ -1666,6 +1693,10 @@ impl CompositorState {
             edit_text_layouts: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
             ime_caret_rect: None,
+            #[cfg(feature = "text")]
+            ime_selection_rects: None,
+            #[cfg(feature = "text")]
+            text_selection_endpoints: std::collections::HashMap::new(),
             #[cfg(feature = "text")]
             text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,

@@ -635,13 +635,30 @@ impl ExpandedRect {
     /// The rect a backdrop region's capture covers: its blur's padding, plus
     /// as far as its displacement can pull the scene in from beyond it. A
     /// sample past the capture would read the blur slot outside it.
+    ///
+    /// When `config.sample_offset` or `config.sample_scale > 1.0` are set
+    /// (magnifier loupes), the sampled box is shifted by `sample_offset` and
+    /// shrunk about its center by `1 / sample_scale`, so `composite_uv_rect`
+    /// maps the element's `[0, 1]` local UVs directly onto the offset, zoomed
+    /// scene sub-region.
     pub fn for_backdrop(
         rect: [f32; 4],
         config: &crate::compositor::BackdropConfig,
         viewport_size: (f32, f32),
     ) -> Self {
         let pull = config.displacement_padding(rect[2], rect[3]).unwrap_or(0.0);
-        Self::new_with_extra_padding(rect, config.blur_radius, pull, viewport_size)
+        let scale = config.sample_scale.max(1.0);
+        let [ox, oy] = config.sample_offset;
+        let sampled_rect = if scale > 1.0 || ox != 0.0 || oy != 0.0 {
+            let sw = rect[2] / scale;
+            let sh = rect[3] / scale;
+            let cx = rect[0] + rect[2] * 0.5 + ox;
+            let cy = rect[1] + rect[3] * 0.5 + oy;
+            [cx - sw * 0.5, cy - sh * 0.5, sw, sh]
+        } else {
+            rect
+        };
+        Self::new_with_extra_padding(sampled_rect, config.blur_radius, pull, viewport_size)
     }
 
     /// Creates an expanded rect with blur padding plus additional extra padding.
@@ -664,10 +681,10 @@ impl ExpandedRect {
         let (vw, vh) = viewport_size;
 
         // Expand rect, clamping to viewport bounds
-        let expanded_x = (rect[0] - padding).max(0.0);
-        let expanded_y = (rect[1] - padding).max(0.0);
-        let expanded_right = (rect[0] + rect[2] + padding).min(vw);
-        let expanded_bottom = (rect[1] + rect[3] + padding).min(vh);
+        let expanded_x = (rect[0] - padding).clamp(0.0, vw);
+        let expanded_y = (rect[1] - padding).clamp(0.0, vh);
+        let expanded_right = (rect[0] + rect[2] + padding).clamp(expanded_x, vw);
+        let expanded_bottom = (rect[1] + rect[3] + padding).clamp(expanded_y, vh);
 
         Self {
             original: rect,
@@ -693,7 +710,7 @@ impl ExpandedRect {
         let [ex, ey, _, _] = self.expanded;
         let right = self.original[0] + self.original[2] + self.padding;
         let bottom = self.original[1] + self.original[3] + self.padding;
-        [ex, ey, right - ex, bottom - ey]
+        [ex, ey, (right - ex).max(0.0), (bottom - ey).max(0.0)]
     }
 
     /// The scene UV rect the blit samples for [`copy_rect`](Self::copy_rect);
@@ -1242,5 +1259,34 @@ mod tests {
 
         // Beyond 16 still returns 16 (capped at MAX_REGIONS_LIMIT)
         assert_eq!(round_capacity_to_bucket(20), 16);
+    }
+
+    #[test]
+    fn expanded_rect_for_magnifier_shifts_and_shrinks_sampled_region() {
+        let cfg = crate::compositor::BackdropConfig::magnifier(2.0, [0.0, 60.0]);
+        // Loupe at [100, 40, 100, 48], center = (150, 64).
+        // Sampled center = (150, 124), sampled size = (50, 24) -> [125, 112, 50, 24].
+        let exp = ExpandedRect::for_backdrop([100.0, 40.0, 100.0, 48.0], &cfg, (400.0, 300.0));
+        assert_eq!(exp.original, [125.0, 112.0, 50.0, 24.0]);
+        // blur_radius == 0 -> padding == 2.0
+        assert_eq!(exp.expanded, [123.0, 110.0, 54.0, 28.0]);
+
+        let placed = exp.place(1.0, (256, 256));
+        let uv = placed.composite_uv_rect();
+        assert!((uv[0] - 2.0 / 256.0).abs() < 1e-6);
+        assert!((uv[1] - 2.0 / 256.0).abs() < 1e-6);
+        assert!((uv[2] - 50.0 / 256.0).abs() < 1e-6);
+        assert!((uv[3] - 24.0 / 256.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn expanded_rect_clamps_offscreen_offset_without_negative_dimensions() {
+        let cfg = crate::compositor::BackdropConfig::magnifier(1.5, [-500.0, -500.0]);
+        let exp = ExpandedRect::for_backdrop([10.0, 10.0, 60.0, 40.0], &cfg, (400.0, 300.0));
+        assert!(exp.expanded[2] >= 0.0);
+        assert!(exp.expanded[3] >= 0.0);
+        let copy = exp.copy_rect();
+        assert!(copy[2] >= 0.0);
+        assert!(copy[3] >= 0.0);
     }
 }

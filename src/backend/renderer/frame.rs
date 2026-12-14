@@ -752,16 +752,20 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         // The caret rect recorded by this frame's edit-decoration pass is the
         // freshest anchor available — publish it while IME input is active.
-        let ime_cursor_rect = if ime_allowed {
-            self.renderer.compositor.ime_caret_rect()
+        let (ime_cursor_rect, ime_selection_rects) = if ime_allowed {
+            (
+                self.renderer.compositor.ime_caret_rect(),
+                self.renderer.compositor.ime_selection_rects(),
+            )
         } else {
-            None
+            (None, None)
         };
 
         Ok(crate::api::PlatformOutput {
             cursor: platform_cursor,
             ime_allowed,
             ime_cursor_rect,
+            ime_selection_rects,
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),
             // A summon rides the output of the press that asked for it.
             ime_summon: false,

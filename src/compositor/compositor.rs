@@ -1840,6 +1840,38 @@ impl Compositor {
         }
     }
 
+    /// Returns the logical window-space `(start, end)` edge rectangles of the
+    /// active text selection rendered this frame, or `None` when nothing has a
+    /// non-empty selection (or the `text` feature is off).
+    pub fn ime_selection_rects(&self) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        #[cfg(feature = "text")]
+        {
+            self.state.ime_selection_rects
+        }
+        #[cfg(not(feature = "text"))]
+        {
+            None
+        }
+    }
+
+    /// Returns the logical window-space `(start, end)` selection edge
+    /// rectangles for the keyed text view rendered this frame, or `None` when
+    /// `key` has no non-empty selection (or the `text` feature is off).
+    pub fn text_selection_endpoints(
+        &self,
+        key: &str,
+    ) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        #[cfg(feature = "text")]
+        {
+            self.state.text_selection_endpoints.get(key).copied()
+        }
+        #[cfg(not(feature = "text"))]
+        {
+            let _ = key;
+            None
+        }
+    }
+
     /// Converts physical coordinates to logical coordinates.
     ///
     /// Use this for mouse/touch events, which are typically reported in

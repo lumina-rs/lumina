@@ -677,6 +677,8 @@ pub enum PointerEventKind {
     DoubleClick,
     /// Right-click / context menu.
     ContextMenu,
+    /// Touch press held within slop past [`LONG_PRESS_DURATION`](crate::layout::LONG_PRESS_DURATION).
+    LongPress,
     /// Pointer entered view bounds.
     Enter,
     /// Pointer left view bounds.
@@ -1079,6 +1081,7 @@ mod tests {
             PointerEventKind::Click,
             PointerEventKind::DoubleClick,
             PointerEventKind::ContextMenu,
+            PointerEventKind::LongPress,
             PointerEventKind::Enter,
             PointerEventKind::Leave,
         ];

@@ -392,6 +392,13 @@ pub struct QuadMaterial {
     pub backdrop_rim: [f32; 4],
     /// `BackdropConfig::rim_fill_color` [r, g, b, a].
     pub backdrop_rim_fill_color: [f32; 4],
+    /// Backdrop sampling transform for offset/zoom magnifiers:
+    /// `[offset_x, offset_y, sample_scale, _pad]`.
+    /// `offset_x`/`offset_y` shift the sampled region in logical pixels;
+    /// `sample_scale` (`0.0` sentinel → `1.0`) zooms uniformly about the
+    /// sampled center. Carried for `BackdropConfig::from_material`; the
+    /// shader never reads it directly.
+    pub backdrop_sample: [f32; 4],
 }
 
 /// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
@@ -457,8 +464,9 @@ impl Default for QuadMaterial {
 /// + 16 (solid fallback color) + 16 (adaptive vibrancy scalars)
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
 /// + 16 (edge-band displacement) + 32 (colour-stage rim)
-/// + 64 (per-edge border widths + 4 edge colours) = 656
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 656;
+/// + 64 (per-edge border widths + 4 edge colours)
+/// + 16 (backdrop_sample: offset + uniform zoom) = 672
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 672;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -703,6 +711,7 @@ impl QuadMaterial {
         backdrop_ramp: [0.0; 4],
         backdrop_rim: [0.0; 4],
         backdrop_rim_fill_color: [0.0; 4],
+        backdrop_sample: [0.0; 4],
     };
 
     /// Returns true if any edge has a non-zero border width.
@@ -864,6 +873,9 @@ impl QuadMaterial {
             c.to_bits().hash(&mut hasher);
         }
         for v in &self.backdrop_ramp {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in &self.backdrop_sample {
             v.to_bits().hash(&mut hasher);
         }
         self.adaptive_sample_radius.to_bits().hash(&mut hasher);

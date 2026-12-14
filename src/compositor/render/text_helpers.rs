@@ -1084,10 +1084,12 @@ pub(crate) fn generate_text_decoration_quads(
     if record_edit_state {
         // The records of the edited text a frame shows start empty each frame.
         state.text_hit_caches.clear();
+        state.text_selection_endpoints.clear();
         state.edit_text_in_containers.clear();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         state.edit_text_layouts.clear();
         state.ime_caret_rect = None;
+        state.ime_selection_rects = None;
     }
 
     let mut out = TextDecorationQuads::default();
@@ -1274,6 +1276,20 @@ pub(crate) fn generate_text_decoration_quads(
                 .map(|position| (caret, position))
         });
 
+        let selection_endpoints = edit_info.selection.as_ref().and_then(|sel| {
+            let start = sel.anchor.min(sel.active);
+            let end = sel.anchor.max(sel.active);
+            if start == end {
+                return None;
+            }
+            let (sx, sy, sh) = text_renderer.get_cursor_pos(&buffer, start)?;
+            let (ex, ey, eh) = text_renderer.get_cursor_pos(&buffer, end)?;
+            Some((
+                crate::layout::Rect::new(text.position[0] + sx, text.position[1] + sy, 0.0, sh),
+                crate::layout::Rect::new(text.position[0] + ex, text.position[1] + ey, 0.0, eh),
+            ))
+        });
+
         if record_edit_state {
             // Use the view's own key if set (widgets assign a stable key for hit-test
             // lookups), otherwise fall back to scroll container key or position-based.
@@ -1301,6 +1317,7 @@ pub(crate) fn generate_text_decoration_quads(
                         ch,
                     )
                 }),
+                selection_endpoints,
                 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
                 layout: text.edit_text_id.map(|id| {
                     let selection = match (&edit_info.selection, &edit_info.caret) {

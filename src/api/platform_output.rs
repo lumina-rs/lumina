@@ -75,6 +75,15 @@ pub struct PlatformOutput {
     /// Embedders composing these layers manually do the same join.
     pub ime_cursor_rect: Option<crate::layout::Rect>,
 
+    /// Start and end edge rectangles of the active text selection, in logical
+    /// window coordinates (`(start_rect, end_rect)` in logical text order).
+    ///
+    /// Anchors touch selection handles and floating edit menus beside the
+    /// rendered selection; `None` when the focused field has no non-empty
+    /// selection. Populated by [`Renderer`](crate::backend::Renderer) from
+    /// [`Compositor::ime_selection_rects`](crate::compositor::Compositor::ime_selection_rects).
+    pub ime_selection_rects: Option<(crate::layout::Rect, crate::layout::Rect)>,
+
     /// Content type declared by the focused editable view
     /// ([`View::ime_content`](crate::api::View::ime_content)).
     ///

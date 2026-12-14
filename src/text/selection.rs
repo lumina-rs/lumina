@@ -84,36 +84,10 @@ pub fn grapheme_at(text: &str, index: usize) -> (usize, usize) {
 
 /// Finds the word boundaries around the given byte index.
 ///
-/// Words are defined by Unicode word boundaries. Punctuation is typically
-/// treated as its own "word".
+/// Delegates to [`crate::api::word_boundary_at`] so all word selection paths
+/// follow the same Unicode UAX #29 boundaries.
 pub fn find_word_boundaries(text: &str, index: usize) -> (usize, usize) {
-    // Get word boundaries
-    let mut word_start = 0;
-    let mut word_end = text.len();
-
-    // Find word containing index
-    let mut current = 0;
-    for word in text.split_word_bounds() {
-        let word_len = word.len();
-        let next = current + word_len;
-
-        if index >= current && index < next {
-            // Found the word containing the index
-            word_start = current;
-            word_end = next;
-
-            // Skip leading/trailing whitespace - expand to actual word content
-            let trimmed = word.trim();
-            if trimmed.is_empty() {
-                // Index is in whitespace, just return that whitespace
-                return (word_start, word_end);
-            }
-            break;
-        }
-        current = next;
-    }
-
-    (word_start, word_end)
+    crate::api::word_boundary_at(text, index)
 }
 
 /// Finds the line boundaries around the given byte index.

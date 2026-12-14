@@ -68,7 +68,10 @@ struct FocusWalk<'a> {
 /// to its parent.
 fn claims_press(view: &View) -> bool {
     let handles_clicks = view.handlers.as_ref().is_some_and(|h| {
-        h.on_click.is_some() || h.on_double_click.is_some() || h.on_context_menu.is_some()
+        h.on_click.is_some()
+            || h.on_double_click.is_some()
+            || h.on_context_menu.is_some()
+            || h.on_long_press.is_some()
     });
     handles_clicks
         || view
@@ -1146,6 +1149,52 @@ impl ViewTree {
         }
 
         pointer_up_handled
+    }
+
+    /// Dispatches a long-press gesture at `(event.x, event.y)` through overlay
+    /// layers (top-to-bottom) and then the main tree, bubbling `on_long_press`
+    /// from the hit view to root.
+    ///
+    /// When a view handles the gesture (`Consume` or `ConsumeAndCapture`), any
+    /// pending press/click on that tree is cleared so lifting the finger does
+    /// not also synthesize `on_click`. `ConsumeAndCapture` additionally sets
+    /// pointer capture on the handling view so subsequent touch drags flow
+    /// straight to `on_pointer_move`.
+    pub(super) fn dispatch_long_press(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+    ) -> Option<EventResult> {
+        for i in (0..self.overlays.len()).rev() {
+            if self.layer_takes_pointer(i, event.x, event.y) {
+                return self.overlays[i].tree.dispatch_long_press_self(state, event);
+            }
+            if self.overlays[i].blocks_pointer {
+                return None;
+            }
+        }
+        self.dispatch_long_press_self(state, event)
+    }
+
+    fn dispatch_long_press_self(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+    ) -> Option<EventResult> {
+        let hit = self.node_at(event.x, event.y)?;
+        let path = path_to_root(self, hit);
+        let (owner_id, result) = self.bubble_pointer_handler(
+            &path,
+            |h| h.on_long_press.as_ref(),
+            &event,
+            PointerEventKind::LongPress,
+        )?;
+        self.press_owner = None;
+        self.clear_press_feedback(state);
+        if result == EventResult::ConsumeAndCapture {
+            self.captured_view = Some(owner_id);
+        }
+        Some(result)
     }
 
     /// Clears the pressed visual state (and ripples) the current

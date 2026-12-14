@@ -389,6 +389,10 @@ pub struct EventHandlers {
     pub on_double_click: Option<PointerHandler>,
     /// Handler called on right-click or Ctrl+click on macOS.
     pub on_context_menu: Option<PointerHandler>,
+    /// Handler called when a touch press is held within touch slop past the
+    /// long-press threshold (500 ms) or delivered as an evdev
+    /// `TouchGesture::LongPress`.
+    pub on_long_press: Option<PointerHandler>,
     /// Handler called when pointer button is pressed down.
     pub on_pointer_down: Option<PointerHandler>,
     /// Handler called when a press this view owns (or captured) is released,
@@ -461,6 +465,7 @@ impl std::fmt::Debug for EventHandlers {
                 "on_context_menu",
                 &self.on_context_menu.as_ref().map(|_| "..."),
             )
+            .field("on_long_press", &self.on_long_press.as_ref().map(|_| "..."))
             .field(
                 "on_pointer_down",
                 &self.on_pointer_down.as_ref().map(|_| "..."),

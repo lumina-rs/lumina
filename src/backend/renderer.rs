@@ -2029,6 +2029,7 @@ impl<'window> Renderer<'window> {
     fn attach_ime_caret(&self, output: &mut crate::api::PlatformOutput) {
         if output.ime_allowed {
             output.ime_cursor_rect = self.compositor.ime_caret_rect();
+            output.ime_selection_rects = self.compositor.ime_selection_rects();
         }
     }
 
@@ -2894,6 +2895,8 @@ impl<'window> Renderer<'window> {
     ) -> Result<(), crate::layout::LayoutError> {
         // Automatically sync scale factor so users don't have to
         tree.set_scale_factor(self.scale_factor);
+        // Dispatch any touch long-press whose timer matured during this frame.
+        tree.poll_touch_long_press(&mut self.interaction_state);
         // Text tiers resolve against the app's tokens before text is measured,
         // and their motion profile is the ambient spring.
         tree.set_design_tokens(self.design_tokens);

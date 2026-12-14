@@ -687,6 +687,9 @@ pub(crate) fn backdrop_composite_hash(
             config.rim_fill_color.b,
             config.rim_fill_color.a,
             config.rim_brightness,
+            config.sample_offset[0],
+            config.sample_offset[1],
+            config.sample_scale,
         ],
     );
     config.displacement_shape.hash(&mut h);

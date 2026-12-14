@@ -431,6 +431,12 @@ impl Material {
         self.inner.backdrop_effect = [config.effect_strength, 0.0, 0.0, 0.0];
         self.inner.backdrop_rim = [config.rim_width, config.rim_brightness, 0.0, 0.0];
         self.inner.backdrop_rim_fill_color = config.rim_fill_color.into();
+        self.inner.backdrop_sample = [
+            config.sample_offset[0],
+            config.sample_offset[1],
+            config.sample_scale,
+            0.0,
+        ];
         // Copy corner smoothing from config, but only if explicitly set (non-zero)
         // This allows .corner_smoothing(0.6).backdrop_blur(config) to work
         if config.corner_smoothing > 0.0 {
@@ -1102,6 +1108,16 @@ impl Material {
             .specular(0.2, 18.0) // Subtle animated highlight
             .light_position(0.5, 0.0)
             .dynamic_lighting(LightingMode::Animated, 0.25)
+    }
+
+    /// Uniform-zoom backdrop magnifier (loupe) sampling the scene at `offset`
+    /// logical pixels from this element's center and zooming by `scale` (≥ 1.0).
+    ///
+    /// Captures at full physical resolution with blur disabled, so a `View`
+    /// with `Shape::Ellipse` or rounded corners, a border, and a shadow renders
+    /// directly as a touch selection loupe.
+    pub fn magnifier(scale: f32, offset: [f32; 2]) -> Self {
+        Self::new().backdrop_blur(crate::compositor::BackdropConfig::magnifier(scale, offset))
     }
 
     /// Returns true if this material uses UV displacement effects.

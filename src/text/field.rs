@@ -330,6 +330,14 @@ impl TextField {
         self.invalidate_cache();
     }
 
+    /// Updates the selection range during an interactive drag (such as moving
+    /// touch selection handles) without cancelling IME composition or breaking
+    /// the current undo group.
+    pub fn adjust_selection(&mut self, anchor: usize, active: usize) {
+        self.buffer.set_selection(anchor, active);
+        self.invalidate_cache();
+    }
+
     /// Returns `true` if there's a selection (not just a cursor).
     #[inline]
     pub fn has_selection(&self) -> bool {
@@ -1678,5 +1686,28 @@ mod tests {
         field.set_cursor(3);
 
         assert_eq!(field.accessibility_selection(), (3, 3));
+    }
+
+    #[test]
+    fn adjust_selection_preserves_composition_and_undo_group() {
+        let mut field = TextField::new("Hello");
+        field.set_cursor(5);
+        field.insert_char('!');
+        // Adjusting selection during a handle drag must NOT break the active undo group.
+        field.adjust_selection(0, 3);
+        assert_eq!(field.selection(), TextSelection::new(0, 3));
+        field.set_cursor(6);
+        // Meanwhile an active IME composition must survive adjust_selection.
+        field.handle_ime(&ImeEvent::Preedit {
+            text: "ni".to_string(),
+            cursor: Some((2, 2)),
+        });
+        assert!(field.is_composing());
+        field.adjust_selection(1, 4);
+        assert!(field.is_composing());
+        assert_eq!(field.selection(), TextSelection::new(1, 4));
+        // Contrast: set_selection cancels composition.
+        field.set_selection(2, 5);
+        assert!(!field.is_composing());
     }
 }

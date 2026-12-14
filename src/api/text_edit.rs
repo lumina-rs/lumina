@@ -135,67 +135,34 @@ impl TextEditInteraction {
     }
 }
 
-/// Find the word boundaries around `byte_offset`.
+/// Find the Unicode UAX #29 word boundaries around `byte_offset`.
 ///
-/// A "word" is a contiguous run of alphanumeric/underscore characters,
-/// or a contiguous run of non-whitespace punctuation. Whitespace is
-/// its own boundary class.
+/// Uses `unicode_segmentation::UnicodeSegmentation::split_word_bound_indices`
+/// (the single canonical word-boundary rule shared with `text::selection`).
+/// Contractions (`don't`), underscore identifiers (`snake_case`), and Unicode
+/// word classes follow UAX #29; whitespace and punctuation form their own
+/// segments. When `byte_offset >= text.len()`, selects the final segment.
 ///
-/// Returns `(start, end)` byte offsets. Both are clamped to valid
-/// char boundaries in `text`.
+/// Returns `(start, end)` byte offsets on valid UTF-8 char boundaries.
 pub fn word_boundary_at(text: &str, byte_offset: usize) -> (usize, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
+
     if text.is_empty() {
         return (0, 0);
     }
 
-    // Clamp to valid position
     let offset = byte_offset.min(text.len());
+    let mut last_range = (0, text.len());
 
-    // Find the char at this position (or the last char if at end)
-    let char_at = if offset == text.len() {
-        // At end of string — select the last word
-        text.chars().next_back()
-    } else {
-        text[offset..].chars().next()
-    };
-
-    let class = match char_at {
-        Some(c) => char_class(c),
-        None => return (0, 0),
-    };
-
-    // Scan backward to find word start
-    let start = {
-        let mut pos = offset;
-        for (idx, ch) in text[..offset].char_indices().rev() {
-            if char_class(ch) != class {
-                pos = idx + ch.len_utf8();
-                break;
-            }
-            pos = idx;
+    for (start, segment) in text.split_word_bound_indices() {
+        let end = start + segment.len();
+        last_range = (start, end);
+        if offset >= start && offset < end {
+            return (start, end);
         }
-        pos
-    };
+    }
 
-    // Scan forward to find word end
-    let end = {
-        let search_start = if offset == text.len() {
-            // At end — start from the start position we found
-            start
-        } else {
-            offset
-        };
-        let mut pos = text.len();
-        for (idx, ch) in text[search_start..].char_indices() {
-            if char_class(ch) != class {
-                pos = search_start + idx;
-                break;
-            }
-        }
-        pos
-    };
-
-    (start, end)
+    last_range
 }
 
 /// Find the line boundaries around `byte_offset`.
@@ -220,27 +187,6 @@ pub fn line_boundary_at(text: &str, byte_offset: usize) -> (usize, usize) {
         .unwrap_or(text.len());
 
     (start, end)
-}
-
-/// Character classification for word boundary detection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharClass {
-    /// Alphanumeric characters and underscore.
-    Word,
-    /// Whitespace characters.
-    Whitespace,
-    /// Everything else (punctuation, symbols).
-    Punctuation,
-}
-
-fn char_class(c: char) -> CharClass {
-    if c.is_alphanumeric() || c == '_' {
-        CharClass::Word
-    } else if c.is_whitespace() {
-        CharClass::Whitespace
-    } else {
-        CharClass::Punctuation
-    }
 }
 
 #[cfg(test)]
@@ -397,9 +343,11 @@ mod tests {
 
     #[test]
     fn word_boundary_punctuation() {
-        assert_eq!(word_boundary_at("foo::bar", 3), (3, 5));
-        assert_eq!(word_boundary_at("foo::bar", 4), (3, 5));
+        assert_eq!(word_boundary_at("foo::bar", 3), (3, 4));
+        assert_eq!(word_boundary_at("foo::bar", 4), (4, 5));
         assert_eq!(word_boundary_at("foo::bar", 5), (5, 8));
+        // UAX #29 keeps contractions together as a single word.
+        assert_eq!(word_boundary_at("don't stop", 2), (0, 5));
     }
 
     #[test]
@@ -421,9 +369,12 @@ mod tests {
 
     #[test]
     fn word_boundary_unicode() {
-        let text = "hello 世界 test";
+        let text = "hello café 世界";
         let (start, end) = word_boundary_at(text, 6);
-        assert_eq!(&text[start..end], "世界");
+        assert_eq!(&text[start..end], "café");
+        let cjk_offset = text.find('世').unwrap();
+        let (cjk_start, cjk_end) = word_boundary_at(text, cjk_offset);
+        assert_eq!(&text[cjk_start..cjk_end], "世");
     }
 
     #[test]
