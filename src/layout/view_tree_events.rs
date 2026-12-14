@@ -583,6 +583,16 @@ impl ViewTree {
         event: PointerEvent,
         kind: PointerEventKind,
     ) -> bool {
+        self.handle_pointer_event_batched_with_focus(state, event, kind, false)
+    }
+
+    fn handle_pointer_event_batched_with_focus(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: PointerEvent,
+        kind: PointerEventKind,
+        preserve_focus: bool,
+    ) -> bool {
         // Cancel targets whoever holds gesture state, not whatever is under
         // the pointer — the finger may be nowhere near the pressed view by the
         // time the system (or a scroll steal) aborts the sequence. Positional
@@ -603,9 +613,16 @@ impl ViewTree {
         // pointer outside the overlay bounds during a drag would lose the capture.
         for i in (0..self.overlays.len()).rev() {
             if self.overlays[i].tree.captured().is_some() {
+                let overlay_preserves_focus =
+                    preserve_focus || self.overlays[i].focus == OverlayFocus::Unreachable;
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event_batched(state, event, kind);
+                    .handle_pointer_event_batched_with_focus(
+                        state,
+                        event,
+                        kind,
+                        overlay_preserves_focus,
+                    );
                 return true;
             }
         }
@@ -621,7 +638,7 @@ impl ViewTree {
             if kind == PointerEventKind::Up {
                 self.dismiss_outside_press_overlays(state);
             }
-            return self.handle_pointer_event_internal(state, event, kind);
+            return self.handle_pointer_event_internal(state, event, kind, preserve_focus);
         }
 
         // A move can carry the pointer out of the tree that holds the hover
@@ -639,9 +656,13 @@ impl ViewTree {
             let blocks_pointer = self.overlays[i].blocks_pointer;
 
             if self.layer_takes_pointer(i, event.x, event.y) {
+                let overlay_preserves_focus =
+                    preserve_focus || self.overlays[i].focus == OverlayFocus::Unreachable;
                 if kind == PointerEventKind::Down {
                     self.outside_press_overlays.clear();
-                    if let Some(old) = state.focused().map(str::to_owned) {
+                    if !overlay_preserves_focus
+                        && let Some(old) = state.focused().map(str::to_owned)
+                    {
                         self.blur_outside_overlay(i, &old);
                     }
                 }
@@ -651,7 +672,12 @@ impl ViewTree {
                 // to avoid double-inverse-transformation.
                 self.overlays[i]
                     .tree
-                    .handle_pointer_event_batched(state, event, kind);
+                    .handle_pointer_event_batched_with_focus(
+                        state,
+                        event,
+                        kind,
+                        overlay_preserves_focus,
+                    );
                 return true;
             }
 
@@ -683,7 +709,7 @@ impl ViewTree {
         }
 
         // Route to main tree
-        let handled = self.handle_pointer_event_internal(state, event, kind);
+        let handled = self.handle_pointer_event_internal(state, event, kind, preserve_focus);
         // When a press or move outside a non-blocking overlay captures the
         // pointer (canvas marquee/pan, draggable widget, slider, pan gesture),
         // subsequent events bypass the overlay loop above. Dismiss the
@@ -857,9 +883,10 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: PointerEvent,
         kind: PointerEventKind,
+        preserve_focus: bool,
     ) -> bool {
         match kind {
-            PointerEventKind::Down => self.handle_pointer_down(state, event),
+            PointerEventKind::Down => self.handle_pointer_down(state, event, preserve_focus),
             PointerEventKind::Up => self.handle_pointer_up(state, event),
             PointerEventKind::Move => self.handle_pointer_move(state, event),
             // These variants are only used for event filter identification,
@@ -881,6 +908,7 @@ impl ViewTree {
         &mut self,
         state: &mut super::InteractionContext,
         mut event: PointerEvent,
+        preserve_focus: bool,
     ) -> bool {
         // Capture is exclusive: a press arriving mid-capture (a second
         // button) goes to the holder alone.
@@ -902,26 +930,33 @@ impl ViewTree {
         // sits in. With nothing focusable on the path, focus is cleared, as
         // a click on a page's background blurs its field. Before the press
         // handlers, which may read what focus changed.
-        let focused_view = path
-            .iter()
-            .filter_map(|&id| self.view_at(id))
-            .find(|view| self.is_view_focusable(view));
-        let focus_key = focused_view
-            .and_then(|view| view.get_key())
-            .map(|key| std::borrow::Cow::Owned(key.to_owned()));
-        // A press on the field that already has focus asks for the soft
-        // keyboard again: it can have been dismissed without the field
-        // losing focus.
-        if let Some(view) = focused_view
-            && state
-                .focused()
-                .is_some_and(|focused| Some(focused) == view.get_key())
-            && self.focused_view_wants_ime(state)
-        {
-            state.request_ime_summon();
+        //
+        // Overlays marked `OverlayFocus::Unreachable` sit outside the focus
+        // system (selection handles, floating edit toolbars, combobox menus
+        // driven by an underlying input) so pressing inside them must not
+        // blur or clear the currently focused control.
+        if !preserve_focus {
+            let focused_view = path
+                .iter()
+                .filter_map(|&id| self.view_at(id))
+                .find(|view| self.is_view_focusable(view));
+            let focus_key = focused_view
+                .and_then(|view| view.get_key())
+                .map(|key| std::borrow::Cow::Owned(key.to_owned()));
+            // A press on the field that already has focus asks for the soft
+            // keyboard again: it can have been dismissed without the field
+            // losing focus.
+            if let Some(view) = focused_view
+                && state
+                    .focused()
+                    .is_some_and(|focused| Some(focused) == view.get_key())
+                && self.focused_view_wants_ime(state)
+            {
+                state.request_ime_summon();
+            }
+            self.change_focus(state, focus_key);
+            state.set_focus_visible(false);
         }
-        self.change_focus(state, focus_key);
-        state.set_focus_visible(false);
 
         let walk = if exclusive { &path[..1] } else { &path[..] };
         let mut owner = None;

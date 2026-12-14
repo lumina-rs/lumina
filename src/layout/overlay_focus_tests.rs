@@ -579,3 +579,78 @@ fn backdrop_click_dismiss_restores_focus_without_focus_visible() {
         "pointer backdrop dismiss must not show a keyboard focus ring"
     );
 }
+
+/// Pressing a control inside an `OverlayFocus::Unreachable` layer (e.g., touch
+/// selection handles or a floating Cut/Copy/Paste toolbar) fires the overlay
+/// control's pointer handlers without blurring or clearing the underlying
+/// focused input.
+#[test]
+fn clicking_an_unreachable_overlay_preserves_underlying_focus() {
+    use crate::api::events::{PointerEvent, PointerEventKind};
+
+    let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let record = |label: &'static str| {
+        let events = events.clone();
+        move || {
+            events.borrow_mut().push(label);
+            EventResult::Consume
+        }
+    };
+
+    let input = stop("field")
+        .on_focus(record("field-focus"))
+        .on_blur(record("field-blur"));
+    let mut tree = tree_of(vec![input]);
+
+    let handle_pressed = events.clone();
+    let handle = View::new()
+        .key("handle")
+        .style(Style::new().width(48.0).height(48.0))
+        .on_pointer_down(move |_| {
+            handle_pressed.borrow_mut().push("handle-down");
+            EventResult::ConsumeAndCapture
+        })
+        .on_pointer_up({
+            let events = events.clone();
+            move |_| {
+                events.borrow_mut().push("handle-up");
+                EventResult::Release
+            }
+        });
+    let mut overlay_tree = ViewTree::new(
+        View::new()
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(300.0)
+                    .pointer_events(false),
+            )
+            .child(handle),
+    )
+    .expect("overlay tree");
+    overlay_tree.compute_layout(400.0, 300.0).expect("layout");
+    tree.set_overlay(
+        OverlayLayer::new("selection-handles", overlay_tree)
+            .blocks_pointer(false)
+            .hit_test_content(true)
+            .focus(OverlayFocus::Unreachable),
+    );
+
+    let mut state = InteractionContext::new();
+    assert_eq!(tab(&mut tree, &mut state), "field");
+    events.borrow_mut().clear();
+
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(20.0, 20.0),
+        PointerEventKind::Down,
+    );
+    tree.handle_pointer_event(
+        &mut state,
+        PointerEvent::new(20.0, 20.0),
+        PointerEventKind::Up,
+    );
+
+    assert_eq!(state.focused(), Some("field"));
+    assert_eq!(*events.borrow(), ["handle-down", "handle-up"]);
+}
