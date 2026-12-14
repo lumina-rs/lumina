@@ -76,6 +76,10 @@ pub(super) struct ClippedGroupRange {
     /// lower-z text. Always 0 when the frame has no cuts, and for overlay /
     /// screen-transition / scroll groups (those phases are not banded).
     pub(super) z_band: u32,
+    /// Minimum original (un-normalized) `z` across quads in this group, or
+    /// `f32::NEG_INFINITY` for quadless groups. Used to place filtered text
+    /// into the right paint-order slot within a multi-group filter layer span.
+    pub(super) min_z: f32,
     /// Filtered subtree's text, as glyph runs in draw order — the glyphs the
     /// filter dispatch arm renders into this layer's RTT (after the quads,
     /// before the chain) so they blur with the layer. Empty for every
@@ -135,6 +139,48 @@ impl ClippedGroupRange {
     pub(super) fn content_count(&self) -> u32 {
         self.strata.iter().map(|s| s.count).sum()
     }
+
+    /// True when this filtered member group renders through an inner
+    /// alpha-mask or stencil sub-pass targeting the filter layer's RTT as a
+    /// [`ClippedSurface::Layer`](super::clipped::ClippedSurface::Layer).
+    pub(super) fn uses_filter_rtt_as_layer(&self, needs_stencil: bool) -> bool {
+        self.filter.as_ref().is_some_and(|f| {
+            f.has_inner_alpha_mask || (self.has_stencil && needs_stencil && self.stencil_count > 0)
+        })
+    }
+}
+
+/// Collects consecutive filtered groups starting at `start` that share the
+/// same filter layer identity and pass `filter`. Returns `(matching_indices,
+/// next_index)` so callers can advance `gi = next_index`.
+pub(super) fn collect_filter_span(
+    group_ranges: &[ClippedGroupRange],
+    start: usize,
+    filter: &impl Fn(&ClippedGroupRange) -> bool,
+) -> (Vec<usize>, usize) {
+    let Some(target_id) = group_ranges[start]
+        .filter
+        .as_ref()
+        .map(|f| f.region.identity())
+    else {
+        return (Vec::new(), start + 1);
+    };
+    let mut indices = vec![start];
+    let mut gi = start + 1;
+    while gi < group_ranges.len() {
+        let next = &group_ranges[gi];
+        if !filter(next) {
+            gi += 1;
+            continue;
+        }
+        if next.filter.as_ref().map(|f| f.region.identity()) == Some(target_id) {
+            indices.push(gi);
+            gi += 1;
+        } else {
+            break;
+        }
+    }
+    (indices, gi)
 }
 
 /// Describes one quad's backdrop classification for stratum splitting.
@@ -281,15 +327,52 @@ pub(super) struct FilterLayer {
     /// [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache):
     /// stable while its texels are, so the arm composites the cached render
     /// instead of drawing the subtree again. `None` for a layer that must
-    /// render every frame (see [`layer_filter_cache_key`]).
+    /// render every frame (see [`layer_filter_cache_key`]) or for follower
+    /// groups of a multi-group span (only the span head carries the key).
     pub(super) cache_key: Option<u64>,
+    /// Inherited clip rect from ancestors *outside* the filter layer, applied
+    /// at Pass 3 composite ("filter first, ancestor clip second").
+    pub(super) ancestor_clip: Option<[f32; 4]>,
+    /// Inherited rounded/custom alpha mask from ancestors *outside* the filter
+    /// layer, applied at Pass 3 composite.
+    pub(super) ancestor_alpha_mask: Option<crate::layout::AlphaMaskRegion>,
+    /// True when this group's own `alpha_mask` differs from
+    /// `ancestor_alpha_mask` and must clip inside the filter RTT before the
+    /// filter chain runs.
+    pub(super) has_inner_alpha_mask: bool,
+}
+
+/// Resolves a filter layer's composite-time ancestor clip from its
+/// `FilterRegion` and first member group.
+pub(super) fn resolve_filter_ancestor_clip(
+    region: &crate::layout::FilterRegion,
+    first_group: &crate::layout::ClippedQuadGroup,
+) -> (Option<[f32; 4]>, Option<crate::layout::AlphaMaskRegion>) {
+    match &region.ancestor_clip {
+        crate::layout::FilterAncestorClip::Explicit {
+            clip_rect,
+            alpha_mask,
+        } => (*clip_rect, alpha_mask.clone()),
+        crate::layout::FilterAncestorClip::FromGroup => {
+            (first_group.clip_rect, first_group.alpha_mask.clone())
+        }
+    }
+}
+
+fn member_has_inner_alpha_mask(
+    group: &crate::layout::ClippedQuadGroup,
+    ancestor_alpha_mask: Option<&crate::layout::AlphaMaskRegion>,
+) -> bool {
+    match (&group.alpha_mask, ancestor_alpha_mask) {
+        (Some(mask), Some(anc)) => !alpha_masks_match(mask, anc),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 impl FilterLayer {
-    /// The layer for `group`'s filter, drawn on a target covering
-    /// `target_bounds` (`[x, y, width, height]` in physical pixels) by a device
-    /// whose textures hold `max_dim` pixels a side, for a layer cache that
-    /// holds `max_texels`; `None` when the group has no filter.
+    /// Plans a single filtered group (delegating to [`Self::plan_span`]).
+    #[cfg(test)]
     pub(super) fn plan(
         group: &crate::layout::ClippedQuadGroup,
         scale: f32,
@@ -298,21 +381,65 @@ impl FilterLayer {
         max_texels: u64,
         texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
     ) -> Option<Self> {
-        let region = group.filter.clone()?;
+        Self::plan_span(
+            std::slice::from_ref(group),
+            scale,
+            target_bounds,
+            max_dim,
+            max_texels,
+            texture_stamp,
+        )
+        .and_then(|mut layers| layers.pop())
+    }
+
+    /// Plans a consecutive span of `ClippedQuadGroup`s belonging to the same
+    /// [`FilterRegion`]. All member groups share the same RTT `target` and
+    /// composite-time ancestor clip; only the span head carries `cache_key`
+    /// (covering every member group's quads and inner clips).
+    pub(super) fn plan_span(
+        span: &[crate::layout::ClippedQuadGroup],
+        scale: f32,
+        target_bounds: [f32; 4],
+        max_dim: u32,
+        max_texels: u64,
+        texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
+    ) -> Option<Vec<Self>> {
+        let first = span.first()?;
+        let region = first.filter.clone()?;
+        let (ancestor_clip, ancestor_alpha_mask) = resolve_filter_ancestor_clip(&region, first);
         let visible = visible_px(
-            group.clip_rect,
-            group.alpha_mask.as_ref(),
+            ancestor_clip,
+            ancestor_alpha_mask.as_ref(),
             scale,
             target_bounds,
         );
         let target =
             RttCoordinateTransform::filter_layer(&region, scale, visible, max_dim, max_texels);
-        let cache_key = layer_filter_cache_key(group, &region, target, scale, texture_stamp);
-        Some(Self {
-            region,
+        let cache_key = layer_filter_span_cache_key(
+            span,
+            &region,
             target,
-            cache_key,
-        })
+            ancestor_clip,
+            ancestor_alpha_mask.as_ref(),
+            scale,
+            texture_stamp,
+        );
+        Some(
+            span.iter()
+                .enumerate()
+                .map(|(idx, g)| Self {
+                    region: region.clone(),
+                    target,
+                    cache_key: if idx == 0 { cache_key } else { None },
+                    ancestor_clip,
+                    ancestor_alpha_mask: ancestor_alpha_mask.clone(),
+                    has_inner_alpha_mask: member_has_inner_alpha_mask(
+                        g,
+                        ancestor_alpha_mask.as_ref(),
+                    ),
+                })
+                .collect(),
+        )
     }
 }
 
@@ -336,28 +463,27 @@ fn visible_px(
 }
 
 /// The [`LayerFilterCache`](super::layer_filter_cache::LayerFilterCache) validity key
-/// for `group`'s layer, which applies `filter` on `target`.
+/// for `span`'s layer, which applies `filter` on `target`.
 ///
-/// A filtered group holds every quad of its isolated subtree, so this hash is a
-/// complete fingerprint of the blurred result: it folds in the filter chain's
-/// parameters, the layer's logical size, its target's size and the render scale
-/// (which set the physical raster and the blur kernel), and each quad's appearance
-/// ([`Style::paint_hash`], which leaves out what only places a view) and size. Quad
-/// positions are hashed **relative to the target's origin** — the whole physical
-/// pixel it starts at — so a static layer moved by whole pixels keeps the same key,
-/// and copies of one layer share it wherever they are laid out: the texels are
-/// unchanged, only the composite position moves. A sub-pixel move changes where the content falls
-/// within those texels, and so the key. A layer cut to what shows moves its cut
-/// as it scrolls, and with it the key. The key changes exactly when the finished
-/// layer would.
+/// A filtered span holds every quad and inner clip of its isolated subtree, so
+/// this hash is a complete fingerprint of the blurred result: it folds in the
+/// filter chain's parameters, the layer's logical size, its target's size and
+/// the render scale (which set the physical raster and the blur kernel), each
+/// quad's appearance ([`Style::paint_hash`], which leaves out what only places
+/// a view) and size, and any inner clips/masks/stencils relative to `target`.
+/// Positions are hashed **relative to the target's origin** — the whole
+/// physical pixel it starts at — so a static layer moved by whole pixels keeps
+/// the same key, and copies of one layer share it wherever they are laid out.
 ///
 /// A group that samples a foreign texture (`is_foreign`) has no key: its producer
 /// redraws it without changing any quad, so no fingerprint of the quads follows its
 /// texels, and a cached layer would freeze it.
-pub(super) fn layer_filter_cache_key(
-    group: &crate::layout::ClippedQuadGroup,
+pub(super) fn layer_filter_span_cache_key(
+    span: &[crate::layout::ClippedQuadGroup],
     filter: &crate::layout::FilterRegion,
     target: RttCoordinateTransform,
+    ancestor_clip: Option<[f32; 4]>,
+    ancestor_alpha_mask: Option<&crate::layout::AlphaMaskRegion>,
     scale: f32,
     texture_stamp: impl Fn(crate::api::TextureId) -> crate::backend::textures::TextureStamp,
 ) -> Option<u64> {
@@ -374,33 +500,77 @@ pub(super) fn layer_filter_cache_key(
     scale.to_bits().hash(&mut hasher);
     filter.chain.hash_params(&mut hasher);
 
-    // Subtree content: appearance + size of every quad, position relative to the
-    // target's origin so a whole-pixel translation does not invalidate.
+    // Subtree content: appearance + size of every quad, plus inner clips,
+    // all relative to the target's origin so a whole-pixel translation keeps
+    // the same key.
     let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
-    group.quads.len().hash(&mut hasher);
-    for q in &group.quads {
-        if q.style
-            .inline_material
-            .as_deref()
-            .is_some_and(|m| m.is_cursor_reactive() || m.is_time_animated())
+    span.len().hash(&mut hasher);
+    for group in span {
+        if group.clip_rect != ancestor_clip
+            && let Some([cx, cy, cw, ch]) = group.clip_rect
         {
-            return None;
+            1u8.hash(&mut hasher);
+            (cx - ox).to_bits().hash(&mut hasher);
+            (cy - oy).to_bits().hash(&mut hasher);
+            cw.to_bits().hash(&mut hasher);
+            ch.to_bits().hash(&mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
         }
-        if q.style.shows_texture() {
-            match texture_stamp(q.style.texture) {
-                TextureStamp::Dynamic => return None,
-                TextureStamp::Versioned { id, generation } => {
-                    (id, generation).hash(&mut hasher);
-                }
-                TextureStamp::None => {}
+        if member_has_inner_alpha_mask(group, ancestor_alpha_mask)
+            && let Some(mask) = group.alpha_mask.as_ref()
+        {
+            1u8.hash(&mut hasher);
+            (mask.bounds[0] - ox).to_bits().hash(&mut hasher);
+            (mask.bounds[1] - oy).to_bits().hash(&mut hasher);
+            mask.bounds[2].to_bits().hash(&mut hasher);
+            mask.bounds[3].to_bits().hash(&mut hasher);
+            for r in mask.corner_radii {
+                r.to_bits().hash(&mut hasher);
             }
+            mask.feather.to_bits().hash(&mut hasher);
+            std::mem::discriminant(&mask.shape).hash(&mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
         }
-        (q.position[0] - ox).to_bits().hash(&mut hasher);
-        (q.position[1] - oy).to_bits().hash(&mut hasher);
-        q.position[2].to_bits().hash(&mut hasher);
-        q.size[0].to_bits().hash(&mut hasher);
-        q.size[1].to_bits().hash(&mut hasher);
-        q.style.paint_hash().hash(&mut hasher);
+        group.clip_shapes.len().hash(&mut hasher);
+        for cs in &group.clip_shapes {
+            (cs.bounds[0] - ox).to_bits().hash(&mut hasher);
+            (cs.bounds[1] - oy).to_bits().hash(&mut hasher);
+            cs.bounds[2].to_bits().hash(&mut hasher);
+            cs.bounds[3].to_bits().hash(&mut hasher);
+            for r in cs.corner_radii {
+                r.to_bits().hash(&mut hasher);
+            }
+            cs.depth.hash(&mut hasher);
+            std::mem::discriminant(&cs.shape).hash(&mut hasher);
+        }
+
+        group.quads.len().hash(&mut hasher);
+        for q in &group.quads {
+            if q.style
+                .inline_material
+                .as_deref()
+                .is_some_and(|m| m.is_cursor_reactive() || m.is_time_animated())
+            {
+                return None;
+            }
+            if q.style.shows_texture() {
+                match texture_stamp(q.style.texture) {
+                    TextureStamp::Dynamic => return None,
+                    TextureStamp::Versioned { id, generation } => {
+                        (id, generation).hash(&mut hasher);
+                    }
+                    TextureStamp::None => {}
+                }
+            }
+            (q.position[0] - ox).to_bits().hash(&mut hasher);
+            (q.position[1] - oy).to_bits().hash(&mut hasher);
+            q.position[2].to_bits().hash(&mut hasher);
+            q.size[0].to_bits().hash(&mut hasher);
+            q.size[1].to_bits().hash(&mut hasher);
+            q.style.paint_hash().hash(&mut hasher);
+        }
     }
 
     Some(hasher.finish())
@@ -1357,6 +1527,88 @@ mod tests {
             .and_then(|layer| layer.cache_key)
         };
         assert_eq!(key(10.0), key(110.0));
+    }
+
+    /// A multi-group filter span shares one RTT target and composite-time
+    /// ancestor clip across all member groups, marks inner alpha masks
+    /// separately from ancestor masks, and hashes every inner clip/mask
+    /// relative to the RTT origin.
+    #[test]
+    fn filter_layer_plan_span_shares_target_tracks_inner_masks_and_cache_key() {
+        use crate::api::{Filter, FilterChain, Quad, Shape};
+        use crate::layout::{AlphaMaskRegion, ClippedQuadGroup, FilterRegion};
+
+        let build_span = |dx: f32, inner_clip_w: f32, inner_mask_r: f32| {
+            let ancestor_clip = Some([dx, 0.0, 200.0, 150.0]);
+            let region = FilterRegion::new(
+                FilterChain::new(Filter::Grayscale(1.0)),
+                [dx + 10.0, 10.0, 180.0, 120.0],
+            )
+            .with_ancestor_clip(ancestor_clip, None);
+            let inner_mask = AlphaMaskRegion {
+                shape: Shape::RoundedRect,
+                bounds: [dx + 20.0, 20.0, 80.0, 40.0],
+                corner_radii: [inner_mask_r; 4],
+                feather: 0.0,
+            };
+            vec![
+                ClippedQuadGroup {
+                    clip_rect: ancestor_clip,
+                    filter: Some(region.clone()),
+                    quads: vec![Quad::new().at(dx + 10.0, 10.0).size(180.0, 120.0)],
+                    ..Default::default()
+                },
+                ClippedQuadGroup {
+                    clip_rect: Some([dx + 20.0, 70.0, inner_clip_w, 40.0]),
+                    filter: Some(region.clone()),
+                    quads: vec![Quad::new().at(dx + 20.0, 70.0).size(120.0, 40.0)],
+                    ..Default::default()
+                },
+                ClippedQuadGroup {
+                    clip_rect: Some([dx + 20.0, 20.0, 80.0, 40.0]),
+                    alpha_mask: Some(inner_mask),
+                    filter: Some(region),
+                    quads: vec![Quad::new().at(dx + 20.0, 20.0).size(80.0, 40.0)],
+                    ..Default::default()
+                },
+            ]
+        };
+
+        let plan = |span: &[ClippedQuadGroup]| {
+            super::FilterLayer::plan_span(
+                span,
+                1.0,
+                [0.0, 0.0, 400.0, 300.0],
+                8192,
+                u64::MAX,
+                |_| crate::backend::textures::TextureStamp::None,
+            )
+            .expect("planned span")
+        };
+
+        let span_a = build_span(0.0, 80.0, 12.0);
+        let planned_a = plan(&span_a);
+        assert_eq!(planned_a.len(), 3);
+        assert_eq!(planned_a[0].target, planned_a[1].target);
+        assert_eq!(planned_a[0].target, planned_a[2].target);
+        assert_eq!(planned_a[0].ancestor_clip, Some([0.0, 0.0, 200.0, 150.0]));
+        assert!(planned_a[0].cache_key.is_some());
+        assert_eq!(planned_a[1].cache_key, None);
+        assert_eq!(planned_a[2].cache_key, None);
+        assert!(!planned_a[0].has_inner_alpha_mask);
+        assert!(!planned_a[1].has_inner_alpha_mask);
+        assert!(planned_a[2].has_inner_alpha_mask);
+
+        // Whole-pixel translation preserves the span cache key.
+        let span_shifted = build_span(24.0, 80.0, 12.0);
+        let planned_shifted = plan(&span_shifted);
+        assert_eq!(planned_a[0].cache_key, planned_shifted[0].cache_key);
+
+        // Changing either the inner clip rect or inner alpha mask invalidates the key.
+        let span_reclipped = build_span(0.0, 60.0, 12.0);
+        let span_remasked = build_span(0.0, 80.0, 4.0);
+        assert_ne!(planned_a[0].cache_key, plan(&span_reclipped)[0].cache_key);
+        assert_ne!(planned_a[0].cache_key, plan(&span_remasked)[0].cache_key);
     }
 
     /// A layer holding a foreign texture is never cached: its quads stay the same

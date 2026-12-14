@@ -12,6 +12,7 @@ use crate::backend::pipelines::{
     DropShadowParams, DropShadowPipeline, MipPyramidPipeline, PYRAMID_VARIANCE_SCALE,
     PremultCompositeParams, PyramidResolveParams, PyramidTarget, SdfFrameUniforms, pyramid_levels,
 };
+use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{ClippedGroupRange, FilterLayer};
 use crate::compositor::compositor::IDLE_SCRATCH_SCREENS;
@@ -60,28 +61,35 @@ impl ScratchLayer {
 }
 
 impl Compositor {
-    /// Renders one filtered group (`subtree → RTT → filter chain → composite`)
-    /// into `surface` (either the main scene or an offscreen layer target).
+    /// Renders one filtered span (`subtree groups + text → single RTT → filter
+    /// chain → composite`) into `surface` (either the main scene or an
+    /// offscreen layer target).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_filter_layer_group(
+    pub(super) fn render_filter_layer_span(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         surface: ClippedSurface<'_>,
-        gr: &ClippedGroupRange,
+        group_ranges: &[ClippedGroupRange],
+        span_indices: &[usize],
         filter_layer: &FilterLayer,
         pending_load: &mut wgpu::LoadOp<wgpu::Color>,
         scale: f32,
         frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
+        needs_stencil: bool,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
         let FilterLayer {
             region: filter_region,
             target: layer,
             cache_key,
+            ancestor_clip,
+            ancestor_alpha_mask,
+            ..
         } = filter_layer;
         let layer = *layer;
         let cache_key = *cache_key;
+        let ancestor_clip = *ancestor_clip;
 
         // A layer composited at zero opacity paints nothing: a fade at its
         // start or end, or a view suppressed for a shared element. Skip it
@@ -94,7 +102,7 @@ impl Compositor {
         let (width, height) = surface.dims();
         let (origin_x, origin_y) = layer.origin;
         let (rtt_w, rtt_h) = layer.target_dims;
-        let base_scissor = gr.clip_rect.map(|clip| {
+        let base_scissor = ancestor_clip.map(|clip| {
             crate::compositor::pixel_centre_scissor_with_origin(
                 clip,
                 scale,
@@ -253,9 +261,10 @@ impl Compositor {
             };
             let rtt_view = bufs[0].base.clone();
 
-            // --- Pass 1: render the subtree content into the RTT, stratum by stratum ---
-            // A backdrop quad splits the group into strata so frost resolves
-            // before Pass 2 runs the ancestor filter chain over it.
+            // --- Pass 1: render every member group + interleaved text into one RTT ---
+            // Member groups may carry inner rectangular clips, inner rounded
+            // alpha masks, inner stencil clips, or backdrop strata — all
+            // resolved into the shared RTT before Pass 2 runs the filter chain.
             let rtt_uniforms =
                 frame_uniforms.for_rtt([rtt_w as f32, rtt_h as f32], [origin_x, origin_y]);
             let rtt_frame_bind_group = {
@@ -267,139 +276,234 @@ impl Compositor {
                     .sdf_pipeline
                     .create_frame_bind_group(&device, &rtt_uniforms, None)
             };
+            let rtt_surface = ClippedSurface::Layer {
+                view: &rtt_view,
+                width: rtt_w,
+                height: rtt_h,
+                origin: [origin_x, origin_y],
+            };
+            let any_inner_stencil = needs_stencil
+                && span_indices.iter().any(|&gi| {
+                    let g = &group_ranges[gi];
+                    g.has_stencil && g.stencil_count > 0
+                });
+            let filter_stencil = if any_inner_stencil {
+                DepthStencilBuffer::new(
+                    &device,
+                    rtt_w,
+                    rtt_h,
+                    DepthStencilMode::StencilOnly,
+                    Some("Layer Filter Stencil Buffer"),
+                )
+                .ok()
+            } else {
+                None
+            };
+
             let mut rtt_cleared = false;
-            for stratum in &gr.strata {
-                if stratum.count > 0 {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Layer Filter RTT Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &rtt_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: if rtt_cleared {
-                                    wgpu::LoadOp::Load
-                                } else {
-                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            for &gi in span_indices {
+                let gr = &group_ranges[gi];
+                let has_inner_alpha_mask =
+                    gr.filter.as_ref().is_some_and(|f| f.has_inner_alpha_mask);
+
+                if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
+                    if let Some(ds) = filter_stencil.as_ref() {
+                        if !rtt_cleared {
+                            clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+                            rtt_cleared = true;
+                        }
+                        self.render_stencil_clipped_group(
+                            encoder,
+                            rtt_surface,
+                            gr,
+                            &rtt_frame_bind_group,
+                            Some(ds),
+                            scale,
+                            textures,
+                            None,
+                        )?;
+                    }
+                } else if has_inner_alpha_mask {
+                    if gr.alpha_mask.as_ref().is_some_and(|m| {
+                        (m.bounds[2] * scale).ceil() >= 1.0 && (m.bounds[3] * scale).ceil() >= 1.0
+                    }) && gr.content_count() > 0
+                    {
+                        if !rtt_cleared {
+                            clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+                            rtt_cleared = true;
+                        }
+                        self.render_alpha_mask_group_standalone(
+                            encoder,
+                            rtt_surface,
+                            group_ranges,
+                            gi,
+                            scale,
+                            frame_uniforms,
+                            textures,
+                            None,
+                        )?;
+                    }
+                } else {
+                    let inner_backdrop_scissor = gr
+                        .clip_rect
+                        .filter(|&clip| Some(clip) != ancestor_clip)
+                        .map(|clip| {
+                            crate::compositor::pixel_centre_scissor_with_origin(
+                                clip,
+                                scale,
+                                [origin_x, origin_y],
+                            )
+                        });
+                    for stratum in &gr.strata {
+                        if stratum.count > 0 {
+                            let resources = self
+                                .resources
+                                .as_ref()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let mut rtt_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Layer Filter RTT Pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &rtt_view,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: if rtt_cleared {
+                                                wgpu::LoadOp::Load
+                                            } else {
+                                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                                            },
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes: None,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
+                            rtt_cleared = true;
+                            rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                            rtt_pass.set_bind_group(
+                                1,
+                                &resources.materials_gradients_bind_group,
+                                &[],
+                            );
+                            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
+                            rtt_pass.set_vertex_buffer(
+                                0,
+                                resources.sdf_pipeline.vertex_buffer().slice(..),
+                            );
+                            let draws =
+                                crate::compositor::texture_batching::draw_textured_instances(
+                                    &mut rtt_pass,
+                                    &resources.background_buffer,
+                                    &self.state.scaled_quad_buffer,
+                                    stratum.start,
+                                    stratum.count,
+                                    &resources.materials,
+                                    textures,
+                                    None,
+                                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                                );
+                            drop(rtt_pass);
+                            self.add_capture_render_target();
+                            self.record_capture_phase(
+                                "filter_layer_rtt",
+                                draws,
+                                stratum.count,
+                                (rtt_w, rtt_h),
+                            );
+                        }
+
+                        if !stratum.backdrop_regions.is_empty() {
+                            // A glass card is usually its group's first quad, so the
+                            // first stratum is empty: the composite must still land on
+                            // a cleared layer, and the next content pass must load over
+                            // it rather than wipe it.
+                            if !rtt_cleared {
+                                clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
+                                rtt_cleared = true;
+                            }
+                            ensure_surface_cleared(encoder, surface.view(), pending_load);
+                            let is_scene = surface.is_scene();
+                            let resources = self
+                                .resources
+                                .as_mut()
+                                .ok_or(CompositorError::NotInitialized)?;
+                            let (source_view, source_dims) = match surface {
+                                ClippedSurface::Scene { .. } => {
+                                    let source_view = resources
+                                        .clipped_scene_target
+                                        .as_ref()
+                                        .ok_or(CompositorError::NotInitialized)?
+                                        .view
+                                        .clone();
+                                    (source_view, self.state.physical_size)
+                                }
+                                ClippedSurface::Layer {
+                                    view,
+                                    width,
+                                    height,
+                                    ..
+                                } => (view.clone(), (width, height)),
+                            };
+                            let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
+                                blur_cache: &mut self.state.blur_cache,
+                                precomputed_hits: bc.precomputed_hits,
+                                scene_item_cuts: bc.scene_item_cuts,
+                                frame_number,
+                                source_is_scene: is_scene,
+                                scene_damage_scissor: None,
+                            });
+                            run_backdrop_sub_pass(
+                                resources,
+                                &device,
+                                &queue,
+                                encoder,
+                                &stratum.backdrop_regions,
+                                &stratum.region_indices,
+                                &source_view,
+                                source_dims,
+                                BackdropCompositeTarget::Rtt {
+                                    view: &rtt_view,
+                                    transform: layer.in_layer_space(surface.origin()),
+                                    clip_scissor: inner_backdrop_scissor,
                                 },
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rtt_cleared = true;
-                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
-                    rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    let draws = crate::compositor::texture_batching::draw_textured_instances(
-                        &mut rtt_pass,
-                        &resources.background_buffer,
-                        &self.state.scaled_quad_buffer,
-                        stratum.start,
-                        stratum.count,
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
-                    drop(rtt_pass);
-                    self.add_capture_render_target();
-                    self.record_capture_phase(
-                        "filter_layer_rtt",
-                        draws,
-                        stratum.count,
-                        (rtt_w, rtt_h),
-                    );
+                                scale,
+                                &mut self.state.fidelity,
+                                subpass_cache.as_mut(),
+                            )?;
+                        }
+                    }
                 }
 
-                if !stratum.backdrop_regions.is_empty() {
-                    // A glass card is usually its group's first quad, so the
-                    // first stratum is empty: the composite must still land on
-                    // a cleared layer, and the next content pass must load over
-                    // it rather than wipe it.
+                // --- Pass 1.5: render glyphs attached to this member group ---
+                // Drawn before any higher-z member group and before Pass 2 so
+                // text filters with the layer and keeps paint order.
+                #[cfg(feature = "text")]
+                if !gr.filter_text.is_empty() {
                     if !rtt_cleared {
                         clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
                         rtt_cleared = true;
                     }
-                    ensure_surface_cleared(encoder, surface.view(), pending_load);
-                    let is_scene = surface.is_scene();
                     let resources = self
                         .resources
-                        .as_mut()
+                        .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let (source_view, source_dims) = match surface {
-                        ClippedSurface::Scene { .. } => {
-                            let source_view = resources
-                                .clipped_scene_target
-                                .as_ref()
-                                .ok_or(CompositorError::NotInitialized)?
-                                .view
-                                .clone();
-                            (source_view, self.state.physical_size)
-                        }
-                        ClippedSurface::Layer { target, .. } => {
-                            (target.view.clone(), (target.width, target.height))
-                        }
-                    };
-                    let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
-                        blur_cache: &mut self.state.blur_cache,
-                        precomputed_hits: bc.precomputed_hits,
-                        scene_item_cuts: bc.scene_item_cuts,
-                        frame_number,
-                        source_is_scene: is_scene,
-                        scene_damage_scissor: None,
-                    });
-                    run_backdrop_sub_pass(
+                    super::text::draw_glyph_runs(
                         resources,
                         &device,
-                        &queue,
                         encoder,
-                        &stratum.backdrop_regions,
-                        &stratum.region_indices,
-                        &source_view,
-                        source_dims,
-                        BackdropCompositeTarget::Rtt {
-                            view: &rtt_view,
-                            transform: layer.in_layer_space(surface.origin()),
-                            clip_scissor: None,
-                        },
-                        scale,
-                        &mut self.state.fidelity,
-                        subpass_cache.as_mut(),
+                        &rtt_view,
+                        &gr.filter_text,
+                        rtt_w,
+                        rtt_h,
                     )?;
                 }
             }
-            // A layer holding only text (a standalone blurred label) drew
-            // nothing above; its text pass loads over a cleared layer.
+            // A layer holding only empty groups must still initialize its RTT.
             if !rtt_cleared {
                 clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
-            }
-
-            // --- Pass 1.5: render the subtree's text into the RTT ---
-            // Drawn before the chain so text blurs with the layer.
-            #[cfg(feature = "text")]
-            if !gr.filter_text.is_empty() {
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                super::text::draw_glyph_runs(
-                    resources,
-                    &device,
-                    encoder,
-                    &rtt_view,
-                    &gr.filter_text,
-                    rtt_w,
-                    rtt_h,
-                )?;
             }
 
             // --- Pass 2: run the chain over three fungible scratch targets ---
@@ -634,7 +738,7 @@ impl Compositor {
             let composite = resources.layer_filter_composite.as_ref().ok_or_else(|| {
                 CompositorError::RenderFailed("layer filter composite not initialized".into())
             })?;
-            let (clip_rect, clip_corner_radii) = match gr.alpha_mask.as_ref() {
+            let (clip_rect, clip_corner_radii) = match ancestor_alpha_mask.as_ref() {
                 Some(m) => (
                     [
                         m.bounds[0] * scale - surface_ox,

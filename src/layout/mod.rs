@@ -105,9 +105,9 @@ pub use tree_helpers::DiffStats;
 pub(crate) use types::FADE_OPACITY_MIN;
 pub(crate) use types::SceneDrops;
 pub use types::{
-    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, FocusDirection, IsolatedLayer,
-    LayoutError, NodeTransform, PositionedText, Rect, RenderTransform, SceneOutput,
-    ScrollContainerInfo,
+    AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterAncestorClip, FilterRegion,
+    FocusDirection, IsolatedLayer, LayoutError, NodeTransform, PositionedText, Rect,
+    RenderTransform, SceneOutput, ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
 pub(crate) use view_tree_render::intersect_clip_rects;

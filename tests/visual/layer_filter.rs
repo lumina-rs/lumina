@@ -1331,3 +1331,168 @@ fn progressive_blur_vertical_and_radial_ramps() {
         );
     }
 }
+
+/// A filtered container wrapping multiple nested clipped cards (inner rounded
+/// alpha mask + inner rectangular clip) and text labels at the same `z` must:
+/// 1. Composite as ONE grayscale filter layer (every pixel neutral grey).
+/// 2. Clip overflowing content to each card's inner clip/mask inside the RTT.
+/// 3. Render every card's text visibly ON TOP of all opaque cards (never
+///    buried under later member groups' quads).
+/// 4. Reuse the layer cache on unchanged frames and invalidate when text edits.
+#[cfg(feature = "text")]
+#[test]
+#[ignore = "requires GPU backend"]
+fn multi_group_filter_layer_preserves_inner_clips_and_text_over_cards() {
+    use lumina::api::Shape;
+    use lumina::layout::AlphaMaskRegion;
+
+    const MW: u32 = 200;
+    const MH: u32 = 120;
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(MW, MH)).expect("harness");
+
+    let layer_bounds = [0.0, 0.0, MW as f32, MH as f32];
+    let region = FilterRegion::new(FilterChain::new(Filter::Grayscale(1.0)), layer_bounds)
+        .with_ancestor_clip(None, None);
+
+    let card1_box = [12.0, 12.0, 160.0, 44.0];
+    let card2_box = [12.0, 64.0, 160.0, 44.0];
+
+    let groups = || {
+        // Group 0: outer saturated blue artboard background.
+        let mut g0 = plain(vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .z(0.0)
+                .size(MW as f32, MH as f32)
+                .color(Color::rgb(30, 80, 210)),
+        ]);
+        g0.filter = Some(region.clone());
+
+        // Group 1: inner rounded alpha-masked dark red card + overflowing
+        // bright green bar that must clip cleanly at x = 172.
+        let mut g1 = plain(vec![
+            Quad::new()
+                .at(card1_box[0], card1_box[1])
+                .z(0.0)
+                .size(card1_box[2], card1_box[3])
+                .color(Color::rgb(60, 15, 15)),
+            Quad::new()
+                .at(card1_box[0] + 130.0, card1_box[1] + 8.0)
+                .z(0.0)
+                .size(65.0, 28.0)
+                .color(Color::rgb(40, 240, 60)),
+        ]);
+        g1.clip_rect = Some(card1_box);
+        g1.alpha_mask = Some(AlphaMaskRegion {
+            shape: Shape::RoundedRect,
+            bounds: card1_box,
+            corner_radii: [8.0; 4],
+            feather: 0.0,
+        });
+        g1.filter = Some(region.clone());
+
+        // Group 2: second inner rectangular-clipped dark green card.
+        let mut g2 = plain(vec![
+            Quad::new()
+                .at(card2_box[0], card2_box[1])
+                .z(0.0)
+                .size(card2_box[2], card2_box[3])
+                .color(Color::rgb(15, 55, 25)),
+        ]);
+        g2.clip_rect = Some(card2_box);
+        g2.filter = Some(region.clone());
+
+        vec![g0, g1, g2]
+    };
+
+    let render_case = |h: &mut CompositorTestHarness, top_text: &str, bot_text: &str| {
+        let mut t1 = label(top_text, 22.0, 14.0, Some(&region));
+        t1.z_index = 0.0;
+        t1.font_size = 24.0;
+        t1.line_height = 28.0;
+        t1.clip_bounds = Some(card1_box);
+
+        let mut t2 = label(bot_text, 22.0, 66.0, Some(&region));
+        t2.z_index = 0.0;
+        t2.font_size = 24.0;
+        t2.line_height = 28.0;
+        t2.clip_bounds = Some(card2_box);
+
+        h.compositor_mut().queue_positioned_text(vec![t1, t2]);
+        h.render_clipped_groups(&groups(), CLEAR).expect("render")
+    };
+
+    let f1 = render_case(&mut harness, "TOP", "BOT");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "first multi-group filter frame misses once for the whole span"
+    );
+
+    // 1. Every pixel inside the grayscale-filtered container is neutral grey.
+    for y in 0..MH {
+        for x in 0..MW {
+            let i = ((y * MW + x) * 4) as usize;
+            let (r, g, b) = (f1[i], f1[i + 1], f1[i + 2]);
+            let spread = r.max(g).max(b) - r.min(g).min(b);
+            assert!(
+                spread <= 2,
+                "pixel ({x}, {y}) was not grayscale-filtered: ({r}, {g}, {b})"
+            );
+        }
+    }
+
+    // 2. The overflowing bright green bar inside card 1 must stay clipped
+    //    inside card1_box (x <= 172): pixels at x = 185 must match the
+    //    background at x = 185, y = 4, not the bright bar at x = 155, y = 34.
+    let px = |buf: &[u8], x: u32, y: u32| buf[((y * MW + x) * 4) as usize];
+    let bg_luma = px(&f1, 185, 4);
+    let inside_bar_luma = px(&f1, 155, 34);
+    let outside_clip_luma = px(&f1, 185, 34);
+    assert!(
+        inside_bar_luma > bg_luma + 40,
+        "bar should be visibly bright inside card 1: inside={inside_bar_luma} vs bg={bg_luma}"
+    );
+    assert!(
+        outside_clip_luma.abs_diff(bg_luma) <= 2,
+        "overflowing bar must clip at card 1's inner clip/mask: outside={outside_clip_luma} vs bg={bg_luma}"
+    );
+
+    // 3. White text in BOTH card 1 and card 2 must render brightly ON TOP of
+    //    the dark opaque cards (not buried under later member groups).
+    let bright_pixels = |buf: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> usize {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| px(buf, x, y)))
+            .filter(|&l| l > 180)
+            .count()
+    };
+    let card1_text_px = bright_pixels(&f1, 20, 120, 14, 52);
+    let card2_text_px = bright_pixels(&f1, 20, 120, 66, 104);
+    assert!(
+        card1_text_px >= 40,
+        "card 1 text must stay visible on top of later cards (got {card1_text_px} bright px)"
+    );
+    assert!(
+        card2_text_px >= 40,
+        "card 2 text must stay visible on top of card 2 (got {card2_text_px} bright px)"
+    );
+
+    // 4. Second identical frame hits the layer cache once; editing card 2's
+    //    text misses and changes pixels.
+    let f2 = render_case(&mut harness, "TOP", "BOT");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (1, 0),
+        "unchanged multi-group filter layer hits cache"
+    );
+    assert_eq!(f1, f2);
+
+    let f3 = render_case(&mut harness, "TOP", "NEW");
+    assert_eq!(
+        harness.compositor_mut().take_layer_filter_cache_stats(),
+        (0, 1),
+        "editing text in any member group invalidates the span cache"
+    );
+    assert_ne!(f2, f3);
+}

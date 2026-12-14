@@ -326,28 +326,32 @@ impl Compositor {
                 }
             }
             for ((id, screen_layer, scroll_key), items) in by_layer {
-                // Match this glyph run to its group by filter identity and
-                // owning layer target. If the filtered element produced no quad
-                // group this frame, drop the text rather than mis-route it — it
-                // has no layer to blur into.
-                let Some(gi) = group_ranges.iter().position(|gr| {
-                    gr.filter.as_ref().map(|f| f.region.identity()) == Some(id)
-                        && gr.screen_layer == screen_layer
-                        && gr.scroll_container_key == scroll_key
-                }) else {
+                // Match this glyph run to all member groups of its filter
+                // layer (sharing identity and owning layer target). If the
+                // filtered element produced no quad group this frame, drop the
+                // text rather than mis-route it — it has no layer to blur into.
+                let matching_groups: Vec<usize> = group_ranges
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, gr)| {
+                        gr.filter.as_ref().map(|f| f.region.identity()) == Some(id)
+                            && gr.screen_layer == screen_layer
+                            && gr.scroll_container_key == scroll_key
+                    })
+                    .map(|(gi, _)| gi)
+                    .collect();
+                let Some(&head_gi) = matching_groups.first() else {
                     continue;
                 };
                 // The layer's origin in LOGICAL px — the arm's, so glyphs land
                 // where its quads do. Shifting glyph positions by -origin lands
                 // them in RTT-local space; accumulation then scales by `scale` to
                 // physical, matching the viewport the arm renders the RTT at.
-                // Only filtered groups reach this arm; a missing filter is
-                // a grouping bug upstream — skip rather than panic.
-                let Some(f) = group_ranges[gi].filter.as_ref() else {
+                let Some(f) = group_ranges[head_gi].filter.as_ref() else {
                     continue;
                 };
                 let (origin_x, origin_y) = (f.target.origin.0 / scale, f.target.origin.1 / scale);
-                let ancestor_clip = group_ranges[gi].clip_rect;
+                let ancestor_clip = f.ancestor_clip;
                 let shifted: Vec<_> = items
                     .into_iter()
                     .map(|mut t| {
@@ -356,8 +360,8 @@ impl Compositor {
                         // The ancestor clip applies at the composite (filter first,
                         // ancestor clip second), exactly as it does for the layer's
                         // quads, so a run clipped by it alone renders full-bleed. A
-                        // run with a clip of its own — a truncated label's box —
-                        // keeps it inside the layer.
+                        // run with a clip of its own — an inner clipped container
+                        // or truncated label box — keeps it inside the layer.
                         t.clip_bounds = t
                             .clip_bounds
                             .filter(|&clip| Some(clip) != ancestor_clip)
@@ -365,18 +369,9 @@ impl Compositor {
                         t
                     })
                     .collect();
-                let band = accumulate_phase(
-                    &shifted,
-                    &mut self.state,
-                    self.resources
-                        .as_mut()
-                        .ok_or(CompositorError::NotInitialized)?,
-                    queue,
-                    scale,
-                )?;
                 // Extend the layer's cache key with its text so an edit re-blurs —
                 // the quad-only fingerprint can't see the glyphs.
-                if let Some(layer) = group_ranges[gi].filter.as_mut()
+                if let Some(layer) = group_ranges[head_gi].filter.as_mut()
                     && let Some(base) = layer.cache_key
                 {
                     use std::hash::{Hash, Hasher};
@@ -388,7 +383,31 @@ impl Compositor {
                     }
                     layer.cache_key = Some(h.finish());
                 }
-                group_ranges[gi].filter_text = band.into_glyph_runs();
+                // Place each glyph run after the last member group whose quads
+                // sit at or below its `z_index` so same-z cards never bury text
+                // while higher-z cards inside the filter layer still cover it.
+                let mut by_group: std::collections::BTreeMap<usize, Vec<_>> =
+                    std::collections::BTreeMap::new();
+                for t in shifted {
+                    let target_gi = matching_groups
+                        .iter()
+                        .copied()
+                        .rfind(|&gi| group_ranges[gi].min_z <= t.z_index)
+                        .unwrap_or(head_gi);
+                    by_group.entry(target_gi).or_default().push(t);
+                }
+                for (target_gi, group_items) in by_group {
+                    let band = accumulate_phase(
+                        &group_items,
+                        &mut self.state,
+                        self.resources
+                            .as_mut()
+                            .ok_or(CompositorError::NotInitialized)?,
+                        queue,
+                        scale,
+                    )?;
+                    group_ranges[target_gi].filter_text = band.into_glyph_runs();
+                }
             }
         }
 

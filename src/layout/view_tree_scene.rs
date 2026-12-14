@@ -1145,10 +1145,10 @@ fn enter_scene_node<'a>(
     }
     let effective_filter_owned: Option<Box<FilterRegion>> =
         (!ctx.flat && !effective_style.filter.is_empty()).then(|| {
-            Box::new(FilterRegion::new(
-                effective_style.filter.clone(),
-                [x, y, width, height],
-            ))
+            Box::new(
+                FilterRegion::new(effective_style.filter.clone(), [x, y, width, height])
+                    .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned()),
+            )
         });
     if effective_filter_owned.is_some() && current_filter.is_some() {
         // An element's own filter replaces the inherited tag, so this subtree
@@ -1266,6 +1266,7 @@ fn enter_scene_node<'a>(
         state,
         view,
         ctx,
+        effective_filter.is_some(),
         layout,
         (x, y, width, height),
         padding_box,
@@ -1730,6 +1731,7 @@ fn enter_cached_scroll_container<'a>(
     state: Option<&InteractionContext>,
     view: &'a View,
     ctx: &TraversalContext<'_>,
+    in_filter: bool,
     layout: &taffy::Layout,
     (x, y, width, height): (f32, f32, f32, f32),
     padding_box: [f32; 4],
@@ -1739,6 +1741,7 @@ fn enter_cached_scroll_container<'a>(
     scroll_containers: &mut Vec<ScrollContainerInfo>,
 ) -> ScrollEntryOutcome<'a> {
     let caches_scroll_content = !ctx.flat
+        && !in_filter
         && ctx.scroll_content == ScrollContent::Layered
         && view.style.overflow == Overflow::Scroll
         && view.style.cache_scroll_content;

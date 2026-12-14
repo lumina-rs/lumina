@@ -209,6 +209,7 @@ impl Compositor {
             scale,
             time,
             max_texture_dim,
+            phases.needs_stencil,
         )?;
 
         // Clear values are linear-light at the API; the blend space decides
@@ -440,20 +441,73 @@ impl Compositor {
             .collect();
         let scene_target_bounds = [0.0, 0.0, width as f32, height as f32];
 
+        // Pre-plan consecutive filter spans so all member groups of one
+        // `FilterRegion` share one RTT target, one composite-time ancestor
+        // clip, and one combined cache key.
+        let mut planned_filters: Vec<Option<FilterLayer>> = vec![None; groups.len()];
+        {
+            let mut i = 0;
+            while i < groups.len() {
+                let Some(first_filter) = groups[i].filter.as_ref() else {
+                    i += 1;
+                    continue;
+                };
+                let target_id = first_filter.identity();
+                let overlay_index = groups[i].overlay_index;
+                let screen_layer = groups[i].screen_layer;
+                let shared_element = groups[i].shared_element;
+                let scroll_key = groups[i].scroll_container_key.as_deref();
+                let start = i;
+                i += 1;
+                while i < groups.len()
+                    && groups[i].filter.as_ref().map(|f| f.identity()) == Some(target_id)
+                    && groups[i].overlay_index == overlay_index
+                    && groups[i].screen_layer == screen_layer
+                    && groups[i].shared_element == shared_element
+                    && groups[i].scroll_container_key.as_deref() == scroll_key
+                {
+                    i += 1;
+                }
+                let filter_target_bounds = scroll_key
+                    .and_then(|k| scroll_coverage_geometry.get(k))
+                    .or_else(|| screen_layer.and_then(|layer| screen_rtt_geometry.get(&layer)))
+                    .map_or(scene_target_bounds, |&([ox, oy], (tw, th))| {
+                        [ox, oy, tw as f32, th as f32]
+                    });
+                if let Some(span_layers) = FilterLayer::plan_span(
+                    &groups[start..i],
+                    scale,
+                    filter_target_bounds,
+                    max_texture_dim,
+                    layer_cache_budget,
+                    texture_stamp,
+                ) {
+                    for (slot, layer) in planned_filters[start..i].iter_mut().zip(span_layers) {
+                        *slot = Some(layer);
+                    }
+                }
+            }
+        }
+
         let mut converted_groups = Vec::with_capacity(groups.len());
 
-        for group in groups {
+        for (group, filter) in groups.iter().zip(planned_filters) {
             let mut instances = self.convert_quads(&group.quads);
 
-            // Alpha-mask, filter and isolated groups clip nothing (NO_CLIP):
-            // the alpha-mask RTT path applies its own scissor rects, and the
-            // filter arm renders the subtree unclipped and applies the
-            // inherited ancestor clip at the composite ("filter first,
-            // ancestor clip second").
-            let phys_clip = if group.alpha_mask.is_some()
-                || group.filter.is_some()
-                || group.isolated_layer.is_some()
-            {
+            // Alpha-mask and isolated groups clip nothing (NO_CLIP): the
+            // alpha-mask RTT path applies its own scissor rects. Inside a
+            // filter layer, ancestor clips wait for Pass 3 ("filter first,
+            // ancestor clip second"), while inner rectangular clips apply
+            // inside the filter RTT via per-instance `clip_rect` (unless the
+            // group also has an inner alpha mask, whose pool RTT handles
+            // clipping via hardware scissor).
+            let phys_clip = if let Some(fl) = filter.as_ref() {
+                if fl.has_inner_alpha_mask || group.clip_rect == fl.ancestor_clip {
+                    NO_CLIP
+                } else {
+                    physical_clip(group.clip_rect, scale)
+                }
+            } else if group.alpha_mask.is_some() || group.isolated_layer.is_some() {
                 NO_CLIP
             } else {
                 physical_clip(group.clip_rect, scale)
@@ -461,26 +515,6 @@ impl Compositor {
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;
             }
-            let filter_target_bounds = group
-                .scroll_container_key
-                .as_deref()
-                .and_then(|k| scroll_coverage_geometry.get(k))
-                .or_else(|| {
-                    group
-                        .screen_layer
-                        .and_then(|layer| screen_rtt_geometry.get(&layer))
-                })
-                .map_or(scene_target_bounds, |&([ox, oy], (tw, th))| {
-                    [ox, oy, tw as f32, th as f32]
-                });
-            let filter = FilterLayer::plan(
-                group,
-                scale,
-                filter_target_bounds,
-                max_texture_dim,
-                layer_cache_budget,
-                texture_stamp,
-            );
 
             // Overlay-layer quads leave a group that draws straight into the
             // scene, as a piece of their own in the layer-overlay phase that
@@ -760,6 +794,16 @@ impl Compositor {
                 });
             }
 
+            let raw_min_z = cg
+                .instances
+                .iter()
+                .map(|q| q.position[2])
+                .fold(f32::INFINITY, f32::min);
+            let min_z = if raw_min_z.is_finite() {
+                raw_min_z
+            } else {
+                f32::NEG_INFINITY
+            };
             let z_band = {
                 let cuts = phase_cuts.for_group(
                     cg.overlay_index,
@@ -767,32 +811,19 @@ impl Compositor {
                     cg.shared_element,
                     cg.scroll_container_key.as_deref(),
                 );
-                let min_z = cg
-                    .instances
-                    .iter()
-                    .map(|q| q.position[2])
-                    .fold(f32::INFINITY, f32::min);
-                if !cuts.is_empty() && min_z.is_finite() {
-                    crate::compositor::z_band::band_of(cuts, min_z)
+                if !cuts.is_empty() && raw_min_z.is_finite() {
+                    crate::compositor::z_band::band_of(cuts, raw_min_z)
                 } else {
                     0
                 }
             };
-
-            // A filter layer containing a backdrop depends on the scene behind
-            // it, so it cannot be served from the layer filter cache.
-            let has_backdrop = strata.iter().any(|s| !s.backdrop_regions.is_empty());
-            let filter = cg.filter.map(|layer| FilterLayer {
-                cache_key: layer.cache_key.filter(|_| !has_backdrop),
-                ..layer
-            });
 
             group_ranges.push(ClippedGroupRange {
                 clip_rect: cg.clip_rect,
                 has_stencil,
                 has_alpha_mask: cg.alpha_mask.is_some(),
                 alpha_mask: cg.alpha_mask,
-                filter,
+                filter: cg.filter,
                 stencil_start,
                 stencil_count,
                 strata,
@@ -802,6 +833,7 @@ impl Compositor {
                 isolated_layer: cg.isolated_layer,
                 scroll_container_key: cg.scroll_container_key,
                 z_band,
+                min_z,
                 #[cfg(feature = "text")]
                 filter_text: Vec::new(),
                 #[cfg(feature = "text")]
@@ -830,6 +862,10 @@ impl Compositor {
                 };
                 let clipped = super::intersect_logical_clip(gr.clip_rect, sc.clip);
                 gr.clip_rect = Some(clipped);
+                if let Some(fl) = gr.filter.as_mut() {
+                    fl.ancestor_clip =
+                        Some(super::intersect_logical_clip(fl.ancestor_clip, sc.clip));
+                }
                 if !gr.has_alpha_mask && gr.filter.is_none() && gr.isolated_layer.is_none() {
                     let phys_clip = physical_clip(Some(clipped), scale);
                     for stratum in &gr.strata {
@@ -863,6 +899,83 @@ impl Compositor {
                 .and_then(|layer| band_of_sum.get(&layer.sum))
             {
                 gr.z_band = *band;
+            }
+        }
+
+        // Every member group of one filter layer renders into the same RTT in
+        // a single pass, so pin them to one z-band and disable caching across
+        // the span whenever any member carries a backdrop region.
+        #[derive(Hash, Eq, PartialEq)]
+        struct FilterBandKey {
+            id: u64,
+            overlay_index: Option<usize>,
+            screen_layer: Option<u8>,
+            shared_element: bool,
+            scroll_key: Option<String>,
+        }
+        let mut band_of_filter: HashMap<FilterBandKey, u32> = HashMap::new();
+        for gr in &group_ranges {
+            if let Some(fl) = gr.filter.as_ref() {
+                let key = FilterBandKey {
+                    id: fl.region.identity(),
+                    overlay_index: gr.overlay_index,
+                    screen_layer: gr.screen_layer,
+                    shared_element: gr.shared_element,
+                    scroll_key: gr.scroll_container_key.clone(),
+                };
+                band_of_filter
+                    .entry(key)
+                    .and_modify(|b| *b = (*b).min(gr.z_band))
+                    .or_insert(gr.z_band);
+            }
+        }
+        for gr in &mut group_ranges {
+            if let Some(fl) = gr.filter.as_ref() {
+                let key = FilterBandKey {
+                    id: fl.region.identity(),
+                    overlay_index: gr.overlay_index,
+                    screen_layer: gr.screen_layer,
+                    shared_element: gr.shared_element,
+                    scroll_key: gr.scroll_container_key.clone(),
+                };
+                if let Some(&band) = band_of_filter.get(&key) {
+                    gr.z_band = band;
+                }
+            }
+        }
+        {
+            let mut i = 0;
+            while i < group_ranges.len() {
+                let Some(target_id) = group_ranges[i].filter.as_ref().map(|f| f.region.identity())
+                else {
+                    i += 1;
+                    continue;
+                };
+                let overlay_index = group_ranges[i].overlay_index;
+                let screen_layer = group_ranges[i].screen_layer;
+                let shared_element = group_ranges[i].shared_element;
+                let scroll_key = group_ranges[i].scroll_container_key.clone();
+                let start = i;
+                let mut span_has_backdrop = group_ranges[i].has_backdrop();
+                i += 1;
+                while i < group_ranges.len()
+                    && group_ranges[i].filter.as_ref().map(|f| f.region.identity())
+                        == Some(target_id)
+                    && group_ranges[i].overlay_index == overlay_index
+                    && group_ranges[i].screen_layer == screen_layer
+                    && group_ranges[i].shared_element == shared_element
+                    && group_ranges[i].scroll_container_key == scroll_key
+                {
+                    span_has_backdrop |= group_ranges[i].has_backdrop();
+                    i += 1;
+                }
+                if span_has_backdrop {
+                    for gr in &mut group_ranges[start..i] {
+                        if let Some(fl) = gr.filter.as_mut() {
+                            fl.cache_key = None;
+                        }
+                    }
+                }
             }
         }
 
@@ -994,6 +1107,7 @@ impl Compositor {
         scale: f32,
         time: f64,
         max_texture_dim: u32,
+        needs_stencil: bool,
     ) -> Result<PreparedBackdrops, CompositorError> {
         // Scroll containers holding cursor- or time-reactive materials cannot
         // be reused across frames without serving a frozen snapshot.
@@ -1061,17 +1175,24 @@ impl Compositor {
         }
 
         // Shift backdrop regions inside an offscreen RTT subtree from window
-        // space into that subtree's target space.
+        // space into that subtree's target space. A filtered member group with
+        // an inner alpha mask or inner stencil targets the filter layer's RTT
+        // as a layer surface, so its backdrops sample that RTT.
         for gr in group_ranges.iter_mut() {
-            let origin = gr
-                .scroll_container_key
-                .as_deref()
-                .and_then(|k| scroll_rtt_geometry.get(k))
-                .or_else(|| {
-                    gr.screen_layer
-                        .and_then(|layer| screen_rtt_geometry.get(&layer))
-                })
-                .map(|(origin, _)| *origin);
+            let origin = if gr.uses_filter_rtt_as_layer(needs_stencil) {
+                gr.filter
+                    .as_ref()
+                    .map(|f| [f.target.origin.0, f.target.origin.1])
+            } else {
+                gr.scroll_container_key
+                    .as_deref()
+                    .and_then(|k| scroll_rtt_geometry.get(k))
+                    .or_else(|| {
+                        gr.screen_layer
+                            .and_then(|layer| screen_rtt_geometry.get(&layer))
+                    })
+                    .map(|(origin, _)| *origin)
+            };
             if let Some([ox, oy]) = origin {
                 for stratum in &mut gr.strata {
                     for region in &mut stratum.backdrop_regions {
@@ -1145,19 +1266,48 @@ impl Compositor {
                 let uniforms: Vec<_> = group_ranges
                     .iter()
                     .flat_map(|gr| {
-                        let layer_geometry = gr
-                            .scroll_container_key
-                            .as_deref()
-                            .and_then(|k| scroll_rtt_geometry.get(k))
-                            .or_else(|| {
-                                gr.screen_layer
-                                    .and_then(|layer| screen_rtt_geometry.get(&layer))
+                        let uses_filter_rtt = gr.uses_filter_rtt_as_layer(needs_stencil);
+                        let layer_geometry = if uses_filter_rtt {
+                            gr.filter.as_ref().map(|f| {
+                                ([f.target.origin.0, f.target.origin.1], f.target.target_dims)
                             })
-                            .copied();
+                        } else {
+                            gr.scroll_container_key
+                                .as_deref()
+                                .and_then(|k| scroll_rtt_geometry.get(k))
+                                .or_else(|| {
+                                    gr.screen_layer
+                                        .and_then(|layer| screen_rtt_geometry.get(&layer))
+                                })
+                                .copied()
+                        };
                         let group_source_dims = layer_geometry
                             .map(|(_, dims)| dims)
                             .unwrap_or((source_w, source_h));
                         let rtt_transform = match (&gr.filter, &gr.alpha_mask, layer_geometry) {
+                            (Some(filter), Some(mask), Some((layer_origin, (layer_w, layer_h))))
+                                if filter.has_inner_alpha_mask =>
+                            {
+                                let window =
+                                    crate::compositor::render::backdrop_subpass::MaskWindow::new(
+                                        mask.bounds,
+                                        scale,
+                                        [
+                                            layer_origin[0],
+                                            layer_origin[1],
+                                            layer_origin[0] + layer_w as f32,
+                                            layer_origin[1] + layer_h as f32,
+                                        ],
+                                    );
+                                Some(
+                                    crate::compositor::render::backdrop_subpass::RttCoordinateTransform::alpha_mask_pool(
+                                        &window,
+                                        max_texture_dim,
+                                    )
+                                    .in_layer_space(layer_origin),
+                                )
+                            }
+                            (Some(_), _, _) if uses_filter_rtt => None,
                             (Some(filter), _, None) => Some(filter.target),
                             (Some(filter), _, Some((layer_origin, _))) => {
                                 Some(filter.target.in_layer_space(layer_origin))

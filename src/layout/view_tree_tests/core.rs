@@ -616,6 +616,98 @@ fn filter_region_identity_is_stable_and_distinguishing() {
     );
 }
 
+#[test]
+fn filter_records_explicit_ancestor_clip_and_inlines_descendant_scroll_cache() {
+    use crate::api::design::Radius;
+    use crate::api::{Color, Filter, Overflow, Style, View};
+    use crate::layout::FilterAncestorClip;
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(300.0)
+                .height(200.0)
+                .overflow(Overflow::Hidden),
+        )
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .width(240.0)
+                        .height(160.0)
+                        .background(Color::WHITE)
+                        .corner_radius(Radius::Px(16.0))
+                        .overflow(Overflow::Hidden)
+                        .filter(Filter::Grayscale(1.0)),
+                )
+                .child(
+                    View::new()
+                        .key("inner-scroller")
+                        .style(
+                            Style::new()
+                                .width(200.0)
+                                .height(100.0)
+                                .overflow(Overflow::Scroll)
+                                .cache_scroll_content(true),
+                        )
+                        .child(
+                            View::new()
+                                .style(
+                                    Style::new()
+                                        .width(180.0)
+                                        .height(60.0)
+                                        .background(Color::rgb(220, 60, 60)),
+                                )
+                                .child(View::new().text("Inside scroll")),
+                        ),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(300.0, 200.0).unwrap();
+    let scene = tree.generate_clipped_scene(&InteractionContext::new(), 1.0);
+
+    let filtered: Vec<_> = scene
+        .quad_groups
+        .iter()
+        .filter(|g| g.filter.is_some())
+        .collect();
+    assert!(
+        filtered.len() >= 2,
+        "filtered container with inner rounded mask + inner scroll clip produces multiple member groups"
+    );
+    let region = filtered[0].filter.as_ref().unwrap();
+    assert_eq!(
+        region.ancestor_clip,
+        FilterAncestorClip::Explicit {
+            clip_rect: Some([0.0, 0.0, 300.0, 200.0]),
+            alpha_mask: None,
+        },
+        "ancestor_clip captures the outer clipping parent, not the filtered node's own inner clip"
+    );
+    assert!(
+        filtered
+            .iter()
+            .all(|g| g.filter.as_ref().map(|f| f.identity()) == Some(region.identity())),
+        "all member groups share the same FilterRegion identity"
+    );
+    assert!(
+        filtered.iter().all(|g| g.scroll_container_key.is_none()),
+        "descendant cache_scroll_content must stay inline inside the filter layer RTT"
+    );
+    assert!(
+        scene.scroll_containers.is_empty(),
+        "descendant scroll container inside a filter must not register a separate scroll RTT"
+    );
+    let label = scene
+        .text
+        .iter()
+        .find(|t| t.text == "Inside scroll")
+        .expect("filtered text emitted");
+    assert_eq!(label.filter_layer, Some(region.identity()));
+    assert_eq!(label.scroll_container_key, None);
+}
+
 // === Hit Testing Tests ===
 
 #[test]

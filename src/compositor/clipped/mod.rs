@@ -21,7 +21,7 @@ use std::sync::Arc;
 use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 use crate::compositor::Compositor;
-use crate::compositor::clip_planning::ClippedGroupRange;
+use crate::compositor::clip_planning::{ClippedGroupRange, collect_filter_span};
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::{
     BackdropCompositeTarget, BackdropSubPassCache, MaskWindow, RttCoordinateTransform,
@@ -47,10 +47,13 @@ pub(super) enum ClippedSurface<'a> {
         width: u32,
         height: u32,
     },
-    /// An offscreen layer target (scroll container or transition screen) whose
-    /// pixel `(0, 0)` sits at `origin` in window physical pixels.
+    /// An offscreen layer target (scroll container, transition screen, or
+    /// filter layer RTT) whose pixel `(0, 0)` sits at `origin` in window
+    /// physical pixels.
     Layer {
-        target: &'a ViewTreeTarget,
+        view: &'a wgpu::TextureView,
+        width: u32,
+        height: u32,
         origin: [f32; 2],
     },
 }
@@ -58,15 +61,15 @@ pub(super) enum ClippedSurface<'a> {
 impl<'a> ClippedSurface<'a> {
     pub(super) fn view(self) -> &'a wgpu::TextureView {
         match self {
-            Self::Scene { view, .. } => view,
-            Self::Layer { target, .. } => &target.view,
+            Self::Scene { view, .. } | Self::Layer { view, .. } => view,
         }
     }
 
     pub(super) fn dims(self) -> (u32, u32) {
         match self {
-            Self::Scene { width, height, .. } => (width, height),
-            Self::Layer { target, .. } => (target.width, target.height),
+            Self::Scene { width, height, .. } | Self::Layer { width, height, .. } => {
+                (width, height)
+            }
         }
     }
 
@@ -241,12 +244,17 @@ impl Compositor {
                     },
                 )
             }
-            ClippedSurface::Layer { target, .. } => (
-                target.view.clone(),
-                (target.width, target.height),
+            ClippedSurface::Layer {
+                view,
+                width,
+                height,
+                ..
+            } => (
+                view.clone(),
+                (width, height),
                 BackdropCompositeTarget::ScrollRtt {
-                    view: &target.view,
-                    physical_dims: (target.width, target.height),
+                    view,
+                    physical_dims: (width, height),
                     stencil_test,
                 },
             ),
@@ -321,9 +329,12 @@ impl Compositor {
                     .clone();
                 (source_view, self.state.physical_size)
             }
-            ClippedSurface::Layer { target, .. } => {
-                (target.view.clone(), (target.width, target.height))
-            }
+            ClippedSurface::Layer {
+                view,
+                width,
+                height,
+                ..
+            } => (view.clone(), (width, height)),
         };
 
         let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
@@ -523,18 +534,21 @@ impl Compositor {
                 )?;
                 gi += 1;
             } else if let Some(filter_layer) = gr.filter.clone() {
-                self.render_filter_layer_group(
+                let (span_indices, next_gi) = collect_filter_span(group_ranges, gi, &filter);
+                self.render_filter_layer_span(
                     encoder,
                     surface,
-                    gr,
+                    group_ranges,
+                    &span_indices,
                     &filter_layer,
                     &mut pending_load,
                     scale,
                     frame_uniforms,
                     textures,
+                    needs_stencil,
                     backdrop_cache,
                 )?;
-                gi += 1;
+                gi = next_gi;
             } else if gr.has_stencil && needs_stencil && gr.stencil_count > 0 {
                 ensure_surface_cleared(encoder, target, &mut pending_load);
                 self.render_stencil_clipped_group(
@@ -746,7 +760,12 @@ impl Compositor {
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
 
-        let surface = ClippedSurface::Layer { target, origin };
+        let surface = ClippedSurface::Layer {
+            view: &target.view,
+            width: target.width,
+            height: target.height,
+            origin,
+        };
 
         // Transient stencil buffer for this subtree's stencil groups. The
         // main pass's clip_stencil_buffer is window-sized and can't attach to
@@ -754,7 +773,7 @@ impl Compositor {
         let any_stencil = group_ranges
             .iter()
             .filter(|gr| matches(gr))
-            .any(|gr| gr.has_stencil && gr.stencil_count > 0);
+            .any(|gr| gr.has_stencil && gr.stencil_count > 0 && gr.filter.is_none());
         let layer_stencil = if any_stencil && needs_stencil {
             DepthStencilBuffer::new(
                 &device,
@@ -776,30 +795,40 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
-        for (gi, gr) in group_ranges.iter().enumerate() {
+        let mut gi = 0;
+        while gi < group_ranges.len() {
+            let gr = &group_ranges[gi];
             if !matches(gr) {
+                gi += 1;
                 continue;
             }
             if let Some(filter_layer) = gr.filter.clone() {
-                self.render_filter_layer_group(
+                let (span_indices, next_gi) = collect_filter_span(group_ranges, gi, &matches);
+                self.render_filter_layer_span(
                     encoder,
                     surface,
-                    gr,
+                    group_ranges,
+                    &span_indices,
                     &filter_layer,
                     &mut pending_load,
                     scale,
                     frame_uniforms,
                     textures,
+                    needs_stencil,
                     backdrop_cache,
                 )?;
+                gi = next_gi;
+                continue;
             } else if gr.has_stencil {
                 // Stencil groups whose pipelines aren't available render
                 // nowhere on the main target either (needs_stencil gating);
                 // skip identically rather than draw unclipped.
                 let Some(ds) = layer_stencil.as_ref() else {
+                    gi += 1;
                     continue;
                 };
                 if gr.stencil_count == 0 {
+                    gi += 1;
                     continue;
                 }
                 ensure_surface_cleared(encoder, &target.view, &mut pending_load);
@@ -887,6 +916,7 @@ impl Compositor {
                 );
                 pending_load = wgpu::LoadOp::Load;
             }
+            gi += 1;
         }
 
         // A container whose only matching groups were skipped (stencil

@@ -36,7 +36,7 @@ pub struct ClipRegion {
 /// Contains the information needed to render an SDF shape to an R8 mask texture
 /// and composite children through it. Unlike [`ClipRegion`] (binary stencil),
 /// alpha masks produce smooth falloff at the mask boundary.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AlphaMaskRegion {
     /// The shape to mask to.
     pub shape: Shape,
@@ -46,6 +46,27 @@ pub struct AlphaMaskRegion {
     pub corner_radii: [f32; 4],
     /// Feather width in logical pixels (edge softness).
     pub feather: f32,
+}
+
+/// Inherited clip state from ancestors *outside* a [`FilterRegion`]
+/// ("filter first, ancestor clip second").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum FilterAncestorClip {
+    /// Inherit the composite-time clip from the filtered group's own
+    /// `clip_rect` and `alpha_mask` (default for direct [`FilterRegion::new`]
+    /// and [`FilterRegion::fade`] callers).
+    #[default]
+    FromGroup,
+    /// Explicit ancestor clip captured when entering the filtered view in
+    /// `ViewTree`. Any tighter `clip_rect`, `alpha_mask`, or `clip_shapes` on
+    /// member groups is an *inner* clip applied inside the filter RTT before
+    /// the chain runs.
+    Explicit {
+        /// Inherited axis-aligned clip rect in logical pixels `[x, y, w, h]`.
+        clip_rect: Option<[f32; 4]>,
+        /// Inherited rounded or custom alpha mask region.
+        alpha_mask: Option<AlphaMaskRegion>,
+    },
 }
 
 /// A CSS `filter` chain applied to an element's own rendered subtree.
@@ -80,6 +101,8 @@ pub struct FilterRegion {
     /// Opacity the finished layer composites with, after the chain — CSS
     /// applies `opacity` after `filter`. `1.0` for a plain filter.
     pub opacity: f32,
+    /// Ancestor clip applied at composite time, outside the filter chain.
+    pub ancestor_clip: FilterAncestorClip,
     /// Routing identity, fixed at construction; see [`identity`](Self::identity).
     id: u64,
 }
@@ -89,23 +112,61 @@ impl FilterRegion {
     /// opaque. The layer starts as the box; the scene walk grows it to
     /// everything the element paints ([`grown_to`](Self::grown_to)).
     pub fn new(chain: FilterChain, element: [f32; 4]) -> Self {
-        Self::build(chain, element, element, 1.0)
+        Self::build(chain, element, element, 1.0, FilterAncestorClip::FromGroup)
     }
 
     /// A fade region: a layer with no chain, composited at `opacity`, so the
     /// subtree fades as one surface (group opacity) rather than primitive by
     /// primitive.
     pub fn fade(bounds: [f32; 4], opacity: f32) -> Self {
-        Self::build(FilterChain::default(), bounds, bounds, opacity)
+        Self::build(
+            FilterChain::default(),
+            bounds,
+            bounds,
+            opacity,
+            FilterAncestorClip::FromGroup,
+        )
+    }
+
+    /// Records the explicit ancestor clip inherited from outside this filter
+    /// layer, separating composite-time ancestor clips from inner clips inside
+    /// the filtered subtree.
+    pub fn with_ancestor_clip(
+        self,
+        clip_rect: Option<[f32; 4]>,
+        alpha_mask: Option<AlphaMaskRegion>,
+    ) -> Self {
+        Self::build(
+            self.chain,
+            self.bounds,
+            self.element,
+            self.opacity,
+            FilterAncestorClip::Explicit {
+                clip_rect,
+                alpha_mask,
+            },
+        )
     }
 
     /// This layer, holding `bounds` — the same element and chain, under a
     /// new identity.
     pub(crate) fn grown_to(&self, bounds: [f32; 4]) -> Self {
-        Self::build(self.chain.clone(), bounds, self.element, self.opacity)
+        Self::build(
+            self.chain.clone(),
+            bounds,
+            self.element,
+            self.opacity,
+            self.ancestor_clip.clone(),
+        )
     }
 
-    fn build(chain: FilterChain, bounds: [f32; 4], element: [f32; 4], opacity: f32) -> Self {
+    fn build(
+        chain: FilterChain,
+        bounds: [f32; 4],
+        element: [f32; 4],
+        opacity: f32,
+        ancestor_clip: FilterAncestorClip,
+    ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
         chain.hash_params(&mut hasher);
@@ -113,11 +174,42 @@ impl FilterRegion {
             v.to_bits().hash(&mut hasher);
         }
         opacity.to_bits().hash(&mut hasher);
+        match &ancestor_clip {
+            FilterAncestorClip::FromGroup => 0u8.hash(&mut hasher),
+            FilterAncestorClip::Explicit {
+                clip_rect,
+                alpha_mask,
+            } => {
+                1u8.hash(&mut hasher);
+                if let Some(c) = clip_rect {
+                    1u8.hash(&mut hasher);
+                    for v in c {
+                        v.to_bits().hash(&mut hasher);
+                    }
+                } else {
+                    0u8.hash(&mut hasher);
+                }
+                if let Some(m) = alpha_mask {
+                    1u8.hash(&mut hasher);
+                    for v in m.bounds {
+                        v.to_bits().hash(&mut hasher);
+                    }
+                    for v in m.corner_radii {
+                        v.to_bits().hash(&mut hasher);
+                    }
+                    m.feather.to_bits().hash(&mut hasher);
+                    std::mem::discriminant(&m.shape).hash(&mut hasher);
+                } else {
+                    0u8.hash(&mut hasher);
+                }
+            }
+        }
         Self {
             chain,
             bounds,
             element,
             opacity,
+            ancestor_clip,
             id: hasher.finish(),
         }
     }

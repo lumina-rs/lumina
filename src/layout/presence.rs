@@ -378,6 +378,14 @@ impl Ghost {
         if *filter != self.inherited.filter {
             placed.bounds = xform.apply_rect(placed.bounds);
             placed.element = xform.apply_rect(placed.element);
+            if let super::FilterAncestorClip::Explicit {
+                clip_rect,
+                alpha_mask,
+            } = &mut placed.ancestor_clip
+            {
+                *clip_rect = self.place_clip(*clip_rect, xform);
+                *alpha_mask = self.place_alpha_mask(alpha_mask, xform);
+            }
         }
         Some(placed)
     }

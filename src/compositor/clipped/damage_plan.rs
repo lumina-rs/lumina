@@ -21,6 +21,7 @@ use crate::backend::textures::TextureManager;
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{
     BandText, ClippedGroupRange, ClippedTextPlan, FilterLayer, PhaseCuts, Stratum,
+    collect_filter_span,
 };
 #[cfg(feature = "text")]
 use crate::compositor::clip_planning::{GlyphLane, GlyphRun, TextRun};
@@ -703,8 +704,11 @@ impl Compositor {
         let shader_time_bits = frame_uniforms.time.to_bits();
         let mut open_sum: Option<(u64, FastHasher)> = None;
 
-        for gr in group_ranges {
+        let mut gi = 0;
+        while gi < group_ranges.len() {
+            let gr = &group_ranges[gi];
             if !filter(gr) {
+                gi += 1;
                 continue;
             }
 
@@ -735,23 +739,29 @@ impl Compositor {
                 } else {
                     open_sum = Some((layer.sum, sum_hasher));
                 }
+                gi += 1;
                 continue;
             }
 
             if let Some(filter_layer) = gr.filter.as_ref() {
-                self.push_filter_layer_item(
-                    gr,
+                let (span_indices, next_gi) = collect_filter_span(group_ranges, gi, &filter);
+                self.push_filter_layer_span(
+                    group_ranges,
+                    &span_indices,
                     filter_layer,
+                    needs_stencil,
                     frame_uniforms,
                     textures,
                     placement,
                     walk,
                 )?;
+                gi = next_gi;
                 continue;
             }
 
             if gr.has_stencil {
                 if !needs_stencil || gr.stencil_count == 0 {
+                    gi += 1;
                     continue;
                 }
                 let (stencil_fp, stencil_bounds) = {
@@ -781,16 +791,19 @@ impl Compositor {
                     placement,
                     walk,
                 )?;
+                gi += 1;
                 continue;
             }
 
             if gr.has_alpha_mask {
                 let Some(mask) = gr.alpha_mask.as_ref() else {
+                    gi += 1;
                     continue;
                 };
                 let mask_w = (mask.bounds[2] * scale).ceil() as u32;
                 let mask_h = (mask.bounds[3] * scale).ceil() as u32;
                 if gr.content_count() == 0 || mask_w == 0 || mask_h == 0 {
+                    gi += 1;
                     continue;
                 }
                 let window =
@@ -812,6 +825,7 @@ impl Compositor {
                     placement,
                     walk,
                 )?;
+                gi += 1;
                 continue;
             }
 
@@ -825,6 +839,7 @@ impl Compositor {
                 placement,
                 walk,
             )?;
+            gi += 1;
         }
 
         Ok(())
@@ -959,10 +974,12 @@ impl Compositor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_filter_layer_item(
+    fn push_filter_layer_span(
         &mut self,
-        gr: &ClippedGroupRange,
+        group_ranges: &[ClippedGroupRange],
+        span_indices: &[usize],
         filter_layer: &FilterLayer,
+        needs_stencil: bool,
         frame_uniforms: &SdfFrameUniforms,
         textures: Option<&TextureManager>,
         placement: Option<SlotPlacement>,
@@ -990,14 +1007,14 @@ impl Compositor {
             origin_y + rtt_h as f32,
         )
         .clamp(width, height);
-        if let Some(clip) = gr.clip_rect {
+        if let Some(clip) = filter_layer.ancestor_clip {
             let sc = crate::compositor::pixel_centre_scissor(clip, scale);
             let sc_reg = DamageRegion::new(sc[0], sc[1], sc[2], sc[3]);
             dest_bounds = dest_bounds
                 .intersection(&sc_reg)
                 .unwrap_or_else(DamageRegion::empty);
         }
-        if let Some(mask) = gr.alpha_mask.as_ref() {
+        if let Some(mask) = filter_layer.ancestor_alpha_mask.as_ref() {
             let mask_reg = DamageRegion::from_f32_bounds(
                 mask.bounds[0] * scale,
                 mask.bounds[1] * scale,
@@ -1009,38 +1026,52 @@ impl Compositor {
                 .unwrap_or_else(DamageRegion::empty);
         }
 
-        // Classify any scene-sourced backdrop regions inside this filter layer.
+        let span_has_backdrop = span_indices
+            .iter()
+            .any(|&gi| group_ranges[gi].has_backdrop());
+
+        // Classify any scene-sourced backdrop regions inside this filter layer
+        // (groups targeting the filter RTT as a layer surface sample the RTT,
+        // not the scene, so they stay out of the scene blur cache).
         let mut backdrop_hash = 0_u64;
-        if gr.has_backdrop()
-            && let Some(placement) = placement
-        {
-            let curr_cut = self.state.scene_damage.current_item_index();
+        if span_has_backdrop {
             let mut bh = FastHasher::default();
-            for stratum in &gr.strata {
-                for (region, region_index) in stratum
-                    .backdrop_regions
-                    .iter()
-                    .zip(stratum.region_indices.iter())
-                {
-                    let slot = region_index.index();
-                    let blur_gen = self.classify_scene_backdrop_slot(
-                        slot,
-                        region,
-                        placement,
-                        logical_dims,
-                        curr_cut,
-                        walk,
-                    );
-                    let ch = backdrop_composite_hash(
-                        &region.config,
-                        [0; 4],
-                        [0; 4],
-                        region.corner_radii,
-                        blur_gen,
-                        shader_time_bits,
-                        self.frame_number,
-                    );
-                    ch.hash(&mut bh);
+            for &gi in span_indices {
+                let gr = &group_ranges[gi];
+                if !gr.has_backdrop() {
+                    continue;
+                }
+                let scene_sourced = !gr.uses_filter_rtt_as_layer(needs_stencil);
+                let curr_cut = self.state.scene_damage.current_item_index();
+                for stratum in &gr.strata {
+                    for (region, region_index) in stratum
+                        .backdrop_regions
+                        .iter()
+                        .zip(stratum.region_indices.iter())
+                    {
+                        let blur_gen = if scene_sourced && let Some(placement) = placement {
+                            self.classify_scene_backdrop_slot(
+                                region_index.index(),
+                                region,
+                                placement,
+                                logical_dims,
+                                curr_cut,
+                                walk,
+                            )
+                        } else {
+                            0
+                        };
+                        let ch = backdrop_composite_hash(
+                            &region.config,
+                            [0; 4],
+                            [0; 4],
+                            region.corner_radii,
+                            blur_gen,
+                            shader_time_bits,
+                            self.frame_number,
+                        );
+                        ch.hash(&mut bh);
+                    }
                 }
             }
             backdrop_hash = bh.finish();
@@ -1049,13 +1080,13 @@ impl Compositor {
         let mut h = FastHasher::default();
         hash_f32_slice(&mut h, &[origin_x, origin_y, filter_layer.region.opacity]);
         (rtt_w, rtt_h).hash(&mut h);
-        if let Some(clip) = gr.clip_rect {
+        if let Some(clip) = filter_layer.ancestor_clip {
             1_u8.hash(&mut h);
             hash_f32_slice(&mut h, &clip);
         } else {
             0_u8.hash(&mut h);
         }
-        if let Some(mask) = gr.alpha_mask.as_ref() {
+        if let Some(mask) = filter_layer.ancestor_alpha_mask.as_ref() {
             1_u8.hash(&mut h);
             hash_alpha_mask(mask).hash(&mut h);
         } else {
@@ -1064,36 +1095,53 @@ impl Compositor {
 
         if let Some(cache_key) = filter_layer.cache_key {
             cache_key.hash(&mut h);
-        } else if gr.has_backdrop() {
-            // Un-cached solely because of backdrop regions: hash subtree items + backdrop_hash.
+        } else if span_has_backdrop {
+            // Un-cached solely because of backdrop regions: hash every member
+            // group's quads, inner clips/masks, text, and backdrop_hash.
             backdrop_hash.hash(&mut h);
             filter_layer.region.chain.hash_params(&mut h);
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let item_ctx = ItemHashContext {
-                resources,
-                textures,
-                has_custom_texture_bind_group: false,
-                viewport: (rtt_w, rtt_h),
-                scale_factor: scale,
-                debug_mode: self.state.debug_mode,
-                cursor_xy_bits,
-                shader_time_bits,
-                frame_number: self.frame_number,
-            };
-            let start = gr.content_start() as usize;
-            let end =
-                (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
-            for inst in &self.state.scaled_quad_buffer[start..end] {
-                quad_painted_item(inst, &item_ctx, None)
-                    .fingerprint
-                    .hash(&mut h);
-            }
-            #[cfg(feature = "text")]
-            for run in &gr.filter_text {
-                self.hash_glyph_run_into(*run, (rtt_w, rtt_h), &mut h)?;
+            span_indices.len().hash(&mut h);
+            for &gi in span_indices {
+                let gr = &group_ranges[gi];
+                if let Some(clip) = gr.clip_rect {
+                    1_u8.hash(&mut h);
+                    hash_f32_slice(&mut h, &clip);
+                } else {
+                    0_u8.hash(&mut h);
+                }
+                if let Some(mask) = gr.alpha_mask.as_ref() {
+                    1_u8.hash(&mut h);
+                    hash_alpha_mask(mask).hash(&mut h);
+                } else {
+                    0_u8.hash(&mut h);
+                }
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let item_ctx = ItemHashContext {
+                    resources,
+                    textures,
+                    has_custom_texture_bind_group: false,
+                    viewport: (rtt_w, rtt_h),
+                    scale_factor: scale,
+                    debug_mode: self.state.debug_mode,
+                    cursor_xy_bits,
+                    shader_time_bits,
+                    frame_number: self.frame_number,
+                };
+                let start = gr.content_start() as usize;
+                let end =
+                    (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+                for inst in &self.state.scaled_quad_buffer[start..end] {
+                    quad_painted_item(inst, &item_ctx, None)
+                        .fingerprint
+                        .hash(&mut h);
+                }
+                #[cfg(feature = "text")]
+                for run in &gr.filter_text {
+                    self.hash_glyph_run_into(*run, (rtt_w, rtt_h), &mut h)?;
+                }
             }
         } else {
             // Dynamic/foreign texture inside the filter layer: always redraw.
@@ -1836,6 +1884,7 @@ mod tests {
             isolated_layer: None,
             scroll_container_key: None,
             z_band: 0,
+            min_z: 0.0,
             #[cfg(feature = "text")]
             filter_text: Vec::new(),
             #[cfg(feature = "text")]
