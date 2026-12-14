@@ -459,6 +459,7 @@ An MCP server in `lumina-devtools` (`<workspace>/lumina-devtools`) lets an agent
 - **How it looks at rest:** render the example's own frame windowlessly with `cargo run --release --example <example> -- --snap /tmp/<example>.png --scale 2` (add `--after-ms <ms>` for animated demos) and look at the image.
 - **How it behaves:** tests that send input through the tree's dispatch (`handle_key_event`, `handle_pointer_event`) and tick the springs, as `src/layout/pointer_bubbling_tests.rs` does, and a visual test for what it draws.
 - **Live, when the change reaches widgets:** a lumina-ui app running against this checkout, through the MCP server. `launch` runs cargo inside the project directory, so it builds against the lumina checkout that directory's `../lumina` resolves to; for a lumina worktree, run the lumina-ui app yourself against it and `connect`.
+- **Performance smoke check, when touching layout, `ViewTree`, `SceneCache`, compositor passes, damage tracking, or text shaping:** drive a real consumer app (`lumina-builder` or a representative `lumina-ui` example) built with `--release --features devtools,profiler` via MCP `batch(capture_frames: true)` over idle, scroll/interact, and resize, checking for `layout:*` sub-phases > ~1 ms p50 at idle/scroll, > 16.67 ms spikes, or unexpected full-frame damage; run a paired alternating A/B comparison before merging if anything regresses.
 
 ### Setup
 
