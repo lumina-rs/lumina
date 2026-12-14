@@ -262,11 +262,34 @@ impl InteractionContext {
             flip
         };
         tree.finish_layout_with_text(text_measurer);
-        tree.layout_overlays_with_text(width, height, text_measurer)?;
+        tree.resolve_overlays_with_text(width, height, text_measurer);
+        let mut overlay_flips: Vec<Option<HashMap<Cow<'static, str>, Rect>>> = Vec::new();
+        for overlay in tree.overlays_mut() {
+            let (ow, oh) = overlay.layout_size.unwrap_or((width, height));
+            overlay.tree.layout_main_with_text(ow, oh, text_measurer)?;
+            let overlay_flip = if !overlay.tree.sizes_in_motion
+                && overlay.tree.layout_computed_at.is_some()
+                && overlay.tree.size_springs_synced_at == overlay.tree.layout_computed_at
+            {
+                None
+            } else {
+                let flip = overlay.tree.animate_sizes(ow, oh, dt, text_measurer)?;
+                overlay.tree.size_springs_synced_at = if overlay.tree.sizes_in_motion {
+                    None
+                } else {
+                    overlay.tree.layout_computed_at
+                };
+                flip
+            };
+            overlay.tree.finish_layout_with_text(text_measurer);
+            overlay_flips.push(overlay_flip);
+        }
+        tree.overlays_need_text_layout = false;
         tree.reconcile_overlay_focus(self);
 
         let ambient = tree.design_tokens().motion.transition();
-        let anim_stamp = (tree.rebuild_counter(), self.instance_epoch, ambient);
+        let motion = tree.motion_preference();
+        let anim_stamp = (tree.rebuild_counter(), self.instance_epoch, ambient, motion);
         if tree.animations_synced_at != Some(anim_stamp) {
             self.init_animations_from_tree(tree, ambient);
             tree.animations_synced_at = Some(anim_stamp);
@@ -283,7 +306,6 @@ impl InteractionContext {
         // bounds, which by then are the bounds just recorded, and must still
         // run: ghosts may only be dropped once a re-entering key has read
         // their progress.
-        let motion = tree.motion_preference();
         let presence_stamp = tree
             .layout_computed_at
             .map(|l| (l, self.instance_epoch, motion));
@@ -303,19 +325,19 @@ impl InteractionContext {
                 None
             };
         }
-        for overlay in tree.overlays() {
-            self.reconcile_presence(&overlay.tree, motion);
+        for (overlay, overlay_flip) in tree.overlays().zip(overlay_flips.iter()) {
+            self.reconcile_presence_against(&overlay.tree, motion, overlay_flip.as_ref());
         }
         Ok(())
     }
 }
 
 impl ViewTree {
-    /// Whether a size spring moved this frame's layout, including the frame
-    /// it landed on.
+    /// Whether a size spring moved this frame's layout in the main tree or any
+    /// overlay tree, including the frame it landed on.
     #[must_use]
     pub fn has_animating_sizes(&self) -> bool {
-        self.sizes_in_motion
+        self.sizes_in_motion || self.overlays().any(|o| o.tree.has_animating_sizes())
     }
 
     /// Aims the size springs at the natural pass, and while any is in flight

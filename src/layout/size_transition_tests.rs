@@ -964,3 +964,152 @@ fn nested_independent_change_animates_alongside_outer_spring() {
     }
     assert!((bounds(&tree, "fill").width - 250.0).abs() <= 1.0);
 }
+
+#[test]
+fn overlay_size_transitions_animate_across_per_frame_resolver_rebuilds() {
+    use crate::layout::overlay::{OverlayLayer, OverlayResolver};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct DrawerResolver {
+        open: Rc<Cell<bool>>,
+    }
+
+    impl OverlayResolver for DrawerResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn TextMeasurer,
+            (vw, vh): (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            let drawer_h = if self.open.get() { 100.0 } else { 0.0 };
+            let root = View::new()
+                .style(
+                    Style::new()
+                        .column()
+                        .gap(crate::Space::Px(0.0))
+                        .width(vw)
+                        .height(vh),
+                )
+                .children(vec![
+                    View::new()
+                        .key("overlay-drawer")
+                        .style(
+                            Style::new()
+                                .width(200.0)
+                                .height(drawer_h)
+                                .overflow(crate::Overflow::Hidden),
+                        )
+                        .height_transition(Transition::spring(
+                            std::time::Duration::from_millis(250),
+                            0.0,
+                        )),
+                    View::new()
+                        .key("overlay-below")
+                        .style(Style::new().width(200.0).height(30.0)),
+                ]);
+            let mut overlay_tree = ViewTree::new(root).expect("overlay tree");
+            // Mirror StandardResolver, which lays out the fresh overlay tree
+            // before handing it to `set_overlay`.
+            overlay_tree
+                .compute_layout_with_text(vw, vh, &mut NoText)
+                .expect("overlay pre-layout");
+            vec![OverlayLayer::new("modal", overlay_tree)]
+        }
+    }
+
+    let open = Rc::new(Cell::new(false));
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(View::new().style(Style::new().width(400.0).height(300.0)))
+        .expect("main tree");
+    tree.set_overlay_resolver(Some(Box::new(DrawerResolver {
+        open: Rc::clone(&open),
+    })));
+
+    ctx.layout_frame(&mut tree, 400.0, 300.0, DT, &mut NoText)
+        .expect("initial");
+    assert!(!tree.has_animating_sizes());
+    let overlay_bounds = |tree: &ViewTree, key: &str| {
+        let overlay = &tree.overlays().next().expect("overlay").tree;
+        overlay
+            .get_bounds(overlay.find_view_by_key(key).expect(key))
+            .expect("bounds")
+    };
+    assert_eq!(overlay_bounds(&tree, "overlay-drawer").height, 0.0);
+    assert_eq!(overlay_bounds(&tree, "overlay-below").y, 0.0);
+
+    // Flip open: the resolver builds a brand-new overlay tree on every frame,
+    // yet the migrated size spring must animate smoothly rather than snapping.
+    open.set(true);
+    ctx.layout_frame(&mut tree, 400.0, 300.0, DT, &mut NoText)
+        .expect("frame 1");
+    assert!(
+        tree.has_animating_sizes(),
+        "main tree must report animating sizes inside overlays"
+    );
+    let mid_h = overlay_bounds(&tree, "overlay-drawer").height;
+    assert!(
+        mid_h > 0.0 && mid_h < 100.0,
+        "expected mid-flight overlay height, got {mid_h}"
+    );
+    assert!(
+        (overlay_bounds(&tree, "overlay-below").y - mid_h).abs() < 0.5,
+        "sibling inside overlay must stay flush below animating drawer"
+    );
+
+    let mut steps = 0;
+    while tree.has_animating_sizes() {
+        ctx.layout_frame(&mut tree, 400.0, 300.0, DT, &mut NoText)
+            .expect("step");
+        steps += 1;
+        assert!(steps < 600, "overlay size spring must settle");
+    }
+    assert!((overlay_bounds(&tree, "overlay-drawer").height - 100.0).abs() <= 0.5);
+    assert!((overlay_bounds(&tree, "overlay-below").y - 100.0).abs() <= 0.5);
+}
+
+#[test]
+fn overlay_size_transition_does_not_fire_on_viewport_resize() {
+    use crate::layout::overlay::{OverlayLayer, OverlayResolver};
+
+    struct FullWidthResolver;
+    impl OverlayResolver for FullWidthResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _text_measurer: &mut dyn TextMeasurer,
+            (vw, vh): (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            let root = View::new().style(Style::new().width(vw).height(vh)).child(
+                View::new()
+                    .key("overlay-fill")
+                    .style(Style::new().width_percent(100.0).height(40.0))
+                    .animate_width(),
+            );
+            vec![OverlayLayer::new(
+                "sheet",
+                ViewTree::new(root).expect("overlay tree"),
+            )]
+        }
+    }
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(View::new().style(Style::new().width(400.0).height(300.0)))
+        .expect("main tree");
+    tree.set_overlay_resolver(Some(Box::new(FullWidthResolver)));
+
+    ctx.layout_frame(&mut tree, 400.0, 300.0, DT, &mut NoText)
+        .expect("initial");
+    assert!(!tree.has_animating_sizes());
+
+    // Resizing the viewport must land at the new width immediately without springing.
+    ctx.layout_frame(&mut tree, 600.0, 300.0, DT, &mut NoText)
+        .expect("resized");
+    assert!(!tree.has_animating_sizes());
+    let overlay = &tree.overlays().next().expect("overlay").tree;
+    let w = overlay
+        .get_bounds(overlay.find_view_by_key("overlay-fill").expect("key"))
+        .expect("bounds")
+        .width;
+    assert!((w - 600.0).abs() <= 0.5);
+}

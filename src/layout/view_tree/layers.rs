@@ -121,14 +121,17 @@ impl ViewTree {
                 }
             }
 
-            // Migrate in-flight presence exit ghosts so a resolver rebuilding
-            // the overlay tree each frame doesn't drop exits mid-animation,
-            // along with any exit records the interaction context hasn't
-            // drained yet.
+            // Migrate in-flight presence exit ghosts and size-transition springs
+            // so a resolver rebuilding the overlay tree each frame doesn't drop
+            // exits or reset layout springs mid-animation, along with any exit
+            // records the interaction context hasn't drained yet.
             layer.tree.presence_ghosts =
                 std::mem::take(&mut self.overlays[pos].tree.presence_ghosts);
             layer.tree.presence_exited_keys =
                 std::mem::take(&mut self.overlays[pos].tree.presence_exited_keys);
+            layer.tree.size_springs = std::mem::take(&mut self.overlays[pos].tree.size_springs);
+            layer.tree.sizes_in_motion = self.overlays[pos].tree.sizes_in_motion;
+            layer.tree.layout_viewport = self.overlays[pos].tree.layout_viewport;
             layer.tree.motion_preference = self.motion_preference;
 
             // A replacement tree is this overlay's rebuild — the resolver

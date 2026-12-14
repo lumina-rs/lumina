@@ -458,7 +458,7 @@ impl ViewTree {
     /// re-render at all.
     pub fn should_bypass_content_caches(&self, state: &crate::layout::InteractionContext) -> bool {
         state.is_animating()
-            || self.sizes_in_motion
+            || self.has_animating_sizes()
             || state.state_changed()
             || state.has_active_ripples_or_reveals()
             || self.has_continuous_animations()
@@ -546,6 +546,16 @@ impl ViewTree {
         state: &crate::layout::InteractionContext,
     ) -> Option<Style> {
         let mut style: Option<Style> = None;
+
+        // Cross-rebuild base-style transition sits at the very bottom so
+        // scroll keyframes and interactive overrides (hover/pressed/focused/
+        // selected) still layer cleanly on top.
+        if let Some(key) = view.get_key()
+            && let Some((from, t)) = state.active_style_transition(key)
+        {
+            let target_text_color = view.text_content.as_ref().and_then(|tc| tc.color);
+            style = Some(from.blend_into(&view.style, target_text_color, t));
+        }
 
         // Scroll keyframes sit at the lowest precedence: a hover highlight
         // still wins on a parallax card.

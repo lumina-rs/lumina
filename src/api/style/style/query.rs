@@ -1,6 +1,7 @@
 //! Style override application, query methods, visual hashing, and [`Adjustments`].
 
 use super::*;
+use crate::backend::gradients::GradientDefinition;
 
 impl Style {
     // === Style Override Application ===
@@ -854,4 +855,227 @@ fn hash_rotation3d(r: &Rotation3D, hasher: &mut impl std::hash::Hasher) {
             }
         }
     }
+}
+
+/// Interpolable visual fields of a [`Style`] (plus any direct `View::text_color`),
+/// captured for cross-rebuild base-style transitions
+/// ([`View::animate_style_changes`](crate::View::animate_style_changes)).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VisualStyleSnapshot {
+    background: Color,
+    border_top: Option<(f32, Color)>,
+    border_right: Option<(f32, Color)>,
+    border_bottom: Option<(f32, Color)>,
+    border_left: Option<(f32, Color)>,
+    box_shadows: Vec<Shadow>,
+    filter: FilterChain,
+    inline_gradient: Option<Box<GradientDefinition>>,
+    corner_radii: [f32; 4],
+    scale_3d: [f32; 3],
+    rotation: f32,
+    rotation_3d: Rotation3D,
+    skew_x: f32,
+    translation: [f32; 2],
+    subtree_scale: f32,
+    subtree_opacity: f32,
+    text_color: Option<Color>,
+    opacity: f32,
+    backdrop_blur: f32,
+    outline_width: f32,
+    outline_color: Color,
+    outline_offset: f32,
+}
+
+impl VisualStyleSnapshot {
+    /// Captures the base visual style from `style` and an optional direct
+    /// text-content color.
+    pub(crate) fn from_style(style: &Style, content_text_color: Option<Color>) -> Self {
+        Self {
+            background: style.background,
+            border_top: style.border_top,
+            border_right: style.border_right,
+            border_bottom: style.border_bottom,
+            border_left: style.border_left,
+            box_shadows: style.box_shadows.clone(),
+            filter: style.filter.clone(),
+            inline_gradient: style.inline_gradient.clone(),
+            corner_radii: style.corner_radii_px(),
+            scale_3d: style.scale_3d,
+            rotation: style.rotation,
+            rotation_3d: style.rotation_3d,
+            skew_x: style.skew_x,
+            translation: style.translation,
+            subtree_scale: style.subtree_scale,
+            subtree_opacity: style.subtree_opacity,
+            text_color: style.text_color.or(content_text_color),
+            opacity: style.opacity,
+            backdrop_blur: if style.backdrop {
+                style.backdrop_blur
+            } else {
+                0.0
+            },
+            outline_width: style.outline_width,
+            outline_color: style.outline_color,
+            outline_offset: style.outline_offset,
+        }
+    }
+
+    /// Blends `self` (`target`, at `t = 0.0`) toward `from` (at `t = 1.0`).
+    ///
+    /// Used when an active transition is interrupted mid-flight so the new
+    /// transition begins smoothly from the exact painted state on screen.
+    pub(crate) fn lerp_toward(&self, from: &Self, t: f32) -> Self {
+        let tc = t.clamp(0.0, 1.0);
+        let (outline_width, outline_color) = lerp_outline(
+            (self.outline_width, self.outline_color),
+            (from.outline_width, from.outline_color),
+            tc,
+        );
+        Self {
+            background: self.background.lerp(from.background, tc),
+            border_top: lerp_border_edge(self.border_top, from.border_top, tc),
+            border_right: lerp_border_edge(self.border_right, from.border_right, tc),
+            border_bottom: lerp_border_edge(self.border_bottom, from.border_bottom, tc),
+            border_left: lerp_border_edge(self.border_left, from.border_left, tc),
+            box_shadows: lerp_shadows(&self.box_shadows, &from.box_shadows, tc),
+            filter: lerp_filter_chain(&self.filter, &from.filter, tc),
+            inline_gradient: lerp_gradient(
+                self.inline_gradient.as_deref(),
+                self.background,
+                from.inline_gradient.as_deref(),
+                from.background,
+                tc,
+            ),
+            corner_radii: lerp_array(self.corner_radii, from.corner_radii, tc),
+            scale_3d: lerp_array(self.scale_3d, from.scale_3d, t),
+            rotation: lerp_f32(self.rotation, from.rotation, t),
+            rotation_3d: self.rotation_3d.slerp(&from.rotation_3d, tc),
+            skew_x: lerp_f32(self.skew_x, from.skew_x, t),
+            translation: lerp_array(self.translation, from.translation, t),
+            subtree_scale: lerp_f32(self.subtree_scale, from.subtree_scale, t),
+            subtree_opacity: lerp_f32(self.subtree_opacity, from.subtree_opacity, tc),
+            text_color: lerp_text_color(self.text_color, from.text_color, tc),
+            opacity: lerp_f32(self.opacity, from.opacity, tc),
+            backdrop_blur: lerp_f32(self.backdrop_blur, from.backdrop_blur, tc),
+            outline_width,
+            outline_color,
+            outline_offset: lerp_f32(self.outline_offset, from.outline_offset, t),
+        }
+    }
+
+    /// Applies `self` (the outgoing `from` visual snapshot) onto `target` at
+    /// progress `t` (`1.0` = `from`, `0.0` = `target`).
+    pub(crate) fn blend_into(
+        &self,
+        target: &Style,
+        target_text_color: Option<Color>,
+        t: f32,
+    ) -> Style {
+        let tc = t.clamp(0.0, 1.0);
+        let mut result = target.clone();
+
+        result.background = target.background.lerp(self.background, tc);
+        result.border_top = lerp_border_edge(target.border_top, self.border_top, tc);
+        result.border_right = lerp_border_edge(target.border_right, self.border_right, tc);
+        result.border_bottom = lerp_border_edge(target.border_bottom, self.border_bottom, tc);
+        result.border_left = lerp_border_edge(target.border_left, self.border_left, tc);
+        result.box_shadows = lerp_shadows(&target.box_shadows, &self.box_shadows, tc);
+        result.filter = lerp_filter_chain(&target.filter, &self.filter, tc);
+        result.inline_gradient = lerp_gradient(
+            target.inline_gradient.as_deref(),
+            target.background,
+            self.inline_gradient.as_deref(),
+            self.background,
+            tc,
+        );
+        result.set_corner_radii_px(lerp_array(target.corner_radii_px(), self.corner_radii, tc));
+
+        result.scale_3d = lerp_array(target.scale_3d, self.scale_3d, t);
+        result.rotation = lerp_f32(target.rotation, self.rotation, t);
+        result.rotation_3d = target.rotation_3d.slerp(&self.rotation_3d, tc);
+        result.skew_x = lerp_f32(target.skew_x, self.skew_x, t);
+        result.translation = lerp_array(target.translation, self.translation, t);
+        result.subtree_scale = lerp_f32(target.subtree_scale, self.subtree_scale, t);
+        result.subtree_opacity = lerp_f32(target.subtree_opacity, self.subtree_opacity, tc);
+
+        let to_text = target.text_color.or(target_text_color);
+        if let Some(blended_text) = lerp_text_color(to_text, self.text_color, tc) {
+            result.text_color = Some(blended_text);
+        }
+
+        result.opacity = lerp_f32(target.opacity, self.opacity, tc);
+
+        let target_blur = if target.backdrop {
+            target.backdrop_blur
+        } else {
+            0.0
+        };
+        let blended_blur = lerp_f32(target_blur, self.backdrop_blur, tc);
+        result.backdrop_blur = blended_blur;
+        result.backdrop = blended_blur > 0.0;
+
+        let (ow, oc) = lerp_outline(
+            (target.outline_width, target.outline_color),
+            (self.outline_width, self.outline_color),
+            tc,
+        );
+        result.outline_width = ow;
+        result.outline_color = oc;
+        result.outline_offset = lerp_f32(target.outline_offset, self.outline_offset, t);
+
+        result
+    }
+}
+
+fn lerp_border_edge(
+    to: Option<(f32, Color)>,
+    from: Option<(f32, Color)>,
+    t: f32,
+) -> Option<(f32, Color)> {
+    match (to, from) {
+        (None, None) => None,
+        (Some((tw, tc)), Some((fw, fc))) => Some((lerp_f32(tw, fw, t), tc.lerp(fc, t))),
+        (Some((tw, tc)), None) => {
+            Some((lerp_f32(tw, 0.0, t), tc.with_alpha(lerp_f32(tc.a, 0.0, t))))
+        }
+        (None, Some((fw, fc))) => {
+            Some((lerp_f32(0.0, fw, t), fc.with_alpha(lerp_f32(0.0, fc.a, t))))
+        }
+    }
+}
+
+fn lerp_gradient(
+    to: Option<&GradientDefinition>,
+    to_bg: Color,
+    from: Option<&GradientDefinition>,
+    from_bg: Color,
+    t: f32,
+) -> Option<Box<GradientDefinition>> {
+    match (to, from) {
+        (None, None) => None,
+        (Some(tg), Some(fg)) => Some(Box::new(tg.lerp(fg, t))),
+        (Some(tg), None) => Some(Box::new(tg.lerp(&tg.flattened_to(from_bg), t))),
+        (None, Some(fg)) => Some(Box::new(fg.flattened_to(to_bg).lerp(fg, t))),
+    }
+}
+
+fn lerp_text_color(to: Option<Color>, from: Option<Color>, t: f32) -> Option<Color> {
+    match (to, from) {
+        (Some(tc), Some(fc)) => Some(tc.lerp(fc, t)),
+        (None, Some(fc)) if t > 0.5 => Some(fc),
+        (Some(tc), None) => Some(tc),
+        _ => None,
+    }
+}
+
+fn lerp_outline(to: (f32, Color), from: (f32, Color), t: f32) -> (f32, Color) {
+    let width = lerp_f32(to.0, from.0, t);
+    let color = if from.0 <= 0.0 && to.0 > 0.0 {
+        to.1.with_alpha(lerp_f32(to.1.a, 0.0, t))
+    } else if to.0 <= 0.0 && from.0 > 0.0 {
+        from.1.with_alpha(lerp_f32(0.0, from.1.a, t))
+    } else {
+        to.1.lerp(from.1, t)
+    };
+    (width, color)
 }

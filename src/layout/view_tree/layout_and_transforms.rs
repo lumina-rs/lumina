@@ -68,14 +68,14 @@ impl ViewTree {
         self.layout_overlays_with_text(width, height, text_measurer)
     }
 
-    /// Resolves the overlay layers against the main tree's current bounds,
-    /// reconciles the open and closing set, and lays every overlay tree out.
-    pub(in crate::layout) fn layout_overlays_with_text<M: TextMeasurer>(
+    /// Resolves the overlay layers against the main tree's current bounds and
+    /// reconciles the open and closing set without laying out the overlay trees.
+    pub(in crate::layout) fn resolve_overlays_with_text<M: TextMeasurer>(
         &mut self,
         width: f32,
         height: f32,
         text_measurer: &mut M,
-    ) -> Result<(), LayoutError> {
+    ) {
         if let Some(resolver) = self.overlay_resolver.take() {
             // Call resolver with shared reference to self
             let layers = resolver.resolve(self, text_measurer, (width, height));
@@ -156,6 +156,17 @@ impl ViewTree {
                 self.set_overlay(layer);
             }
         }
+    }
+
+    /// Resolves the overlay layers against the main tree's current bounds,
+    /// reconciles the open and closing set, and lays every overlay tree out.
+    pub(in crate::layout) fn layout_overlays_with_text<M: TextMeasurer>(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        self.resolve_overlays_with_text(width, height, text_measurer);
 
         // Manually-set overlays are laid out here too, so they get text
         // measurement. Each lays out at its own box — an edge-anchored drawer is

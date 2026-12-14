@@ -468,8 +468,8 @@ impl View {
     /// [`key`](Self::key) if a rebuild can move it in the tree. A view's first
     /// frame is at its natural size: arriving is
     /// [`animate_children`](Self::animate_children)'s job. Reduced motion
-    /// lands every size at once. Applies to the main tree; overlay content
-    /// lays out as written.
+    /// lands every size at once. Applies to both the main tree and overlay
+    /// content.
     ///
     /// Direct manipulation is tracked, not chased. A size the window's own
     /// resize changes lands at once; leave the transition off while the user
@@ -542,6 +542,44 @@ impl View {
             super::child_animation::SizeSpringKind::Spring(transition) => transition,
         };
         Some((transition, st.axes))
+    }
+
+    /// Springs this view's base visual style across rebuilds on the ambient
+    /// motion profile.
+    ///
+    /// When a keyed view rebuilds with a different base background, border,
+    /// gradient, shadow, opacity, blur, transform, corner radius, outline, or
+    /// text color, the engine blends from the previously displayed visual style
+    /// to the new one instead of snapping. Interactive state overrides
+    /// ([`hover_style`](Self::hover_style), [`pressed_style`](Self::pressed_style),
+    /// [`focused_style`](Self::focused_style), [`selected_style`](Self::selected_style))
+    /// continue to layer on top cleanly.
+    ///
+    /// Requires a stable [`key`](Self::key). The first frame renders at rest,
+    /// reduced motion snaps immediately, and layout dimensions remain governed
+    /// by [`animate_size`](Self::animate_size).
+    pub fn animate_style_changes(mut self) -> Self {
+        self.presence_mut().style_transition =
+            Some(super::child_animation::SizeSpringKind::Ambient);
+        self
+    }
+
+    /// As [`animate_style_changes`](Self::animate_style_changes), on an
+    /// explicit spring transition.
+    pub fn style_transition(mut self, transition: Transition) -> Self {
+        self.presence_mut().style_transition =
+            Some(super::child_animation::SizeSpringKind::Spring(transition));
+        self
+    }
+
+    /// The spring this view's cross-rebuild base-style changes move on, if it
+    /// opted in, with `ambient` standing in for the motion profile.
+    pub(crate) fn style_transition_spring(&self, ambient: Transition) -> Option<Transition> {
+        let kind = self.presence.as_ref()?.style_transition?;
+        Some(match kind {
+            super::child_animation::SizeSpringKind::Ambient => ambient,
+            super::child_animation::SizeSpringKind::Spring(transition) => transition,
+        })
     }
 
     /// The container child-animation spec, if this view opted in via

@@ -393,9 +393,10 @@ pub struct ViewTree {
     /// no springs in flight; avoids walking the tree in `animate_sizes` on
     /// unchanged frames.
     pub(super) size_springs_synced_at: Option<LayoutStamp>,
-    /// `(rebuild_counter, interaction_epoch, ambient_transition)` last synced by
-    /// `init_animations_from_tree`.
-    pub(super) animations_synced_at: Option<(u64, u64, crate::api::Transition)>,
+    /// `(rebuild_counter, interaction_epoch, ambient_transition, motion)` last
+    /// synced by `init_animations_from_tree`.
+    pub(super) animations_synced_at:
+        Option<(u64, u64, crate::api::Transition, crate::MotionPreference)>,
     /// `(layout_computed_at, interaction_epoch, motion)` last synced by
     /// `reconcile_presence_against` when no ghosts were active.
     pub(super) presence_synced_at: Option<(LayoutStamp, u64, crate::MotionPreference)>,
@@ -500,7 +501,7 @@ pub struct ViewTree {
     resolver_overlay_keys: HashSet<String>,
     /// Set when `set_overlay` installs or replaces an overlay after layout so
     /// the host can run text measurement on it before rendering the frame.
-    overlays_need_text_layout: bool,
+    pub(super) overlays_need_text_layout: bool,
 
     // === Screen Transition ===
     /// The in-flight screen transition, if any.

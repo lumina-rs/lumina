@@ -20,9 +20,9 @@ mod effects;
 mod query;
 mod visual;
 
-pub(crate) use query::Adjustments;
 #[cfg(test)]
 pub(crate) use query::lerp_shadows;
+pub(crate) use query::{Adjustments, VisualStyleSnapshot};
 
 /// Style properties for a view.
 ///

@@ -192,6 +192,8 @@ pub(crate) struct ViewPresence {
     pub animate_layout: Option<bool>,
     /// Set when this view's laid-out size springs to each new value.
     pub size_transition: Option<SizeTransition>,
+    /// Set when this view's base visual style springs across rebuilds.
+    pub style_transition: Option<SizeSpringKind>,
 }
 
 #[cfg(test)]

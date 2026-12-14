@@ -52,6 +52,7 @@ mod scroll_timeline;
 mod shared_element;
 mod size_transition;
 pub(crate) mod style_convert;
+mod style_transition;
 pub(crate) mod taffy_layout;
 mod text_measurer;
 mod timer;

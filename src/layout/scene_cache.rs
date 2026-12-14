@@ -651,6 +651,12 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
         hash_spring(&anim.value, &mut hasher);
     }
 
+    // Cross-rebuild base-style transition progress
+    if let Some((generation, pos_bits)) = state.style_transition_hash_parts(key) {
+        generation.hash(&mut hasher);
+        pos_bits.hash(&mut hasher);
+    }
+
     // Ripple state (affects inline material via inject_interaction_effects)
     if state.has_ripples(key)
         && let Some(ripples) = state.get_ripples(key)

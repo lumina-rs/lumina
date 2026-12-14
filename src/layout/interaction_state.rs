@@ -49,9 +49,11 @@ use crate::ripple::{RevealState, ViewRipples};
 use super::animation::ViewAnimationState;
 use super::interaction_group::GroupFollower;
 use super::presence::PresenceState;
+use super::style_transition::BaseStyleTransition;
 use super::timer::{TimerHandle, TimerManager};
 use super::view_tree::ViewTree;
 use super::view_tree_hit_test::for_each_view_with_group;
+use crate::api::VisualStyleSnapshot;
 
 /// Ephemeral interaction state, keyed by stable strings.
 ///
@@ -99,6 +101,11 @@ pub struct InteractionContext {
 
     /// Animation states for views with interactive styles (by stable key).
     animations: HashMap<Cow<'static, str>, ViewAnimationState>,
+
+    /// Cross-rebuild base-style transitions for views opted in via
+    /// [`View::animate_style_changes`](crate::View::animate_style_changes)
+    /// (by stable key).
+    style_transitions: HashMap<Cow<'static, str>, BaseStyleTransition>,
 
     /// Views that take some of their states from an interaction group (by
     /// stable key).
@@ -188,6 +195,7 @@ impl InteractionContext {
             selected: HashSet::new(),
             disabled: HashSet::new(),
             animations: HashMap::new(),
+            style_transitions: HashMap::new(),
             group_followers: HashMap::new(),
             presence: HashMap::new(),
             ripples: HashMap::new(),
@@ -213,6 +221,7 @@ impl InteractionContext {
         self.selected.clear();
         self.disabled.clear();
         self.animations.clear();
+        self.style_transitions.clear();
         self.group_followers.clear();
         self.presence.clear();
         self.ripples.clear();
@@ -627,6 +636,11 @@ impl InteractionContext {
                 any_animating = true;
             }
         }
+        for st in self.style_transitions.values_mut() {
+            if st.update(dt) {
+                any_animating = true;
+            }
+        }
         any_animating
     }
 
@@ -639,6 +653,9 @@ impl InteractionContext {
         self.aim_animations();
         for anim in self.animations.values_mut() {
             anim.snap_to_targets();
+        }
+        for st in self.style_transitions.values_mut() {
+            st.settle();
         }
     }
 
@@ -671,6 +688,28 @@ impl InteractionContext {
         self.animations
             .values()
             .any(ViewAnimationState::is_animating)
+            || self
+                .style_transitions
+                .values()
+                .any(BaseStyleTransition::is_animating)
+    }
+
+    /// Returns the outgoing visual snapshot and blend progress (`1.0` = `from`,
+    /// `0.0` = `target`) for a view currently running a cross-rebuild
+    /// base-style transition.
+    #[inline]
+    pub(crate) fn active_style_transition(&self, key: &str) -> Option<(&VisualStyleSnapshot, f32)> {
+        self.style_transitions.get(key)?.active_blend()
+    }
+
+    /// Returns `(generation, position_bits)` for a view tracked by base-style
+    /// transitions so scene-cache interaction hashing invalidates while a
+    /// transition is in flight.
+    #[inline]
+    pub(crate) fn style_transition_hash_parts(&self, key: &str) -> Option<(u64, u32)> {
+        self.style_transitions
+            .get(key)
+            .map(BaseStyleTransition::hash_parts)
     }
 
     /// Returns true if any style-affecting state changed since the last
@@ -718,6 +757,8 @@ impl InteractionContext {
     pub fn prune_animations(&mut self, tree: &ViewTree) {
         self.animations
             .retain(|key, _| tree.presence_key_alive(key));
+        self.style_transitions
+            .retain(|key, _| tree.presence_key_alive(key));
         self.group_followers
             .retain(|key, _| tree.presence_key_alive(key));
         self.presence.retain(|key, _| tree.presence_key_alive(key));
@@ -739,6 +780,7 @@ impl InteractionContext {
     pub fn init_animations_from_tree(&mut self, tree: &ViewTree, default_transition: Transition) {
         // Collect new entries first to avoid borrowing conflicts with self.values
         let mut new_entries: Vec<(Cow<'static, str>, ViewAnimationState)> = Vec::new();
+        let reduce_motion = tree.motion_preference().prefers_reduced();
 
         for_each_view_with_group(tree.root(), |view, group| {
             if let (Some(key), Some(interactive)) = (view.get_key(), view.interactive_styles()) {
@@ -750,6 +792,26 @@ impl InteractionContext {
                         Cow::Owned(key.to_owned()),
                         ViewAnimationState::new(transitions),
                     )),
+                }
+            }
+            if let Some(key) = view.get_key() {
+                if let Some(transition) = view.style_transition_spring(default_transition) {
+                    let snapshot = BaseStyleTransition::snapshot_for(view);
+                    match self.style_transitions.get_mut(key) {
+                        Some(entry) => {
+                            if entry.sync(snapshot, transition, reduce_motion) {
+                                self.state_changed = true;
+                            }
+                        }
+                        None => {
+                            self.style_transitions.insert(
+                                Cow::Owned(key.to_owned()),
+                                BaseStyleTransition::new(snapshot),
+                            );
+                        }
+                    }
+                } else if self.style_transitions.remove(key).is_some() {
+                    self.state_changed = true;
                 }
             }
         });
