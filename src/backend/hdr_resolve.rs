@@ -66,6 +66,20 @@ impl HdrResolve {
         self.config = config;
     }
 
+    /// Retargets the tonemap pass to a new surface format or display encoding
+    /// (for example after resuming a surface on a different display),
+    /// preserving tone-mapping configuration, bloom configuration, and any
+    /// already-compiled bloom pipeline.
+    pub fn retarget(
+        &mut self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        display: DisplayTarget,
+    ) {
+        self.tonemap = TonemapPipeline::new(device, target_format);
+        self.display = display;
+    }
+
     /// The bloom configuration, if bloom is on.
     #[inline]
     pub fn bloom_config(&self) -> Option<&BloomConfig> {

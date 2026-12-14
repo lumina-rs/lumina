@@ -96,6 +96,9 @@ enum RenderSurface<'window> {
     Offscreen {
         target: crate::backend::render_targets::RenderTarget,
     },
+    /// Surface has been released via [`Renderer::release_surface`] while
+    /// keeping the GPU device, compositor, glyph atlas, and textures alive.
+    Detached,
 }
 
 /// Output texture held by a [`Frame`] until [`Frame::present`].
@@ -363,6 +366,30 @@ fn display_target(
         display.sdr_white_nits = sdr_white;
     }
     display
+}
+
+/// Chooses a swapchain format from `formats` that can render through views of
+/// `expected` without recompiling SDR compositor pipelines.
+///
+/// Prefers an exact match (`view_formats` empty), falling back to the
+/// sRGB/UNORM counterpart with `expected` requested as a view format.
+#[cfg(any(not(feature = "hdr"), test))]
+fn select_compatible_surface_format(
+    formats: &[wgpu::TextureFormat],
+    expected: wgpu::TextureFormat,
+) -> Result<(wgpu::TextureFormat, Vec<wgpu::TextureFormat>), RenderError> {
+    if formats.contains(&expected) {
+        return Ok((expected, Vec::new()));
+    }
+    let counterpart = if expected.is_srgb() {
+        expected.remove_srgb_suffix()
+    } else {
+        expected.add_srgb_suffix()
+    };
+    if counterpart != expected && formats.contains(&counterpart) {
+        return Ok((counterpart, vec![expected]));
+    }
+    Err(RenderError::IncompatibleSurfaceFormat { expected })
 }
 
 impl<'window> Renderer<'window> {
@@ -975,9 +1002,11 @@ impl<'window> Renderer<'window> {
     /// Whether [`request_screenshot`](Self::request_screenshot) can succeed
     /// on this surface.
     pub fn screenshot_supported(&self) -> bool {
-        self.surface_config
-            .usage
-            .contains(wgpu::TextureUsages::COPY_SRC)
+        !matches!(self.surface, RenderSurface::Detached)
+            && self
+                .surface_config
+                .usage
+                .contains(wgpu::TextureUsages::COPY_SRC)
             && self.surface_encoding().is_ok()
     }
 
@@ -1239,6 +1268,7 @@ impl<'window> Renderer<'window> {
                 .filter(|nits| nits.is_finite() && *nits > 0.0)
                 .unwrap_or(400.0),
             RenderSurface::Offscreen { .. } => crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS,
+            RenderSurface::Detached => 400.0,
         }
     }
 
@@ -1487,6 +1517,186 @@ impl<'window> Renderer<'window> {
         matches!(self.surface, RenderSurface::Offscreen { .. })
     }
 
+    /// Returns `true` when this renderer currently holds a live window
+    /// presentation surface.
+    ///
+    /// Returns `false` after [`release_surface`](Self::release_surface) (until
+    /// [`resume_surface`](Self::resume_surface) or
+    /// [`resume_window`](Self::resume_window) attaches a new one) and for
+    /// offscreen renderers.
+    #[inline]
+    pub fn has_surface(&self) -> bool {
+        matches!(self.surface, RenderSurface::Window { .. })
+    }
+
+    /// Detaches the presentation surface while keeping the GPU device, queue,
+    /// compositor pipelines, glyph atlas, and texture caches alive.
+    ///
+    /// Call this from winit's `ApplicationHandler::suspended` (required on
+    /// Android, where the OS destroys the native window on backgrounding) or
+    /// before recreating a lost swapchain. While detached, [`frame`](Self::frame)
+    /// returns [`RenderError::SurfaceDetached`], [`resize`](Self::resize) records
+    /// the new dimensions for the next attach without touching a swapchain, and
+    /// [`has_surface`](Self::has_surface) returns `false`.
+    ///
+    /// Also releases any attached [`Window`](winit::window::Window) handle,
+    /// accessibility bridge, and window-bound wake hooks so the OS window can
+    /// drop cleanly. Re-attach with [`resume_surface`](Self::resume_surface) or
+    /// [`resume_window`](Self::resume_window).
+    ///
+    /// Idempotent when already detached, and a no-op on offscreen/headless
+    /// renderers.
+    pub fn release_surface(&mut self) {
+        if !matches!(self.surface, RenderSurface::Window { .. }) {
+            return;
+        }
+        tracing::info!("Renderer releasing surface");
+        self.surface = RenderSurface::Detached;
+        self.window = None;
+        self.textures.clear_redraw_waker();
+        if let Some(source) = self.preference_source.as_mut() {
+            source.unwatch();
+        }
+        self.platform_state = crate::platform::winit::WinitState::new();
+        self.screenshot_pending = false;
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        {
+            self.a11y_bridge = None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_ime = None;
+            self.web_ime_allowed = false;
+            self.web_a11y = None;
+            self.web_viewport = None;
+        }
+    }
+
+    /// Attaches a new presentation surface on the existing GPU device without
+    /// rebuilding compositor pipelines, glyph atlases, or texture caches.
+    ///
+    /// Call this after [`release_surface`](Self::release_surface) (e.g. on
+    /// `ApplicationHandler::resumed`) or directly to recover from
+    /// [`SurfaceFailure::Lost`]. If a window surface is currently attached, it
+    /// is released first so backends that reject two surfaces on the same
+    /// native window (Vulkan, Metal) succeed cleanly.
+    ///
+    /// When `width` or `height` is zero, the previous non-zero window
+    /// dimension is reused (clamped to at least 1 px). When using a winit
+    /// window, prefer [`resume_window`](Self::resume_window) or follow this
+    /// call with [`set_scale_factor`](Self::set_scale_factor) and
+    /// [`set_window`](Self::set_window).
+    ///
+    /// # Errors
+    /// - [`RenderError::OffscreenSurface`] if called on a headless renderer.
+    /// - [`RenderError::CreateSurface`] if creating the wgpu surface fails.
+    /// - [`RenderError::IncompatibleSurfaceFormat`] if the new surface does not
+    ///   support the format the compositor's pipelines were compiled for.
+    pub fn resume_surface(
+        &mut self,
+        window: impl Into<wgpu::SurfaceTarget<'window>>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        if matches!(self.surface, RenderSurface::Offscreen { .. }) {
+            return Err(RenderError::OffscreenSurface);
+        }
+        // Drop any existing swapchain before creating a replacement: Vulkan
+        // and Metal reject a second surface on the same native window.
+        if matches!(self.surface, RenderSurface::Window { .. }) {
+            self.release_surface();
+        }
+
+        let surface = self.instance.create_surface(window)?;
+        let surface_caps = surface.get_capabilities(&self.adapter);
+        if surface_caps.formats.is_empty() || surface_caps.alpha_modes.is_empty() {
+            return Err(RenderError::IncompatibleSurfaceFormat {
+                expected: self.render_format,
+            });
+        }
+
+        #[cfg(feature = "hdr")]
+        let (surface_format, view_formats, color_space) = {
+            let negotiation = crate::backend::render_targets::negotiate_hdr_surface(&surface_caps);
+            let new_display = display_target(&surface, &self.adapter, negotiation.encoding);
+            let surface_format = negotiation.surface_format;
+            let new_render_format = negotiation.render_format;
+            let view_formats = if new_render_format != surface_format {
+                vec![new_render_format]
+            } else {
+                vec![]
+            };
+            if new_render_format != self.render_format || new_display != self.display {
+                self.hdr_resolve
+                    .retarget(&self.device, new_render_format, new_display);
+                self.render_format = new_render_format;
+                self.display = new_display;
+            }
+            (surface_format, view_formats, negotiation.color_space)
+        };
+
+        #[cfg(not(feature = "hdr"))]
+        let (surface_format, view_formats, color_space) = {
+            let (surface_format, view_formats) =
+                select_compatible_surface_format(&surface_caps.formats, self.render_format)?;
+            (surface_format, view_formats, wgpu::SurfaceColorSpace::Auto)
+        };
+
+        let width = if width > 0 {
+            width
+        } else {
+            self.window_size.0.max(1)
+        };
+        let height = if height > 0 {
+            height
+        } else {
+            self.window_size.1.max(1)
+        };
+        let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&self.device));
+        let actual_present_mode = self.presentation_mode.select_best(&surface_caps);
+        let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC);
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: surface_usage,
+            format: surface_format,
+            width: fit.width,
+            height: fit.height,
+            present_mode: actual_present_mode,
+            alpha_mode: surface_caps.alpha_modes[0],
+            view_formats,
+            desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
+            color_space,
+        };
+        surface.configure(&self.device, &surface_config);
+
+        let targets_changed = fit.width != self.surface_config.width
+            || fit.height != self.surface_config.height
+            || self.resize_refusal.is_some();
+        self.window_size = (width, height);
+        self.render_fit = fit.factor;
+        self.surface_config = surface_config;
+        self.surface = RenderSurface::Window {
+            surface,
+            caps: surface_caps,
+        };
+        self.compositor
+            .set_scale_factor(self.scale_factor * self.render_fit);
+        if targets_changed {
+            self.resize_refusal = self.resize_targets(fit.width, fit.height).err();
+        } else {
+            self.compositor.request_full_redraw();
+        }
+        tracing::info!(
+            width,
+            height,
+            render_fit = fit.factor,
+            format = ?surface_format,
+            "Renderer resumed surface"
+        );
+        Ok(())
+    }
+
     /// Sets the presentation mode.
     ///
     /// Use `PresentationMode::Mailbox` for high-refresh displays to achieve
@@ -1505,7 +1715,7 @@ impl<'window> Renderer<'window> {
     pub fn available_present_modes(&self) -> &[wgpu::PresentMode] {
         match &self.surface {
             RenderSurface::Window { caps, .. } => &caps.present_modes,
-            RenderSurface::Offscreen { .. } => &[],
+            RenderSurface::Offscreen { .. } | RenderSurface::Detached => &[],
         }
     }
 
@@ -1513,7 +1723,7 @@ impl<'window> Renderer<'window> {
     pub fn is_present_mode_available(&self, mode: PresentationMode) -> bool {
         match &self.surface {
             RenderSurface::Window { caps, .. } => caps.present_modes.contains(&mode.to_wgpu()),
-            RenderSurface::Offscreen { .. } => false,
+            RenderSurface::Offscreen { .. } | RenderSurface::Detached => false,
         }
     }
 
@@ -2580,6 +2790,11 @@ impl<'window> Renderer<'window> {
                 });
                 (FrameOutput::Offscreen, view)
             }
+            RenderSurface::Detached => {
+                #[cfg(feature = "profiler")]
+                self.compositor.profiler.cancel_frame();
+                return Err(RenderError::SurfaceDetached);
+            }
         };
         let dt = self
             .last_frame_time
@@ -3021,6 +3236,56 @@ impl Renderer<'static> {
         Ok((renderer, window))
     }
 
+    /// Creates a new winit window and attaches its surface to this renderer,
+    /// preserving the existing GPU device, compositor pipelines, glyph atlas,
+    /// and texture caches.
+    ///
+    /// Mirrors [`create_window_with_config`](Self::create_window_with_config)'s
+    /// initialization order (create hidden → attach surface → attach
+    /// accessibility bridge → show and reconfigure → bind window hooks) for
+    /// re-entrant `ApplicationHandler::resumed` after
+    /// [`release_surface`](Self::release_surface).
+    ///
+    /// # Errors
+    /// Returns an error if called on an offscreen renderer, window creation
+    /// fails, or attaching the new surface fails.
+    pub fn resume_window(
+        &mut self,
+        attrs: winit::window::WindowAttributes,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> Result<Arc<winit::window::Window>, RenderError> {
+        if matches!(self.surface, RenderSurface::Offscreen { .. }) {
+            return Err(RenderError::OffscreenSurface);
+        }
+        let attrs = crate::platform::winit::apply_desktop_identity(attrs, event_loop, None);
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        let window_title = attrs.title.clone();
+        let visible = attrs.visible;
+        let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
+
+        let size = window.inner_size();
+        let scale_factor = window.scale_factor() as f32;
+        self.resume_surface(window.clone(), size.width, size.height)?;
+        self.set_scale_factor(scale_factor);
+
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        {
+            self.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
+                event_loop,
+                &window,
+                window_title,
+            ));
+        }
+
+        if visible {
+            window.set_visible(true);
+            let visible_size = window.inner_size();
+            self.resize(visible_size.width, visible_size.height);
+        }
+        self.set_window(Arc::clone(&window));
+        Ok(window)
+    }
+
     /// Creates a new renderer from an existing Arc<Window>.
     ///
     /// Prefer [`create_window`](Self::create_window) for new code — it handles
@@ -3067,5 +3332,66 @@ impl Renderer<'static> {
 
         renderer.set_window(window);
         Ok(renderer)
+    }
+}
+
+#[cfg(test)]
+mod surface_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn compatible_surface_format_prefers_exact_match() {
+        let formats = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ];
+        let (surface_fmt, view_fmts) =
+            select_compatible_surface_format(&formats, wgpu::TextureFormat::Bgra8UnormSrgb)
+                .unwrap();
+        assert_eq!(surface_fmt, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(view_fmts.is_empty());
+    }
+
+    #[test]
+    fn compatible_surface_format_falls_back_to_unorm_with_srgb_view() {
+        let formats = [wgpu::TextureFormat::Bgra8Unorm];
+        let (surface_fmt, view_fmts) =
+            select_compatible_surface_format(&formats, wgpu::TextureFormat::Bgra8UnormSrgb)
+                .unwrap();
+        assert_eq!(surface_fmt, wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(view_fmts, vec![wgpu::TextureFormat::Bgra8UnormSrgb]);
+    }
+
+    #[test]
+    fn compatible_surface_format_falls_back_to_srgb_with_unorm_view() {
+        let formats = [wgpu::TextureFormat::Rgba8UnormSrgb];
+        let (surface_fmt, view_fmts) =
+            select_compatible_surface_format(&formats, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        assert_eq!(surface_fmt, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(view_fmts, vec![wgpu::TextureFormat::Rgba8Unorm]);
+    }
+
+    #[test]
+    fn compatible_surface_format_rejects_mismatched_or_empty() {
+        let err = select_compatible_surface_format(
+            &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            RenderError::IncompatibleSurfaceFormat {
+                expected: wgpu::TextureFormat::Bgra8UnormSrgb
+            }
+        ));
+
+        let empty_err =
+            select_compatible_surface_format(&[], wgpu::TextureFormat::Bgra8UnormSrgb).unwrap_err();
+        assert!(matches!(
+            empty_err,
+            RenderError::IncompatibleSurfaceFormat {
+                expected: wgpu::TextureFormat::Bgra8UnormSrgb
+            }
+        ));
     }
 }

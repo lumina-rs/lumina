@@ -130,6 +130,23 @@ impl PreferenceSource {
         let _ = window;
     }
 
+    /// Stops waking the previous window on preference changes, dropping its
+    /// reference so the OS window can be destroyed across suspend/resume.
+    pub(crate) fn unwatch(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.portal.clear_wake();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.winrt.clear_wake();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web = None;
+        }
+    }
+
     /// A reading, at the start of a frame, if the system's preferences may
     /// have changed since the last: once the portal, a UI settings event or a
     /// media query has announced a change, and on macOS every frame.

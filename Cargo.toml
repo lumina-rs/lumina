@@ -699,6 +699,14 @@ test = false
 name = "performance"
 required-features = ["testing"]
 
+# Windowed surface release/resume verification: needs a display server and the
+# OS main thread on macOS (`harness = false`), so `test = false` keeps it out of
+# headless `cargo test` sweeps; CI still lints it by name.
+[[test]]
+name = "surface_lifecycle_windowed"
+harness = false
+test = false
+
 # Stage-by-stage CPU cost of the raster image path. Prints a table rather than
 # asserting; `harness = false` because the question is where the time goes, not
 # whether a threshold held.

@@ -230,6 +230,27 @@ impl FramePacer {
         self.reveal(now);
     }
 
+    /// Marks the application as suspended (e.g. from winit's
+    /// `ApplicationHandler::suspended` when the presentation surface is
+    /// released).
+    ///
+    /// Pauses the paced animation clock and suppresses rendering without
+    /// periodic visibility probing until [`observe_resumed`](Self::observe_resumed)
+    /// (or an explicit reveal event) arrives.
+    pub fn observe_suspended(&mut self, now: Instant) {
+        self.hide_by_event(now);
+    }
+
+    /// Marks the application as resumed (e.g. from re-entrant
+    /// `ApplicationHandler::resumed` after attaching a new surface).
+    ///
+    /// Resumes the paced animation clock, sets the resume flag so callers
+    /// reset fixed-timestep accumulators rather than replaying the suspended
+    /// interval, and latches a reveal frame.
+    pub fn observe_resumed(&mut self, now: Instant) {
+        self.reveal(now);
+    }
+
     /// Feeds a window event into the pacer.
     ///
     /// Handles `Occluded` transitions, treats input events as
@@ -758,5 +779,37 @@ mod tests {
         pacer.observe_window_event(&WindowEvent::CloseRequested, t0);
         pacer.observe_window_event(&WindowEvent::Focused(false), t0);
         assert_eq!(pacer.decide(t0, DecideInputs::default()), Pace::Sleep);
+    }
+
+    #[test]
+    fn suspended_pauses_clock_suppresses_renders_and_resumed_reveals() {
+        let t0 = base();
+        let mut pacer = settled(t0);
+        assert_eq!(pacer.time(at(t0, 2.0)), 2.0);
+
+        pacer.observe_suspended(at(t0, 2.0));
+        assert!(!pacer.is_visible());
+        assert_eq!(pacer.time(at(t0, 10.0)), 2.0);
+        assert_eq!(
+            pacer.decide(
+                at(t0, 10.0),
+                DecideInputs {
+                    animations_active: true,
+                    has_continuous: true,
+                    external_deadline: None,
+                },
+            ),
+            Pace::Sleep
+        );
+
+        pacer.observe_resumed(at(t0, 10.0));
+        assert!(pacer.is_visible());
+        assert!(pacer.take_resume_pending());
+        assert!(!pacer.take_resume_pending());
+        assert_eq!(pacer.time(at(t0, 11.5)), 3.5);
+        assert_eq!(
+            pacer.decide(at(t0, 11.5), DecideInputs::default()),
+            Pace::Render
+        );
     }
 }

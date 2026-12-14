@@ -60,9 +60,29 @@ pub enum RenderError {
     /// next redraw request.
     #[error("surface occluded (window not visible)")]
     SurfaceOccluded,
+    /// Surface has been released via [`Renderer::release_surface`](super::Renderer::release_surface)
+    /// and no new surface is attached yet.
+    ///
+    /// Not an error during background/suspend — skip rendering until
+    /// [`Renderer::resume_surface`](super::Renderer::resume_surface) or
+    /// [`Renderer::resume_window`](super::Renderer::resume_window) attaches a
+    /// new surface.
+    #[error("surface detached (call resume_surface before rendering)")]
+    SurfaceDetached,
     /// Failed to create surface
     #[error("failed to create surface: {0}")]
     CreateSurface(#[from] wgpu::CreateSurfaceError),
+    /// The resumed surface does not support the texture format the renderer's
+    /// pipelines were compiled for.
+    #[error("resumed surface does not support required format {expected:?}")]
+    IncompatibleSurfaceFormat {
+        /// Render target format the compositor's pipelines were compiled for.
+        expected: wgpu::TextureFormat,
+    },
+    /// Attempted to attach a presentation surface to an offscreen/headless
+    /// renderer created via [`Renderer::new_headless`](super::Renderer::new_headless).
+    #[error("cannot attach a window surface to an offscreen renderer")]
+    OffscreenSurface,
     /// Compositor error
     #[error("compositor error: {0}")]
     Compositor(#[from] CompositorError),
@@ -535,6 +555,24 @@ mod tests {
         let err = RenderError::Compositor(CompositorError::NotInitialized);
         let msg = format!("{}", err);
         assert!(msg.contains("compositor"));
+
+        assert!(
+            RenderError::SurfaceDetached
+                .to_string()
+                .contains("detached")
+        );
+        assert!(
+            RenderError::IncompatibleSurfaceFormat {
+                expected: wgpu::TextureFormat::Bgra8UnormSrgb,
+            }
+            .to_string()
+            .contains("Bgra8UnormSrgb")
+        );
+        assert!(
+            RenderError::OffscreenSurface
+                .to_string()
+                .contains("offscreen")
+        );
     }
 
     #[test]

@@ -673,7 +673,10 @@ impl<'r, 'window> Frame<'r, 'window> {
                 (FrameOutput::Offscreen, RenderSurface::Offscreen { target }) => {
                     Some(&target.texture)
                 }
-                (FrameOutput::Offscreen, RenderSurface::Window { .. }) => None,
+                (
+                    FrameOutput::Offscreen,
+                    RenderSurface::Window { .. } | RenderSurface::Detached,
+                ) => None,
             };
             Some(match texture {
                 Some(tex) => self.renderer.begin_screenshot(&mut encoder, tex),

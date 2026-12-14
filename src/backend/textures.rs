@@ -949,6 +949,11 @@ impl TextureManager {
         self.raster_waker = Some(wake);
     }
 
+    /// Removes the redraw waker, dropping any window reference it captures.
+    pub fn clear_redraw_waker(&mut self) {
+        self.raster_waker = None;
+    }
+
     /// Resolves a raster source to a texture sized for `box_size`, decoding
     /// off-thread when a redraw waker is installed.
     ///

@@ -507,6 +507,7 @@ impl<A: App> Runner<A> {
     /// Feeds `decide()` and applies the result to the event loop.
     fn schedule(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(pacer), Some(window)) = (self.pacer.as_mut(), self.window.as_ref()) else {
+            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         };
         // This runner owns no spring/timer engine, so `animations_active`
@@ -530,6 +531,17 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> ApplicationHandler for Runner<A> {
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.observe_suspended(Instant::now());
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.release_surface();
+        }
+        self.window = None;
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -541,6 +553,27 @@ impl<A: App> ApplicationHandler for Runner<A> {
             event_loop,
             app_id.as_deref(),
         );
+
+        if let Some(renderer) = self.renderer.as_mut() {
+            match renderer.resume_window(attrs, event_loop) {
+                Ok(window) => {
+                    if let Some(pacer) = self.pacer.as_mut() {
+                        pacer.observe_resumed(Instant::now());
+                    }
+                    window.request_redraw();
+                    self.window = Some(window);
+                }
+                Err(err) => {
+                    self.error = Some(match err {
+                        RenderError::WindowCreation(err) => AppLoopError::WindowCreation(err),
+                        err => err.into(),
+                    });
+                    event_loop.exit();
+                }
+            }
+            return;
+        }
+
         let (mut renderer, window) = match pollster::block_on(Renderer::create_window_with_config(
             attrs,
             event_loop,
@@ -732,6 +765,7 @@ impl<A: App> Runner<A> {
                 // reconfiguring surface. The renderer recovers on the next
                 // frame; the pacer has already recorded any occlusion.
                 RenderError::SurfaceOccluded
+                | RenderError::SurfaceDetached
                 | RenderError::SurfaceAcquire(
                     crate::backend::SurfaceFailure::Lost | crate::backend::SurfaceFailure::Outdated,
                 ) => {}

@@ -134,6 +134,11 @@ impl Watcher {
         self.shared.lock().wake = Some(wake);
     }
 
+    /// Clears the wake hook, dropping any window reference it holds.
+    pub(crate) fn clear_wake(&self) {
+        self.shared.lock().wake = None;
+    }
+
     /// The latest reading, if a change event brought one that differs from
     /// what the caller last took.
     pub(crate) fn take_change(&self) -> Option<SystemPreferences> {

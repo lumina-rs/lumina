@@ -265,6 +265,11 @@ impl Watcher {
         self.shared.lock().wake = Some(wake);
     }
 
+    /// Clears the wake hook, dropping any window reference it holds.
+    pub(crate) fn clear_wake(&self) {
+        self.shared.lock().wake = None;
+    }
+
     /// The portal's reading, if it changed since the last call (or since
     /// [`first_reading`](Self::first_reading)).
     pub(crate) fn take_change(&self) -> Option<SystemPreferences> {
