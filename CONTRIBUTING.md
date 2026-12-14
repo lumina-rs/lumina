@@ -215,7 +215,7 @@ Code running in the browser has additional constraints:
 - **No early returns before texture samples** — use branchless patterns.
 - **Integer vertex outputs need `@interpolate(flat)`** — missing this causes undefined behavior on WebGPU.
 
-See CLAUDE.md's "WASM/WebGPU Compatibility" section for the full ruleset.
+See AGENTS.md's "WASM/WebGPU Compatibility" section for the full ruleset.
 
 ### Reporting Vulnerabilities
 

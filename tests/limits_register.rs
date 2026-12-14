@@ -831,7 +831,7 @@ fn limits_are_registered() {
     let problems = problems(&scan, &entries, &allowlist);
     assert!(
         problems.is_empty(),
-        "{} limit problem(s):\n\n{}\n\nThe rule is CLAUDE.md's **Limits**: a limit names the \
+        "{} limit problem(s):\n\n{}\n\nThe rule is AGENTS.md's **Limits**: a limit names the \
          resource it bounds, in that resource's unit, and how its value was derived.",
         problems.len(),
         problems.join("\n\n")

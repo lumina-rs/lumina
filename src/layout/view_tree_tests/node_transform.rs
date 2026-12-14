@@ -4,7 +4,7 @@ use super::*;
 // NodeTransform Substrate Tests
 //
 // Validate the per-view render-transform substrate BEFORE the presence/layout
-// animation primitive is built on it (CLAUDE.md: "validate assumptions with
+// animation primitive is built on it (AGENTS.md: "validate assumptions with
 // unit tests first"). The load-bearing assumption is that `NodeTransform`'s
 // offset/scale/opacity apply in the render path, cascade to descendants, are
 // mirrored by hit-testing at the rendered position, and survive a keyed

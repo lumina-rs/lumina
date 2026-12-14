@@ -18,7 +18,7 @@ exclude = [
     ".cargo/",
     ".claude/",
     ".github/",
-    "CLAUDE.md",
+    "AGENTS.md",
     "RELEASING.md",
     "deny.toml",
     "docs/*",

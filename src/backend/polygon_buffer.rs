@@ -90,7 +90,7 @@ pub enum PolygonError {
 /// # WGSL Alignment
 ///
 /// This struct uses only `f32` and `vec4<f32>` to ensure identical layout
-/// between Rust and WGSL. See CLAUDE.md for alignment rules.
+/// between Rust and WGSL. See AGENTS.md for alignment rules.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PolygonData {
