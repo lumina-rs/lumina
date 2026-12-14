@@ -1528,3 +1528,140 @@ fn presence_entering_view_is_hit_at_rendered_position() {
         "the vacated layout slot no longer hits the entering view"
     );
 }
+
+#[test]
+fn presence_flip_ignores_ancestor_scroll_and_ancestor_reflow() {
+    use crate::api::{Position, Space, Transition, ViewTransition};
+    use crate::layout::TextMeasurer;
+    use std::time::Duration;
+
+    struct NoText;
+    impl TextMeasurer for NoText {
+        fn measure_text(
+            &mut self,
+            _: &str,
+            _: f32,
+            _: f32,
+            _: Option<f32>,
+            _: Option<u16>,
+            _: Option<&str>,
+        ) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    const DT: f32 = 1.0 / 60.0;
+    let identity = ViewTransition {
+        opacity: 1.0,
+        scale: 1.0,
+        scale_anchor: [0.5, 0.5],
+        offset: [0.0, 0.0],
+    };
+    let build = |drawer_h: f32, pill_left: f32| {
+        View::new()
+            .key("scroll-viewport")
+            .style(
+                Style::new()
+                    .column()
+                    .gap(Space::Px(0.0))
+                    .width(300.0)
+                    .height(240.0),
+            )
+            .children(vec![
+                View::new()
+                    .key("disclosure-drawer")
+                    .style(Style::new().width(300.0).height(drawer_h))
+                    .height_transition(Transition::spring(Duration::from_millis(240), 0.0)),
+                View::new()
+                    .key("segmented-bar")
+                    .style(Style::new().row().width(240.0).height(32.0))
+                    .animate_children(
+                        ChildAnimation::new()
+                            .enter(identity.clone())
+                            .exit(identity.clone())
+                            .layout(false)
+                            .spring(Transition::spring(Duration::from_millis(240), 0.0)),
+                    )
+                    .child(
+                        View::new()
+                            .key("segmented-bar::indicator")
+                            .style(
+                                Style::new()
+                                    .position(Position::Absolute)
+                                    .left(pill_left)
+                                    .top(2.0)
+                                    .width(80.0)
+                                    .height(28.0),
+                            )
+                            .animate_layout(true),
+                    ),
+            ])
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build(400.0, 4.0)).expect("tree");
+    ctx.layout_frame(&mut tree, 300.0, 240.0, DT, &mut NoText)
+        .expect("layout 0");
+    // Settle the initial mount enter spring before testing scroll/reflow.
+    while ctx.update_presence_animations(&mut tree, DT) {}
+
+    // 1. Scrolling the ancestor container must never trigger a FLIP on the indicator.
+    for step in 1..=6 {
+        tree.set_scroll_offset_by_key("scroll-viewport", 0.0, -(step as f32) * 40.0);
+        ctx.layout_frame(&mut tree, 300.0, 240.0, DT, &mut NoText)
+            .expect("scroll layout");
+        assert!(
+            !ctx.update_presence_animations(&mut tree, DT),
+            "scrolling ancestor must not start a FLIP animation"
+        );
+        let id = tree.find_view_by_key("segmented-bar::indicator").unwrap();
+        assert!(
+            tree.get_node_transform(id).is_none(),
+            "indicator must stay locked to bar during scrolling"
+        );
+    }
+
+    // 2. Closing a tall disclosure above the bar while scroll clamps back up
+    // must never trigger a vertical FLIP on the indicator.
+    tree.set_root(build(0.0, 4.0)).expect("close disclosure");
+    let mut frames = 0;
+    loop {
+        let clamped_y = (-(240.0 - frames as f32 * 30.0)).min(0.0);
+        tree.set_scroll_offset_by_key("scroll-viewport", 0.0, clamped_y);
+        ctx.layout_frame(&mut tree, 300.0, 240.0, DT, &mut NoText)
+            .expect("collapse layout");
+        ctx.update_presence_animations(&mut tree, DT);
+        let id = tree.find_view_by_key("segmented-bar::indicator").unwrap();
+        assert!(
+            tree.get_node_transform(id).is_none(),
+            "indicator must not detach vertically during disclosure collapse + scroll clamp (frame {frames})"
+        );
+        frames += 1;
+        if !tree.has_animating_sizes() {
+            break;
+        }
+        assert!(frames < 600);
+    }
+
+    // 3. Moving the indicator horizontally inside its bar still FLIP-glides normally.
+    tree.set_root(build(0.0, 96.0)).expect("switch segment");
+    ctx.layout_frame(&mut tree, 300.0, 240.0, DT, &mut NoText)
+        .expect("switch layout");
+    assert!(
+        ctx.update_presence_animations(&mut tree, DT),
+        "horizontal move inside bar must still trigger FLIP"
+    );
+    let id = tree.find_view_by_key("segmented-bar::indicator").unwrap();
+    let nt = tree
+        .get_node_transform(id)
+        .expect("indicator FLIP transform");
+    assert!(
+        nt.offset.0 < -50.0,
+        "glides horizontally from left=4 toward left=96"
+    );
+    assert!(
+        nt.offset.1.abs() < 0.01,
+        "no spurious vertical offset, got {}",
+        nt.offset.1
+    );
+}

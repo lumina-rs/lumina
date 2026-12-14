@@ -478,7 +478,7 @@ impl InteractionContext {
             let Some(id) = tree.find_view_by_key(&spec.key) else {
                 continue;
             };
-            let Some(bounds) = tree.get_bounds(id) else {
+            let Some(bounds) = tree.get_local_bounds(id) else {
                 continue;
             };
             let detected = detect

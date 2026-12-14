@@ -383,7 +383,7 @@ impl ViewTree {
                 flip_keys
                     .into_iter()
                     .filter_map(|key| {
-                        let bounds = self.get_bounds(self.find_view_by_key(&key)?)?;
+                        let bounds = self.get_local_bounds(self.find_view_by_key(&key)?)?;
                         Some((key, bounds))
                     })
                     .collect(),

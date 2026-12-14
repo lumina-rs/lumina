@@ -1467,6 +1467,25 @@ impl ViewTree {
         self.layout.get_layout(node)
     }
 
+    /// Gets a view's parent-relative unrounded layout box (`location` and
+    /// `size` within its layout parent).
+    ///
+    /// Used by FLIP presence detection so ancestor scroll offsets, ancestor
+    /// shifts (e.g. a disclosure group expanding above a bar), and cumulative
+    /// pixel rounding never register as a child moving inside its container.
+    pub(crate) fn get_local_bounds(&self, id: ViewId) -> Option<Rect> {
+        let layout = self
+            .layout
+            .get_unrounded_layout(self.get_node_for_view(id)?)
+            .ok()?;
+        Some(Rect::new(
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+        ))
+    }
+
     /// Returns the render transform if set.
     pub(crate) fn render_transform(&self) -> Option<&RenderTransform> {
         self.render_transform.as_ref()
