@@ -1,9 +1,11 @@
 # Android Support Plan
 
-> **Status:** IN PROGRESS — the two input problems are solved (touch dispatch is on
-> main; the IME editor side is built and device-verified as the standalone
-> `android-text-input` crate). The remaining critical path is engine work: bootstrap
-> (Phase 1) and surface lifecycle (Phase 2).
+> **Status:** IN PROGRESS — Phases 1, 2, and 3 (bootstrap/APK packaging, surface
+> release/resume lifecycle, touch dispatch, touch text-selection handles/magnifier/edit
+> toolbar, and Android `content_rect` safe-area insets) are LANDED on `main` and
+> hardware-verified on Pixel 9 Pro (Android 15, Arm Mali Vulkan). The remaining critical
+> path is Phase 4 (`AndroidIme` driver glue onto the device-verified `android-text-input`
+> crate) and Phase 5 polish (back button, accessibility, cfg audit).
 >
 > **Problem:** Lumina targets desktop (macOS/Linux/Windows) and web, but not Android. The
 > dependency stack is already Android-capable — winit 0.30 and wgpu 29 both ship Android
@@ -86,42 +88,14 @@
 
 ## Implementation
 
-### Phase 1: Bootstrap and packaging
+### Phase 1: Bootstrap and packaging — LANDED (Pixel 9 Pro verified)
 
-Goal: a lumina-ui example renders a static scene on a physical device.
+- `lumina`: `winit/android-native-activity` enabled under `[target.'cfg(target_os = "android")'.dependencies]`; desktop-only deps (`rfd`, `tray-icon`, `arboard`) excluded on Android; `Renderer::safe_area_insets()` derives Android insets from `window.content_rect()`; `glyph_coverage` in `common.wgsl` refactored to avoid `texture_2d` function parameters (which crashed Arm Mali's Vulkan `spir2lir::image_addr_is_yuv` compiler on Pixel 9 Pro).
+- `lumina-ui`: `AppBuilder::run_android(self, app: AndroidApp)` shares `RunnerState` (`suspended()` + re-entrant `resumed()`) with `run()`; `AndroidApp` re-exported from `lumina_ui`; standalone gradle-free NativeActivity APK harness at `examples/form_demo_android/` (min API 26, target API 35, 16 KB ELF alignment via `RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`).
+- Hardware-verified on Pixel 9 Pro (Android 15): Vulkan rendering at native DPI, touch scroll + long-press selection handles/toolbar, landscape/portrait rotation, and repeated `Home` → `release_surface` → relaunch → `resume_window` cycles (~12 ms resume on the same PID).
+- CI `aarch64-linux-android` check jobs added to `.github/workflows/extended.yml` in both repos.
 
-- Add an Android entry path to lumina-ui's `AppBuilder`. Mirror the desktop/web split
-  already present at `src/app.rs:989`/`1000` (`run_app` vs `spawn_app`):
-
-  ```rust
-  #[cfg(target_os = "android")]
-  pub fn run_android(self, app: android_activity::AndroidApp) {
-      use winit::platform::android::EventLoopBuilderExtAndroid;
-      let event_loop = EventLoop::builder().with_android_app(app).build().unwrap();
-      // ... same runner as desktop from here
-  }
-  ```
-
-- Enable `winit/android-native-activity` under `#[cfg(target_os = "android")]`
-  (target-specific dependency table, zero cost elsewhere).
-- New example crate `examples/widgets_demo_android/` (sibling to `widgets_demo_web`):
-  `crate-type = ["cdylib"]`, `#[no_mangle] android_main`, built gradle-free with
-  cargo-apk or xbuild — NativeActivity needs no AAR. The `android-text-input` harness
-  (`../android-text-input/harness/`) is the working reference for this packaging.
-- **Link with `-Wl,-z,max-page-size=16384`** (until NDK r28+ defaults to it): devices
-  with 16 KB pages reject 4 KB-aligned ELF segments. New flagships — foldables
-  prominent among them — hit this first.
-- Minimum API level 26: `android-text-input`'s `InMemoryDexClassLoader` floor, and a
-  reasonable floor overall.
-- wgpu backend: `vulkan` primary; document `gles` as the fallback for old devices.
-- Scale factor: verify winit reports Android DPR correctly through the existing
-  `set_scale_factor` path (same class of bug as wasm pitfall #4).
-
-Deliverable: APK installs, renders the widget gallery at correct DPI. Touch interaction
-should largely come for free (the dispatch path is target-agnostic) — treat it as
-verification, not new work.
-
-### Phase 2: Surface lifecycle (lumina engine work)
+### Phase 2: Surface lifecycle (lumina engine work) — LANDED (Pixel 9 Pro verified)
 
 Goal: app survives background/foreground cycles, device rotation, and fold/unfold.
 
