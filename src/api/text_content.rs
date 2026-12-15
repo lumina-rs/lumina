@@ -1396,13 +1396,27 @@ impl TextContent {
         !self.text.is_empty() || self.edit_info.is_some()
     }
 
-    /// Sets the type-ramp tier, dropping any explicitly set metrics.
+    /// Sets the type-ramp tier in place, dropping any explicitly set metrics.
     #[inline]
-    pub fn tier(mut self, tier: TextTier) -> Self {
+    pub fn set_tier(&mut self, tier: TextTier) {
         self.tier = tier;
         self.overrides = TextMetricOverrides::default();
         self.resolve(&DesignTokens::default());
+    }
+
+    /// Sets the type-ramp tier, dropping any explicitly set metrics.
+    #[inline]
+    pub fn tier(mut self, tier: TextTier) -> Self {
+        self.set_tier(tier);
         self
+    }
+
+    /// Sets the font size in logical pixels in place, keeping the tier.
+    #[inline]
+    pub fn set_font_size(&mut self, size: f32) {
+        self.overrides.size = Some(size);
+        self.overrides.line_height = None;
+        self.resolve(&DesignTokens::default());
     }
 
     /// Sets the font size in logical pixels, keeping the tier.
@@ -1414,10 +1428,15 @@ impl TextContent {
     /// counts as zero, and text of no size draws nothing and takes no width.
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
-        self.overrides.size = Some(size);
-        self.overrides.line_height = None;
-        self.resolve(&DesignTokens::default());
+        self.set_font_size(size);
         self
+    }
+
+    /// Sets the line height in logical pixels in place.
+    #[inline]
+    pub fn set_line_height(&mut self, height: f32) {
+        self.overrides.line_height = Some(height);
+        self.line_height = height;
     }
 
     /// Sets the line height in logical pixels.
@@ -1427,8 +1446,7 @@ impl TextContent {
     /// draws about its line and takes no height.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
-        self.overrides.line_height = Some(height);
-        self.line_height = height;
+        self.set_line_height(height);
         self
     }
 
@@ -1684,14 +1702,27 @@ impl TextContent {
         self
     }
 
+    /// Sets the letter spacing (tracking) in logical pixels in place.
+    #[inline]
+    pub fn set_letter_spacing(&mut self, spacing: f32) {
+        self.overrides.letter_spacing = Some(spacing);
+        self.letter_spacing = spacing;
+    }
+
     /// Sets the letter spacing (tracking) in logical pixels.
     ///
     /// Positive values spread characters apart, negative values tighten them.
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        self.overrides.letter_spacing = Some(spacing);
-        self.letter_spacing = spacing;
+        self.set_letter_spacing(spacing);
         self
+    }
+
+    /// Sets the font weight in place.
+    #[inline]
+    pub fn set_weight(&mut self, weight: FontWeight) {
+        self.overrides.weight = Some(weight);
+        self.weight = Some(weight);
     }
 
     /// Sets the font weight.
@@ -1700,8 +1731,7 @@ impl TextContent {
     /// cosmic-text falls back to the closest available weight.
     #[inline]
     pub fn weight(mut self, weight: FontWeight) -> Self {
-        self.overrides.weight = Some(weight);
-        self.weight = Some(weight);
+        self.set_weight(weight);
         self
     }
 

@@ -895,6 +895,23 @@ impl Style {
         self
     }
 
+    /// Sets an inheritable font family for this view's text and its descendants.
+    ///
+    /// A descendant's `Style::font_family` overrides its parent's, and an
+    /// explicit [`View::font_family`](crate::View::font_family) overrides the
+    /// inherited value.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// Style::new().font_family("Inter")
+    /// ```
+    #[inline]
+    pub fn font_family(mut self, family: impl Into<std::sync::Arc<str>>) -> Self {
+        self.font_family = Some(family.into());
+        self
+    }
+
     // === 3D Transform Builders ===
 
     /// Sets 3D rotation using the Rotation3D type.

@@ -371,6 +371,8 @@ impl App for DragApp {
         let Some(tree) = &mut self.view_tree else {
             return Ok(());
         };
+        let dt = frame.clamped_dt();
+        frame.renderer.interaction_state_mut().tick_frame(tree, dt);
 
         frame
             .renderer

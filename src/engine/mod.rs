@@ -455,7 +455,7 @@ mod tests {
         let hover = state
             .get_animation("card")
             .expect("the hovered view animates")
-            .hover
+            .hover()
             .current;
         (hover, simulated)
     }

@@ -207,6 +207,19 @@ pub struct FrameCx<'a, 'window> {
     pub height: f32,
 }
 
+impl FrameCx<'_, '_> {
+    /// Frame delta time clamped to `[0.0, 0.1]` seconds (zero if non-finite),
+    /// preventing animation jumps after a stall or window pause.
+    #[inline]
+    pub fn clamped_dt(&self) -> f32 {
+        if self.dt.is_finite() {
+            self.dt.clamp(0.0, 0.1)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// What an event callback can do to the loop: reach the window and the
 /// renderer, ask to quit, or force a redraw for state the pacer can't observe.
 pub struct EventCx<'a, 'window> {

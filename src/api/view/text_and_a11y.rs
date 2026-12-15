@@ -83,8 +83,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_tier(mut self, tier: crate::api::design::TextTier) -> Self {
-        let tc = self.text_content_mut();
-        *tc = std::mem::take(tc).tier(tier);
+        self.text_content_mut().set_tier(tier);
         self
     }
 
@@ -107,8 +106,7 @@ impl View {
     /// ```
     #[inline]
     pub fn font_size(mut self, size: f32) -> Self {
-        let tc = self.text_content_mut();
-        *tc = std::mem::take(tc).font_size(size);
+        self.text_content_mut().set_font_size(size);
         self
     }
 
@@ -121,8 +119,7 @@ impl View {
     /// counts as zero: the text draws about its line and takes no height.
     #[inline]
     pub fn line_height(mut self, height: f32) -> Self {
-        let tc = self.text_content_mut();
-        *tc = std::mem::take(tc).line_height(height);
+        self.text_content_mut().set_line_height(height);
         self
     }
 
@@ -162,8 +159,7 @@ impl View {
     /// ```
     #[inline]
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        let tc = self.text_content_mut();
-        *tc = std::mem::take(tc).letter_spacing(spacing);
+        self.text_content_mut().set_letter_spacing(spacing);
         self
     }
 
@@ -180,8 +176,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_weight(mut self, weight: FontWeight) -> Self {
-        let tc = self.text_content_mut();
-        *tc = std::mem::take(tc).weight(weight);
+        self.text_content_mut().set_weight(weight);
         self
     }
 

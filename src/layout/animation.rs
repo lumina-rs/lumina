@@ -4,7 +4,7 @@
 //! animation progress for each interaction state (hover, focus, selected,
 //! pressed, disabled).
 
-use crate::api::{StateTransitions, Transition};
+use crate::api::{InteractionState, StateTransitions, Transition};
 use crate::math::Spring1D;
 
 /// Animation state for a single view's interactive styles.
@@ -17,45 +17,17 @@ use crate::math::Spring1D;
 ///
 /// ```ignore
 /// use lumina::layout::ViewAnimationState;
-/// use lumina::Transition;
+/// use lumina::{InteractionState, Transition};
 ///
-/// // Create with per-state transitions
-/// let mut state = ViewAnimationState::new(StateTransitions {
-///     hover: Transition::SMOOTH,
-///     focused: Transition::SNAPPY,
-///     selected: Transition::SNAPPY,
-///     pressed: Transition::INSTANT,
-///     disabled: Transition::SMOOTH,
-///     value: Transition::SMOOTH,
-/// });
-///
-/// // Update targets based on current interaction state
-/// state.set_targets(
-///     true,   // hovered
-///     false,  // focused
-///     false,  // selected
-///     false,  // pressed
-///     false,  // disabled
-/// );
-///
-/// // Tick the animation
+/// let mut state = ViewAnimationState::uniform(Transition::SMOOTH);
+/// state.set_targets(true, false, false, false, false);
 /// let still_animating = state.update(1.0 / 60.0);
-///
-/// // Get current animation progress (0.0 to 1.0)
-/// let hover_progress = state.hover.position();
+/// let hover_progress = state.hover().position();
 /// ```
 #[derive(Debug, Clone)]
 pub struct ViewAnimationState {
-    /// Progress toward hovered state (0.0 = not hovered, 1.0 = fully hovered).
-    pub hover: Spring1D,
-    /// Progress toward focused state.
-    pub focused: Spring1D,
-    /// Progress toward selected state.
-    pub selected: Spring1D,
-    /// Progress toward pressed state.
-    pub pressed: Spring1D,
-    /// Progress toward disabled state.
-    pub disabled: Spring1D,
+    /// Per-state springs indexed by [`InteractionState::index`].
+    states: [Spring1D; 5],
     /// Generic animated value (0.0–1.0) for continuous-range animations.
     ///
     /// Unlike the other springs which target 0.0 or 1.0 based on boolean state,
@@ -71,11 +43,13 @@ impl ViewAnimationState {
     pub fn new(t: StateTransitions) -> Self {
         let spring = |t: Transition| Spring1D::new(0.0).configure(t);
         Self {
-            hover: spring(t.hover),
-            focused: spring(t.focused),
-            selected: spring(t.selected),
-            pressed: spring(t.pressed),
-            disabled: spring(t.disabled),
+            states: [
+                spring(t.hover),
+                spring(t.focused),
+                spring(t.selected),
+                spring(t.pressed),
+                spring(t.disabled),
+            ],
             value: spring(t.value),
         }
     }
@@ -85,14 +59,61 @@ impl ViewAnimationState {
         Self::new(StateTransitions::uniform(transition))
     }
 
+    /// Returns the spring for a given [`InteractionState`].
+    #[inline]
+    pub fn spring(&self, state: InteractionState) -> &Spring1D {
+        &self.states[state.index()]
+    }
+
+    /// Returns a mutable reference to the spring for a given [`InteractionState`].
+    #[inline]
+    pub fn spring_mut(&mut self, state: InteractionState) -> &mut Spring1D {
+        &mut self.states[state.index()]
+    }
+
+    /// Returns the hover spring.
+    #[inline]
+    pub fn hover(&self) -> &Spring1D {
+        self.spring(InteractionState::Hover)
+    }
+
+    /// Returns the focused spring.
+    #[inline]
+    pub fn focused(&self) -> &Spring1D {
+        self.spring(InteractionState::Focused)
+    }
+
+    /// Returns the selected spring.
+    #[inline]
+    pub fn selected(&self) -> &Spring1D {
+        self.spring(InteractionState::Selected)
+    }
+
+    /// Returns the pressed spring.
+    #[inline]
+    pub fn pressed(&self) -> &Spring1D {
+        self.spring(InteractionState::Pressed)
+    }
+
+    /// Returns the disabled spring.
+    #[inline]
+    pub fn disabled(&self) -> &Spring1D {
+        self.spring(InteractionState::Disabled)
+    }
+
+    /// Returns all five interaction-state springs in [`InteractionState::ALL`] order.
+    #[inline]
+    pub fn states(&self) -> &[Spring1D; 5] {
+        &self.states
+    }
+
     /// Re-configures the springs, keeping position and velocity so a spring
     /// mid-flight continues under the new physics rather than restarting.
     pub fn retune(&mut self, t: StateTransitions) {
-        self.hover.transition = t.hover;
-        self.focused.transition = t.focused;
-        self.selected.transition = t.selected;
-        self.pressed.transition = t.pressed;
-        self.disabled.transition = t.disabled;
+        let transitions = [t.hover, t.focused, t.selected, t.pressed, t.disabled];
+        for (spring, tr) in self.states.iter_mut().zip(transitions) {
+            spring.transition = tr;
+        }
         self.value.transition = t.value;
     }
 
@@ -102,13 +123,12 @@ impl ViewAnimationState {
     ///
     /// `true` if any spring is still animating, `false` if all are at rest.
     pub fn update(&mut self, dt: f32) -> bool {
-        let h = self.hover.update(dt);
-        let f = self.focused.update(dt);
-        let s = self.selected.update(dt);
-        let p = self.pressed.update(dt);
-        let d = self.disabled.update(dt);
-        let v = self.value.update(dt);
-        h || f || s || p || d || v
+        let mut active = false;
+        for spring in &mut self.states {
+            active |= spring.update(dt);
+        }
+        active |= self.value.update(dt);
+        active
     }
 
     /// Sets target values based on current view state.
@@ -123,30 +143,22 @@ impl ViewAnimationState {
         pressed: bool,
         disabled: bool,
     ) {
-        self.hover.set_target(if hovered { 1.0 } else { 0.0 });
-        self.focused.set_target(if focused { 1.0 } else { 0.0 });
-        self.selected.set_target(if selected { 1.0 } else { 0.0 });
-        self.pressed.set_target(if pressed { 1.0 } else { 0.0 });
-        self.disabled.set_target(if disabled { 1.0 } else { 0.0 });
+        let active = [hovered, focused, selected, pressed, disabled];
+        for (spring, on) in self.states.iter_mut().zip(active) {
+            spring.set_target(if on { 1.0 } else { 0.0 });
+        }
     }
 
     /// Returns whether any animation is in progress.
     pub fn is_animating(&self) -> bool {
-        self.hover.is_animating()
-            || self.focused.is_animating()
-            || self.selected.is_animating()
-            || self.pressed.is_animating()
-            || self.disabled.is_animating()
-            || self.value.is_animating()
+        self.states.iter().any(Spring1D::is_animating) || self.value.is_animating()
     }
 
     /// Immediately snaps all springs to their targets without animation.
     pub fn snap_to_targets(&mut self) {
-        self.hover.snap_to_target();
-        self.focused.snap_to_target();
-        self.selected.snap_to_target();
-        self.pressed.snap_to_target();
-        self.disabled.snap_to_target();
+        for spring in &mut self.states {
+            spring.snap_to_target();
+        }
         self.value.snap_to_target();
     }
 }
@@ -164,11 +176,9 @@ mod tests {
     #[test]
     fn new_starts_at_zero() {
         let state = ViewAnimationState::default();
-        assert_eq!(state.hover.position(), 0.0);
-        assert_eq!(state.focused.position(), 0.0);
-        assert_eq!(state.selected.position(), 0.0);
-        assert_eq!(state.pressed.position(), 0.0);
-        assert_eq!(state.disabled.position(), 0.0);
+        for s in InteractionState::ALL {
+            assert_eq!(state.spring(s).position(), 0.0);
+        }
     }
 
     #[test]
@@ -176,11 +186,11 @@ mod tests {
         let mut state = ViewAnimationState::default();
         state.set_targets(true, false, true, false, false);
 
-        assert_eq!(state.hover.target, 1.0);
-        assert_eq!(state.focused.target, 0.0);
-        assert_eq!(state.selected.target, 1.0);
-        assert_eq!(state.pressed.target, 0.0);
-        assert_eq!(state.disabled.target, 0.0);
+        assert_eq!(state.hover().target, 1.0);
+        assert_eq!(state.focused().target, 0.0);
+        assert_eq!(state.selected().target, 1.0);
+        assert_eq!(state.pressed().target, 0.0);
+        assert_eq!(state.disabled().target, 0.0);
     }
 
     #[test]
@@ -188,14 +198,15 @@ mod tests {
         let mut state = ViewAnimationState::uniform(Transition::SNAPPY);
         state.set_targets(true, false, false, false, false);
 
-        // Run several updates
         for _ in 0..30 {
             state.update(1.0 / 60.0);
         }
 
-        // Should be close to 1.0
-        assert!(state.hover.position() > 0.8, "hover should be near target");
-        assert_eq!(state.focused.position(), 0.0, "focused should stay at 0");
+        assert!(
+            state.hover().position() > 0.8,
+            "hover should be near target"
+        );
+        assert_eq!(state.focused().position(), 0.0, "focused should stay at 0");
     }
 
     #[test]
@@ -205,7 +216,6 @@ mod tests {
 
         assert!(state.is_animating());
 
-        // Run until settled
         for _ in 0..1000 {
             if !state.update(1.0 / 60.0) {
                 break;
@@ -221,9 +231,9 @@ mod tests {
         state.set_targets(true, true, false, false, false);
         state.snap_to_targets();
 
-        assert_eq!(state.hover.position(), 1.0);
-        assert_eq!(state.focused.position(), 1.0);
-        assert_eq!(state.selected.position(), 0.0);
+        assert_eq!(state.hover().position(), 1.0);
+        assert_eq!(state.focused().position(), 1.0);
+        assert_eq!(state.selected().position(), 0.0);
         assert!(!state.is_animating());
     }
 
@@ -238,11 +248,11 @@ mod tests {
             value: Transition::SMOOTH,
         });
 
-        assert_eq!(state.hover.transition, Transition::SMOOTH);
-        assert_eq!(state.focused.transition, Transition::SNAPPY);
-        assert_eq!(state.selected.transition, Transition::BOUNCY);
-        assert_eq!(state.pressed.transition, Transition::INSTANT);
-        assert_eq!(state.disabled.transition, Transition::GENTLE);
+        assert_eq!(state.hover().transition, Transition::SMOOTH);
+        assert_eq!(state.focused().transition, Transition::SNAPPY);
+        assert_eq!(state.selected().transition, Transition::BOUNCY);
+        assert_eq!(state.pressed().transition, Transition::INSTANT);
+        assert_eq!(state.disabled().transition, Transition::GENTLE);
         assert_eq!(state.value.transition, Transition::SMOOTH);
     }
 
@@ -253,8 +263,8 @@ mod tests {
         for _ in 0..3 {
             state.update(1.0 / 60.0);
         }
-        let position = state.hover.position();
-        let velocity = state.hover.velocity;
+        let position = state.hover().position();
+        let velocity = state.hover().velocity;
         assert!(position > 0.0 && position < 1.0, "spring is mid-flight");
 
         state.retune(StateTransitions {
@@ -262,16 +272,15 @@ mod tests {
             ..StateTransitions::uniform(Transition::SMOOTH)
         });
 
-        assert_eq!(state.hover.transition, Transition::BOUNCY);
-        assert_eq!(state.hover.position(), position);
-        assert_eq!(state.hover.velocity, velocity);
-        assert_eq!(state.focused.transition, Transition::SMOOTH);
+        assert_eq!(state.hover().transition, Transition::BOUNCY);
+        assert_eq!(state.hover().position(), position);
+        assert_eq!(state.hover().velocity, velocity);
+        assert_eq!(state.focused().transition, Transition::SMOOTH);
     }
 
     #[test]
     fn update_returns_false_when_all_at_rest() {
         let mut state = ViewAnimationState::default();
-        // No targets set, all at 0.0
         assert!(!state.update(1.0 / 60.0));
     }
 
@@ -280,28 +289,26 @@ mod tests {
         let mut state = ViewAnimationState::uniform(Transition::SNAPPY);
         state.set_targets(true, true, true, false, false);
 
-        // Run until settled
         for _ in 0..200 {
             if !state.update(1.0 / 60.0) {
                 break;
             }
         }
 
-        // Should be at or very near target
         assert!(
-            state.hover.position() > 0.95,
+            state.hover().position() > 0.95,
             "hover: {}",
-            state.hover.position()
+            state.hover().position()
         );
         assert!(
-            state.focused.position() > 0.95,
+            state.focused().position() > 0.95,
             "focused: {}",
-            state.focused.position()
+            state.focused().position()
         );
         assert!(
-            state.selected.position() > 0.95,
+            state.selected().position() > 0.95,
             "selected: {}",
-            state.selected.position()
+            state.selected().position()
         );
     }
 
@@ -311,8 +318,8 @@ mod tests {
         state.set_targets(true, true, false, false, false);
         state.snap_to_targets();
 
-        assert_eq!(state.hover.position(), 1.0);
-        assert_eq!(state.focused.position(), 1.0);
-        assert_eq!(state.selected.position(), 0.0);
+        assert_eq!(state.hover().position(), 1.0);
+        assert_eq!(state.focused().position(), 1.0);
+        assert_eq!(state.selected().position(), 0.0);
     }
 }

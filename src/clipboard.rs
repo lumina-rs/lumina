@@ -1,0 +1,84 @@
+//! Cross-platform clipboard helpers.
+//!
+//! Provides [`write_text`] across every target so callers do not need per-target
+//! `#[cfg]` boilerplate:
+//! - On desktop builds with the `clipboard` feature enabled, writes
+//!   synchronously through the system clipboard and invokes `on_result`
+//!   immediately.
+//! - On `wasm32`, spawns the browser's async `navigator.clipboard.writeText`
+//!   promise and invokes `on_result` when it settles.
+//! - On targets without clipboard support (such as Android or desktop builds
+//!   with `--no-default-features`), invokes `on_result` with a descriptive error.
+
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "clipboard"
+))]
+pub use crate::platform::{Clipboard, ClipboardError, ClipboardImage};
+
+#[cfg(target_arch = "wasm32")]
+pub use crate::web::{WebClipboard, WebClipboardError, WebClipboardResult};
+
+/// Writes `text` to the system clipboard and delivers the outcome to `on_result`.
+///
+/// On desktop (with the `clipboard` feature), `on_result` runs synchronously
+/// before this function returns. On `wasm32`, `on_result` runs asynchronously
+/// once the browser's `Clipboard.writeText` promise resolves or rejects (must
+/// be triggered from a user gesture).
+pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), String>) + 'static) {
+    let text = text.into();
+
+    #[cfg(all(
+        not(any(target_arch = "wasm32", target_os = "android")),
+        feature = "clipboard"
+    ))]
+    {
+        let result = Clipboard::new()
+            .and_then(|mut cb| cb.set_text(&text))
+            .map_err(|e| e.to_string());
+        on_result(result);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = match WebClipboard::new() {
+                Ok(cb) => cb.set_text(&text).await.map_err(|e| e.to_string()),
+                Err(e) => Err(WebClipboardError::from(e).to_string()),
+            };
+            on_result(result);
+        });
+    }
+
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        all(not(target_os = "android"), feature = "clipboard")
+    )))]
+    {
+        let _ = text;
+        on_result(Err(
+            "clipboard support is not enabled on this target".to_string()
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_text_invokes_callback_without_panicking() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let called = Rc::new(Cell::new(false));
+        let called_clone = Rc::clone(&called);
+        write_text("lumina-clipboard-probe", move |_res| {
+            called_clone.set(true);
+        });
+        assert!(
+            called.get(),
+            "desktop/fallback write_text must invoke on_result synchronously"
+        );
+    }
+}

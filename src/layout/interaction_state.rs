@@ -623,6 +623,29 @@ impl InteractionContext {
         self.animations.get_mut(key)
     }
 
+    /// Advances every animation, ripple/reveal, timer, overlay, screen
+    /// transition, shared-element morph, and presence animation in canonical
+    /// order for a single frame.
+    ///
+    /// `dt` is clamped to `[0.0, 0.1]` seconds (zero if non-finite) so a stall
+    /// or window hide cannot cause springs to jump. Returns `true` if any
+    /// subsystem is still active and needs another frame.
+    pub fn tick_frame(&mut self, tree: &mut ViewTree, dt: f32) -> bool {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, 0.1)
+        } else {
+            0.0
+        };
+        let mut active = self.update_animations(dt);
+        active |= self.update_ripples_and_reveals(dt);
+        active |= self.tick_timers(dt);
+        active |= tree.update_overlay_animations(dt);
+        active |= tree.update_screen_transition(dt);
+        active |= tree.update_shared_transition(dt);
+        active |= self.update_presence_animations(tree, dt);
+        active
+    }
+
     /// Updates all animation springs and sets targets based on current state.
     ///
     /// Call this once per frame before rendering. Returns `true` if any
@@ -826,8 +849,9 @@ impl InteractionContext {
                 anim.value.snap_to_target();
             }
             if self.selected.contains(&key) {
-                anim.selected.set_target(1.0);
-                anim.selected.snap_to_target();
+                let selected = anim.spring_mut(InteractionState::Selected);
+                selected.set_target(1.0);
+                selected.snap_to_target();
             }
             self.animations.insert(key, anim);
         }
@@ -1090,7 +1114,7 @@ mod tests {
         ctx.settle_animations();
 
         let anim = ctx.get_animation("knob").expect("animation");
-        assert_eq!(anim.selected.position(), 1.0);
+        assert_eq!(anim.selected().position(), 1.0);
         assert_eq!(anim.value.position(), 0.75);
         assert!(!anim.is_animating());
     }
@@ -1110,7 +1134,7 @@ mod tests {
         ctx.set_selected("sw", true);
         ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
         assert_eq!(
-            ctx.get_animation("sw").expect("anim").selected.position(),
+            ctx.get_animation("sw").expect("anim").selected().position(),
             1.0,
             "brand-new pre-selected view must start settled at 1.0"
         );
@@ -1119,7 +1143,7 @@ mod tests {
         ctx.set_selected("sw", false);
         ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
         ctx.update_animations(1.0 / 60.0);
-        let mid = ctx.get_animation("sw").expect("anim").selected.position();
+        let mid = ctx.get_animation("sw").expect("anim").selected().position();
         assert!(
             mid > 0.0 && mid < 1.0,
             "existing view toggling off must spring mid-flight, got {mid}"
@@ -1178,7 +1202,7 @@ mod tests {
 
         // First call creates
         let anim = ctx.get_or_create_animation("btn", ViewAnimationState::default);
-        assert_eq!(anim.hover.position(), 0.0);
+        assert_eq!(anim.hover().position(), 0.0);
 
         // Second call returns existing
         ctx.set_hovered(Some("btn"));
@@ -1196,8 +1220,8 @@ mod tests {
         ctx.update_animations(1.0 / 60.0);
 
         let anim = ctx.get_animation("btn").unwrap();
-        assert_eq!(anim.hover.target, 1.0);
-        assert_eq!(anim.focused.target, 0.0);
+        assert_eq!(anim.hover().target, 1.0);
+        assert_eq!(anim.focused().target, 0.0);
     }
 
     #[test]
@@ -1586,5 +1610,48 @@ mod tests {
         // Tick via original context
         ctx.tick_timers(0.1);
         assert!(fired.get());
+    }
+
+    #[test]
+    fn tick_frame_clamps_dt_and_ticks_subsystems() {
+        use crate::api::{Color, Style, StyleOverride, Transition, View};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        let root = View::new()
+            .key("btn")
+            .style(Style::new().width(80.0).height(30.0))
+            .hover_style(StyleOverride::new().background(Color::RED))
+            .transition(Transition::SMOOTH);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 200.0).expect("layout");
+
+        let mut ctx = InteractionContext::new();
+        ctx.init_animations_from_tree(&tree, Transition::SMOOTH);
+        assert!(!ctx.tick_frame(&mut tree, 0.016), "idle tree returns false");
+
+        // Schedule a 250ms timer and trigger hover; pass a huge dt (10s).
+        // Because tick_frame clamps dt to 0.1s, the 250ms timer must NOT fire
+        // on the first tick, and must fire on the third tick (0.3s >= 0.25s).
+        let fired = Rc::new(Cell::new(false));
+        let f = Rc::clone(&fired);
+        ctx.timer_handle()
+            .schedule("delay", Duration::from_millis(250), move || f.set(true));
+        ctx.set_hovered(Some("btn"));
+
+        assert!(ctx.tick_frame(&mut tree, 10.0));
+        assert!(
+            !fired.get(),
+            "dt must be clamped to 0.1s so a 250ms timer does not fire on one huge spike"
+        );
+        assert!(ctx.tick_frame(&mut tree, 10.0));
+        assert!(!fired.get());
+        ctx.tick_frame(&mut tree, 10.0);
+        assert!(fired.get());
+
+        // Non-finite dt must be treated as 0.0 without corrupting springs.
+        let _ = ctx.tick_frame(&mut tree, f32::NAN);
+        let _ = ctx.tick_frame(&mut tree, f32::INFINITY);
     }
 }

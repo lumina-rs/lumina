@@ -1480,30 +1480,7 @@ impl ViewTree {
 
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            // Content-hit-tested layers consume only where a view actually is
-            // (see the pointer routing above).
-            let hit = hit
-                && (!self.overlays[i].hit_test_content
-                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
-
-            if hit {
+            if self.layer_takes_pointer(i, event.x, event.y) {
                 // Pass screen coordinates directly — the overlay tree's
                 // internal hit testing already applies inverse_transform.
                 return self.overlays[i].tree.deliver_scroll(state, event);
@@ -1513,7 +1490,7 @@ impl ViewTree {
             // either way; reporting it as consumed is what let a bare modal
             // swallow every touch drag over it, including the ones a pan
             // recognizer was waiting to claim.
-            if blocks_pointer {
+            if self.overlays[i].blocks_pointer {
                 return ScrollDelivery::NoTarget;
             }
         }
@@ -1543,35 +1520,12 @@ impl ViewTree {
     ) -> bool {
         // Route to overlays first (front to back = reverse order)
         for i in (0..self.overlays.len()).rev() {
-            let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
-            let blocks_pointer = self.overlays[i].blocks_pointer;
-
-            let hit = if let Some(transform) = self.overlays[i].tree.transform() {
-                let (screen_x, screen_y) =
-                    transform.apply_scale(local_bounds.x, local_bounds.y, &local_bounds);
-                let screen_bounds = Rect::new(
-                    screen_x,
-                    screen_y,
-                    local_bounds.width * transform.scale,
-                    local_bounds.height * transform.scale,
-                );
-                screen_bounds.contains(event.x, event.y)
-            } else {
-                local_bounds.contains(event.x, event.y)
-            };
-
-            // Content-hit-tested layers consume only where a view actually is
-            // (see the pointer routing above).
-            let hit = hit
-                && (!self.overlays[i].hit_test_content
-                    || self.overlays[i].tree.node_at(event.x, event.y).is_some());
-
-            if hit {
+            if self.layer_takes_pointer(i, event.x, event.y) {
                 self.overlays[i].tree.handle_magnify_event(state, event);
                 return true;
             }
 
-            if blocks_pointer {
+            if self.overlays[i].blocks_pointer {
                 return true;
             }
         }
@@ -2353,15 +2307,14 @@ impl ViewTree {
         let interactive = view.interactive.as_deref();
         let in_state = |key: &str| {
             let slots = interactive?;
-            let overrides = [
-                (InteractionState::Disabled, slots.disabled.as_ref()),
-                (InteractionState::Pressed, slots.pressed.as_ref()),
-                (InteractionState::Hover, slots.hover.as_ref()),
-            ];
-            overrides
-                .into_iter()
-                .filter(|(which, _)| state.in_state(key, *which))
-                .find_map(|(_, slot)| slot.and_then(|o| o.cursor))
+            [
+                InteractionState::Disabled,
+                InteractionState::Pressed,
+                InteractionState::Hover,
+            ]
+            .into_iter()
+            .filter(|&which| state.in_state(key, which))
+            .find_map(|which| slots.style_for_state(which).and_then(|o| o.cursor))
         };
         view.get_key()
             .and_then(in_state)

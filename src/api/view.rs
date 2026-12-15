@@ -388,6 +388,60 @@ impl View {
         self
     }
 
+    // === Flex Layout Shorthands ===
+
+    /// Sets the view's width to `100%` of its parent.
+    ///
+    /// Equivalent to `.with_style(|s| s.width_percent(100.0))`.
+    #[inline]
+    pub fn fill_width(mut self) -> Self {
+        self.style = self.style.width_percent(100.0);
+        self
+    }
+
+    /// Sets the view's height to `100%` of its parent.
+    ///
+    /// Equivalent to `.with_style(|s| s.height_percent(100.0))`.
+    #[inline]
+    pub fn fill_height(mut self) -> Self {
+        self.style = self.style.height_percent(100.0);
+        self
+    }
+
+    /// Grows this view to fill remaining main-axis space while allowing it to
+    /// shrink below its content's intrinsic width.
+    ///
+    /// Equivalent to `.with_style(|s| s.flex_grow(1.0).min_width(0.0))`.
+    #[inline]
+    pub fn flex_fill(mut self) -> Self {
+        self.style = self.style.flex_grow(1.0).min_width(0.0);
+        self
+    }
+
+    /// Prevents this view from shrinking along its flex container's main axis.
+    ///
+    /// Equivalent to `.with_style(|s| s.flex_shrink(0.0))`.
+    #[inline]
+    pub fn no_shrink(mut self) -> Self {
+        self.style = self.style.flex_shrink(0.0);
+        self
+    }
+
+    /// Configures this view as a scrollable/stretchable column pane: full
+    /// width, growing vertically to fill available space while allowing height
+    /// to shrink below intrinsic content height.
+    ///
+    /// Equivalent to `.with_style(|s| s.width_percent(100.0).flex_grow(1.0).min_height(0.0))`.
+    #[inline]
+    pub fn fill_pane(mut self) -> Self {
+        self.style = self
+            .style
+            .width_percent(100.0)
+            .flex_grow(1.0)
+            .min_height(0.0);
+        self
+    }
+
     /// Sets a continuous animation for this view.
     ///
     /// Continuous animations are evaluated during quad generation each frame,

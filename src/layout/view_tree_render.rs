@@ -246,36 +246,68 @@ pub struct GpuCanvasRequest {
 }
 
 impl ViewTree {
+    /// Visits this tree, every overlay tree, and both screens of any in-flight
+    /// [`ScreenTransition`](super::ScreenTransition) recursively.
+    pub(crate) fn for_each_active_tree(&self, visit: &mut impl FnMut(&ViewTree)) {
+        visit(self);
+        for layer in self.overlays() {
+            layer.tree.for_each_active_tree(visit);
+        }
+        if let Some(screens) = self.screen_transition.as_deref() {
+            screens.outgoing.for_each_active_tree(visit);
+            screens.incoming.for_each_active_tree(visit);
+        }
+    }
+
+    /// Mutable counterpart to [`for_each_active_tree`](Self::for_each_active_tree).
+    #[allow(dead_code)]
+    pub(crate) fn for_each_active_tree_mut(&mut self, visit: &mut impl FnMut(&mut ViewTree)) {
+        visit(self);
+        for layer in self.overlays_mut() {
+            layer.tree.for_each_active_tree_mut(visit);
+        }
+        if let Some(screens) = self.screen_transition.as_deref_mut() {
+            screens.outgoing.for_each_active_tree_mut(visit);
+            screens.incoming.for_each_active_tree_mut(visit);
+        }
+    }
+
     /// Collects one decode request per view that has a raster image source,
     /// from the main tree, every overlay tree, and both screens of an
     /// in-flight [`ScreenTransition`](super::ScreenTransition).
     pub fn collect_raster_image_requests(&self, scale: f32) -> Vec<RasterImageRequest> {
         let mut requests = Vec::new();
-        self.collect_raster_image_requests_into(scale, &mut requests);
+        self.for_each_active_tree(&mut |tree| {
+            if tree.has_root_node() {
+                walk_views_with_scale(
+                    tree,
+                    tree.root(),
+                    1.0,
+                    scale,
+                    &mut |view, eff_scale, layout| {
+                        if let Some(source) = view.raster_image.as_ref() {
+                            // A view with no layout node yet still decodes, at the smallest step:
+                            // an image that never resolves is worse than one that resolves coarse
+                            // and sharpens on the next pass.
+                            let (width, height) = layout.map_or((0, 0), |l| {
+                                (
+                                    (l.size.width * eff_scale).round() as u32,
+                                    (l.size.height * eff_scale).round() as u32,
+                                )
+                            });
+                            requests.push(RasterImageRequest {
+                                view_id: view.id(),
+                                source: source.clone(),
+                                width,
+                                height,
+                                fit: view.style.image_fit,
+                            });
+                        }
+                    },
+                );
+            }
+        });
         requests
-    }
-
-    fn collect_raster_image_requests_into(
-        &self,
-        scale: f32,
-        requests: &mut Vec<RasterImageRequest>,
-    ) {
-        if self.has_root_node() {
-            collect_raster_requests_recursive(self, self.root(), 1.0, scale, requests);
-        }
-        for layer in self.overlays() {
-            layer
-                .tree
-                .collect_raster_image_requests_into(scale, requests);
-        }
-        if let Some(screens) = self.screen_transition.as_deref() {
-            screens
-                .outgoing
-                .collect_raster_image_requests_into(scale, requests);
-            screens
-                .incoming
-                .collect_raster_image_requests_into(scale, requests);
-        }
     }
 
     /// Collects one rasterization request per view that has an SVG source and
@@ -286,28 +318,33 @@ impl ViewTree {
     /// given DPI `scale`.
     pub fn collect_svg_image_requests(&self, scale: f32) -> Vec<SvgImageRequest> {
         let mut requests = Vec::new();
-        self.collect_svg_image_requests_into(scale, &mut requests);
+        self.for_each_active_tree(&mut |tree| {
+            if tree.has_root_node() {
+                walk_views_with_scale(
+                    tree,
+                    tree.root(),
+                    1.0,
+                    scale,
+                    &mut |view, eff_scale, layout| {
+                        if let Some(source) = view.svg_image.as_ref()
+                            && let Some(layout) = layout
+                        {
+                            let width = (layout.size.width * eff_scale).round() as u32;
+                            let height = (layout.size.height * eff_scale).round() as u32;
+                            if width > 0 && height > 0 {
+                                requests.push(SvgImageRequest {
+                                    view_id: view.id(),
+                                    source: source.clone(),
+                                    width,
+                                    height,
+                                });
+                            }
+                        }
+                    },
+                );
+            }
+        });
         requests
-    }
-
-    fn collect_svg_image_requests_into(&self, scale: f32, requests: &mut Vec<SvgImageRequest>) {
-        if self.has_root_node() {
-            collect_svg_requests_recursive(self, self.root(), 1.0, scale, requests);
-        }
-        for layer in self.overlays() {
-            layer.tree.collect_svg_image_requests_into(scale, requests);
-        }
-        // The two screens render from their live styles every frame, so they
-        // need the same per-frame resolve the main tree gets — without it an
-        // SVG icon composites as the bare background rect its texture tints.
-        if let Some(screens) = self.screen_transition.as_deref() {
-            screens
-                .outgoing
-                .collect_svg_image_requests_into(scale, requests);
-            screens
-                .incoming
-                .collect_svg_image_requests_into(scale, requests);
-        }
     }
 
     /// Collects one prepare/paint request per view that carries a [`GpuCanvas`]
@@ -316,25 +353,35 @@ impl ViewTree {
     /// [`ScreenTransition`](super::ScreenTransition).
     pub fn collect_gpu_canvas_requests(&self, scale: f32) -> Vec<GpuCanvasRequest> {
         let mut requests = Vec::new();
-        self.collect_gpu_canvas_requests_into(scale, &mut requests);
+        self.for_each_active_tree(&mut |tree| {
+            if tree.has_root_node() {
+                walk_views_with_scale(
+                    tree,
+                    tree.root(),
+                    1.0,
+                    scale,
+                    &mut |view, eff_scale, layout| {
+                        if let Some(canvas) = view.gpu_canvas.as_ref()
+                            && let Some(layout) = layout
+                        {
+                            let width = (layout.size.width * eff_scale).round() as u32;
+                            let height = (layout.size.height * eff_scale).round() as u32;
+                            if width > 0 && height > 0 {
+                                requests.push(GpuCanvasRequest {
+                                    view_id: view.id(),
+                                    canvas: canvas.clone(),
+                                    width,
+                                    height,
+                                    logical_size: [layout.size.width, layout.size.height],
+                                    scale_factor: eff_scale,
+                                });
+                            }
+                        }
+                    },
+                );
+            }
+        });
         requests
-    }
-
-    fn collect_gpu_canvas_requests_into(&self, scale: f32, requests: &mut Vec<GpuCanvasRequest>) {
-        if self.has_root_node() {
-            collect_gpu_canvas_requests_recursive(self, self.root(), 1.0, scale, requests);
-        }
-        for layer in self.overlays() {
-            layer.tree.collect_gpu_canvas_requests_into(scale, requests);
-        }
-        if let Some(screens) = self.screen_transition.as_deref() {
-            screens
-                .outgoing
-                .collect_gpu_canvas_requests_into(scale, requests);
-            screens
-                .incoming
-                .collect_gpu_canvas_requests_into(scale, requests);
-        }
     }
 
     /// Writes resolved image textures (SVG or raster) into their views' styles
@@ -392,96 +439,22 @@ impl ViewTree {
     }
 }
 
-fn collect_svg_requests_recursive(
+/// Walks every view in `tree`, accumulating ancestor `subtree_scale * dpi_scale`
+/// and supplying each view's resolved Taffy layout (when present).
+fn walk_views_with_scale(
     tree: &ViewTree,
     view: &View,
     accumulated_scale: f32,
     dpi_scale: f32,
-    requests: &mut Vec<SvgImageRequest>,
+    visit: &mut impl FnMut(&View, f32, Option<&taffy::Layout>),
 ) {
-    if let Some(source) = view.svg_image.as_ref()
-        && let Some(node) = tree.get_node_for_view(view.id())
-        && let Ok(layout) = tree.get_layout(node)
-    {
-        let width = (layout.size.width * accumulated_scale * dpi_scale).round() as u32;
-        let height = (layout.size.height * accumulated_scale * dpi_scale).round() as u32;
-        if width > 0 && height > 0 {
-            requests.push(SvgImageRequest {
-                view_id: view.id(),
-                source: source.clone(),
-                width,
-                height,
-            });
-        }
-    }
+    let layout = tree
+        .get_node_for_view(view.id())
+        .and_then(|node| tree.get_layout(node).ok());
+    visit(view, accumulated_scale * dpi_scale, layout);
     let child_scale = accumulated_scale * view.style.subtree_scale;
     for child in &view.children {
-        collect_svg_requests_recursive(tree, child, child_scale, dpi_scale, requests);
-    }
-}
-
-fn collect_gpu_canvas_requests_recursive(
-    tree: &ViewTree,
-    view: &View,
-    accumulated_scale: f32,
-    dpi_scale: f32,
-    requests: &mut Vec<GpuCanvasRequest>,
-) {
-    let effective_scale = accumulated_scale * dpi_scale;
-    if let Some(canvas) = view.gpu_canvas.as_ref()
-        && let Some(node) = tree.get_node_for_view(view.id())
-        && let Ok(layout) = tree.get_layout(node)
-    {
-        let width = (layout.size.width * effective_scale).round() as u32;
-        let height = (layout.size.height * effective_scale).round() as u32;
-        if width > 0 && height > 0 {
-            requests.push(GpuCanvasRequest {
-                view_id: view.id(),
-                canvas: canvas.clone(),
-                width,
-                height,
-                logical_size: [layout.size.width, layout.size.height],
-                scale_factor: effective_scale,
-            });
-        }
-    }
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    for child in &view.children {
-        collect_gpu_canvas_requests_recursive(tree, child, child_scale, dpi_scale, requests);
-    }
-}
-
-fn collect_raster_requests_recursive(
-    tree: &ViewTree,
-    view: &View,
-    accumulated_scale: f32,
-    dpi_scale: f32,
-    requests: &mut Vec<RasterImageRequest>,
-) {
-    if let Some(source) = view.raster_image.as_ref() {
-        // A view with no layout node yet still decodes, at the smallest step:
-        // an image that never resolves is worse than one that resolves coarse
-        // and sharpens on the next pass.
-        let (width, height) = tree
-            .get_node_for_view(view.id())
-            .and_then(|node| tree.get_layout(node).ok())
-            .map_or((0, 0), |layout| {
-                (
-                    (layout.size.width * accumulated_scale * dpi_scale).round() as u32,
-                    (layout.size.height * accumulated_scale * dpi_scale).round() as u32,
-                )
-            });
-        requests.push(RasterImageRequest {
-            view_id: view.id(),
-            source: source.clone(),
-            width,
-            height,
-            fit: view.style.image_fit,
-        });
-    }
-    let child_scale = accumulated_scale * view.style.subtree_scale;
-    for child in &view.children {
-        collect_raster_requests_recursive(tree, child, child_scale, dpi_scale, requests);
+        walk_views_with_scale(tree, child, child_scale, dpi_scale, visit);
     }
 }
 

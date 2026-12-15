@@ -156,7 +156,7 @@ fn a_container_keeps_its_hover_spring_under_a_hovered_child() {
 
     for key in ["row", "button"] {
         let anim = state.get_animation(key).expect("animation");
-        assert_eq!(anim.hover.target, 1.0, "{key} aims at its hover style");
+        assert_eq!(anim.hover().target, 1.0, "{key} aims at its hover style");
     }
 }
 

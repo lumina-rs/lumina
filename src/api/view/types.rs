@@ -172,6 +172,12 @@ impl InteractionState {
         Self::Pressed,
         Self::Disabled,
     ];
+
+    /// Dense `0..5` slot index matching [`Self::ALL`].
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// A set of [`InteractionState`]s.
@@ -237,16 +243,8 @@ impl std::fmt::Debug for InteractionStateSet {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct InteractiveStyles {
-    /// Style override when mouse is hovering.
-    pub hover: Option<StyleOverride>,
-    /// Style override when view has focus.
-    pub focused: Option<StyleOverride>,
-    /// Style override when view is selected.
-    pub selected: Option<StyleOverride>,
-    /// Style override when view is pressed.
-    pub pressed: Option<StyleOverride>,
-    /// Style override when view is disabled.
-    pub disabled: Option<StyleOverride>,
+    /// Per-state style overrides, indexed by [`InteractionState::index`].
+    styles: [Option<StyleOverride>; 5],
 
     /// Transition for every state without its own override.
     ///
@@ -255,16 +253,9 @@ pub struct InteractiveStyles {
     /// transition when it deliberately departs from it.
     pub transition: Option<Transition>,
 
-    /// Override transition for hover state (None = use default).
-    pub hover_transition: Option<Transition>,
-    /// Override transition for focus state (None = use default).
-    pub focused_transition: Option<Transition>,
-    /// Override transition for selected state (None = use default).
-    pub selected_transition: Option<Transition>,
-    /// Override transition for pressed state (None = use default).
-    pub pressed_transition: Option<Transition>,
-    /// Override transition for disabled state (None = use default).
-    pub disabled_transition: Option<Transition>,
+    /// Per-state transition overrides (`None` = use default), indexed by
+    /// [`InteractionState::index`].
+    transitions: [Option<Transition>; 5],
 
     /// Style override interpolated by the generic animated value (0.0–1.0).
     ///
@@ -282,16 +273,11 @@ pub struct InteractiveStyles {
 impl InteractiveStyles {
     /// Resolves every state override's design-token steps against `tokens`.
     pub(super) fn resolve_design_tokens(&mut self, tokens: &crate::api::design::DesignTokens) {
-        for state in [
-            &mut self.hover,
-            &mut self.focused,
-            &mut self.selected,
-            &mut self.pressed,
-            &mut self.disabled,
-            &mut self.value,
-        ]
-        .into_iter()
-        .flatten()
+        for state in self
+            .styles
+            .iter_mut()
+            .chain(std::iter::once(&mut self.value))
+            .flatten()
         {
             state.resolve_design_tokens(tokens);
         }
@@ -302,12 +288,13 @@ impl InteractiveStyles {
     #[inline]
     pub fn state_transitions(&self, ambient: Transition) -> StateTransitions {
         let base = self.transition.unwrap_or(ambient);
+        let for_state = |s: InteractionState| self.transitions[s.index()].unwrap_or(base);
         StateTransitions {
-            hover: self.hover_transition.unwrap_or(base),
-            focused: self.focused_transition.unwrap_or(base),
-            selected: self.selected_transition.unwrap_or(base),
-            pressed: self.pressed_transition.unwrap_or(base),
-            disabled: self.disabled_transition.unwrap_or(base),
+            hover: for_state(InteractionState::Hover),
+            focused: for_state(InteractionState::Focused),
+            selected: for_state(InteractionState::Selected),
+            pressed: for_state(InteractionState::Pressed),
+            disabled: for_state(InteractionState::Disabled),
             value: self.value_transition.unwrap_or(base),
         }
     }
@@ -316,26 +303,66 @@ impl InteractiveStyles {
     /// [`state_transitions`](Self::state_transitions).
     #[inline]
     pub fn transition_for_state(&self, state: InteractionState, ambient: Transition) -> Transition {
-        let all = self.state_transitions(ambient);
-        match state {
-            InteractionState::Hover => all.hover,
-            InteractionState::Focused => all.focused,
-            InteractionState::Selected => all.selected,
-            InteractionState::Pressed => all.pressed,
-            InteractionState::Disabled => all.disabled,
-        }
+        let base = self.transition.unwrap_or(ambient);
+        self.transitions[state.index()].unwrap_or(base)
+    }
+
+    /// Returns the explicit transition override for `state`, if any.
+    #[inline]
+    pub fn transition_override(&self, state: InteractionState) -> Option<Transition> {
+        self.transitions[state.index()]
+    }
+
+    /// Sets or clears the explicit transition override for `state`.
+    #[inline]
+    pub fn set_transition_override(
+        &mut self,
+        state: InteractionState,
+        transition: Option<Transition>,
+    ) {
+        self.transitions[state.index()] = transition;
     }
 
     /// Returns the style override for a specific state, if any.
     #[inline]
     pub fn style_for_state(&self, state: InteractionState) -> Option<&StyleOverride> {
-        match state {
-            InteractionState::Hover => self.hover.as_ref(),
-            InteractionState::Focused => self.focused.as_ref(),
-            InteractionState::Selected => self.selected.as_ref(),
-            InteractionState::Pressed => self.pressed.as_ref(),
-            InteractionState::Disabled => self.disabled.as_ref(),
-        }
+        self.styles[state.index()].as_ref()
+    }
+
+    /// Sets the style override for `state`.
+    #[inline]
+    pub fn set_style(&mut self, state: InteractionState, style: StyleOverride) {
+        self.styles[state.index()] = Some(style);
+    }
+
+    /// Returns the hover style override, if any.
+    #[inline]
+    pub fn hover(&self) -> Option<&StyleOverride> {
+        self.style_for_state(InteractionState::Hover)
+    }
+
+    /// Returns the focused style override, if any.
+    #[inline]
+    pub fn focused(&self) -> Option<&StyleOverride> {
+        self.style_for_state(InteractionState::Focused)
+    }
+
+    /// Returns the selected style override, if any.
+    #[inline]
+    pub fn selected(&self) -> Option<&StyleOverride> {
+        self.style_for_state(InteractionState::Selected)
+    }
+
+    /// Returns the pressed style override, if any.
+    #[inline]
+    pub fn pressed(&self) -> Option<&StyleOverride> {
+        self.style_for_state(InteractionState::Pressed)
+    }
+
+    /// Returns the disabled style override, if any.
+    #[inline]
+    pub fn disabled(&self) -> Option<&StyleOverride> {
+        self.style_for_state(InteractionState::Disabled)
     }
 }
 

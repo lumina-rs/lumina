@@ -15,193 +15,148 @@ use crate::api::{
 use crate::layout::view_tree::{ViewTree, view_at_in, view_at_mut_in};
 use crate::tools::{KeyStability, LiveProperty, LivePropertyField, LiveStyleSnapshot};
 
-/// Saved base values captured from a `View` before live overrides mutate it.
+/// Native base value captured from a `View` before a live override mutates it.
 ///
 /// Storing the native `Style` / `TextContent` types preserves design tokens
 /// (`Space`, `Radius`), per-edge border configurations, and inherited vs
 /// explicit text colors on reset.
+#[derive(Debug, Clone)]
+enum SavedValue {
+    Padding([Resolved<Space>; 4]),
+    Margin([f32; 4]),
+    Gap(Resolved<Space>),
+    Width(Dimension),
+    Height(Dimension),
+    MinWidth(Dimension),
+    MinHeight(Dimension),
+    MaxWidth(Dimension),
+    MaxHeight(Dimension),
+    FlexDirection(FlexDirection),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
+    FlexGrow(f32),
+    FlexShrink(f32),
+    Background(Color),
+    BorderEdges([Option<(f32, Color)>; 4]),
+    CornerRadii([Resolved<Radius>; 4]),
+    Opacity(f32),
+    Text(String),
+    FontSize(f32),
+    TextColors {
+        style: Option<Color>,
+        content: Option<Option<Color>>,
+    },
+}
+
+impl SavedValue {
+    fn capture(field: LivePropertyField, view: &View) -> Option<Self> {
+        Some(match field {
+            LivePropertyField::Padding => Self::Padding(view.style.padding_resolved()),
+            LivePropertyField::Margin => Self::Margin(view.style.margin_px()),
+            LivePropertyField::Gap => Self::Gap(view.style.gap_resolved()),
+            LivePropertyField::Width => Self::Width(view.style.width),
+            LivePropertyField::Height => Self::Height(view.style.height),
+            LivePropertyField::MinWidth => Self::MinWidth(view.style.min_width),
+            LivePropertyField::MinHeight => Self::MinHeight(view.style.min_height),
+            LivePropertyField::MaxWidth => Self::MaxWidth(view.style.max_width),
+            LivePropertyField::MaxHeight => Self::MaxHeight(view.style.max_height),
+            LivePropertyField::FlexDirection => Self::FlexDirection(view.style.flex_direction),
+            LivePropertyField::JustifyContent => Self::JustifyContent(view.style.justify_content),
+            LivePropertyField::AlignItems => Self::AlignItems(view.style.align_items),
+            LivePropertyField::FlexGrow => Self::FlexGrow(view.style.flex_grow),
+            LivePropertyField::FlexShrink => Self::FlexShrink(view.style.flex_shrink),
+            LivePropertyField::Background => Self::Background(view.style.background),
+            LivePropertyField::BorderWidth | LivePropertyField::BorderColor => {
+                Self::BorderEdges(view.style.border_edges())
+            }
+            LivePropertyField::CornerRadius => {
+                Self::CornerRadii(view.style.corner_radii_resolved())
+            }
+            LivePropertyField::Opacity => Self::Opacity(view.style.opacity),
+            LivePropertyField::Text => Self::Text(view.text_content.as_deref()?.text.clone()),
+            LivePropertyField::FontSize => Self::FontSize(view.text_content.as_deref()?.font_size),
+            LivePropertyField::TextColor => Self::TextColors {
+                style: view.style.text_color,
+                content: view.text_content.as_deref().map(|tc| tc.color),
+            },
+        })
+    }
+
+    fn restore_onto(&self, view: &mut View) {
+        match *self {
+            Self::Padding(p) => view.style.set_padding_resolved(p),
+            Self::Margin(m) => view.style.set_margin_px(m),
+            Self::Gap(g) => view.style.set_gap_resolved(g),
+            Self::Width(d) => view.style.width = d,
+            Self::Height(d) => view.style.height = d,
+            Self::MinWidth(d) => view.style.min_width = d,
+            Self::MinHeight(d) => view.style.min_height = d,
+            Self::MaxWidth(d) => view.style.max_width = d,
+            Self::MaxHeight(d) => view.style.max_height = d,
+            Self::FlexDirection(d) => view.style.flex_direction = d,
+            Self::JustifyContent(j) => view.style.justify_content = j,
+            Self::AlignItems(a) => view.style.align_items = a,
+            Self::FlexGrow(v) => view.style.flex_grow = v,
+            Self::FlexShrink(v) => view.style.flex_shrink = v,
+            Self::Background(c) => view.style.background = c,
+            Self::BorderEdges(e) => view.style.set_border_edges(e),
+            Self::CornerRadii(r) => view.style.set_corner_radii_resolved(r),
+            Self::Opacity(o) => view.style.opacity = o,
+            Self::Text(ref t) => {
+                if let Some(tc) = view.text_content.as_deref_mut() {
+                    tc.text.clone_from(t);
+                }
+            }
+            Self::FontSize(s) => {
+                if let Some(tc) = view.text_content.as_deref_mut() {
+                    tc.font_size = s;
+                }
+            }
+            Self::TextColors { style, content } => {
+                view.style.text_color = style;
+                if let Some(tc_color) = content
+                    && let Some(tc) = view.text_content.as_deref_mut()
+                {
+                    tc.color = tc_color;
+                }
+            }
+        }
+    }
+}
+
+/// Canonical storage slot for saved originals — `BorderWidth` and `BorderColor`
+/// share one underlying `border_edges` snapshot so editing both preserves the
+/// untouched pre-edit edges.
+fn saved_slot(field: LivePropertyField) -> LivePropertyField {
+    match field {
+        LivePropertyField::BorderColor => LivePropertyField::BorderWidth,
+        other => other,
+    }
+}
+
+/// Saved base values captured from a `View` before live overrides mutate it.
 #[derive(Debug, Default, Clone)]
 struct SavedOriginals {
-    padding: Option<[Resolved<Space>; 4]>,
-    margin: Option<[f32; 4]>,
-    gap: Option<Resolved<Space>>,
-    width: Option<Dimension>,
-    height: Option<Dimension>,
-    min_width: Option<Dimension>,
-    min_height: Option<Dimension>,
-    max_width: Option<Dimension>,
-    max_height: Option<Dimension>,
-    flex_direction: Option<FlexDirection>,
-    justify_content: Option<JustifyContent>,
-    align_items: Option<AlignItems>,
-    flex_grow: Option<f32>,
-    flex_shrink: Option<f32>,
-    background: Option<Color>,
-    border_edges: Option<[Option<(f32, Color)>; 4]>,
-    corner_radii: Option<[Resolved<Radius>; 4]>,
-    opacity: Option<f32>,
-    text: Option<String>,
-    font_size: Option<f32>,
-    style_text_color: Option<Option<Color>>,
-    tc_color: Option<Option<Color>>,
+    values: BTreeMap<LivePropertyField, SavedValue>,
 }
 
 impl SavedOriginals {
     fn clear(&mut self) {
-        *self = Self::default();
+        self.values.clear();
     }
 
     fn capture_for(&mut self, field: LivePropertyField, view: &View) {
-        match field {
-            LivePropertyField::Padding => {
-                self.padding
-                    .get_or_insert_with(|| view.style.padding_resolved());
-            }
-            LivePropertyField::Margin => {
-                self.margin.get_or_insert_with(|| view.style.margin_px());
-            }
-            LivePropertyField::Gap => {
-                self.gap.get_or_insert_with(|| view.style.gap_resolved());
-            }
-            LivePropertyField::Width => {
-                self.width.get_or_insert(view.style.width);
-            }
-            LivePropertyField::Height => {
-                self.height.get_or_insert(view.style.height);
-            }
-            LivePropertyField::MinWidth => {
-                self.min_width.get_or_insert(view.style.min_width);
-            }
-            LivePropertyField::MinHeight => {
-                self.min_height.get_or_insert(view.style.min_height);
-            }
-            LivePropertyField::MaxWidth => {
-                self.max_width.get_or_insert(view.style.max_width);
-            }
-            LivePropertyField::MaxHeight => {
-                self.max_height.get_or_insert(view.style.max_height);
-            }
-            LivePropertyField::FlexDirection => {
-                self.flex_direction.get_or_insert(view.style.flex_direction);
-            }
-            LivePropertyField::JustifyContent => {
-                self.justify_content
-                    .get_or_insert(view.style.justify_content);
-            }
-            LivePropertyField::AlignItems => {
-                self.align_items.get_or_insert(view.style.align_items);
-            }
-            LivePropertyField::FlexGrow => {
-                self.flex_grow.get_or_insert(view.style.flex_grow);
-            }
-            LivePropertyField::FlexShrink => {
-                self.flex_shrink.get_or_insert(view.style.flex_shrink);
-            }
-            LivePropertyField::Background => {
-                self.background.get_or_insert(view.style.background);
-            }
-            LivePropertyField::BorderWidth | LivePropertyField::BorderColor => {
-                self.border_edges
-                    .get_or_insert_with(|| view.style.border_edges());
-            }
-            LivePropertyField::CornerRadius => {
-                self.corner_radii
-                    .get_or_insert_with(|| view.style.corner_radii_resolved());
-            }
-            LivePropertyField::Opacity => {
-                self.opacity.get_or_insert(view.style.opacity);
-            }
-            LivePropertyField::Text => {
-                if let Some(tc) = view.text_content.as_deref() {
-                    self.text.get_or_insert_with(|| tc.text.clone());
-                }
-            }
-            LivePropertyField::FontSize => {
-                if let Some(tc) = view.text_content.as_deref() {
-                    self.font_size.get_or_insert(tc.font_size);
-                }
-            }
-            LivePropertyField::TextColor => {
-                self.style_text_color.get_or_insert(view.style.text_color);
-                if let Some(tc) = view.text_content.as_deref() {
-                    self.tc_color.get_or_insert(tc.color);
-                }
-            }
+        let slot = saved_slot(field);
+        if !self.values.contains_key(&slot)
+            && let Some(val) = SavedValue::capture(field, view)
+        {
+            self.values.insert(slot, val);
         }
     }
 
     fn restore_onto(&self, view: &mut View) {
-        if let Some(padding) = self.padding {
-            view.style.set_padding_resolved(padding);
-        }
-        if let Some(margin) = self.margin {
-            view.style.set_margin_px(margin);
-        }
-        if let Some(gap) = self.gap {
-            view.style.set_gap_resolved(gap);
-        }
-        if let Some(width) = self.width {
-            view.style.width = width;
-        }
-        if let Some(height) = self.height {
-            view.style.height = height;
-        }
-        if let Some(min_width) = self.min_width {
-            view.style.min_width = min_width;
-        }
-        if let Some(min_height) = self.min_height {
-            view.style.min_height = min_height;
-        }
-        if let Some(max_width) = self.max_width {
-            view.style.max_width = max_width;
-        }
-        if let Some(max_height) = self.max_height {
-            view.style.max_height = max_height;
-        }
-        if let Some(flex_direction) = self.flex_direction {
-            view.style.flex_direction = flex_direction;
-        }
-        if let Some(justify_content) = self.justify_content {
-            view.style.justify_content = justify_content;
-        }
-        if let Some(align_items) = self.align_items {
-            view.style.align_items = align_items;
-        }
-        if let Some(flex_grow) = self.flex_grow {
-            view.style.flex_grow = flex_grow;
-        }
-        if let Some(flex_shrink) = self.flex_shrink {
-            view.style.flex_shrink = flex_shrink;
-        }
-        if let Some(background) = self.background {
-            view.style.background = background;
-        }
-        if let Some(border_edges) = self.border_edges {
-            view.style.set_border_edges(border_edges);
-        }
-        if let Some(corner_radii) = self.corner_radii {
-            view.style.set_corner_radii_resolved(corner_radii);
-        }
-        if let Some(opacity) = self.opacity {
-            view.style.opacity = opacity;
-        }
-        if let Some(ref text) = self.text
-            && let Some(tc) = view.text_content.as_deref_mut()
-        {
-            tc.text.clone_from(text);
-        }
-        if let Some(font_size) = self.font_size
-            && let Some(tc) = view.text_content.as_deref_mut()
-        {
-            tc.font_size = font_size;
-        }
-        if let Some(style_tc) = self.style_text_color {
-            view.style.text_color = style_tc;
-        }
-        if let Some(tc_color) = self.tc_color
-            && let Some(tc) = view.text_content.as_deref_mut()
-        {
-            tc.color = tc_color;
+        for value in self.values.values() {
+            value.restore_onto(view);
         }
     }
 }

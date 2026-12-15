@@ -309,10 +309,17 @@ pub struct Style {
     pub subtree_opacity: f32,
 
     // === Text Properties ===
-    /// Default text color for this view's text content.
-    /// When set, overrides TextContent.color during rendering.
-    /// Useful for hover/pressed states that change text color.
+    /// Default text color for this view's text content and descendants.
+    /// When set, overrides inherited text color during rendering.
+    /// Useful for themed roots and hover/pressed states that change text color.
     pub text_color: Option<Color>,
+    /// Inheritable font family for this view's text content and descendants.
+    ///
+    /// Flows down the view tree like [`text_color`](Self::text_color): a child's
+    /// `Style::font_family` overrides its parent's, and an explicit
+    /// [`View::font_family`](crate::View::font_family) / `TextContent::font_family`
+    /// overrides the inherited value.
+    pub font_family: Option<std::sync::Arc<str>>,
 
     // === 3D Transform Properties ===
     /// 3D rotation using axis-angle, euler, or quaternion representation.
@@ -667,6 +674,7 @@ impl Style {
             subtree_opacity: 1.0,
             // Text defaults
             text_color: None,
+            font_family: None,
             // 3D transform defaults
             rotation_3d: Rotation3D::None,
             scale_3d: [1.0, 1.0, 1.0],

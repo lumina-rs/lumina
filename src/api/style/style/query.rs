@@ -227,44 +227,8 @@ impl Style {
     /// translation the scene walk adds to their positions.
     fn hash_placement(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
-        use std::mem::discriminant;
 
-        self.width.layout_hash(hasher);
-        self.height.layout_hash(hasher);
-        self.min_width.layout_hash(hasher);
-        self.min_height.layout_hash(hasher);
-        self.max_width.layout_hash(hasher);
-        self.max_height.layout_hash(hasher);
-        discriminant(&self.flex_direction).hash(hasher);
-        discriminant(&self.justify_content).hash(hasher);
-        discriminant(&self.align_items).hash(hasher);
-        discriminant(&self.align_content).hash(hasher);
-        self.align_self.map(|a| discriminant(&a)).hash(hasher);
-        self.flex_grow.to_bits().hash(hasher);
-        self.flex_shrink.to_bits().hash(hasher);
-        self.flex_basis.layout_hash(hasher);
-        self.row_gap_px().to_bits().hash(hasher);
-        self.column_gap_px().to_bits().hash(hasher);
-        discriminant(&self.display).hash(hasher);
-        hash_grid_tracks(&self.grid_template_columns, hasher);
-        hash_grid_tracks(&self.grid_template_rows, hasher);
-        hash_grid_tracks(&self.grid_auto_rows, hasher);
-        hash_grid_tracks(&self.grid_auto_columns, hasher);
-        discriminant(&self.grid_auto_flow).hash(hasher);
-        self.grid_column.layout_hash(hasher);
-        self.grid_row.layout_hash(hasher);
-        for &m in &self.margin {
-            m.to_bits().hash(hasher);
-        }
-        for p in self.padding_px() {
-            p.to_bits().hash(hasher);
-        }
-        discriminant(&self.position).hash(hasher);
-        self.inset_top.layout_hash(hasher);
-        self.inset_right.layout_hash(hasher);
-        self.inset_bottom.layout_hash(hasher);
-        self.inset_left.layout_hash(hasher);
-        discriminant(&self.overflow).hash(hasher);
+        self.hash_layout(hasher);
         self.translation[0].to_bits().hash(hasher);
         self.translation[1].to_bits().hash(hasher);
     }
@@ -322,7 +286,7 @@ impl Style {
         self.subtree_scale.to_bits().hash(hasher);
         self.subtree_opacity.to_bits().hash(hasher);
 
-        // Text color
+        // Text color and font family
         match &self.text_color {
             Some(c) => {
                 1u8.hash(hasher);
@@ -332,6 +296,7 @@ impl Style {
                 0u8.hash(hasher);
             }
         }
+        self.font_family.as_deref().hash(hasher);
 
         // 3D transforms
         hash_rotation3d(&self.rotation_3d, hasher);
@@ -422,9 +387,10 @@ impl Style {
 
     /// Computes a hash of only the layout-affecting fields.
     ///
-    /// This hash captures exactly the fields that flow into `convert_style_to_taffy()`:
-    /// dimensions, flex properties, margin, padding, position, insets, overflow,
-    /// and deferred_shape (which affects padding via callout pointer).
+    /// This hash captures every field that feeds Taffy layout or text metric
+    /// resolution: dimensions, flex/grid properties, box sizing, margin,
+    /// padding, border widths, position, insets, overflow, deferred shape
+    /// (callout pointer padding), and inheritable `font_family`.
     ///
     /// Visual-only fields (background, border colors, shadow, opacity, transforms,
     /// textures, gradients, etc.) are deliberately excluded. A hover color change
@@ -433,76 +399,86 @@ impl Style {
     /// Used by incremental layout to skip `set_style()` / `set_children()` on
     /// Taffy nodes whose layout inputs haven't changed.
     pub fn layout_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        use std::mem::discriminant;
+        use std::hash::Hasher;
 
         let mut hasher = crate::hash::FastHasher::default();
+        self.hash_layout(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Hashes every layout-affecting field into `hasher`. Shared by
+    /// [`layout_hash`](Self::layout_hash) and [`hash_placement`](Self::hash_placement)
+    /// so `visual_hash()` stays a strict superset of `layout_hash()`.
+    fn hash_layout(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        use std::mem::discriminant;
 
         // Dimensions
-        self.width.layout_hash(&mut hasher);
-        self.height.layout_hash(&mut hasher);
-        self.min_width.layout_hash(&mut hasher);
-        self.min_height.layout_hash(&mut hasher);
-        self.max_width.layout_hash(&mut hasher);
-        self.max_height.layout_hash(&mut hasher);
+        self.width.layout_hash(hasher);
+        self.height.layout_hash(hasher);
+        self.min_width.layout_hash(hasher);
+        self.min_height.layout_hash(hasher);
+        self.max_width.layout_hash(hasher);
+        self.max_height.layout_hash(hasher);
 
         // Flex properties
-        discriminant(&self.flex_direction).hash(&mut hasher);
-        discriminant(&self.justify_content).hash(&mut hasher);
-        discriminant(&self.align_items).hash(&mut hasher);
-        discriminant(&self.align_content).hash(&mut hasher);
-        self.align_self.map(|a| discriminant(&a)).hash(&mut hasher);
-        self.flex_grow.to_bits().hash(&mut hasher);
-        self.flex_shrink.to_bits().hash(&mut hasher);
-        self.flex_basis.layout_hash(&mut hasher);
-        self.row_gap_px().to_bits().hash(&mut hasher);
-        self.column_gap_px().to_bits().hash(&mut hasher);
+        discriminant(&self.flex_direction).hash(hasher);
+        discriminant(&self.justify_content).hash(hasher);
+        discriminant(&self.align_items).hash(hasher);
+        discriminant(&self.align_content).hash(hasher);
+        self.align_self.map(|a| discriminant(&a)).hash(hasher);
+        self.flex_grow.to_bits().hash(hasher);
+        self.flex_shrink.to_bits().hash(hasher);
+        self.flex_basis.layout_hash(hasher);
+        self.row_gap_px().to_bits().hash(hasher);
+        self.column_gap_px().to_bits().hash(hasher);
 
         // Display + grid
-        discriminant(&self.display).hash(&mut hasher);
-        hash_grid_tracks(&self.grid_template_columns, &mut hasher);
-        hash_grid_tracks(&self.grid_template_rows, &mut hasher);
-        hash_grid_tracks(&self.grid_auto_rows, &mut hasher);
-        hash_grid_tracks(&self.grid_auto_columns, &mut hasher);
-        discriminant(&self.grid_auto_flow).hash(&mut hasher);
-        self.grid_column.layout_hash(&mut hasher);
-        self.grid_row.layout_hash(&mut hasher);
+        discriminant(&self.display).hash(hasher);
+        hash_grid_tracks(&self.grid_template_columns, hasher);
+        hash_grid_tracks(&self.grid_template_rows, hasher);
+        hash_grid_tracks(&self.grid_auto_rows, hasher);
+        hash_grid_tracks(&self.grid_auto_columns, hasher);
+        discriminant(&self.grid_auto_flow).hash(hasher);
+        self.grid_column.layout_hash(hasher);
+        self.grid_row.layout_hash(hasher);
 
         // Spacing & box model
-        discriminant(&self.box_sizing).hash(&mut hasher);
+        discriminant(&self.box_sizing).hash(hasher);
         for &m in &self.margin {
-            m.to_bits().hash(&mut hasher);
+            m.to_bits().hash(hasher);
         }
         for p in self.padding_px() {
-            p.to_bits().hash(&mut hasher);
+            p.to_bits().hash(hasher);
         }
         for b in self.border_widths() {
-            b.to_bits().hash(&mut hasher);
+            b.to_bits().hash(hasher);
         }
 
         // Position + insets
-        discriminant(&self.position).hash(&mut hasher);
-        self.inset_top.layout_hash(&mut hasher);
-        self.inset_right.layout_hash(&mut hasher);
-        self.inset_bottom.layout_hash(&mut hasher);
-        self.inset_left.layout_hash(&mut hasher);
+        discriminant(&self.position).hash(hasher);
+        self.inset_top.layout_hash(hasher);
+        self.inset_right.layout_hash(hasher);
+        self.inset_bottom.layout_hash(hasher);
+        self.inset_left.layout_hash(hasher);
 
         // Overflow (affects Taffy layout behavior)
-        discriminant(&self.overflow).hash(&mut hasher);
+        discriminant(&self.overflow).hash(hasher);
 
         // Deferred shape — callout adds implicit padding
         match &self.deferred_shape {
             Some(DeferredShape::Callout(config)) => {
-                1u8.hash(&mut hasher);
-                discriminant(&config.edge).hash(&mut hasher);
-                config.pointer_height.to_bits().hash(&mut hasher);
+                1u8.hash(hasher);
+                discriminant(&config.edge).hash(hasher);
+                config.pointer_height.to_bits().hash(hasher);
             }
             None => {
-                0u8.hash(&mut hasher);
+                0u8.hash(hasher);
             }
         }
 
-        hasher.finish()
+        // Font family changes text metrics for this view and its descendants.
+        self.font_family.as_deref().hash(hasher);
     }
 }
 
@@ -963,6 +939,35 @@ impl VisualStyleSnapshot {
         }
     }
 
+    /// Writes every visual field captured in this snapshot onto `style`.
+    pub(crate) fn apply_to(&self, style: &mut Style) {
+        style.background = self.background;
+        style.border_top = self.border_top;
+        style.border_right = self.border_right;
+        style.border_bottom = self.border_bottom;
+        style.border_left = self.border_left;
+        style.box_shadows = self.box_shadows.clone();
+        style.filter = self.filter.clone();
+        style.inline_gradient = self.inline_gradient.clone();
+        style.set_corner_radii_px(self.corner_radii);
+        style.scale_3d = self.scale_3d;
+        style.rotation = self.rotation;
+        style.rotation_3d = self.rotation_3d;
+        style.skew_x = self.skew_x;
+        style.translation = self.translation;
+        style.subtree_scale = self.subtree_scale;
+        style.subtree_opacity = self.subtree_opacity;
+        if let Some(tc) = self.text_color {
+            style.text_color = Some(tc);
+        }
+        style.opacity = self.opacity;
+        style.backdrop_blur = self.backdrop_blur;
+        style.backdrop = self.backdrop_blur > 0.0;
+        style.outline_width = self.outline_width;
+        style.outline_color = self.outline_color;
+        style.outline_offset = self.outline_offset;
+    }
+
     /// Applies `self` (the outgoing `from` visual snapshot) onto `target` at
     /// progress `t` (`1.0` = `from`, `0.0` = `target`).
     pub(crate) fn blend_into(
@@ -971,58 +976,10 @@ impl VisualStyleSnapshot {
         target_text_color: Option<Color>,
         t: f32,
     ) -> Style {
-        let tc = t.clamp(0.0, 1.0);
         let mut result = target.clone();
-
-        result.background = target.background.lerp(self.background, tc);
-        result.border_top = lerp_border_edge(target.border_top, self.border_top, tc);
-        result.border_right = lerp_border_edge(target.border_right, self.border_right, tc);
-        result.border_bottom = lerp_border_edge(target.border_bottom, self.border_bottom, tc);
-        result.border_left = lerp_border_edge(target.border_left, self.border_left, tc);
-        result.box_shadows = lerp_shadows(&target.box_shadows, &self.box_shadows, tc);
-        result.filter = lerp_filter_chain(&target.filter, &self.filter, tc);
-        result.inline_gradient = lerp_gradient(
-            target.inline_gradient.as_deref(),
-            target.background,
-            self.inline_gradient.as_deref(),
-            self.background,
-            tc,
-        );
-        result.set_corner_radii_px(lerp_array(target.corner_radii_px(), self.corner_radii, tc));
-
-        result.scale_3d = lerp_array(target.scale_3d, self.scale_3d, t);
-        result.rotation = lerp_f32(target.rotation, self.rotation, t);
-        result.rotation_3d = target.rotation_3d.slerp(&self.rotation_3d, tc);
-        result.skew_x = lerp_f32(target.skew_x, self.skew_x, t);
-        result.translation = lerp_array(target.translation, self.translation, t);
-        result.subtree_scale = lerp_f32(target.subtree_scale, self.subtree_scale, t);
-        result.subtree_opacity = lerp_f32(target.subtree_opacity, self.subtree_opacity, tc);
-
-        let to_text = target.text_color.or(target_text_color);
-        if let Some(blended_text) = lerp_text_color(to_text, self.text_color, tc) {
-            result.text_color = Some(blended_text);
-        }
-
-        result.opacity = lerp_f32(target.opacity, self.opacity, tc);
-
-        let target_blur = if target.backdrop {
-            target.backdrop_blur
-        } else {
-            0.0
-        };
-        let blended_blur = lerp_f32(target_blur, self.backdrop_blur, tc);
-        result.backdrop_blur = blended_blur;
-        result.backdrop = blended_blur > 0.0;
-
-        let (ow, oc) = lerp_outline(
-            (target.outline_width, target.outline_color),
-            (self.outline_width, self.outline_color),
-            tc,
-        );
-        result.outline_width = ow;
-        result.outline_color = oc;
-        result.outline_offset = lerp_f32(target.outline_offset, self.outline_offset, t);
-
+        Self::from_style(target, target_text_color)
+            .lerp_toward(self, t)
+            .apply_to(&mut result);
         result
     }
 }

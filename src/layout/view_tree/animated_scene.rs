@@ -575,14 +575,22 @@ impl ViewTree {
             // states in CSS-specificity order: later overrides earlier. The
             // relative adjustments are overridden the same way, so they fold
             // as values and land once, on the style the states resolve.
-            let overrides = [
-                (&interactive.value, anim_state.value.position()),
-                (&interactive.selected, anim_state.selected.position()),
-                (&interactive.hover, anim_state.hover.position()),
-                (&interactive.focused, anim_state.focused.position()),
-                (&interactive.pressed, anim_state.pressed.position()),
-                (&interactive.disabled, anim_state.disabled.position()),
+            let state_order = [
+                crate::api::InteractionState::Selected,
+                crate::api::InteractionState::Hover,
+                crate::api::InteractionState::Focused,
+                crate::api::InteractionState::Pressed,
+                crate::api::InteractionState::Disabled,
             ];
+            let overrides =
+                std::iter::once((interactive.value.as_ref(), anim_state.value.position())).chain(
+                    state_order.into_iter().map(|s| {
+                        (
+                            interactive.style_for_state(s),
+                            anim_state.spring(s).position(),
+                        )
+                    }),
+                );
             let mut adjustments = Adjustments::NONE;
             for (over, t) in overrides {
                 if let Some(over) = over {

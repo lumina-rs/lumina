@@ -35,6 +35,7 @@ pub mod api;
 pub mod app_loop;
 pub mod backend;
 pub(crate) mod cache_budget;
+pub mod clipboard;
 pub mod compositor;
 pub mod engine;
 pub(crate) mod hash;
@@ -371,7 +372,7 @@ pub use math::{distance_scale, world_to_screen};
 #[cfg(feature = "text")]
 pub use text::{
     AtlasStats, GlyphAtlas, GlyphContrast, GlyphDilation, GlyphHinting, TextField, TextRenderer,
-    TextStyle, TextTransform,
+    TextRun, TextStyle, TextTransform,
 };
 
 // SDF text re-exports (requires text-sdf feature)
@@ -421,3 +422,88 @@ pub use tools::{
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Clones captured bindings into a block before evaluating an expression (typically a `move` closure).
+///
+/// Reduces boilerplate when attaching reactive signals, handles, or `Rc`/`Arc` state
+/// to multiple event handlers. Supports both bare identifiers (`[a, b]`) and renamed
+/// expressions (`[a, state.count => count]`).
+///
+/// # Examples
+///
+/// ```rust
+/// use std::rc::Rc;
+///
+/// let a = Rc::new(10);
+/// let b = Rc::new(20);
+/// let f = lumina::clone!([a, b], move || *a + *b);
+/// assert_eq!(f(), 30);
+/// assert_eq!(*a + *b, 30);
+/// ```
+///
+/// Renaming an identifier or cloning a field expression with `=>`:
+///
+/// ```rust
+/// use std::rc::Rc;
+///
+/// struct State { value: Rc<i32> }
+/// let state = State { value: Rc::new(42) };
+/// let extra = Rc::new(8);
+/// let f = lumina::clone!([extra, state.value => val], move || *extra + *val);
+/// assert_eq!(f(), 50);
+/// ```
+#[macro_export]
+macro_rules! clone {
+    (@bind [$($bindings:tt)*] $body:expr;) => {{
+        $($bindings)*
+        $body
+    }};
+    (@bind [$($bindings:tt)*] $body:expr; $ident:ident , $($rest:tt)*) => {
+        $crate::clone!(
+            @bind [$($bindings)* let $ident = ::core::clone::Clone::clone(&$ident);]
+            $body;
+            $($rest)*
+        )
+    };
+    (@bind [$($bindings:tt)*] $body:expr; $ident:ident) => {
+        $crate::clone!(
+            @bind [$($bindings)* let $ident = ::core::clone::Clone::clone(&$ident);]
+            $body;
+        )
+    };
+    (@bind [$($bindings:tt)*] $body:expr; $src:expr => $alias:ident $(, $($rest:tt)*)?) => {
+        $crate::clone!(
+            @bind [$($bindings)* let $alias = ::core::clone::Clone::clone(&$src);]
+            $body;
+            $($($rest)*)?
+        )
+    };
+    ([$($captures:tt)*], $body:expr $(,)?) => {
+        $crate::clone!(@bind [] $body; $($captures)*)
+    };
+}
+
+#[cfg(test)]
+mod clone_macro_tests {
+    use std::rc::Rc;
+
+    #[test]
+    fn clone_bare_and_aliased_captures() {
+        let a = Rc::new(3);
+        let b = Rc::new(4);
+        let pair = (Rc::new(5), Rc::new(6));
+
+        let f = crate::clone!([a, b => renamed, pair.0 => first,], move || {
+            *a + *renamed + *first
+        });
+        assert_eq!(f(), 12);
+        // Originals remain usable.
+        assert_eq!(*a + *b + *pair.0, 12);
+    }
+
+    #[test]
+    fn clone_empty_list() {
+        let f = crate::clone!([], move || 99);
+        assert_eq!(f(), 99);
+    }
+}

@@ -422,6 +422,7 @@ impl ViewTree {
         let mut live = HashMap::with_capacity(stale.len());
         measure_text_runs(
             &self.root,
+            None,
             text_measurer,
             &mut stale,
             &mut live,
@@ -448,6 +449,7 @@ impl ViewTree {
         self.wrapped_text_measurements.clear();
         measure_wrapped_runs(
             &self.root,
+            None,
             text_measurer,
             &self.layout,
             &self.view_to_node,

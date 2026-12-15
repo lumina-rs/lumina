@@ -222,6 +222,34 @@ impl SizeSpring {
     }
 }
 
+/// Lays out one tree (main or overlay) with its size springs ticked and applied,
+/// returning the held-pass FLIP bounds when a size spring is in motion.
+fn layout_tree_with_sizes<M: TextMeasurer>(
+    tree: &mut ViewTree,
+    width: f32,
+    height: f32,
+    dt: f32,
+    text_measurer: &mut M,
+) -> Result<Option<HashMap<Cow<'static, str>, Rect>>, LayoutError> {
+    tree.layout_main_with_text(width, height, text_measurer)?;
+    let flip_bounds = if !tree.sizes_in_motion
+        && tree.layout_computed_at.is_some()
+        && tree.size_springs_synced_at == tree.layout_computed_at
+    {
+        None
+    } else {
+        let flip = tree.animate_sizes(width, height, dt, text_measurer)?;
+        tree.size_springs_synced_at = if tree.sizes_in_motion {
+            None
+        } else {
+            tree.layout_computed_at
+        };
+        flip
+    };
+    tree.finish_layout_with_text(text_measurer);
+    Ok(flip_bounds)
+}
+
 impl InteractionContext {
     /// Lays out one frame of `tree`: the main tree as written, then any size
     /// transitions in flight (see the [module docs](self)), then the overlays
@@ -246,43 +274,18 @@ impl InteractionContext {
         dt: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
-        tree.layout_main_with_text(width, height, text_measurer)?;
-        let flip_bounds = if !tree.sizes_in_motion
-            && tree.layout_computed_at.is_some()
-            && tree.size_springs_synced_at == tree.layout_computed_at
-        {
-            None
-        } else {
-            let flip = tree.animate_sizes(width, height, dt, text_measurer)?;
-            tree.size_springs_synced_at = if tree.sizes_in_motion {
-                None
-            } else {
-                tree.layout_computed_at
-            };
-            flip
-        };
-        tree.finish_layout_with_text(text_measurer);
+        let flip_bounds = layout_tree_with_sizes(tree, width, height, dt, text_measurer)?;
         tree.resolve_overlays_with_text(width, height, text_measurer);
         let mut overlay_flips: Vec<Option<HashMap<Cow<'static, str>, Rect>>> = Vec::new();
         for overlay in tree.overlays_mut() {
             let (ow, oh) = overlay.layout_size.unwrap_or((width, height));
-            overlay.tree.layout_main_with_text(ow, oh, text_measurer)?;
-            let overlay_flip = if !overlay.tree.sizes_in_motion
-                && overlay.tree.layout_computed_at.is_some()
-                && overlay.tree.size_springs_synced_at == overlay.tree.layout_computed_at
-            {
-                None
-            } else {
-                let flip = overlay.tree.animate_sizes(ow, oh, dt, text_measurer)?;
-                overlay.tree.size_springs_synced_at = if overlay.tree.sizes_in_motion {
-                    None
-                } else {
-                    overlay.tree.layout_computed_at
-                };
-                flip
-            };
-            overlay.tree.finish_layout_with_text(text_measurer);
-            overlay_flips.push(overlay_flip);
+            overlay_flips.push(layout_tree_with_sizes(
+                &mut overlay.tree,
+                ow,
+                oh,
+                dt,
+                text_measurer,
+            )?);
         }
         tree.overlays_need_text_layout = false;
         tree.reconcile_overlay_focus(self);

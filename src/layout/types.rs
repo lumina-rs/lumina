@@ -1548,6 +1548,8 @@ pub struct TraversalContext<'a> {
     pub filter: Option<&'a FilterRegion>,
     /// Inherited text color cascading through ancestors.
     pub inherited_text_color: Option<Color>,
+    /// Inherited font family cascading through ancestors.
+    pub inherited_font_family: Option<&'a str>,
     /// The solid colour the ancestors' fills leave behind this view, linear
     /// RGB, where they leave one (see [`PositionedText::paper`]).
     pub paper: Option<[f32; 3]>,

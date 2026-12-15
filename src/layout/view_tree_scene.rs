@@ -193,6 +193,7 @@ fn walk(
             alpha_mask: None,
             filter: None,
             inherited_text_color: None,
+            inherited_font_family: None,
             paper: None,
             scroll_key: None,
             apply_transform,
@@ -470,6 +471,7 @@ pub(super) fn generate_scoped_fragment(
             alpha_mask: None,
             filter: None,
             inherited_text_color: None,
+            inherited_font_family: None,
             paper: None,
             scroll_key: None,
             apply_transform,
@@ -795,6 +797,11 @@ fn generate_clipped_scene_recursive<'a>(
                 alpha_mask: child_alpha_mask,
                 filter: effective_filter,
                 inherited_text_color: entered.child_text_color,
+                inherited_font_family: view
+                    .style
+                    .font_family
+                    .as_deref()
+                    .or(ctx.inherited_font_family),
                 paper: entered.paper,
                 scroll_key: entered.child_scroll_key.or(ctx.scroll_key),
                 apply_transform: ctx.apply_transform,
@@ -871,6 +878,11 @@ fn enter_scene_node<'a>(
     let current_alpha_mask = ctx.alpha_mask;
     let current_filter = ctx.filter;
     let inherited_text_color = ctx.inherited_text_color;
+    let effective_font_family = view
+        .style
+        .font_family
+        .as_deref()
+        .or(ctx.inherited_font_family);
     let paper_beneath = ctx.paper;
     let current_scroll_key = ctx.scroll_key;
     let apply_transform = ctx.apply_transform;
@@ -1253,6 +1265,7 @@ fn enter_scene_node<'a>(
             },
             effective_text_color,
             inherited_text_color,
+            effective_font_family,
             paper,
             current_clip,
             current_scroll_key,
@@ -1458,6 +1471,7 @@ fn try_replay_scene_fragment(
         ctx.pos.camera,
         ctx.scroll_content,
         ctx.paper,
+        ctx.inherited_font_family,
     );
 
     if (x, y) != cached.position
@@ -1525,6 +1539,7 @@ fn emit_node_text(
     geom: &NodeTextFrame,
     effective_text_color: Option<Color>,
     inherited_text_color: Option<Color>,
+    effective_font_family: Option<&str>,
     paper: Option<[f32; 3]>,
     current_clip: Option<[f32; 4]>,
     current_scroll_key: Option<&str>,
@@ -1704,7 +1719,10 @@ fn emit_node_text(
         shadow: tc.shadow,
         outline: tc.outline,
         vibrant: tc.vibrant,
-        font_family: tc.font_family.clone(),
+        font_family: tc
+            .font_family
+            .clone()
+            .or_else(|| effective_font_family.map(str::to_owned)),
         letter_spacing: tc.letter_spacing,
         font_weight: tc.weight.map(|w| w.to_value()),
         font_style: tc.style,
@@ -1958,6 +1976,7 @@ fn exit_scene_node(
             ctx.pos.camera,
             ctx.scroll_content,
             ctx.paper,
+            ctx.inherited_font_family,
         );
 
         cache.insert(

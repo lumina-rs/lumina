@@ -129,35 +129,48 @@ pub struct StyleOverride {
     pub outline_offset: Option<f32>,
 }
 
+/// Invokes `$cb!` with the single canonical list of all [`StyleOverride`] fields
+/// so `new`, `or`, and `is_empty` cannot drift out of sync.
+macro_rules! with_override_fields {
+    ($cb:ident) => {
+        $cb!(
+            background,
+            border_width,
+            border_color,
+            box_shadows,
+            filter,
+            inline_gradient,
+            corner_radii,
+            scale_3d,
+            rotation,
+            rotation_3d,
+            skew_x,
+            translation,
+            subtree_scale,
+            subtree_opacity,
+            text_color,
+            brightness,
+            saturation,
+            opacity,
+            cursor,
+            backdrop_blur,
+            outline_width,
+            outline_color,
+            outline_offset,
+        )
+    };
+}
+
 impl StyleOverride {
     /// Creates a new empty style override.
     #[inline]
     pub const fn new() -> Self {
-        Self {
-            cursor: None,
-            background: None,
-            border_width: None,
-            border_color: None,
-            box_shadows: None,
-            filter: None,
-            inline_gradient: None,
-            corner_radii: None,
-            scale_3d: None,
-            rotation: None,
-            rotation_3d: None,
-            skew_x: None,
-            translation: None,
-            subtree_scale: None,
-            subtree_opacity: None,
-            text_color: None,
-            brightness: None,
-            saturation: None,
-            opacity: None,
-            backdrop_blur: None,
-            outline_width: None,
-            outline_color: None,
-            outline_offset: None,
+        macro_rules! init_none {
+            ($($field:ident),* $(,)?) => {
+                Self { $($field: None),* }
+            };
         }
+        with_override_fields!(init_none)
     }
 
     /// Sets the background color override.
@@ -513,60 +526,19 @@ impl StyleOverride {
                 })*
             };
         }
-        fill!(
-            background,
-            border_width,
-            border_color,
-            box_shadows,
-            filter,
-            inline_gradient,
-            corner_radii,
-            scale_3d,
-            rotation,
-            rotation_3d,
-            skew_x,
-            translation,
-            subtree_scale,
-            subtree_opacity,
-            text_color,
-            brightness,
-            saturation,
-            opacity,
-            backdrop_blur,
-            outline_width,
-            outline_color,
-            outline_offset,
-            cursor,
-        );
+        with_override_fields!(fill);
         self
     }
 
     /// Returns whether any property is set.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.cursor.is_none()
-            && self.background.is_none()
-            && self.border_width.is_none()
-            && self.border_color.is_none()
-            && self.box_shadows.is_none()
-            && self.filter.is_none()
-            && self.inline_gradient.is_none()
-            && self.corner_radii.is_none()
-            && self.scale_3d.is_none()
-            && self.rotation.is_none()
-            && self.rotation_3d.is_none()
-            && self.skew_x.is_none()
-            && self.translation.is_none()
-            && self.subtree_scale.is_none()
-            && self.subtree_opacity.is_none()
-            && self.text_color.is_none()
-            && self.brightness.is_none()
-            && self.saturation.is_none()
-            && self.opacity.is_none()
-            && self.backdrop_blur.is_none()
-            && self.outline_width.is_none()
-            && self.outline_color.is_none()
-            && self.outline_offset.is_none()
+        macro_rules! all_none {
+            ($($field:ident),* $(,)?) => {
+                $(self.$field.is_none())&&*
+            };
+        }
+        with_override_fields!(all_none)
     }
 }
 
@@ -978,6 +950,16 @@ mod tests {
         assert_ne!(none.visual_hash(), blurred.visual_hash());
         assert_ne!(blurred.visual_hash(), graded.visual_hash());
         assert_eq!(blurred.visual_hash(), blurred_again.visual_hash());
+    }
+
+    #[test]
+    fn box_sizing_participates_in_visual_hash() {
+        use crate::api::BoxSizing;
+        let border_box = Style::new().box_sizing(BoxSizing::BorderBox);
+        let content_box = Style::new().box_sizing(BoxSizing::ContentBox);
+
+        assert_ne!(border_box.layout_hash(), content_box.layout_hash());
+        assert_ne!(border_box.visual_hash(), content_box.visual_hash());
     }
 
     #[test]

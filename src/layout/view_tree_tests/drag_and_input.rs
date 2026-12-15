@@ -1151,7 +1151,7 @@ fn init_resolves_view_transitions_against_the_ambient_default() {
 
     let hover_and_pressed = |key: &str| {
         let anim = ctx.get_animation(key).expect("animation");
-        (anim.hover.transition, anim.pressed.transition)
+        (anim.hover().transition, anim.pressed().transition)
     };
     assert_eq!(
         hover_and_pressed("ambient"),
@@ -1182,7 +1182,7 @@ fn changing_the_ambient_default_retunes_tracked_views_in_flight() {
     for _ in 0..3 {
         ctx.update_animations(1.0 / 60.0);
     }
-    let before = ctx.get_animation("ambient").unwrap().hover.clone();
+    let before = ctx.get_animation("ambient").unwrap().hover().clone();
     assert!(
         before.position() > 0.0 && before.position() < 1.0,
         "mid-flight"
@@ -1190,12 +1190,12 @@ fn changing_the_ambient_default_retunes_tracked_views_in_flight() {
 
     ctx.init_animations_from_tree(&tree, Transition::SNAPPY);
 
-    let after = &ctx.get_animation("ambient").unwrap().hover;
+    let after = ctx.get_animation("ambient").unwrap().hover();
     assert_eq!(after.transition, Transition::SNAPPY, "retuned");
     assert_eq!(after.position(), before.position(), "position kept");
     assert_eq!(after.velocity, before.velocity, "velocity kept");
     assert_eq!(
-        ctx.get_animation("own").unwrap().hover.transition,
+        ctx.get_animation("own").unwrap().hover().transition,
         Transition::SNAPPY,
         "a view's own transition is untouched by the ambient change"
     );

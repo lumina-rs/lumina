@@ -611,6 +611,118 @@ mod tests {
         assert!((items[0].color[2] - Color::BLUE.b).abs() < 0.001);
     }
 
+    // === Inheritable Style::font_family ===
+
+    #[test]
+    fn font_family_inherited_from_parent_style_in_layout_and_scene() {
+        struct RecordingMeasurer {
+            seen: Vec<(String, Option<String>)>,
+        }
+        impl TextMeasurer for RecordingMeasurer {
+            fn measure_text(
+                &mut self,
+                text: &str,
+                font_size: f32,
+                line_height: f32,
+                _max_width: Option<f32>,
+                _font_weight: Option<u16>,
+                font_family: Option<&str>,
+            ) -> (f32, f32) {
+                self.seen
+                    .push((text.to_string(), font_family.map(str::to_owned)));
+                // Give JetBrains Mono wider metrics so layout depends on family.
+                let factor = if font_family == Some("JetBrains Mono") {
+                    0.8
+                } else {
+                    0.5
+                };
+                (text.len() as f32 * font_size * factor, line_height)
+            }
+        }
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(200.0)
+                    .column()
+                    .font_family("Inter"),
+            )
+            .child(
+                View::new()
+                    .key("inherited")
+                    .text("Inherited")
+                    .font_size(16.0),
+            )
+            .child(
+                View::new()
+                    .style(Style::new().font_family("JetBrains Mono"))
+                    .child(
+                        View::new()
+                            .key("child-style-override")
+                            .text("Mono")
+                            .font_size(16.0),
+                    )
+                    .child(
+                        View::new()
+                            .key("explicit-override")
+                            .text("Explicit")
+                            .font_size(16.0)
+                            .font_family("Georgia"),
+                    ),
+            );
+
+        let mut tree = ViewTree::new(root).expect("tree creation");
+        let mut measurer = RecordingMeasurer { seen: Vec::new() };
+        tree.compute_layout_with_text(400.0, 200.0, &mut measurer)
+            .expect("layout");
+
+        assert!(
+            measurer
+                .seen
+                .contains(&("Inherited".to_string(), Some("Inter".to_string()))),
+            "layout measurer must receive parent's Style::font_family"
+        );
+        assert!(
+            measurer
+                .seen
+                .contains(&("Mono".to_string(), Some("JetBrains Mono".to_string()))),
+            "layout measurer must receive child Style::font_family override"
+        );
+        assert!(
+            measurer
+                .seen
+                .contains(&("Explicit".to_string(), Some("Georgia".to_string()))),
+            "layout measurer must receive explicit View::font_family override"
+        );
+
+        let items = flat_text(&tree, None, true);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].text, "Inherited");
+        assert_eq!(items[0].font_family.as_deref(), Some("Inter"));
+        assert_eq!(items[1].text, "Mono");
+        assert_eq!(items[1].font_family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(items[2].text, "Explicit");
+        assert_eq!(items[2].font_family.as_deref(), Some("Georgia"));
+    }
+
+    #[test]
+    fn font_family_invalidates_layout_and_visual_hashes() {
+        let base = Style::new();
+        let inter = Style::new().font_family("Inter");
+        let mono = Style::new().font_family("JetBrains Mono");
+
+        assert_ne!(base.layout_hash(), inter.layout_hash());
+        assert_ne!(inter.layout_hash(), mono.layout_hash());
+        assert_ne!(base.visual_hash(), inter.visual_hash());
+        assert_ne!(inter.visual_hash(), mono.visual_hash());
+        assert_ne!(base.paint_hash(), inter.paint_hash());
+        assert_eq!(
+            inter.layout_hash(),
+            Style::new().font_family("Inter").layout_hash()
+        );
+    }
+
     // === Padding affects content area ===
 
     #[test]

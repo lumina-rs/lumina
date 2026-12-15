@@ -122,14 +122,11 @@ impl App {
 
     /// How far `key`'s style for `state` has come in, 0 to 1.
     fn progress(&self, key: &str, state: InteractionState) -> f32 {
-        let springs = self.state.get_animation(key).expect("springs");
-        match state {
-            InteractionState::Hover => springs.hover.position(),
-            InteractionState::Focused => springs.focused.position(),
-            InteractionState::Selected => springs.selected.position(),
-            InteractionState::Pressed => springs.pressed.position(),
-            InteractionState::Disabled => springs.disabled.position(),
-        }
+        self.state
+            .get_animation(key)
+            .expect("springs")
+            .spring(state)
+            .position()
     }
 }
 

@@ -558,7 +558,7 @@ fn view_hover_style_sets_hover() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.hover.is_some());
+    assert!(interactive.hover().is_some());
 }
 
 #[test]
@@ -568,7 +568,7 @@ fn view_focused_style_sets_focused() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.focused.is_some());
+    assert!(interactive.focused().is_some());
 }
 
 #[test]
@@ -578,7 +578,7 @@ fn view_selected_style_sets_selected() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.selected.is_some());
+    assert!(interactive.selected().is_some());
 }
 
 #[test]
@@ -588,7 +588,7 @@ fn view_pressed_style_sets_pressed() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.pressed.is_some());
+    assert!(interactive.pressed().is_some());
 }
 
 #[test]
@@ -598,7 +598,7 @@ fn view_disabled_style_sets_disabled() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.disabled.is_some());
+    assert!(interactive.disabled().is_some());
 }
 
 #[test]
@@ -619,7 +619,10 @@ fn view_hover_transition_sets_override() {
         .interactive_styles()
         .expect("should have interactive styles");
     assert_eq!(interactive.transition, Some(Transition::SMOOTH));
-    assert_eq!(interactive.hover_transition, Some(Transition::INSTANT));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Hover),
+        Some(Transition::INSTANT)
+    );
 }
 
 #[test]
@@ -628,7 +631,10 @@ fn view_focus_transition_sets_override() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert_eq!(interactive.focused_transition, Some(Transition::BOUNCY));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Focused),
+        Some(Transition::BOUNCY)
+    );
 }
 
 #[test]
@@ -637,7 +643,10 @@ fn view_selected_transition_sets_override() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert_eq!(interactive.selected_transition, Some(Transition::GENTLE));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Selected),
+        Some(Transition::GENTLE)
+    );
 }
 
 #[test]
@@ -646,7 +655,10 @@ fn view_pressed_transition_sets_override() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Pressed),
+        Some(Transition::INSTANT)
+    );
 }
 
 #[test]
@@ -655,7 +667,10 @@ fn view_disabled_transition_sets_override() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert_eq!(interactive.disabled_transition, Some(Transition::INSTANT));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Disabled),
+        Some(Transition::INSTANT)
+    );
 }
 
 #[test]
@@ -674,13 +689,19 @@ fn view_interactive_builder_chain() {
     let interactive = view
         .interactive_styles()
         .expect("should have interactive styles");
-    assert!(interactive.hover.is_some());
-    assert!(interactive.focused.is_some());
-    assert!(interactive.pressed.is_some());
-    assert!(interactive.disabled.is_some());
+    assert!(interactive.hover().is_some());
+    assert!(interactive.focused().is_some());
+    assert!(interactive.pressed().is_some());
+    assert!(interactive.disabled().is_some());
     assert_eq!(interactive.transition, Some(Transition::SNAPPY));
-    assert_eq!(interactive.hover_transition, Some(Transition::SMOOTH));
-    assert_eq!(interactive.pressed_transition, Some(Transition::INSTANT));
+    assert_eq!(
+        interactive.transition_override(InteractionState::Hover),
+        Some(Transition::SMOOTH)
+    );
+    assert_eq!(
+        interactive.transition_override(InteractionState::Pressed),
+        Some(Transition::INSTANT)
+    );
     assert!(view.handlers().is_some());
 }
 
@@ -735,26 +756,18 @@ fn an_interaction_group_is_tracked_for_hover() {
 #[test]
 fn interactive_styles_default() {
     let styles = InteractiveStyles::default();
-    assert!(styles.hover.is_none());
-    assert!(styles.focused.is_none());
-    assert!(styles.selected.is_none());
-    assert!(styles.pressed.is_none());
-    assert!(styles.disabled.is_none());
+    for state in InteractionState::ALL {
+        assert!(styles.style_for_state(state).is_none());
+        assert!(styles.transition_override(state).is_none());
+    }
     assert!(styles.transition.is_none());
-    assert!(styles.hover_transition.is_none());
-    assert!(styles.focused_transition.is_none());
-    assert!(styles.selected_transition.is_none());
-    assert!(styles.pressed_transition.is_none());
-    assert!(styles.disabled_transition.is_none());
 }
 
 #[test]
 fn state_transitions_prefer_the_per_state_override() {
-    let styles = InteractiveStyles {
-        transition: Some(Transition::SMOOTH),
-        hover_transition: Some(Transition::SNAPPY),
-        ..Default::default()
-    };
+    let mut styles = InteractiveStyles::default();
+    styles.transition = Some(Transition::SMOOTH);
+    styles.set_transition_override(InteractionState::Hover, Some(Transition::SNAPPY));
 
     let all = styles.state_transitions(Transition::GENTLE);
     assert_eq!(all.hover, Transition::SNAPPY);
@@ -768,10 +781,8 @@ fn state_transitions_prefer_the_per_state_override() {
 
 #[test]
 fn state_transitions_fall_back_to_the_view_default() {
-    let styles = InteractiveStyles {
-        transition: Some(Transition::BOUNCY),
-        ..Default::default()
-    };
+    let mut styles = InteractiveStyles::default();
+    styles.transition = Some(Transition::BOUNCY);
 
     assert_eq!(
         styles.state_transitions(Transition::GENTLE),
@@ -781,10 +792,8 @@ fn state_transitions_fall_back_to_the_view_default() {
 
 #[test]
 fn state_transitions_fall_back_to_the_ambient_default() {
-    let styles = InteractiveStyles {
-        pressed_transition: Some(Transition::INSTANT),
-        ..Default::default()
-    };
+    let mut styles = InteractiveStyles::default();
+    styles.set_transition_override(InteractionState::Pressed, Some(Transition::INSTANT));
 
     let all = styles.state_transitions(Transition::GENTLE);
     assert_eq!(all.pressed, Transition::INSTANT);
@@ -796,7 +805,7 @@ fn state_transitions_fall_back_to_the_ambient_default() {
 fn interactive_styles_style_for_state() {
     let mut styles = InteractiveStyles::default();
     let hover = StyleOverride::new().background(Color::RED);
-    styles.hover = Some(hover);
+    styles.set_style(InteractionState::Hover, hover);
 
     assert!(styles.style_for_state(InteractionState::Hover).is_some());
     assert!(styles.style_for_state(InteractionState::Focused).is_none());
@@ -1266,6 +1275,43 @@ fn view_font_family_creates_text_content_if_none() {
     let view = View::new().font_family("Inter");
     let tc = view.text_content().expect("should have text content");
     assert_eq!(tc.font_family, Some("Inter".to_string()));
+}
+
+// === Flex Layout Shorthand Tests ===
+
+#[test]
+fn view_flex_shorthands_match_with_style() {
+    let assert_same_style = |a: View, b: View| {
+        assert_eq!(a.style.width, b.style.width);
+        assert_eq!(a.style.height, b.style.height);
+        assert_eq!(a.style.min_width, b.style.min_width);
+        assert_eq!(a.style.min_height, b.style.min_height);
+        assert_eq!(a.style.flex_grow, b.style.flex_grow);
+        assert_eq!(a.style.flex_shrink, b.style.flex_shrink);
+        assert_eq!(a.style.layout_hash(), b.style.layout_hash());
+        assert_eq!(a.style.visual_hash(), b.style.visual_hash());
+    };
+
+    assert_same_style(
+        View::new().fill_width(),
+        View::new().with_style(|s| s.width_percent(100.0)),
+    );
+    assert_same_style(
+        View::new().fill_height(),
+        View::new().with_style(|s| s.height_percent(100.0)),
+    );
+    assert_same_style(
+        View::new().flex_fill(),
+        View::new().with_style(|s| s.flex_grow(1.0).min_width(0.0)),
+    );
+    assert_same_style(
+        View::new().no_shrink(),
+        View::new().with_style(|s| s.flex_shrink(0.0)),
+    );
+    assert_same_style(
+        View::new().fill_pane(),
+        View::new().with_style(|s| s.width_percent(100.0).flex_grow(1.0).min_height(0.0)),
+    );
 }
 
 // === Letter Spacing Tests ===

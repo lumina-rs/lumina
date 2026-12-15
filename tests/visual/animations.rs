@@ -193,7 +193,7 @@ fn hover_and_continuous_animations() {
             let progress = ctx
                 .get_animation("btn")
                 .expect("the button has animation state")
-                .hover
+                .hover()
                 .position();
             assert!(
                 progress >= reached && progress <= 1.0,

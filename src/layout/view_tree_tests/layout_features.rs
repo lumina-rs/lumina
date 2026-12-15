@@ -1103,8 +1103,8 @@ mod design_tokens {
         let id = tree.find_view_by_key("button").expect("button");
         let hover = tree
             .view_at(id)
-            .and_then(|v| v.interactive.as_ref())
-            .and_then(|i| i.hover.as_ref())
+            .and_then(|v| v.interactive.as_deref())
+            .and_then(crate::api::InteractiveStyles::hover)
             .and_then(StyleOverride::corner_radii_px);
         assert_eq!(hover, Some([30.0; 4]));
     }

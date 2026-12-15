@@ -135,6 +135,7 @@ pub(super) fn hash_traversal_context(
     camera: Option<crate::api::PerspectiveCamera>,
     scroll_content: super::types::ScrollContent,
     paper: Option<[f32; 3]>,
+    inherited_font_family: Option<&str>,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -215,6 +216,11 @@ pub(super) fn hash_traversal_context(
     // ancestors' fills left behind it, so an ancestor recoloured must
     // invalidate the fragment even when the keyed view is clean.
     paper.map(|rgb| rgb.map(f32::to_bits)).hash(&mut hasher);
+
+    // Inherited font family: a keyed subtree's cached text bakes in the family
+    // inherited from its ancestors, so changing an ancestor's font family must
+    // invalidate the fragment.
+    inherited_font_family.hash(&mut hasher);
 
     hasher.finish()
 }
@@ -643,11 +649,9 @@ pub(super) fn compute_interaction_hash(key: &str, state: &InteractionContext) ->
 
     // Spring positions (animation progress affects effective style)
     if let Some(anim) = state.get_animation(key) {
-        hash_spring(&anim.hover, &mut hasher);
-        hash_spring(&anim.pressed, &mut hasher);
-        hash_spring(&anim.focused, &mut hasher);
-        hash_spring(&anim.selected, &mut hasher);
-        hash_spring(&anim.disabled, &mut hasher);
+        for spring in anim.states() {
+            hash_spring(spring, &mut hasher);
+        }
         hash_spring(&anim.value, &mut hasher);
     }
 
@@ -720,8 +724,19 @@ mod tests {
         use crate::api::PerspectiveCamera;
         use crate::layout::types::ScrollContent::Layered;
 
-        let none =
-            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, None);
+        let none = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            0.0,
+            1.0,
+            None,
+            Layered,
+            None,
+            None,
+        );
         let cam_a = hash_traversal_context(
             None,
             &[],
@@ -735,6 +750,7 @@ mod tests {
                 vanishing_point: [200.0, 150.0],
             }),
             Layered,
+            None,
             None,
         );
         let cam_b = hash_traversal_context(
@@ -751,6 +767,7 @@ mod tests {
             }),
             Layered,
             None,
+            None,
         );
         // A cached fragment bakes the camera its quads were emitted under;
         // declaring, moving, or removing an ancestor camera must miss.
@@ -766,8 +783,19 @@ mod tests {
         let region_a = FilterRegion::new(Filter::Blur(2.0).into(), [0.0, 0.0, 10.0, 10.0]);
         let region_b = FilterRegion::new(Filter::Blur(4.0).into(), [0.0, 0.0, 10.0, 10.0]);
 
-        let none =
-            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, None);
+        let none = hash_traversal_context(
+            None,
+            &[],
+            None,
+            None,
+            1.0,
+            0.0,
+            1.0,
+            None,
+            Layered,
+            None,
+            None,
+        );
         let with_a = hash_traversal_context(
             None,
             &[],
@@ -778,6 +806,7 @@ mod tests {
             1.0,
             None,
             Layered,
+            None,
             None,
         );
         let with_b = hash_traversal_context(
@@ -790,6 +819,7 @@ mod tests {
             1.0,
             None,
             Layered,
+            None,
             None,
         );
 
@@ -810,7 +840,8 @@ mod tests {
                 1.0,
                 None,
                 Layered,
-                None
+                None,
+                None,
             ),
             "stable for an unchanged region"
         );
@@ -834,6 +865,7 @@ mod tests {
             None,
             ScrollContent::Layered,
             None,
+            None,
         );
         let inline = hash_traversal_context(
             None,
@@ -846,6 +878,7 @@ mod tests {
             None,
             ScrollContent::Inline,
             None,
+            None,
         );
         assert_ne!(layered, inline);
     }
@@ -856,11 +889,51 @@ mod tests {
         use crate::layout::types::ScrollContent::Layered;
 
         let on = |paper| {
-            hash_traversal_context(None, &[], None, None, 1.0, 0.0, 1.0, None, Layered, paper)
+            hash_traversal_context(
+                None,
+                &[],
+                None,
+                None,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                paper,
+                None,
+            )
         };
         assert_ne!(on(None), on(Some([1.0; 3])));
         assert_ne!(on(Some([1.0; 3])), on(Some([0.0, 0.0, 0.5])));
         assert_eq!(on(Some([0.2; 3])), on(Some([0.2; 3])));
+    }
+
+    /// A keyed view's cached text bakes in the font family inherited from its ancestors.
+    #[test]
+    fn context_hash_tracks_inherited_font_family() {
+        use crate::layout::types::ScrollContent::Layered;
+
+        let with_family = |family| {
+            hash_traversal_context(
+                None,
+                &[],
+                None,
+                None,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                family,
+            )
+        };
+        assert_ne!(with_family(None), with_family(Some("Inter")));
+        assert_ne!(
+            with_family(Some("Inter")),
+            with_family(Some("JetBrains Mono"))
+        );
+        assert_eq!(with_family(Some("Inter")), with_family(Some("Inter")));
     }
 
     /// A keyed subtree under a rotated ancestor bakes in that rotation.
@@ -868,8 +941,21 @@ mod tests {
     fn context_hash_tracks_inherited_rotation() {
         use crate::layout::types::ScrollContent::Layered;
 
-        let at =
-            |rot| hash_traversal_context(None, &[], None, None, 1.0, rot, 1.0, None, Layered, None);
+        let at = |rot| {
+            hash_traversal_context(
+                None,
+                &[],
+                None,
+                None,
+                1.0,
+                rot,
+                1.0,
+                None,
+                Layered,
+                None,
+                None,
+            )
+        };
         assert_ne!(at(0.0), at(0.5));
         assert_ne!(at(0.5), at(1.0));
         assert_eq!(at(0.5), at(0.5));

@@ -350,14 +350,11 @@ impl App for InteractiveStatesApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        frame
-            .renderer
-            .interaction_state_mut()
-            .update_animations(frame.dt);
-
         let Some(tree) = &mut self.view_tree else {
             return Ok(());
         };
+        let dt = frame.clamped_dt();
+        frame.renderer.interaction_state_mut().tick_frame(tree, dt);
 
         frame
             .renderer

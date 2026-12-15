@@ -465,7 +465,8 @@ impl View {
     /// ```
     #[inline]
     pub fn hover_style(mut self, style: StyleOverride) -> Self {
-        self.ensure_interactive().hover = Some(style);
+        self.ensure_interactive()
+            .set_style(InteractionState::Hover, style);
         self
     }
 
@@ -489,7 +490,8 @@ impl View {
     /// ```
     #[inline]
     pub fn focused_style(mut self, style: StyleOverride) -> Self {
-        self.ensure_interactive().focused = Some(style);
+        self.ensure_interactive()
+            .set_style(InteractionState::Focused, style);
         self
     }
 
@@ -507,7 +509,8 @@ impl View {
     /// ```
     #[inline]
     pub fn selected_style(mut self, style: StyleOverride) -> Self {
-        self.ensure_interactive().selected = Some(style);
+        self.ensure_interactive()
+            .set_style(InteractionState::Selected, style);
         self
     }
 
@@ -526,7 +529,8 @@ impl View {
     /// ```
     #[inline]
     pub fn pressed_style(mut self, style: StyleOverride) -> Self {
-        self.ensure_interactive().pressed = Some(style);
+        self.ensure_interactive()
+            .set_style(InteractionState::Pressed, style);
         self
     }
 
@@ -544,7 +548,8 @@ impl View {
     /// ```
     #[inline]
     pub fn disabled_style(mut self, style: StyleOverride) -> Self {
-        self.ensure_interactive().disabled = Some(style);
+        self.ensure_interactive()
+            .set_style(InteractionState::Disabled, style);
         self
     }
 
@@ -668,35 +673,40 @@ impl View {
     /// ```
     #[inline]
     pub fn hover_transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().hover_transition = Some(transition);
+        self.ensure_interactive()
+            .set_transition_override(InteractionState::Hover, Some(transition));
         self
     }
 
     /// Sets the transition for focus state (overrides default).
     #[inline]
     pub fn focus_transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().focused_transition = Some(transition);
+        self.ensure_interactive()
+            .set_transition_override(InteractionState::Focused, Some(transition));
         self
     }
 
     /// Sets the transition for selected state (overrides default).
     #[inline]
     pub fn selected_transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().selected_transition = Some(transition);
+        self.ensure_interactive()
+            .set_transition_override(InteractionState::Selected, Some(transition));
         self
     }
 
     /// Sets the transition for pressed state (overrides default).
     #[inline]
     pub fn pressed_transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().pressed_transition = Some(transition);
+        self.ensure_interactive()
+            .set_transition_override(InteractionState::Pressed, Some(transition));
         self
     }
 
     /// Sets the transition for disabled state (overrides default).
     #[inline]
     pub fn disabled_transition(mut self, transition: Transition) -> Self {
-        self.ensure_interactive().disabled_transition = Some(transition);
+        self.ensure_interactive()
+            .set_transition_override(InteractionState::Disabled, Some(transition));
         self
     }
 

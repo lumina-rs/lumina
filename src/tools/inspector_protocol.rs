@@ -92,6 +92,25 @@ pub struct WidgetSnapshot {
     /// Whether the element is checked (checkboxes).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+    /// Whether the element currently has keyboard focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+}
+
+impl WidgetSnapshot {
+    /// Shortens widget type names for compact inspector and MCP badge display.
+    #[must_use]
+    pub fn abbreviate_type(type_name: &str) -> &str {
+        match type_name {
+            "Container" => "Box",
+            "TextField" => "Input",
+            "Navigation" => "Nav",
+            "ProgressBar" => "Progress",
+            "RadioButton" => "Radio",
+            "StaticText" => "Text",
+            other => other,
+        }
+    }
 }
 
 /// Indicates how a view's live overrides are anchored across reactive rebuilds.
@@ -108,140 +127,141 @@ pub enum KeyStability {
     Positional,
 }
 
-/// Identifies which live-editable property is targeted for clearing or diff reporting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum LivePropertyField {
-    /// Padding `[top, right, bottom, left]` in logical pixels.
-    Padding,
-    /// Margin `[top, right, bottom, left]` in logical pixels.
-    Margin,
-    /// Gap between children in logical pixels.
-    Gap,
-    /// Authored width (`Auto`, `Px`, or `Percent`).
-    Width,
-    /// Authored height (`Auto`, `Px`, or `Percent`).
-    Height,
-    /// Authored minimum width.
-    MinWidth,
-    /// Authored minimum height.
-    MinHeight,
-    /// Authored maximum width.
-    MaxWidth,
-    /// Authored maximum height.
-    MaxHeight,
-    /// Flex layout direction.
-    FlexDirection,
-    /// Main-axis justification.
-    JustifyContent,
-    /// Cross-axis alignment.
-    AlignItems,
-    /// Flex grow factor.
-    FlexGrow,
-    /// Flex shrink factor.
-    FlexShrink,
-    /// Background color.
-    Background,
-    /// Uniform border width.
-    BorderWidth,
-    /// Border color.
-    BorderColor,
-    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
-    CornerRadius,
-    /// Box opacity.
-    Opacity,
-    /// Rendered text string.
-    Text,
-    /// Text font size.
-    FontSize,
-    /// Text color.
-    TextColor,
-}
-
-/// A typed live-editing property patch applied to a running `View` without restart.
-///
-/// Colors are encoded as sRGBA `[r, g, b, a]` in `0.0..=1.0` (matching CSS/hex
-/// tooling) and converted to linear [`Color`](crate::api::Color) on application.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "field", content = "value", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum LiveProperty {
-    /// Padding `[top, right, bottom, left]` in logical pixels.
-    Padding([f32; 4]),
-    /// Margin `[top, right, bottom, left]` in logical pixels.
-    Margin([f32; 4]),
-    /// Gap between children in logical pixels.
-    Gap(f32),
-    /// Authored width (`Auto`, `Px`, or `Percent`).
-    Width(Dimension),
-    /// Authored height (`Auto`, `Px`, or `Percent`).
-    Height(Dimension),
-    /// Authored minimum width.
-    MinWidth(Dimension),
-    /// Authored minimum height.
-    MinHeight(Dimension),
-    /// Authored maximum width.
-    MaxWidth(Dimension),
-    /// Authored maximum height.
-    MaxHeight(Dimension),
-    /// Flex layout direction.
-    FlexDirection(FlexDirection),
-    /// Main-axis justification.
-    JustifyContent(JustifyContent),
-    /// Cross-axis alignment.
-    AlignItems(AlignItems),
-    /// Flex grow factor (`>= 0.0`).
-    FlexGrow(f32),
-    /// Flex shrink factor (`>= 0.0`).
-    FlexShrink(f32),
-    /// Background color in sRGBA `[r, g, b, a]`.
-    Background([f32; 4]),
-    /// Uniform border width in logical pixels (`>= 0.0`; `0.0` clears borders).
-    BorderWidth(f32),
-    /// Border color in sRGBA `[r, g, b, a]`.
-    BorderColor([f32; 4]),
-    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
-    CornerRadius([f32; 4]),
-    /// Box opacity (`0.0..=1.0`).
-    Opacity(f32),
-    /// Rendered text string (only applies to views with text content).
-    Text(String),
-    /// Font size in logical pixels (only applies to views with text content).
-    FontSize(f32),
-    /// Text color in sRGBA `[r, g, b, a]`.
-    TextColor([f32; 4]),
-}
-
-impl LiveProperty {
-    /// Returns the discriminant identifying which property field this patch targets.
-    #[must_use]
-    pub const fn field(&self) -> LivePropertyField {
-        match self {
-            Self::Padding(_) => LivePropertyField::Padding,
-            Self::Margin(_) => LivePropertyField::Margin,
-            Self::Gap(_) => LivePropertyField::Gap,
-            Self::Width(_) => LivePropertyField::Width,
-            Self::Height(_) => LivePropertyField::Height,
-            Self::MinWidth(_) => LivePropertyField::MinWidth,
-            Self::MinHeight(_) => LivePropertyField::MinHeight,
-            Self::MaxWidth(_) => LivePropertyField::MaxWidth,
-            Self::MaxHeight(_) => LivePropertyField::MaxHeight,
-            Self::FlexDirection(_) => LivePropertyField::FlexDirection,
-            Self::JustifyContent(_) => LivePropertyField::JustifyContent,
-            Self::AlignItems(_) => LivePropertyField::AlignItems,
-            Self::FlexGrow(_) => LivePropertyField::FlexGrow,
-            Self::FlexShrink(_) => LivePropertyField::FlexShrink,
-            Self::Background(_) => LivePropertyField::Background,
-            Self::BorderWidth(_) => LivePropertyField::BorderWidth,
-            Self::BorderColor(_) => LivePropertyField::BorderColor,
-            Self::CornerRadius(_) => LivePropertyField::CornerRadius,
-            Self::Opacity(_) => LivePropertyField::Opacity,
-            Self::Text(_) => LivePropertyField::Text,
-            Self::FontSize(_) => LivePropertyField::FontSize,
-            Self::TextColor(_) => LivePropertyField::TextColor,
+macro_rules! define_live_properties {
+    (
+        $(
+            $(#[$field_meta:meta])*
+            $variant:ident($ty:ty) {
+                $(#[$prop_meta:meta])*
+            }
+        ),* $(,)?
+    ) => {
+        /// Identifies which live-editable property is targeted for clearing or diff reporting.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        #[non_exhaustive]
+        pub enum LivePropertyField {
+            $(
+                $(#[$field_meta])*
+                $variant,
+            )*
         }
-    }
+
+        /// A typed live-editing property patch applied to a running `View` without restart.
+        ///
+        /// Colors are encoded as sRGBA `[r, g, b, a]` in `0.0..=1.0` (matching CSS/hex
+        /// tooling) and converted to linear [`Color`](crate::api::Color) on application.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "field", content = "value", rename_all = "snake_case")]
+        #[non_exhaustive]
+        pub enum LiveProperty {
+            $(
+                $(#[$prop_meta])*
+                $variant($ty),
+            )*
+        }
+
+        impl LiveProperty {
+            /// Returns the discriminant identifying which property field this patch targets.
+            #[must_use]
+            pub const fn field(&self) -> LivePropertyField {
+                match self {
+                    $(Self::$variant(_) => LivePropertyField::$variant,)*
+                }
+            }
+        }
+    };
+}
+
+define_live_properties! {
+    /// Padding `[top, right, bottom, left]` in logical pixels.
+    Padding([f32; 4]) {
+        /// Padding `[top, right, bottom, left]` in logical pixels.
+    },
+    /// Margin `[top, right, bottom, left]` in logical pixels.
+    Margin([f32; 4]) {
+        /// Margin `[top, right, bottom, left]` in logical pixels.
+    },
+    /// Gap between children in logical pixels.
+    Gap(f32) {
+        /// Gap between children in logical pixels.
+    },
+    /// Authored width (`Auto`, `Px`, or `Percent`).
+    Width(Dimension) {
+        /// Authored width (`Auto`, `Px`, or `Percent`).
+    },
+    /// Authored height (`Auto`, `Px`, or `Percent`).
+    Height(Dimension) {
+        /// Authored height (`Auto`, `Px`, or `Percent`).
+    },
+    /// Authored minimum width.
+    MinWidth(Dimension) {
+        /// Authored minimum width.
+    },
+    /// Authored minimum height.
+    MinHeight(Dimension) {
+        /// Authored minimum height.
+    },
+    /// Authored maximum width.
+    MaxWidth(Dimension) {
+        /// Authored maximum width.
+    },
+    /// Authored maximum height.
+    MaxHeight(Dimension) {
+        /// Authored maximum height.
+    },
+    /// Flex layout direction.
+    FlexDirection(FlexDirection) {
+        /// Flex layout direction.
+    },
+    /// Main-axis justification.
+    JustifyContent(JustifyContent) {
+        /// Main-axis justification.
+    },
+    /// Cross-axis alignment.
+    AlignItems(AlignItems) {
+        /// Cross-axis alignment.
+    },
+    /// Flex grow factor.
+    FlexGrow(f32) {
+        /// Flex grow factor (`>= 0.0`).
+    },
+    /// Flex shrink factor.
+    FlexShrink(f32) {
+        /// Flex shrink factor (`>= 0.0`).
+    },
+    /// Background color.
+    Background([f32; 4]) {
+        /// Background color in sRGBA `[r, g, b, a]`.
+    },
+    /// Uniform border width.
+    BorderWidth(f32) {
+        /// Uniform border width in logical pixels (`>= 0.0`; `0.0` clears borders).
+    },
+    /// Border color.
+    BorderColor([f32; 4]) {
+        /// Border color in sRGBA `[r, g, b, a]`.
+    },
+    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    CornerRadius([f32; 4]) {
+        /// Corner radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
+    },
+    /// Box opacity.
+    Opacity(f32) {
+        /// Box opacity (`0.0..=1.0`).
+    },
+    /// Rendered text string.
+    Text(String) {
+        /// Rendered text string (only applies to views with text content).
+    },
+    /// Text font size.
+    FontSize(f32) {
+        /// Font size in logical pixels (only applies to views with text content).
+    },
+    /// Text color.
+    TextColor([f32; 4]) {
+        /// Text color in sRGBA `[r, g, b, a]`.
+    },
 }
 
 /// Authored editable style and text properties for a single inspected view,
@@ -514,6 +534,7 @@ impl ViewTree {
             expanded,
             selected,
             checked,
+            focused: None,
         }
     }
 }
@@ -804,6 +825,40 @@ mod tests {
         assert_eq!(snapshot.padding, deserialized.padding);
         assert_eq!(snapshot.margin, deserialized.margin);
         assert_eq!(snapshot.children.len(), deserialized.children.len());
+        assert_eq!(deserialized.focused, None);
+        assert!(
+            !json.contains("\"focused\""),
+            "focused: None must be omitted on the wire"
+        );
+    }
+
+    #[test]
+    fn widget_snapshot_focused_serde_and_abbreviate_type() {
+        let mut snap = WidgetSnapshot {
+            id: 7,
+            type_name: "TextField".to_string(),
+            focused: Some(true),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(json.contains("\"focused\":true"));
+        let decoded: WidgetSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.focused, Some(true));
+
+        // Missing `focused` field defaults to None for wire compatibility.
+        snap.focused = None;
+        let json_no_focused = serde_json::to_string(&snap).unwrap();
+        assert!(!json_no_focused.contains("focused"));
+        let decoded_none: WidgetSnapshot = serde_json::from_str(&json_no_focused).unwrap();
+        assert_eq!(decoded_none.focused, None);
+
+        assert_eq!(WidgetSnapshot::abbreviate_type("Container"), "Box");
+        assert_eq!(WidgetSnapshot::abbreviate_type("TextField"), "Input");
+        assert_eq!(WidgetSnapshot::abbreviate_type("Navigation"), "Nav");
+        assert_eq!(WidgetSnapshot::abbreviate_type("ProgressBar"), "Progress");
+        assert_eq!(WidgetSnapshot::abbreviate_type("RadioButton"), "Radio");
+        assert_eq!(WidgetSnapshot::abbreviate_type("StaticText"), "Text");
+        assert_eq!(WidgetSnapshot::abbreviate_type("Button"), "Button");
     }
 
     #[test]
