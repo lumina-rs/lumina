@@ -180,7 +180,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let filtered = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
-    var glyph_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, filtered);
+    let exact = textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
+    var glyph_alpha = glyph_coverage(in.glyph_rect, in.texel_pos, exact, filtered);
     if uniforms.glyph_contrast == 1u {
         glyph_alpha = direct_write_coverage(glyph_alpha, in.color.rgb);
     }

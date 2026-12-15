@@ -34,4 +34,40 @@ mod tests {
     fn prelude_and_body_stay_on_separate_lines() {
         assert!(compose("// body").contains("\n// body"));
     }
+
+    /// Passing a `texture_*` or `sampler` handle as a WGSL function parameter
+    /// emits `OpFunctionParameter` image pointers in SPIR-V, which crashes
+    /// Arm Mali's Vulkan shader compiler (`libGLES_mali.so`
+    /// `spir2lir::image_addr_is_yuv` null dereference on Pixel 9 Pro). Keep
+    /// every texture/sampler access on its module-scope binding.
+    #[test]
+    fn shaders_do_not_pass_texture_or_sampler_handles_as_fn_params() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backend/shaders");
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("read shaders directory") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
+                continue;
+            }
+            checked += 1;
+            let src = std::fs::read_to_string(&path).expect("read wgsl file");
+            for (idx, line) in src.lines().enumerate() {
+                let trimmed = line.trim_start();
+                if let Some(rest) = trimmed.strip_prefix("fn ") {
+                    let sig = rest.split('{').next().unwrap_or(rest);
+                    assert!(
+                        !sig.contains("texture_") && !sig.contains(": sampler"),
+                        "{}:{} passes a texture/sampler handle as a function parameter \
+                         (crashes Mali Vulkan compiler): {trimmed}",
+                        path.display(),
+                        idx + 1
+                    );
+                }
+            }
+        }
+        assert!(
+            checked >= 10,
+            "expected to scan shader files, found {checked}"
+        );
+    }
 }

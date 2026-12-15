@@ -183,7 +183,8 @@ fn luminance(c: vec3<f32>) -> f32 {
 
 fn glyph_alpha_at(in: VertexOutput) -> f32 {
     let filtered = textureSample(text_atlas, text_sampler, in.uv).r;
-    return glyph_coverage(text_atlas, in.glyph_rect, in.texel_pos, filtered);
+    let exact = textureLoad(text_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
+    return glyph_coverage(in.glyph_rect, in.texel_pos, exact, filtered);
 }
 
 @fragment

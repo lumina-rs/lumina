@@ -82,17 +82,26 @@ fn coverage_needs_grid(d: f32, px: f32) -> bool {
 // glyph drawn texel for pixel, a few ulps of a position within one glyph.
 const TEXEL_CENTRE_TOLERANCE: f32 = 0.0009765625; // 1/1024
 
+// Clamped integer atlas coordinates for the texel at `texel_pos` inside `rect`
+// (u0, v0, u1, v1, whole texels). Callers pass this directly to `textureLoad`
+// on their module-scope atlas binding rather than passing `texture_2d<f32>` as
+// a function parameter — Naga's SPIR-V backend emits `OpFunctionParameter` for
+// texture arguments, which crashes Arm Mali's Vulkan compiler (`libGLES_mali.so`
+// `spir2lir::image_addr_is_yuv` null dereference on Pixel 9 Pro).
+fn glyph_texel_coord(rect: vec4<f32>, texel_pos: vec2<f32>) -> vec2<i32> {
+    return vec2<i32>(clamp(rect.xy + floor(texel_pos), rect.xy, rect.zw - 1.0));
+}
+
 // A glyph's coverage at `texel_pos`, the sample point in texels from the corner
 // of the glyph's atlas rect `rect` (u0, v0, u1, v1, whole texels). On a texel
-// centre, the texel itself, or 0 outside the rect; elsewhere `filtered`, the
-// caller's linear sample at the same point (textureSample has to stay in
-// uniform control flow, so the caller takes it unconditionally). The load is
-// clamped into the rect so it stays in bounds whether or not it is used.
-fn glyph_coverage(atlas: texture_2d<f32>, rect: vec4<f32>, texel_pos: vec2<f32>, filtered: f32) -> f32 {
+// centre, `texel_alpha` (loaded by the caller at `glyph_texel_coord`), or 0
+// outside the rect; elsewhere `filtered`, the caller's linear sample at the
+// same point (textureSample has to stay in uniform control flow, so the caller
+// takes it unconditionally).
+fn glyph_coverage(rect: vec4<f32>, texel_pos: vec2<f32>, texel_alpha: f32, filtered: f32) -> f32 {
     let centred = all(abs(fract(texel_pos) - 0.5) <= vec2<f32>(TEXEL_CENTRE_TOLERANCE));
     let inside = all(texel_pos >= vec2<f32>(0.0)) && all(texel_pos < rect.zw - rect.xy);
-    let texel = clamp(rect.xy + floor(texel_pos), rect.xy, rect.zw - 1.0);
-    let exact = select(0.0, textureLoad(atlas, vec2<i32>(texel), 0).r, inside);
+    let exact = select(0.0, texel_alpha, inside);
     return select(filtered, exact, centred);
 }
 

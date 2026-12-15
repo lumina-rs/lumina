@@ -346,7 +346,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // This prevents sampling adjacent glyphs when we're in the expanded padding region
     // The outline and shadow taps sit at fractional offsets by design and keep
     // the filter; only the fill can land on a texel centre.
-    let fill_alpha = glyph_coverage(glyph_atlas, in.glyph_rect, in.texel_pos, sample_alpha_at(in.uv, in.uv_bounds));
+    let exact = textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
+    let fill_alpha = glyph_coverage(
+        in.glyph_rect,
+        in.texel_pos,
+        exact,
+        sample_alpha_at(in.uv, in.uv_bounds),
+    );
 
     // Colours in the target's encoding: on a raw target the hardware blends
     // coverage on encoded bytes, as every platform's text is blended, so the
